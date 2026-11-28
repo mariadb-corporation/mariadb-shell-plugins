@@ -207,8 +207,9 @@ def server_instructions(
             "msm.project.json or Section 160 by hand: the shell commands skip "
             "the check on which projects the user lets LLMs work on, and the "
             "tools keep the schema snapshot, the diagrams and the next update "
-            "script in step. Change tables and other objects with "
-            f"{name('msm', 'set_schema_statements')}, which keeps the ALTER a "
+            "script in step. Add, change and drop tables, other objects and "
+            f"REST endpoints with {name('msm', 'set_schema_statements')}, "
+            "which takes plain CREATE and DROP statements and keeps the ALTER a "
             "deployed server needs."
         )
     if general.FUNCTION_GROUP_SANDBOX in groups:

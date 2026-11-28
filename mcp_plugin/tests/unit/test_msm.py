@@ -686,10 +686,9 @@ AGENT_TOOLS = {
     "msm.set_development_version", "msm.get_released_versions",
     "msm.get_last_released_version", "msm.get_last_deployment_version",
     "msm.get_deployment_script_versions", "msm.get_section_sql_content",
-    "msm.set_section_sql_content", "msm.set_schema_statements", "msm.drop_schema_object",
+    "msm.set_section_sql_content", "msm.set_schema_statements",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
     "msm.list_live_schema_objects", "msm.import_live_schema",
-    "msm.set_rest_statements", "msm.drop_rest_object",
     "msm.list_schema_diagrams", "msm.get_schema_diagrams", "msm.create_schema_diagram",
     "msm.layout_schema_diagram", "msm.set_schema_diagram", "msm.rename_schema_diagram",
     "msm.remove_schema_diagram",
@@ -1208,11 +1207,12 @@ def _rest_statements_lsp():
     one msm finds), or None."""
     from msm_plugin.lib import rest_editing
 
-    return _test_lsp(rest_editing.lists_statements)
+    return _test_lsp(lambda binary: rest_editing.lists_statements(binary)
+                     and msm_lsp.describes_statements(binary))
 
 
 @pytest.mark.skipif(_rest_statements_lsp() is None,
-                    reason="no mariadb-lsp binary that lists the statements of REST items")
+                    reason="no mariadb-lsp binary that lists REST statements and describes them")
 def test_rest_items_are_set_and_dropped_through_the_tools(
     project_lists, allowed_temp_dir, monkeypatch
 ):
@@ -1225,12 +1225,14 @@ def test_rest_items_are_set_and_dropped_through_the_tools(
     _call(tools, "msm.update_schema_definition", path)
     base = _call(tools, "msm.get_schema_diagrams", path)[0]["document"]["source_hash"]
 
-    result = _call(tools, "msm.set_rest_statements", [
+    result = _call(tools, "msm.set_schema_statements", [
         "CREATE REST SERVICE /svc",
         "CREATE REST SCHEMA /shop ON SERVICE /svc FROM `shop`",
         "CREATE REST VIEW /customer ON SERVICE /svc SCHEMA /shop AS `shop`.`customer`",
     ], base, schema_project_path=path)
-    assert [entry["kind"] for entry in result["statements"]] == ["service", "schema", "view"]
+    assert [(entry["action"], entry["kind"]) for entry in result["statements"]] == [
+        ("added", "service"), ("added", "schema"), ("added", "view")
+    ]
     script = management.get_schema_development_file_path(path)
     with open(script) as f:
         assert "CREATE OR REPLACE REST VIEW /customer ON SERVICE /svc SCHEMA /shop" in f.read()
@@ -1250,8 +1252,10 @@ def test_rest_items_are_set_and_dropped_through_the_tools(
             assert "class SvcShopCustomer" in f.read()
 
     base = result["rows"][0]["document"]["source_hash"]
-    result = _call(tools, "msm.drop_rest_object", "object", "/svc", base, schema="/shop",
-                   object="/customer", schema_project_path=path)
+    result = _call(tools, "msm.set_schema_statements",
+                   ["DROP REST VIEW /customer FROM SERVICE /svc SCHEMA /shop"], base,
+                   schema_project_path=path)
+    assert result["statements"][0]["action"] == "dropped"
     assert len(result["removed"]) == 1
     with open(script) as f:
         assert "REST VIEW /customer" not in f.read()
@@ -1261,11 +1265,13 @@ def _schema_statements_lsp():
     """A mariadb-lsp with the add_view and drop_view edit ops whose edits take the
     outline's objects back (lsp-server #48), or None."""
     return _test_lsp(lambda binary: {"add_view", "drop_view"} <= msm_lsp.edit_ops(binary)
-                     and msm_lsp.edits_take_outline_objects(binary))
+                     and msm_lsp.edits_take_outline_objects(binary)
+                     and msm_lsp.describes_statements(binary))
 
 
 @pytest.mark.skipif(_schema_statements_lsp() is None,
-                    reason="no mariadb-lsp binary with the add_view and drop_view edit ops")
+                    reason="no mariadb-lsp binary with the add_view and drop_view edit ops "
+                    "and describe")
 def test_schema_objects_are_set_and_dropped_through_the_tools(
     project_lists, allowed_temp_dir, monkeypatch
 ):
@@ -1285,8 +1291,11 @@ def test_schema_objects_are_set_and_dropped_through_the_tools(
     assert entry["file"] and entry["line"]
 
     base = result["rows"][0]["document"]["source_hash"]
-    result = _call(tools, "msm.drop_schema_object", "view", "v_customer", base,
+    result = _call(tools, "msm.set_schema_statements", ["DROP VIEW v_customer"], base,
                    schema_project_path=path)
+    assert result["statements"][0] == {
+        "action": "dropped", "kind": "view", "names": ["v_customer"], "skipped": []
+    }
     assert "v_customer" not in [v["name"] for v in result["rows"][0]["document"]["views"]]
 
 

@@ -38,6 +38,7 @@ from msm_plugin.tests.unit.test_rest_editing import base_hash, body, make_projec
 
 LSP = helpers.find_test_lsp(
     lambda binary: rest_editing.lists_statements(binary)
+    and lsp.describes_statements(binary)
     and lsp.edits_take_outline_objects(binary)
     and "replace_table" in lsp.edit_ops(binary)
 )
@@ -172,3 +173,83 @@ def test_rest_notes_are_kept_apart_from_the_binarys(project):
     )
     assert all(isinstance(note, dict) for note in result["notes"])
     assert result["rest_notes"] and all(isinstance(note, str) for note in result["rest_notes"])
+
+
+# -----------------------------------------------------------------------------
+# apply_statements: SQL statements of any kind, routed by describe
+
+
+def apply(path, *statements, **kwargs):
+    return statement_changes.apply_statements(
+        path, list(statements), base_hash(path), lsp_path=LSP, **kwargs
+    )
+
+
+def test_statements_of_every_kind_go_in_one_call(project):
+    apply(project, TABLE, "CREATE VIEW item_names AS SELECT name FROM item", REST_VIEW)
+    result = apply(
+        project,
+        "CREATE OR REPLACE VIEW item_names AS SELECT id, name FROM item",
+        "DROP TABLE old_item;",
+        "DROP REST VIEW /item FROM SERVICE /svc SCHEMA /shop",
+        "CREATE REST PROCEDURE /p ON SERVICE /svc SCHEMA /shop AS `shop`.`p`",
+    )
+    actions = [(entry["action"], entry["kind"]) for entry in result["statements"]]
+    assert actions == [("replaced", "view"), ("dropped", "table"), ("dropped", "object"),
+                       ("added", "procedure")]
+    assert result["statements"][1]["names"] == ["old_item"]
+    assert "old_item" not in snapshot_tables(result["rows"])
+    text = body(project)
+    assert "REST VIEW /item" not in text and "REST PROCEDURE /p" in text
+    assert result["removed"]
+
+
+def test_a_drop_if_exists_of_nothing_is_skipped(project):
+    result = apply(
+        project,
+        "DROP TABLE IF EXISTS old_item, missing",
+        "DROP REST VIEW IF EXISTS /none FROM SERVICE /svc SCHEMA /shop",
+    )
+    first, second = result["statements"]
+    assert first["action"] == "dropped" and first["skipped"] == ["missing"]
+    assert second["action"] == "skipped"
+    assert "old_item" not in snapshot_tables(result["rows"])
+
+
+def test_a_drop_of_nothing_without_if_exists_is_refused(project):
+    with pytest.raises(ValueError, match="no REST object"):
+        apply(project, "DROP REST VIEW /none FROM SERVICE /svc SCHEMA /shop")
+
+
+@pytest.mark.parametrize("statement, message", [
+    ("SELECT 1", "Statement 2 is not a statement msm takes: msm takes CREATE and DROP"),
+    ("ALTER TABLE old_item ADD x INT", "Statement 2 is ALTER of a table"),
+    ("ALTER TABLE old_item ADD x INT", "give its whole new CREATE TABLE"),
+    ("CREATE TABLE shop.q (id INT)", "names the schema `shop`"),
+    ("CREATE TABLE a (id INT); CREATE TABLE b (id INT)", "pass one statement per item"),
+    ("CREATE TABLE x (", "Statement 2: syntax error"),
+    ("CREATE REST VIEW /v AS shop.item", "has to name its place"),
+])
+def test_statements_msm_does_not_take_are_refused_before_anything_is_written(
+    project, statement, message
+):
+    before = script(project)
+    with pytest.raises(ValueError, match=message):
+        apply(project, TABLE, statement)
+    assert script(project) == before
+
+
+def test_rest_create_if_not_exists_is_refused_and_or_replace_is_added(project):
+    with pytest.raises(ValueError, match="IF NOT EXISTS"):
+        apply(project, "CREATE REST VIEW IF NOT EXISTS /item ON SERVICE /svc SCHEMA /shop "
+                       "AS `shop`.`item`")
+    apply(project, "create rest view /item ON SERVICE /svc SCHEMA /shop AS `shop`.`item`")
+    assert "create OR REPLACE rest view /item" in body(project)
+
+
+def test_expect_goes_with_schema_creates_only(project):
+    with pytest.raises(ValueError, match="expect 1 is given for a statement that creates no"):
+        apply(project, "DROP TABLE old_item", expect=[{"kind": "table", "name": "old_item"}])
+    result = apply(project, TABLE, REST_VIEW, expect=[{"kind": "table", "name": "item"}, None])
+    assert [entry["action"] for entry in result["statements"]] == ["added", "added"]
+

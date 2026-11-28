@@ -409,6 +409,54 @@ def edit_ops(binary: str) -> frozenset:
     return frozenset(listed.group(1).split()) if listed else RENAME_OPS
 
 
+def describes_statements(binary: str) -> bool:
+    """Whether the binary has the ``describe`` command (lsp-server #59), as
+    its --help lists it."""
+    return re.search(r"^  describe ", _help(binary), re.MULTILINE) is not None
+
+
+def describe_statements(binary: str, statements: list) -> list:
+    """What each statement does, as the binary describes it.
+
+    Args:
+        binary: The binary, from find_lsp(); one that describes_statements().
+        statements: The statements, one SQL string each.
+
+    Returns:
+        One entry per statement, in their order: {index, status, verb,
+        kind, objects, or_replace, if_exists, if_not_exists, temporary,
+        rest, current_schema, message?} (lsp-server docs/describe-format.md).
+
+    Raises:
+        LspError: Where the binary could not be run or did not answer as it
+            should.
+    """
+    name = f"{LSP_BINARY_NAME} describe"
+    with tempfile.TemporaryDirectory() as folder:
+        statements_file = os.path.join(folder, "statements.json")
+        with open(statements_file, "w", encoding="utf-8") as f:
+            json.dump(statements, f)
+        try:
+            answer = subprocess.run(
+                [binary, "describe", "--statements", statements_file],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=_RUN_TIMEOUT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise LspError(f"`{name}` did not finish in {_RUN_TIMEOUT} s.")
+        except OSError as e:
+            raise LspError(f"`{LSP_BINARY_NAME}` could not be run: {e}")
+    if answer.returncode != 0:
+        raise LspError(f"`{name}` failed (exit {answer.returncode}): {_stderr(answer)}")
+    try:
+        described = json.loads(answer.stdout).get("statements")
+    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError) as e:
+        raise LspError(f"`{name}` wrote no JSON: {e}")
+    if not isinstance(described, list) or len(described) != len(statements):
+        raise LspError(f"`{name}` did not describe each statement.")
+    return described
+
+
 def edit(binary: str, sql: str, source_dir: str, request: dict) -> dict:
     """Has the binary work out schema edits on SQL text and the files it
     includes, without writing anything.

@@ -86,6 +86,7 @@ def change_statements(
     replaces: dict = None,
     lsp_path: str = None,
     where: Callable = None,
+    rest_described: list = None,
 ) -> dict:
     """Makes schema and REST changes in a project as one change.
 
@@ -94,13 +95,15 @@ def change_statements(
         schema_creates: CREATE statements of tables, sequences, views,
             routines, triggers and events, as set_schema_statements takes
             them.
-        schema_drops: [{kind, name}] of schema objects to drop, as
-            drop_schema_object takes them.
+        schema_drops: [{kind, name, if_exists?}] of schema objects to drop,
+            as drop_schema_object takes them; with if_exists, one the
+            project lacks is left out instead of refused.
         rest_creates: CREATE REST statements, as
             set_rest_statements takes them.
-        rest_drops: [{kind, service, schema?, object?}] of REST items to
-            drop, as drop_rest_object takes them; one on an
-            item another drop takes along adds nothing.
+        rest_drops: [{kind, service, schema?, object?, if_exists?}] of REST
+            items to drop, as drop_rest_object takes them; one on an item
+            another drop takes along adds nothing, and with if_exists one
+            Section 180 lacks is left out instead of refused.
         base_hash: The source_hash of the snapshot the caller knows; left
             out, the project as it is (editing._project_at).
         expect: One {kind, name, table?} per schema CREATE.
@@ -113,6 +116,8 @@ def change_statements(
         where: where(group, index) names a statement in messages, group
             "schema" or "rest" and index into that group's creates; by
             default "Statement n" within the group.
+        rest_described: What the binary's `describe` says of each REST
+            CREATE, where the caller asked it; else it is asked here.
 
     Returns:
         {rows, files, migration, migration_file, notes} as edit_schema
@@ -120,8 +125,10 @@ def change_statements(
         notes on the REST changes, each a string), and
         schema_statements ([{kind, name, file, line, replaced, changed}]
         per schema CREATE), rest_statements ([{kind, service, schema,
-        object, file, line, replaced}] per REST CREATE) and removed
-        ([{file, line}] per REST statement a drop removed).
+        object, file, line, replaced}] per REST CREATE), removed
+        ([{file, line}] per REST statement a drop removed), and
+        schema_dropped / rest_dropped: per drop given, whether it was made
+        (False for one if_exists left out).
 
     Raises:
         StaleSchemaError: For a stale base_hash.
@@ -159,18 +166,26 @@ def change_statements(
     rest = None
     if rest_creates or rest_drops:
         binary = rest_editing.require_lsp(lsp_path)
-        given = (rest_editing.read_rest_statements(binary, rest_creates, _labels(where, "rest"))
+        given = (rest_editing.read_rest_statements(binary, rest_creates, _labels(where, "rest"),
+                                                   rest_described)
                  if rest_creates else [])
         rest = rest_editing.RestChange(
             given, renamed, [(rest_editing.rest_drop_key(drop), drop) for drop in rest_drops]
         )
 
+    if_exists = [bool(drop.get("if_exists")) for drop in schema_drops]
     project, rows = editing._project_at(
-        schema_project_path, base_hash, lsp_path, need_rows=bool(read)
+        schema_project_path, base_hash, lsp_path, need_rows=bool(read) or any(if_exists)
     )
+    snapshot = modeling._schema_row(rows)["document"] if rows is not None else None
+    # A drop IF EXISTS of an object the project lacks is left out
+    schema_dropped = [
+        not wanted or editing._snapshot_object(snapshot, drop["kind"], drop["name"]) is not None
+        for drop, wanted in zip(schema_drops, if_exists)
+    ]
+    drop_edits = [edit for edit, made in zip(drop_edits, schema_dropped) if made]
     edits, entries = [], []
     if read:
-        snapshot = modeling._schema_row(rows)["document"]
         edits, entries, replaced_tables = editing.schema_statement_edits(
             binary, read, snapshot, renames, _labels(where, "schema")
         )
@@ -244,7 +259,219 @@ def change_statements(
         "rest_statements": (rest.entries(project, after_outline)
                             if rest is not None and rest.given else []),
         "removed": rest.removed if rest is not None else [],
+        "schema_dropped": schema_dropped,
+        "rest_dropped": [
+            rest_editing.rest_drop_key(drop) not in rest.skipped for drop in rest_drops
+        ] if rest is not None else [],
     }
+
+
+# -----------------------------------------------------------------------------
+# Statements of any of the four kinds, routed by what the binary's `describe`
+# says each one is
+
+# describe's kinds of the REST items msm keeps in Section 180, with
+# drop_rest_object's kind for a drop
+_REST_KINDS = {
+    "rest_service": "service",
+    "rest_schema": "schema",
+    "rest_view": "object",
+    "rest_procedure": "object",
+    "rest_function": "object",
+}
+# Why describe's statuses are refused, beyond its own message
+_STATUS_HINTS = {
+    "several-statements": "pass one statement per item",
+    "unsupported": "leave DELIMITER lines out: msm writes them where a statement needs them",
+    "source-directive": "msm does not take SOURCE lines here",
+    "empty": "pass one statement per item",
+}
+
+
+def _service_path(service: dict) -> str:
+    """A described REST service as Section 180 writes it: mike,anna@/svc."""
+    developers = service.get("developers") or []
+    return ",".join(developers) + "@" + service["path"] if developers else service["path"]
+
+
+def _route(described: dict, where: str) -> tuple:
+    """(group, item) of one described statement: group "schema_create",
+    "schema_drop", "rest_create" or "rest_drop"; item the schema drops
+    [{kind, name, if_exists}] or the REST drop {kind, service, schema,
+    object, if_exists}, None for a create.
+
+    Raises:
+        ValueError: For a statement msm does not take, saying why.
+    """
+    status = described.get("status")
+    if status != "ok":
+        hint = _STATUS_HINTS.get(status)
+        message = described.get("message") or status
+        raise ValueError(f"{where}: {message}" + (f"; {hint}." if hint else "."))
+    verb, kind = described.get("verb"), described.get("kind")
+    if kind in editing.STATEMENT_KINDS and verb in ("create", "drop"):
+        objects = described.get("objects") or []
+        qualified = [item for item in objects if item.get("schema") is not None]
+        if qualified:
+            raise ValueError(
+                f"{where} names the schema `{qualified[0]['schema']}`: an MSM script names "
+                "its objects unqualified, after its USE."
+            )
+        if verb == "create":
+            return "schema_create", None
+        return "schema_drop", [
+            {"kind": kind, "name": item["name"], "if_exists": bool(described.get("if_exists"))}
+            for item in objects
+        ]
+    if kind in _REST_KINDS and verb in ("create", "drop"):
+        rest = described.get("rest") or {}
+        service, schema = rest.get("service"), rest.get("schema")
+        named = service is not None and service.get("written") and (
+            kind == "rest_service" or (schema is not None and schema.get("written"))
+        )
+        if not named:
+            raise ValueError(
+                f"{where} has to name its place: a REST schema its service (ON SERVICE /svc), "
+                "an object its service and schema (ON SERVICE /svc SCHEMA /schema; FROM for a "
+                "DROP)."
+            )
+        if verb == "create":
+            return "rest_create", None
+        drop_kind = _REST_KINDS[kind]
+        return "rest_drop", {
+            "kind": drop_kind,
+            "service": _service_path(service),
+            "schema": schema["path"] if drop_kind != "service" else None,
+            "object": rest.get("path") if drop_kind == "object" else None,
+            "if_exists": bool(described.get("if_exists")),
+        }
+    what = ("not a statement msm takes" if kind in (None, "other") or verb in (None, "other")
+            else f"{verb.upper()} of a {kind.replace('_', ' ')}")
+    raise ValueError(
+        f"{where} is {what}: msm takes CREATE and DROP of tables, "
+        "sequences, views, procedures, functions, triggers and events, and CREATE and DROP of "
+        "REST services, schemas, views, procedures and functions. To change a table, give "
+        "its whole new CREATE TABLE."
+    )
+
+
+@changes_project
+def apply_statements(
+    schema_project_path: str,
+    statements: list,
+    base_hash: Optional[str] = None,
+    expect: list = None,
+    renames: dict = None,
+    dropped_columns: dict = None,
+    replaces: dict = None,
+    lsp_path: str = None,
+) -> dict:
+    """Puts SQL statements of schema objects and REST items into a project,
+    as one change.
+
+    Each statement is one CREATE or DROP of a table, sequence, view,
+    procedure, function, trigger or event, or of a REST service, schema,
+    view, procedure or function; the binary's `describe` says which, and
+    change_statements makes them: schema CREATEs as set_schema_statements,
+    DROPs of objects as drop_schema_object (DROP TABLE t, u drops both; with
+    IF EXISTS, one the project lacks is left out), REST CREATEs as
+    set_rest_statements and REST DROPs as drop_rest_object. Everything is
+    written, or nothing.
+
+    Args:
+        schema_project_path: The project folder.
+        statements: The statements, one SQL string each.
+        base_hash: The source_hash of the snapshot the caller knows; left
+            out, the project as it is.
+        expect: One {kind, name, table?} or None per statement: a schema
+            CREATE must create that object; given for any other statement,
+            it is refused.
+        renames: {table: {old column: new column}} for the tables the
+            CREATE TABLE statements replace.
+        dropped_columns: {table: [column]}: drops meant where the binary
+            sees a possible rename.
+        replaces: {kind: "object", service, schema, object}: the REST
+            object the one REST object CREATE renames.
+        lsp_path: The mariadb-lsp binary or its folder.
+
+    Returns:
+        change_statements' rows, files, migration, migration_file, notes,
+        rest_notes and removed, and statements: one entry per statement,
+        in their order, with its action (added, replaced, unchanged,
+        dropped, or skipped for a DROP ... IF EXISTS of nothing):
+        a schema CREATE {action, kind, name, file, line, replaced,
+        changed}; a schema DROP {action, kind, names, skipped}; a REST
+        CREATE {action, kind, service, schema, object, file, line,
+        replaced}; a REST DROP {action, kind, service, schema, object}.
+
+    Raises:
+        LspError: For a binary without `describe` (lsp-server #59) or
+            without what the changes need.
+        ValueError: For a statement msm does not take, saying why, and for
+            what change_statements refuses.
+    """
+    if not isinstance(statements, list) or not statements:
+        raise ValueError("No statements given: pass a list of SQL statements, one each.")
+    if expect is not None and (not isinstance(expect, list) or len(expect) != len(statements)):
+        raise ValueError("expect has to hold one {kind, name, table?} or null per statement.")
+
+    def where(index):
+        return f"Statement {index + 1}"
+
+    binary = lsp.require_lsp(lsp_path)
+    described = rest_editing.describe(binary, statements, where)
+    # The statements of each group, by their index in statements
+    groups = {"schema_create": [], "schema_drop": [], "rest_create": [], "rest_drop": []}
+    schema_drops, rest_drops = [], []
+    for index, entry in enumerate(described):
+        group, item = _route(entry, where(index))
+        if expect is not None and expect[index] is not None and group != "schema_create":
+            raise ValueError(f"expect {index + 1} is given for a statement that creates no "
+                             "schema object.")
+        groups[group].append(index)
+        if group == "schema_drop":
+            schema_drops.append((index, item))
+        elif group == "rest_drop":
+            rest_drops.append((index, item))
+
+    def labels(group, index):
+        return where(groups[{"schema": "schema_create", "rest": "rest_create"}[group]][index])
+
+    schema_create_indexes, rest_create_indexes = groups["schema_create"], groups["rest_create"]
+    flat_schema_drops = [(index, drop) for index, items in schema_drops for drop in items]
+    result = change_statements(
+        schema_project_path,
+        schema_creates=[statements[index] for index in schema_create_indexes],
+        schema_drops=[drop for _, drop in flat_schema_drops],
+        rest_creates=[statements[index] for index in rest_create_indexes],
+        rest_drops=[drop for _, drop in rest_drops],
+        rest_described=[described[index] for index in rest_create_indexes],
+        base_hash=base_hash,
+        expect=([expect[index] for index in schema_create_indexes]
+                if expect is not None else None),
+        renames=renames, dropped_columns=dropped_columns, replaces=replaces,
+        lsp_path=lsp_path, where=labels,
+    )
+
+    entries = [None] * len(statements)
+    for index, entry in zip(schema_create_indexes, result["schema_statements"]):
+        action = ("unchanged" if not entry["changed"]
+                  else "replaced" if entry["replaced"] else "added")
+        entries[index] = {"action": action, **entry}
+    for index, entry in zip(rest_create_indexes, result["rest_statements"]):
+        entries[index] = {"action": "replaced" if entry["replaced"] else "added", **entry}
+    for index, items in schema_drops:
+        made = [dropped for (at, _), dropped in zip(flat_schema_drops, result["schema_dropped"])
+                if at == index]
+        names = [item["name"] for item in items]
+        skipped = [name for name, dropped in zip(names, made) if not dropped]
+        entries[index] = {"action": "skipped" if len(skipped) == len(names) else "dropped",
+                          "kind": items[0]["kind"], "names": names, "skipped": skipped}
+    for (index, drop), dropped in zip(rest_drops, result["rest_dropped"]):
+        entries[index] = {"action": "dropped" if dropped else "skipped",
+                          **{key: drop[key] for key in ("kind", "service", "schema", "object")}}
+    members = ("rows", "files", "migration", "migration_file", "notes", "rest_notes", "removed")
+    return {**{name: result[name] for name in members}, "statements": entries}
 
 
 # -----------------------------------------------------------------------------

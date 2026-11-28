@@ -32,15 +32,18 @@ import os
 
 import pytest
 
-from msm_plugin.lib import editing, management, modeling, rest_editing, statement_changes
+from msm_plugin.lib import editing, lsp, management, modeling, rest_editing, statement_changes
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
 
 
-LSP = helpers.find_test_lsp(rest_editing.lists_statements)
+LSP = helpers.find_test_lsp(
+    lambda binary: rest_editing.lists_statements(binary) and lsp.describes_statements(binary)
+)
 pytestmark = pytest.mark.skipif(
-    LSP is None, reason="no mariadb-lsp binary that lists the statements of REST items"
+    LSP is None,
+    reason="no mariadb-lsp binary that lists the statements of REST items and describes statements",
 )
 
 REST_SQL = """-- The shop service

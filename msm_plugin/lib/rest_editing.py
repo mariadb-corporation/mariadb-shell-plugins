@@ -59,10 +59,8 @@ STATEMENTS_FEATURE = "rest_statements"
 OBJECT_KINDS = ("view", "procedure", "function")
 DROP_KINDS = ("service", "schema", "object")
 
-# The start of a REST CREATE statement up to its item's name: whether it
-# replaces, and whether it is IF NOT EXISTS.
-_CREATE = re.compile(r"^CREATE\b(\s+OR\s+REPLACE\b)?", re.IGNORECASE)
-_IF_NOT_EXISTS = re.compile(r"\bIF\s+NOT\s+EXISTS\s*$", re.IGNORECASE)
+# The first keyword of a REST CREATE statement, OR REPLACE goes after it.
+_CREATE = "CREATE"
 # The `file:line: ` a note on an included statement starts with.
 _NOTE_PLACE = re.compile(r"^[^\s:]+:\d+: ")
 # What an item's fingerprint leaves out: where it is written, and what is
@@ -310,9 +308,10 @@ def _subtree_statements(items: dict, root: tuple, includes: list) -> list:
 # A statement a client gives
 
 
-def _read_statement(binary: str, sql, index: int, where: Callable) -> dict:
+def _read_statement(binary: str, sql, index: int, where: Callable, described: dict) -> dict:
     """The REST item one statement a client gave creates; where(index)
-    names the statement in messages.
+    names the statement in messages, described is what the binary's
+    `describe` says of it (or_replace, if_not_exists).
 
     Returns:
         {key, kind, paths (the service's, the schema's, the object's, as far
@@ -344,21 +343,19 @@ def _read_statement(binary: str, sql, index: int, where: Callable) -> dict:
     statement = _creates(item)[0]
     starts = editing.line_starts(sql)
     start = editing._offset(sql, starts, statement["range"]["start"])
-    name = editing._offset(sql, starts, statement["selection_range"]["start"])
     end = editing._offset(sql, starts, statement["range"]["end"])
+    # The statement's range starts at its first keyword
     text = sql[start:end]
-    head = text[: name - start]
-    if _IF_NOT_EXISTS.search(head):
+    if described.get("if_not_exists"):
         raise ValueError(
             f"{where} is CREATE ... IF NOT EXISTS, which would never update a deployed "
             f"endpoint: Section {REST_DEFINITION_SECTION_ID} runs on every deployment and "
             "writes CREATE OR REPLACE."
         )
-    found = _CREATE.match(text)
-    if found is None:
+    if described.get("verb") != "create" or text[:len(_CREATE)].upper() != _CREATE:
         raise ValueError(f"{where} has to start with CREATE.")
-    if not found.group(1):
-        text = text[: found.end()] + " OR REPLACE" + text[found.end():]
+    if not described.get("or_replace"):
+        text = text[:len(_CREATE)] + " OR REPLACE" + text[len(_CREATE):]
     paths, at = [], key
     while at is not None:
         paths.insert(0, items[at]["node"]["path"])
@@ -541,10 +538,34 @@ def _new_place(files: _Files, items: dict, includes: list, placed: dict, key: tu
     return files.end_of(every[-1]) if every else files.section_end()
 
 
-def read_rest_statements(binary: str, statements: list, where: Callable) -> list:
+def describe(binary: str, statements: list, where: Callable) -> list:
+    """What the binary's `describe` says of each statement; a binary
+    without the command (before lsp-server #59) is refused."""
+    if not lsp.describes_statements(binary):
+        raise lsp.LspError(
+            f"The MariaDB SQL language server's binary `{binary}` cannot describe statements "
+            f"yet (lsp-server #59). Update {lsp.LSP_BINARY_NAME}, or the MariaDB Shell, which "
+            "comes with it."
+        )
+    for index, sql in enumerate(statements):
+        if not isinstance(sql, str) or not sql.strip():
+            raise ValueError(f"{where(index)} is empty: pass one statement each.")
+    return lsp.describe_statements(binary, statements)
+
+
+def read_rest_statements(
+    binary: str, statements: list, where: Callable, described: list = None
+) -> list:
     """The REST items CREATE statements make (_read_statement); two of one
-    item are refused."""
-    given = [_read_statement(binary, sql, index, where) for index, sql in enumerate(statements)]
+    item are refused.
+
+    described is what the binary's `describe` says of each statement;
+    left out, it is asked here.
+    """
+    if described is None:
+        described = describe(binary, statements, where)
+    given = [_read_statement(binary, sql, index, where, described[index])
+             for index, sql in enumerate(statements)]
     keys = [statement["key"] for statement in given]
     if len(set(keys)) != len(keys):
         raise ValueError("Two statements create the same REST item: pass one statement each.")
@@ -587,6 +608,8 @@ class RestChange:
         self.replaced = {}
         self.removed = []
         self.notes = []
+        # The keys of drops IF EXISTS of items Section 180 lacks
+        self.skipped = set()
         if renamed is not None:
             objects = [key for key in self.keys if key[0] == "object"]
             if len(objects) != 1:
@@ -605,15 +628,19 @@ class RestChange:
         ]
 
     def check_request(self, outlined: dict) -> None:
-        """Refuses a drop of an item Section 180 does not have, and replaces
-        naming an object it does not create."""
+        """Refuses a drop of an item Section 180 does not have (one IF
+        EXISTS is left out), and replaces naming an object it does not
+        create."""
         items = _items(outlined)
         for key, drop in self.drops:
-            if key not in items:
+            if key not in items and drop.get("if_exists"):
+                self.skipped.add(key)
+            elif key not in items:
                 raise ValueError(
                     f"Section {REST_DEFINITION_SECTION_ID} has no REST {key[0]} "
                     f"{_describe_drop(key, drop)}."
                 )
+        self.drops = [(key, drop) for key, drop in self.drops if key not in self.skipped]
         if self.renamed is not None and self.renamed not in self.keys:
             if not _creates(items.get(self.renamed)):
                 _, service, schema, rest_object = self.renamed

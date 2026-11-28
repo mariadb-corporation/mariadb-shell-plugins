@@ -255,18 +255,29 @@ def get_object_templates() -> dict:
 
 @plugin_function("msm.set.schemaStatements", shell=True, cli=True, web=True)
 def set_schema_statements(statements: list = None, base_hash: str = None, **kwargs) -> dict:
-    """Puts CREATE statements of schema objects into a schema project, where msm keeps them
+    """Puts SQL statements of schema objects and REST items into a schema project
 
-    Each statement is one CREATE TABLE, SEQUENCE, VIEW, PROCEDURE, FUNCTION, TRIGGER or EVENT,
-    named without its schema. It is read by the MariaDB SQL language server's binary
-    mariadb-lsp. An object the project lacks is added (a table or sequence in MSM Section 140,
-    the others in Section 150, written to be run again). A view, routine, trigger or event the
-    project has is replaced where it stands; one whose definition is unchanged is left as it
-    is. A table the project has is changed to the definition given: its columns, keys, checks
-    and options are changed where the script defines them, and once the project has a release,
-    the ALTER TABLE a deployed server needs is kept for the next update script. A sequence the
-    project has is refused. All statements are one edit of msm.editSchema, so everything is
-    written, or nothing.
+    Each statement is one CREATE or DROP of a table, sequence, view, procedure, function,
+    trigger or event, named without its schema, or one CREATE or DROP of a REST service,
+    schema, view, procedure or function. The MariaDB SQL language server's binary mariadb-lsp
+    says which each one is, and msm decides where it goes and in what form.
+
+    An object the project lacks is added (a table or sequence in MSM Section 140, the others in
+    Section 150, written to be run again). A view, routine, trigger or event the project has is
+    replaced where it stands; one whose definition is unchanged is left as it is. A table the
+    project has is changed to the definition given: its columns, keys, checks and options are
+    changed where the script defines them, and once the project has a release, the ALTER TABLE
+    a deployed server needs is kept for the next update script. A sequence the project has is
+    refused. A DROP removes the object's statements (DROP TABLE t, u both; with IF EXISTS, one
+    the project lacks is left out); once released, the DROP is kept for the update script.
+
+    REST statements go into MSM Section 180: a REST schema names its service (ON SERVICE
+    /svc), an object its service and schema (ON SERVICE /svc SCHEMA /schema, FROM for a DROP).
+    A CREATE is written as CREATE OR REPLACE and replaces an item the section has where it
+    stands; a DROP removes every statement of the item and of what is on it.
+
+    All statements are one change: everything is written, or nothing, and the schema snapshot
+    is made again once.
 
     A column a table's new definition lacks is dropped, with its data on a deployed server: a
     rename has to be given in renames. Where a dropped and an added column are alike apart
@@ -276,35 +287,43 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
     On the command line give the statements as a JSON file with --statementsFile.
 
     Args:
-        statements (list): The CREATE statements, one object each.
+        statements (list): The statements, one SQL string each.
         base_hash (str): The source_hash of the schema snapshot the caller knows, as for
-            msm.editSchema. Left out, the edit is made against the project as it is, its
+            msm.editSchema. Left out, the change is made against the project as it is, its
             snapshot made again first where it no longer matches the script.
         **kwargs: Additional options.
 
     Keyword Args:
         statements_file (str): A JSON file holding the statements, instead of statements.
-        expect (list): One {kind, name, table} per statement. A statement that creates
-            another object (a trigger on another table) is refused before anything is
-            written.
+        expect (list): One {kind, name, table} or null per statement. A CREATE of a schema
+            object that creates another object (a trigger on another table) is refused before
+            anything is written.
         renames (dict): {table: {old column: new column}}: the columns renamed in the new
             definitions of tables the project has.
         dropped_columns (dict): {table: [column]}: the columns whose drop is meant where a
             dropped and an added column look like a rename.
+        replaces (dict): {kind: "object", service, schema, object}: the REST object the one
+            CREATE of a REST object renames. Its statements go, and the renamed one takes its
+            place.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
 
     Returns:
-        What msm.editSchema returns (rows, files, migration, migration_file, notes), and
-        statements: for each one its kind, name, file, line (1-based), whether it replaced an
-        object the project had, and whether it changed anything.
+        What msm.editSchema returns (rows, files, migration, migration_file, notes), rest_notes
+        (notes on the REST changes), removed (the file and line of each REST statement a DROP
+        removed) and statements: for each one, in order, its action (added, replaced,
+        unchanged, dropped, or skipped for a DROP IF EXISTS of nothing) and what it is about:
+        kind and name, file, line (1-based), replaced and changed for a CREATE of a schema
+        object; kind, names and skipped for a DROP of schema objects; kind, service, schema,
+        object (and file, line, replaced for a CREATE) for a REST item.
     """
     statements = _json_argument(statements, kwargs, "statements", "statements")
-    return lib.statement_changes.set_schema_statements(
+    return lib.statement_changes.apply_statements(
         _project(kwargs), _plain(statements), base_hash, expect=_plain(kwargs.get("expect")),
-        lsp_path=kwargs.get("lsp_path"), renames=_plain(kwargs.get("renames")),
+        renames=_plain(kwargs.get("renames")),
         dropped_columns=_plain(kwargs.get("dropped_columns")),
+        replaces=_plain(kwargs.get("replaces")), lsp_path=kwargs.get("lsp_path"),
     )
 
 

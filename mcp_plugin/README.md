@@ -299,8 +299,7 @@ tools an agent needs to develop, release and deploy a schema with SQL and to
 keep its diagrams (the others are registered `gui_only`): `create_project`,
 `list_projects`, `get_project_information`, `set_development_version`, the four
 version getters, `get_section_sql_content`, `set_section_sql_content`,
-`set_schema_statements`, `drop_schema_object`, `set_rest_statements`,
-`drop_rest_object`, the diagram tools `list_schema_diagrams`,
+`set_schema_statements`, the diagram tools `list_schema_diagrams`,
 `get_schema_diagrams`, `create_schema_diagram`, `layout_schema_diagram`,
 `set_schema_diagram`, `rename_schema_diagram` and `remove_schema_diagram`,
 `prepare_release`, `generate_deployment_script`, and, with the `db` group,
@@ -310,14 +309,16 @@ pictures, settings, templates, online ALTER TABLE, `edit_schema`) and are
 served with `--gui` only: every tool counts against an MCP client's limit
 (GitHub Copilot in VS Code takes at most 128).
 
-`msm.set_schema_statements` changes a table the project has to the CREATE TABLE
-given (mariadb-lsp's `replace_table`, lsp-server #55), with the ALTER TABLE for
-the next update script once the project has a release. A dropped column that
-looks renamed refuses the call until `renames` names the rename or
-`dropped_columns` confirms the drop. Without `base_hash`, it,
-`msm.drop_schema_object`, `msm.set_rest_statements` and `msm.drop_rest_object`
-work on the project as it is, making the schema
-snapshot again first where the script was edited by hand.
+`msm.set_schema_statements` takes plain SQL, one statement per item: CREATE and
+DROP of tables, sequences, views, routines, triggers and events, and CREATE and
+DROP of REST services, schemas, views, procedures and functions. mariadb-lsp's
+`describe` (lsp-server #59) says what each statement is, and msm makes them all
+as one change. It changes a table the project has to the CREATE TABLE given
+(mariadb-lsp's `replace_table`, lsp-server #55), with the ALTER TABLE for the
+next update script once the project has a release. A dropped column that looks
+renamed refuses the call until `renames` names the rename or `dropped_columns`
+confirms the drop. Without `base_hash` it works on the project as it is, making
+the schema snapshot again first where the script was edited by hand.
 
 | MCP tool | Wraps (`msm_plugin/management.py`) |
 | --- | --- |
@@ -337,9 +338,6 @@ snapshot again first where the script was edited by hand.
 | `msm.online_alter_table` | `online_alter_table` (as a task; with the db group) |
 | `msm.get_object_templates` | `get_object_templates` (`msm_plugin/modeling.py`) |
 | `msm.set_schema_statements` | `set_schema_statements` (`msm_plugin/modeling.py`) |
-| `msm.drop_schema_object` | `drop_schema_object` (`msm_plugin/modeling.py`) |
-| `msm.set_rest_statements` | `set_rest_statements` (`msm_plugin/modeling.py`) |
-| `msm.drop_rest_object` | `drop_rest_object` (`msm_plugin/modeling.py`) |
 | `msm.dump_rest_sdk` | `dump_rest_sdk` (`msm_plugin/modeling.py`) |
 | `msm.list_live_schema_objects` | `lib/live_schema.list_schema_objects` (with the db group) |
 | `msm.import_live_schema` | `lib/modeling.create_project_from_live_schema` (with the db group) |
@@ -392,12 +390,11 @@ SQL (the CREATE statements stay the source of truth) through `mariadb-lsp edit`:
 diagrams follow renamed objects, the snapshot is made again, and once the project has
 a release the statements that take a deployed schema along are kept in
 `development/<schema>_update_next.sql` for the next release's update script.
-`msm.set_schema_statements` and `msm.drop_schema_object` do the same for tables, sequences,
-views, routines, triggers and events: SQL in, msm places it (`msm.edit_schema` stays for
-structured edits such as renames and column changes).
-`msm.set_rest_statements` and `msm.drop_rest_object` change the REST definition, MSM Section 180,
-where msm decides the place and the form: a client hands over CREATE REST statements, or
-names the service, schema or object to drop, and never edits the section's text itself.
+`msm.set_schema_statements` does the same for tables, sequences, views, routines,
+triggers and events, and changes the REST definition, MSM Section 180: SQL in (CREATE and
+DROP statements, schema and REST mixed in one call), msm decides the place and the form,
+and a client never edits a section's text itself (`msm.edit_schema` stays for structured
+edits such as renames and column changes).
 `msm.dump_rest_sdk` writes the REST client SDK of a service Section 180 defines, the files
 `rest.dump_sdk_service_files` writes for one on a server, with no server: msm builds the SDK
 data from mariadb-lsp's outline and the project's schema.
