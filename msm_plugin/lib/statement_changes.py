@@ -123,7 +123,8 @@ def change_statements(
 
     Returns:
         {rows, files, migration, migration_file, notes} as edit_schema
-        returns them (notes: the binary's, each a dict), rest_notes (msm's
+        returns them (notes: the binary's, each a dict, its edit index one
+        into schema_creates followed by schema_drops), rest_notes (msm's
         notes on the REST changes, each a string), and
         schema_statements ([{kind, name, file, line, replaced, changed}]
         per schema CREATE), rest_statements ([{kind, service, schema,
@@ -240,7 +241,13 @@ def change_statements(
     )
 
     if plan is not None:
-        result = editing._renumbered(plan.result(rows, written), order)
+        # The notes' edit indexes: those of the schema creates, then of the
+        # schema drops given (one left out by IF EXISTS has none)
+        given_index = list(range(len(edits))) + [
+            len(edits) + index for index, made in enumerate(schema_dropped) if made
+        ]
+        result = editing._renumbered(plan.result(rows, written),
+                                     [given_index[index] for index in order])
     else:
         result = editing.edit_result(rows, written)
     # A replace that changes nothing writes nothing, and the binary says so
@@ -303,6 +310,11 @@ def _route(described: dict, where: str) -> tuple:
         # A CREATE is read again, with its name checked (editing._read_object)
         if verb == "create":
             return "schema_create", None
+        if described.get("temporary"):
+            raise ValueError(
+                f"{where} is DROP TEMPORARY {kind.upper()}, which drops no object of the "
+                f"project: drop it with DROP {kind.upper()}."
+            )
         objects = described.get("objects") or []
         qualified = [item for item in objects if item.get("schema") is not None]
         if qualified:
@@ -403,8 +415,9 @@ def apply_statements(
     """
     if not isinstance(statements, list) or not statements:
         raise ValueError("No statements given: pass a list of SQL statements, one each.")
-    if expect is not None and (not isinstance(expect, list) or len(expect) != len(statements)):
-        raise ValueError("expect has to hold one {kind, name, table?} or null per statement.")
+    if expect is not None:
+        # Checked with the statements' own numbers, nulls kept
+        expect = editing._check_expect(expect, len(statements))
 
     where = _labels(None, None)
     described = lsp.describe_statements(lsp.require_lsp(lsp_path), statements)
@@ -453,8 +466,15 @@ def apply_statements(
     for (index, drop), made in zip(rest_drops, result["rest_dropped"]):
         entries[index] = {"action": "dropped" if made else "skipped",
                           **{key: drop[key] for key in ("kind", "service", "schema", "object")}}
-    members = ("rows", "files", "migration", "migration_file", "notes", "rest_notes", "removed")
-    return {**{name: result[name] for name in members}, "statements": entries}
+    # The binary's notes name the statement, not the schema edit
+    statement_of = creates["schema"] + [index for index, _ in schema_drops]
+    notes = [
+        {**note, "edit": statement_of[note["edit"]]}
+        if isinstance(note.get("edit"), int) and 0 <= note["edit"] < len(statement_of) else note
+        for note in result["notes"]
+    ]
+    members = ("rows", "files", "migration", "migration_file", "rest_notes", "removed")
+    return {**{name: result[name] for name in members}, "notes": notes, "statements": entries}
 
 
 # -----------------------------------------------------------------------------

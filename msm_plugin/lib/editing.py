@@ -1045,6 +1045,9 @@ def _check_expect(expect, count: int) -> list:
         raise ValueError("expect has to hold one {kind, name, table?} per statement.")
     checked = []
     for index, wanted in enumerate(expect):
+        if wanted is None:
+            checked.append(None)
+            continue
         if not hasattr(wanted, "keys") or wanted.get("kind") not in STATEMENT_KINDS:
             raise ValueError(
                 f"expect {index + 1} has to name its kind: one of {', '.join(STATEMENT_KINDS)}."

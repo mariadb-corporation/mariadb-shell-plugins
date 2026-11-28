@@ -23,22 +23,23 @@ Clients (the extension's REST dialogs, agents) hand msm the statements of a
 REST service, schema or object, or name one to drop; msm alone decides where
 in the project they go and in what form:
 
-- set_rest_statements takes CREATE statements. Section 180 runs on every
+- RestChange (through statement_changes.set_rest_statements and
+  apply_statements) takes CREATE statements. Section 180 runs on every
   deployment, so each is written as CREATE OR REPLACE. An item Section 180
   creates already has its CREATE replaced where it stands, and its other
   CREATEs, DROPs and ALTERs (but those that only link or unlink auth apps)
   removed, as they would override what was saved. A new item goes after
   the statements of its parent (a service after the whole definition),
   into the file they are in, a breakout file too.
-- drop_rest_object removes every statement of an item and of what is on it, with
-  the comments right above each. It never writes a DROP: Section 280 of the
+- A drop (statement_changes.drop_rest_object, a DROP REST statement)
+  removes every statement of an item and of what is on it, with the
+  comments right above each. It never writes a DROP: Section 280 of the
   next release's update script drops what the release no longer defines.
 
 Every statement of each item comes from mariadb-lsp's outline (feature
-rest_statements) and its delimiter from the binary's splitter, so msm reads
-no REST SQL itself, but for the words of a CREATE before its item's name
-(OR REPLACE, IF NOT EXISTS). The result is checked by
-outlining it again: the REST definition may differ only in the items named,
+rest_statements) and its delimiter from the binary's splitter, and what a
+CREATE is (OR REPLACE, IF NOT EXISTS) from its `describe`, so msm reads no
+REST SQL itself. The result is checked by outlining it again: the REST definition may differ only in the items named,
 and no statement may stop being applied; otherwise every file is put back.
 """
 
@@ -604,11 +605,9 @@ class RestChange:
                 "A statement creates or renames an item the same call drops: drop and create "
                 "in calls of their own."
             )
-        # A drop on an item another drop takes along adds nothing
-        self.drops = [
-            (key, drop) for key, drop in unique.items()
-            if not any(other != key and _in_subtree(key, other) for other in unique)
-        ]
+        # Each checked in check_request, before those another drop takes
+        # along are left out
+        self.drops = list(unique.items())
 
     def check_request(self, outlined: dict) -> None:
         """Refuses a drop of an item Section 180 does not have (one IF
@@ -625,7 +624,12 @@ class RestChange:
                     f"Section {REST_DEFINITION_SECTION_ID} has no REST {key[0]} "
                     f"{_describe_drop(key, drop)}."
                 )
-        self.drops = [(key, drop) for key, drop in self.drops if key not in self.skipped]
+        made = [(key, drop) for key, drop in self.drops if key not in self.skipped]
+        # A drop on an item another drop takes along adds nothing
+        self.drops = [
+            (key, drop) for key, drop in made
+            if not any(other != key and _in_subtree(key, other) for other, _ in made)
+        ]
         if self.renamed is not None and self.renamed not in self.keys:
             if not _creates(items.get(self.renamed)):
                 _, service, schema, rest_object = self.renamed

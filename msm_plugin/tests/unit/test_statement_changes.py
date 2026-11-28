@@ -253,3 +253,30 @@ def test_expect_goes_with_schema_creates_only(project):
     result = apply(project, TABLE, REST_VIEW, expect=[{"kind": "table", "name": "item"}, None])
     assert [entry["action"] for entry in result["statements"]] == ["added", "added"]
 
+
+
+def test_the_binarys_notes_name_the_statement(project):
+    apply(project, "CREATE VIEW v AS SELECT 1")
+    result = apply(project, REST_VIEW, "CREATE OR REPLACE VIEW v AS SELECT 1")
+    assert result["statements"][1]["action"] == "unchanged"
+    unchanged = [note for note in result["notes"] if note.get("kind") == "unchanged"]
+    assert [note["edit"] for note in unchanged] == [1]
+
+
+def test_expect_takes_null_for_a_schema_create_too(project):
+    result = apply(project, "CREATE VIEW v1 AS SELECT 1", "CREATE VIEW v2 AS SELECT 2",
+                   expect=[{"kind": "view", "name": "v1"}, None])
+    assert [entry["action"] for entry in result["statements"]] == ["added", "added"]
+
+
+def test_drop_temporary_is_refused(project):
+    before = script(project)
+    with pytest.raises(ValueError, match="DROP TEMPORARY TABLE"):
+        apply(project, "DROP TEMPORARY TABLE old_item")
+    assert script(project) == before
+
+
+def test_a_drop_under_a_skipped_one_is_still_checked(project):
+    with pytest.raises(ValueError, match="no REST object"):
+        apply(project, "DROP REST SERVICE IF EXISTS /old",
+              "DROP REST VIEW /v FROM SERVICE /old SCHEMA /p")
