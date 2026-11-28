@@ -235,8 +235,8 @@ def test_a_rename_onto_an_object_there_replaces_it_and_drops_the_old_one(tmp_pat
     ("CREATE REST SCHEMA /x FROM `shop`", "names its service"),
     ("CREATE REST SERVICE /x; CREATE REST SERVICE /y;", "one statement"),
     ("CREATE TABLE t (id INT)", "one CREATE REST SERVICE"),
-    ("CREATE REST VIEW /x ON SERVICE /svc SCHEMA /shop AS", "cannot be read"),
-    ("", "empty"),
+    ("CREATE REST VIEW /x ON SERVICE /svc SCHEMA /shop AS", "Statement 1: syntax error"),
+    ("", "holds no statement"),
 ])
 def test_what_is_not_one_create_of_a_rest_item_is_refused(project, statement, message):
     before = section_180(project)

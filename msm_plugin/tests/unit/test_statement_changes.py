@@ -66,7 +66,7 @@ def project(tmp_path):
         "CREATE OR REPLACE REST SERVICE /svc;\n\n"
         "CREATE OR REPLACE REST SCHEMA /shop ON SERVICE /svc FROM `shop`;"
     ))
-    statement_changes.set_schema_statements(path, ["CREATE TABLE old_item (id INT PRIMARY KEY)"],
+    helpers.set_schema_statements(path, ["CREATE TABLE old_item (id INT PRIMARY KEY)"],
                                   lsp_path=LSP)
     return path
 
@@ -223,8 +223,8 @@ def test_a_drop_of_nothing_without_if_exists_is_refused(project):
 
 @pytest.mark.parametrize("statement, message", [
     ("SELECT 1", "Statement 2 is not a statement msm takes: msm takes CREATE and DROP"),
-    ("ALTER TABLE old_item ADD x INT", "Statement 2 is ALTER of a table"),
-    ("ALTER TABLE old_item ADD x INT", "give its whole new CREATE TABLE"),
+    ("ALTER TABLE old_item ADD x INT",
+     "Statement 2 is ALTER of a table.*give its whole new CREATE TABLE"),
     ("CREATE TABLE shop.q (id INT)", "names the schema `shop`"),
     ("CREATE TABLE a (id INT); CREATE TABLE b (id INT)", "pass one statement per item"),
     ("CREATE TABLE x (", "Statement 2: syntax error"),

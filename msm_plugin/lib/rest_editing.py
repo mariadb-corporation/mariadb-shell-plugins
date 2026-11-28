@@ -59,8 +59,6 @@ STATEMENTS_FEATURE = "rest_statements"
 OBJECT_KINDS = ("view", "procedure", "function")
 DROP_KINDS = ("service", "schema", "object")
 
-# The first keyword of a REST CREATE statement, OR REPLACE goes after it.
-_CREATE = "CREATE"
 # The `file:line: ` a note on an included statement starts with.
 _NOTE_PLACE = re.compile(r"^[^\s:]+:\d+: ")
 # What an item's fingerprint leaves out: where it is written, and what is
@@ -318,11 +316,8 @@ def _read_statement(binary: str, sql, index: int, where: Callable, described: di
         as the item goes), text}: text is the statement in the form Section
         180 needs, without its delimiter.
     """
+    # describe said it is one statement it could read (refuse_undescribed)
     where = where(index)
-    if not isinstance(sql, str) or not sql.strip():
-        raise ValueError(f"{where} is empty: pass one CREATE REST statement each.")
-    if len([entry for entry in lsp.split(binary, sql) if entry.get("kind") == "sql"]) != 1:
-        raise ValueError(f"{where} has to be one statement, a CREATE REST ... of one item.")
     outlined = lsp.outline(binary, sql)
     unread = diagrams.unread_statements(outlined)
     if unread:
@@ -352,10 +347,11 @@ def _read_statement(binary: str, sql, index: int, where: Callable, described: di
             f"endpoint: Section {REST_DEFINITION_SECTION_ID} runs on every deployment and "
             "writes CREATE OR REPLACE."
         )
-    if described.get("verb") != "create" or text[:len(_CREATE)].upper() != _CREATE:
+    if described.get("verb") != "create":
         raise ValueError(f"{where} has to start with CREATE.")
     if not described.get("or_replace"):
-        text = text[:len(_CREATE)] + " OR REPLACE" + text[len(_CREATE):]
+        # After the first keyword, CREATE
+        text = text[:6] + " OR REPLACE" + text[6:]
     paths, at = [], key
     while at is not None:
         paths.insert(0, items[at]["node"]["path"])
@@ -538,21 +534,6 @@ def _new_place(files: _Files, items: dict, includes: list, placed: dict, key: tu
     return files.end_of(every[-1]) if every else files.section_end()
 
 
-def describe(binary: str, statements: list, where: Callable) -> list:
-    """What the binary's `describe` says of each statement; a binary
-    without the command (before lsp-server #59) is refused."""
-    if not lsp.describes_statements(binary):
-        raise lsp.LspError(
-            f"The MariaDB SQL language server's binary `{binary}` cannot describe statements "
-            f"yet (lsp-server #59). Update {lsp.LSP_BINARY_NAME}, or the MariaDB Shell, which "
-            "comes with it."
-        )
-    for index, sql in enumerate(statements):
-        if not isinstance(sql, str) or not sql.strip():
-            raise ValueError(f"{where(index)} is empty: pass one statement each.")
-    return lsp.describe_statements(binary, statements)
-
-
 def read_rest_statements(
     binary: str, statements: list, where: Callable, described: list = None
 ) -> list:
@@ -563,7 +544,9 @@ def read_rest_statements(
     left out, it is asked here.
     """
     if described is None:
-        described = describe(binary, statements, where)
+        described = lsp.describe_statements(binary, statements)
+    for index, entry in enumerate(described):
+        lsp.refuse_undescribed(entry, where(index))
     given = [_read_statement(binary, sql, index, where, described[index])
              for index, sql in enumerate(statements)]
     keys = [statement["key"] for statement in given]
@@ -633,9 +616,11 @@ class RestChange:
         create."""
         items = _items(outlined)
         for key, drop in self.drops:
-            if key not in items and drop.get("if_exists"):
+            if key in items:
+                continue
+            if drop.get("if_exists"):
                 self.skipped.add(key)
-            elif key not in items:
+            else:
                 raise ValueError(
                     f"Section {REST_DEFINITION_SECTION_ID} has no REST {key[0]} "
                     f"{_describe_drop(key, drop)}."

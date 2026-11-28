@@ -1119,8 +1119,9 @@ def schema_statement_edits(
         if existing is not None and kind == "sequence":
             raise ValueError(
                 f"{where(index)}: the project has the {kind} `{name}` already, and msm "
-                f"does not replace a {kind}: drop it with msm.drop_schema_object, then "
-                "add the new definition; once released, a deployed server then starts it "
+                f"does not replace a {kind}: drop it with a DROP {kind.upper()} statement, "
+                "then add the new definition in a call of its own; once released, a "
+                "deployed server then starts it "
                 "again from its START value. To keep its current value, change it in "
                 "Section 140 and add an ALTER SEQUENCE to the update script."
             )
