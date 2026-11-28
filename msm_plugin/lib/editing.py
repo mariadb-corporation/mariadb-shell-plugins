@@ -1089,14 +1089,15 @@ def read_schema_statements(binary: str, statements: list, expect: list, where: C
 def schema_statement_edits(
     binary: str, read: list, snapshot: dict, renames: dict, where: Callable
 ) -> tuple:
-    """(edits, entries) for read CREATE statements: add_* for an object the
-    snapshot lacks, replace_* for one it has; entries [{kind, name,
-    replaced, changed}] in the statements' order.
+    """(edits, entries, replaced_tables) for read CREATE statements: add_*
+    for an object the snapshot lacks, replace_* for one it has; entries
+    [{kind, name, replaced, changed}] in the statements' order;
+    replaced_tables the lower-case names of the tables replaced, for
+    check_table_maps.
 
     Raises:
-        ValueError: For a sequence the project has, a table it has where
-            the binary cannot replace one, and renames for a table no
-            statement replaces.
+        ValueError: For a sequence the project has, and a table it has
+            where the binary cannot replace one.
     """
     can_replace_table = "replace_table" in lsp.edit_ops(binary)
     edits, entries, replaced_tables = [], [], set()

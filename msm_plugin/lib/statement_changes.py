@@ -65,7 +65,7 @@ def _schema_drops(schema_drops: list) -> tuple:
         if not hasattr(drop, "get"):
             raise ValueError("A schema object to drop is {kind, name}.")
         edits.append(editing.schema_drop_edit(drop.get("kind"), drop.get("name")))
-        dropped.append((drop["kind"], drop["name"].lower()))
+        dropped.append((drop.get("kind"), drop.get("name").lower()))
     if len(set(dropped)) != len(dropped):
         raise ValueError("Two drops name the same object: name each once.")
     return edits, dropped
@@ -92,14 +92,14 @@ def change_statements(
     Args:
         schema_project_path: The project folder.
         schema_creates: CREATE statements of tables, sequences, views,
-            routines, triggers and events, as editing.set_schema_statements
-            takes them.
+            routines, triggers and events, as set_schema_statements takes
+            them.
         schema_drops: [{kind, name}] of schema objects to drop, as
-            editing.drop_schema_object takes them.
+            drop_schema_object takes them.
         rest_creates: CREATE REST statements, as
-            rest_editing.set_rest_statements takes them.
+            set_rest_statements takes them.
         rest_drops: [{kind, service, schema?, object?}] of REST items to
-            drop, as rest_editing.drop_rest_object takes them; one on an
+            drop, as drop_rest_object takes them; one on an
             item another drop takes along adds nothing.
         base_hash: The source_hash of the snapshot the caller knows; left
             out, the project as it is (editing._project_at).
@@ -116,7 +116,8 @@ def change_statements(
 
     Returns:
         {rows, files, migration, migration_file, notes} as edit_schema
-        returns them (notes: the binary's, then msm's REST notes), and
+        returns them (notes: the binary's, each a dict), rest_notes (msm's
+        notes on the REST changes, each a string), and
         schema_statements ([{kind, name, file, line, replaced, changed}]
         per schema CREATE), rest_statements ([{kind, service, schema,
         object, file, line, replaced}] per REST CREATE) and removed
@@ -238,7 +239,7 @@ def change_statements(
             )
     return {
         **result,
-        "notes": list(result.get("notes", [])) + (rest.notes if rest is not None else []),
+        "rest_notes": rest.notes if rest is not None else [],
         "schema_statements": entries,
         "rest_statements": (rest.entries(project, after_outline)
                             if rest is not None and rest.given else []),
@@ -251,9 +252,11 @@ def change_statements(
 # msm.set_rest_statements and msm.drop_rest_object make it
 
 
-def _edit_result(result: dict) -> dict:
-    """edit_schema's members of a change_statements result."""
-    return {name: result[name] for name in ("rows", "files", "migration", "migration_file", "notes")}
+def _edit_result(result: dict, notes: str = "notes") -> dict:
+    """edit_schema's members of a change_statements result, notes taken
+    from its member of that name (rest_notes for the REST tools)."""
+    members = {name: result[name] for name in ("rows", "files", "migration", "migration_file")}
+    return {**members, "notes": result[notes]}
 
 
 @changes_project
@@ -405,7 +408,7 @@ def set_rest_statements(
         schema_project_path, rest_creates=statements, replaces=replaces,
         base_hash=base_hash, lsp_path=lsp_path,
     )
-    return {**_edit_result(result), "statements": result["rest_statements"]}
+    return {**_edit_result(result, "rest_notes"), "statements": result["rest_statements"]}
 
 
 @changes_project
@@ -447,4 +450,4 @@ def drop_rest_object(
         rest_drops=[{"kind": kind, "service": service, "schema": schema, "object": rest_object}],
         base_hash=base_hash, lsp_path=lsp_path,
     )
-    return {**_edit_result(result), "removed": result["removed"]}
+    return {**_edit_result(result, "rest_notes"), "removed": result["removed"]}

@@ -274,15 +274,6 @@ class _Files:
     def add(self, path: str, start: int, end: int, new_text: str) -> None:
         self.spans[path].append((start, end, new_text))
 
-    def new_texts(self) -> dict:
-        """{path: (old, new)} of every file with spans."""
-        texts = {}
-        for path, spans in self.spans.items():
-            spans = editing.checked_spans(spans, f"msm's changes to `{path}` overlap.")
-            old = self.text(path)
-            texts[path] = (old, editing.apply_spans(old, spans))
-        return texts
-
 
 def _order(statement: dict, includes: list) -> tuple:
     """Where a statement runs, for ordering statements across files."""

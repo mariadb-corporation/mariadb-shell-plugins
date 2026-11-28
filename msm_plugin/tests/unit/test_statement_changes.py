@@ -33,7 +33,7 @@ import pytest
 from msm_plugin.lib import lsp, management, modeling, rest_editing, statement_changes
 from msm_plugin.tests.unit import helpers
 from msm_plugin.tests.unit.test_editing import dev_script as script
-from msm_plugin.tests.unit.test_rest_editing import base_hash, body, make_project
+from msm_plugin.tests.unit.test_rest_editing import base_hash, body, make_project, set_section_180
 
 
 LSP = helpers.find_test_lsp(
@@ -152,3 +152,23 @@ def test_messages_name_the_statement_as_the_caller_counts(project):
 def test_nothing_to_change_is_refused(project):
     with pytest.raises(ValueError, match="Nothing to change"):
         change(project)
+
+
+def test_rest_notes_are_kept_apart_from_the_binarys(project):
+    """A REST note is a string, the binary's a dict: a mixed call keeps them
+    in members of their own."""
+    change(project, schema_creates=[TABLE])
+    # /shop is only named here, not created: dropping it gives a REST note
+    set_section_180(project, (
+        "CREATE OR REPLACE REST SERVICE /svc;\n\n"
+        "USE REST SERVICE /svc SCHEMA /shop;\n\n"
+        "CREATE OR REPLACE REST VIEW /item AS `shop`.`item`;"
+    ))
+    modeling.update_schema_definition(project, LSP)
+    result = change(
+        project,
+        schema_drops=[{"kind": "table", "name": "item"}],
+        rest_drops=[{"kind": "schema", "service": "/svc", "schema": "/shop"}],
+    )
+    assert all(isinstance(note, dict) for note in result["notes"])
+    assert result["rest_notes"] and all(isinstance(note, str) for note in result["rest_notes"])
