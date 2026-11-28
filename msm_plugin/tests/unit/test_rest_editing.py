@@ -32,7 +32,7 @@ import os
 
 import pytest
 
-from msm_plugin.lib import editing, management, modeling, rest_editing
+from msm_plugin.lib import editing, management, modeling, rest_editing, statement_changes
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
@@ -101,12 +101,12 @@ def body(path) -> str:
 
 
 def set_statements(path, *statements, **kwargs):
-    return rest_editing.set_rest_statements(path, list(statements), base_hash(path),
+    return statement_changes.set_rest_statements(path, list(statements), base_hash(path),
                                             lsp_path=LSP, **kwargs)
 
 
 def drop(path, kind, service, schema=None, rest_object=None):
-    return rest_editing.drop_rest_object(path, kind, service, base_hash(path), schema=schema,
+    return statement_changes.drop_rest_object(path, kind, service, base_hash(path), schema=schema,
                                   rest_object=rest_object, lsp_path=LSP)
 
 
@@ -263,13 +263,13 @@ def test_two_statements_of_one_item_are_refused(project):
 
 def test_a_stale_base_hash_is_refused(project):
     with pytest.raises(editing.StaleSchemaError):
-        rest_editing.set_rest_statements(project, ["CREATE REST SERVICE /x"], "stale", lsp_path=LSP)
+        statement_changes.set_rest_statements(project, ["CREATE REST SERVICE /x"], "stale", lsp_path=LSP)
 
 
 def test_without_base_hash_the_project_as_it_is_is_changed(project):
-    rest_editing.set_rest_statements(project, ["CREATE REST SERVICE /x"], lsp_path=LSP)
+    statement_changes.set_rest_statements(project, ["CREATE REST SERVICE /x"], lsp_path=LSP)
     assert "CREATE OR REPLACE REST SERVICE /x;" in body(project)
-    rest_editing.drop_rest_object(project, "service", "/x", lsp_path=LSP)
+    statement_changes.drop_rest_object(project, "service", "/x", lsp_path=LSP)
     assert "REST SERVICE /x;" not in body(project)
 
 

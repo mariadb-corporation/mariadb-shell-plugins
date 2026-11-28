@@ -618,7 +618,6 @@ def _check_request(edits) -> None:
 @changes_project
 def edit_schema(
     schema_project_path: str, edits: list, base_hash: Optional[str], lsp_path: str = None,
-    *, base_hash_optional: bool = False,
 ) -> dict:
     """Makes schema edits in the project's SQL.
 
@@ -632,8 +631,6 @@ def edit_schema(
             another one, made again since. None makes them against the
             project as it is (_project_at).
         lsp_path: The mariadb-lsp binary or its folder, instead of searching.
-        base_hash_optional: Whether the caller's own callers may leave
-            base_hash out, which a stale base_hash's refusal then says.
 
     Returns:
         {rows, files, migration, migration_file, notes}: the rows of the
@@ -652,11 +649,52 @@ def edit_schema(
     """
     _check_request(edits)
     project, _ = _project_at(
-        schema_project_path, base_hash, lsp_path,
-        base_hash_optional=base_hash_optional, need_rows=False,
+        schema_project_path, base_hash, lsp_path, base_hash_optional=False, need_rows=False,
     )
-    # The binary refuses names that went.
-    return _edit(project, edits, lsp_path)
+    binary = lsp.require_lsp(lsp_path)
+    # Refused before anything is written, the copyright years included. The
+    # binary refuses names that went.
+    check_edit_request(binary, edits)
+    project = move_years(project)
+    plan = plan_edit(project, binary, edits)
+    # The binary's outline of the texts it edited is the outline of the
+    # files as written (Section 160 blanked as in the request); an older
+    # answer without it has the binary run again.
+    texts, outline = plan.finish(merged_texts(plan.spans), outline_holds=True)
+    rows, written, _ = write_texts(project, texts, lsp_path, outline, plan.follow_renames)
+    return plan.result(rows, written)
+
+
+def move_years(project):
+    """The project once its copyright years moved along, reloaded where they
+    did. After base_hash was checked: the snapshot then gets the hash of
+    the script with the new notices. Not undone where the change fails, as
+    it is a change of its own."""
+    if management.update_copyright_years(project.path):
+        return modeling._Project.load(project.path)
+    return project
+
+
+def merged_texts(*parts: dict) -> dict:
+    """{path: (old, new)} of changes worked out against the same texts,
+    each part {path: (old text, spans)}.
+
+    Raises:
+        ValueError: Where two parts saw different texts of a file, or
+            their changes overlap.
+    """
+    merged = {}
+    for part in parts:
+        for path, (old, spans) in part.items():
+            if path not in merged:
+                merged[path] = (old, [])
+            elif merged[path][0] != old:
+                raise ValueError(f"The changes to `{path}` were worked out from two texts.")
+            merged[path][1].extend(spans)
+    return {
+        path: (old, apply_spans(old, checked_spans(spans, f"The changes to `{path}` overlap.")))
+        for path, (old, spans) in merged.items()
+    }
 
 
 def _project_at(
@@ -694,21 +732,6 @@ def _project_at(
     return project, rows
 
 
-def _edit(project, edits: list, lsp_path: str = None, check: Callable = None) -> dict:
-    """edit_schema on a project loaded and checked against base_hash.
-
-    check, where given, is called with the binary's answer before anything
-    is written, and refuses the edits by raising.
-    """
-    plan = plan_edit(project, edits, lsp_path, check)
-    texts, outline = plan.texts()
-    # The binary's outline of the texts it edited is the outline of the
-    # files as written (Section 160 blanked as in the request); an older
-    # answer without it has the binary run again.
-    rows, written, _ = write_texts(plan.project, texts, lsp_path, outline, plan.follow_renames)
-    return plan.result(rows, written)
-
-
 def check_edit_request(binary: str, edits: list) -> None:
     """Refuses, before anything is written, edits the binary cannot make
     and add ops that place statements themselves."""
@@ -731,10 +754,10 @@ def check_edit_request(binary: str, edits: list) -> None:
 class EditPlan:
     """The changes schema edits make, worked out and not yet written.
 
-    plan_edit makes one; texts() gives the new texts, with spans of other
-    changes to the same files merged in (the REST changes of
-    lib/statement_changes.py); result() is edit_schema's answer once
-    written.
+    plan_edit makes one. spans holds the changes to the development script
+    and its includes, for merged_texts to merge with other changes made
+    against the same texts; finish() adds what the edits change beyond
+    those spans, result() is edit_schema's answer once written.
     """
 
     def __init__(self, project, edits: list, answer: dict):
@@ -752,38 +775,21 @@ class EditPlan:
         self.other_texts = {}
         self.migration_file, self.kept = None, []
 
-    def texts(self, more_spans: dict = None) -> tuple:
-        """({path: (old, new)}, the outline of the files as written or None).
+    def finish(self, texts: dict, outline_holds: bool) -> tuple:
+        """(texts with what the edits change beyond their spans, the
+        binary's outline of the files as written or None).
 
         Args:
-            more_spans: {path: (old text, spans)} of other changes, applied
-                with the edits' own; their old texts must be the ones the
-                edits were worked out from. With any, the binary's outline
-                no longer matches the files, and None is returned for it.
-
-        Raises:
-            ValueError: Where the other changes overlap the edits.
+            texts: merged_texts of the spans, with any others'.
+            outline_holds: Whether the texts are the edits' own, so the
+                binary's outline is that of the files as written.
         """
         project = self.project
-        merged = {path: (old, list(spans)) for path, (old, spans) in self.spans.items()}
-        for path, (old, spans) in (more_spans or {}).items():
-            if path in merged:
-                if merged[path][0] != old:
-                    raise ValueError(f"The changes to `{path}` were worked out from two texts.")
-                merged[path][1].extend(spans)
-            else:
-                merged[path] = (old, list(spans))
-        texts = {
-            path: (old, apply_spans(old, checked_spans(
-                spans, f"The schema changes and the REST changes to `{path}` overlap."
-            )))
-            for path, (old, spans) in merged.items()
-        }
-
+        texts = dict(texts)
         # A section the edits gave its first statement loses the template's
         # example; the binary's outline then has the lines before it, so the
         # snapshot is made from a new one.
-        outline = None if more_spans else self.answer.get("outline")
+        outline = self.answer.get("outline") if outline_holds else None
         old, new = texts.get(project.dev_file, (project.script, project.script))
         cleaned = sections_lib.without_template_examples(
             new, _edited_sections(project, self.starts, self.includes)
@@ -812,34 +818,25 @@ class EditPlan:
 
 
 def plan_edit(
-    project, edits: list, lsp_path: str = None, check: Callable = None,
-    move_years: bool = True,
+    project, binary: str, edits: list, check: Callable = None, outline: dict = None
 ) -> EditPlan:
     """Works out what edits change, writing nothing.
 
     Args:
-        project: The project, checked against base_hash.
+        project: The project, checked against base_hash, its years moved.
+        binary: The mariadb-lsp binary; check_edit_request passed the edits.
         edits: The edit_schema edits.
-        lsp_path: The mariadb-lsp binary or its folder.
         check: Called with the binary's answer; refuses the edits by raising.
-        move_years: Whether to move the copyright years along first (once
-            the request is checked); False where the caller did.
+        outline: modeling.outline of the project, where the caller has it,
+            for placing new objects.
     """
-    binary = lsp.require_lsp(lsp_path)
-    # Refused before anything is written, the copyright years included
-    check_edit_request(binary, edits)
     schema_project_path = project.path
-    # After base_hash was checked: moving the years along gives the snapshot
-    # the hash of the script with the new notices. Not undone where the edit
-    # fails, as it is a change of its own.
-    if move_years and management.update_copyright_years(schema_project_path):
-        project = modeling._Project.load(schema_project_path)
     script, _ = modeling._outline_input(project)
     schema_name = management.get_effective_schema_name(project.settings)
     # msm says where each new object's statement goes, from an outline of
     # the script as sent (the years moved)
     request = {"format": lsp.EDIT_FORMAT, "schema": schema_name,
-               "edits": placement.placed(project, binary, script, edits, schema_name)}
+               "edits": placement.placed(project, binary, script, edits, schema_name, outline)}
     # One ALTER TABLE per table where the binary can: each one is an online
     # ALTER TABLE of its own in a deployment, maybe a table copy of its own
     if lsp.merges_alters(binary):
@@ -1059,90 +1056,6 @@ def _check_expect(expect, count: int) -> list:
     return checked
 
 
-@changes_project
-def set_schema_statements(
-    schema_project_path: str,
-    statements: list,
-    base_hash: Optional[str] = None,
-    expect: list = None,
-    lsp_path: str = None,
-    renames: dict = None,
-    dropped_columns: dict = None,
-) -> dict:
-    """Puts CREATE statements of schema objects into a project, where msm
-    keeps them.
-
-    Each statement is read by mariadb-lsp and becomes an edit of
-    edit_schema: an object the project lacks is added (add_table,
-    add_sequence, add_view, add_routine, add_trigger, add_event: a table or
-    sequence in Section 140, the others in Section 150, written to run
-    again, next to the objects of its kind, in a breakout file too:
-    lib/placement.py). A view, routine, trigger or event the project has is
-    replaced where it stands (replace_*), the form it is written in kept;
-    one whose definition is the snapshot's already is left as it is. A
-    table the project has is changed to the definition given
-    (replace_table, lsp-server #55): its columns, keys, checks and options
-    are changed where the script defines them, and once the project has a
-    release, the ALTER TABLE a deployed server needs is kept for the next
-    update script. A sequence the project has is refused. All statements
-    are one edit: everything is written, or nothing.
-
-    A column the new definition lacks is dropped, one it adds is added: a
-    rename has to be said (renames), or the migration drops the column's
-    data. Where a dropped and an added column are alike apart from the
-    name, the binary notes a possible rename, and the edit is refused
-    unless renames names it or dropped_columns confirms the drop.
-
-    Args:
-        schema_project_path: The project folder.
-        statements: The CREATE statements, one object each, named
-            unqualified; the form they are written in does not matter.
-        base_hash: The source_hash of the snapshot the caller knows, as for
-            edit_schema. Left out, the edit is made against the project as
-            it is: a snapshot that no longer matches the script is made
-            again first.
-        expect: One {kind, name, table?} per statement: refused unless the
-            statement creates that object (a trigger on that table).
-        lsp_path: The mariadb-lsp binary or its folder.
-        renames: {table: {old column: new column}} for tables the project
-            has and the statements replace.
-        dropped_columns: {table: [column]}: the columns of tables the
-            statements replace whose drop is meant, where the binary sees a
-            possible rename.
-
-    Returns:
-        edit_schema's result, and statements: [{kind, name, file, line
-        (1-based), replaced (the project had the object), changed (written;
-        False for an unchanged definition)}].
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        LspError: For a binary that cannot take the outline's objects back
-            (before lsp-server #48).
-        ValueError: For a statement that is not one CREATE of an object
-            named unqualified, one that is not what expect names, two of one
-            object, a sequence the project has, a table the project has
-            where the binary cannot replace one, renames or dropped_columns
-            for a table no statement replaces, a possible rename neither
-            confirms, and what edit_schema refuses (a name taken, an unknown
-            table).
-    """
-    if not isinstance(statements, list) or not statements:
-        raise ValueError("No statements given: pass a list of CREATE statements.")
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path, schema_creates=statements, base_hash=base_hash, expect=expect,
-        renames=renames, dropped_columns=dropped_columns, lsp_path=lsp_path,
-    )
-    return {**_edit_members(result), "statements": result["schema_statements"]}
-
-
-def _edit_members(result: dict) -> dict:
-    """edit_schema's members of a statement_changes result."""
-    return {name: result[name] for name in ("rows", "files", "migration", "migration_file", "notes")}
-
-
 def require_object_lsp(lsp_path: str = None) -> str:
     """The binary, where it takes the outline's objects back (lsp-server #48)."""
     binary = lsp.require_lsp(lsp_path)
@@ -1310,35 +1223,3 @@ def _renumbered(result: dict, order: list) -> dict:
         for note in result.get("notes", [])
     ]
     return {**result, "notes": notes}
-
-
-@changes_project
-def drop_schema_object(
-    schema_project_path: str, kind: str, name: str, base_hash: Optional[str] = None,
-    lsp_path: str = None,
-) -> dict:
-    """Drops a table, sequence, view, procedure, function, trigger or event
-    from a project: edit_schema's drop_table, drop_sequence, drop_view,
-    drop_routine, drop_trigger or drop_event, which remove its statements;
-    once the project has a release, the DROP is kept for the next update
-    script.
-
-    Args:
-        schema_project_path: The project folder.
-        kind: table, sequence, view, procedure, function, trigger or event.
-        name: The object's name.
-        base_hash: The source_hash of the snapshot the caller knows. Left
-            out, the drop is made against the project as it is, as by
-            set_schema_statements.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's result.
-    """
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path, schema_drops=[{"kind": kind, "name": name}],
-        base_hash=base_hash, lsp_path=lsp_path,
-    )
-    return _edit_members(result)

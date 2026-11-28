@@ -30,9 +30,10 @@ binaries msm would find are tried.
 
 import pytest
 
-from msm_plugin.lib import editing, lsp, management, modeling, rest_editing, statement_changes
+from msm_plugin.lib import lsp, management, modeling, rest_editing, statement_changes
 from msm_plugin.tests.unit import helpers
-from msm_plugin.tests.unit.test_rest_editing import body, make_project
+from msm_plugin.tests.unit.test_editing import dev_script as script
+from msm_plugin.tests.unit.test_rest_editing import base_hash, body, make_project
 
 
 LSP = helpers.find_test_lsp(
@@ -46,15 +47,6 @@ pytestmark = pytest.mark.skipif(
 
 TABLE = "CREATE TABLE item (id INT PRIMARY KEY, name VARCHAR(100))"
 REST_VIEW = "CREATE REST VIEW /item ON SERVICE /svc SCHEMA /shop AS `shop`.`item`"
-
-
-def base_hash(path) -> str:
-    return modeling.read_diagram_rows(path)[0]["document"]["source_hash"]
-
-
-def script(path) -> str:
-    with open(management.get_schema_development_file_path(path)) as f:
-        return f.read()
 
 
 def change(path, **kwargs):
@@ -73,7 +65,7 @@ def project(tmp_path):
         "CREATE OR REPLACE REST SERVICE /svc;\n\n"
         "CREATE OR REPLACE REST SCHEMA /shop ON SERVICE /svc FROM `shop`;"
     ))
-    editing.set_schema_statements(path, ["CREATE TABLE old_item (id INT PRIMARY KEY)"],
+    statement_changes.set_schema_statements(path, ["CREATE TABLE old_item (id INT PRIMARY KEY)"],
                                   lsp_path=LSP)
     return path
 

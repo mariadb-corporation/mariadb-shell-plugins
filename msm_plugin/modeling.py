@@ -301,7 +301,7 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
         object the project had, and whether it changed anything.
     """
     statements = _json_argument(statements, kwargs, "statements", "statements")
-    return lib.editing.set_schema_statements(
+    return lib.statement_changes.set_schema_statements(
         _project(kwargs), _plain(statements), base_hash, expect=_plain(kwargs.get("expect")),
         lsp_path=kwargs.get("lsp_path"), renames=_plain(kwargs.get("renames")),
         dropped_columns=_plain(kwargs.get("dropped_columns")),
@@ -331,7 +331,7 @@ def drop_schema_object(kind: str, name: str, base_hash: str = None, **kwargs) ->
     Returns:
         What msm.editSchema returns (rows, files, migration, migration_file, notes).
     """
-    return lib.editing.drop_schema_object(
+    return lib.statement_changes.drop_schema_object(
         _project(kwargs), kind, name, base_hash, lsp_path=kwargs.get("lsp_path"),
     )
 
@@ -373,7 +373,7 @@ def set_rest_statements(statements: list = None, base_hash: str = None, **kwargs
         and whether it replaced one.
     """
     statements = _json_argument(statements, kwargs, "statements", "statements")
-    return lib.rest_editing.set_rest_statements(
+    return lib.statement_changes.set_rest_statements(
         _project(kwargs), _plain(statements), base_hash,
         replaces=_plain(kwargs.get("replaces")), lsp_path=kwargs.get("lsp_path"),
     )
@@ -408,7 +408,7 @@ def drop_rest_object(kind: str, service: str, base_hash: str = None, **kwargs) -
         removed: the file and line (1-based, before the change) of each statement removed or
         changed. A note says where the section only names the item: the item itself stays.
     """
-    return lib.rest_editing.drop_rest_object(
+    return lib.statement_changes.drop_rest_object(
         _project(kwargs), kind, service, base_hash,
         schema=kwargs.get("schema"), rest_object=kwargs.get("object"),
         lsp_path=kwargs.get("lsp_path"),

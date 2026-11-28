@@ -319,18 +319,16 @@ def _subtree_statements(items: dict, root: tuple, includes: list) -> list:
 # A statement a client gives
 
 
-def _read_statement(binary: str, sql, index: int, where: Callable = None) -> dict:
-    """The REST item one statement a client gave creates.
-
-    where gives "Statement n" for the index, where the statements are part
-    of a longer list.
+def _read_statement(binary: str, sql, index: int, where: Callable) -> dict:
+    """The REST item one statement a client gave creates; where(index)
+    names the statement in messages.
 
     Returns:
         {key, kind, paths (the service's, the schema's, the object's, as far
         as the item goes), text}: text is the statement in the form Section
         180 needs, without its delimiter.
     """
-    where = where(index) if where else f"Statement {index + 1}"
+    where = where(index)
     if not isinstance(sql, str) or not sql.strip():
         raise ValueError(f"{where} is empty: pass one CREATE REST statement each.")
     if len([entry for entry in lsp.split(binary, sql) if entry.get("kind") == "sql"]) != 1:
@@ -464,10 +462,6 @@ def _checking(binary: str, before_outline: dict, before: dict, changing: set, go
     return check
 
 
-def _answer(rows: list, written: list, notes: list, **members) -> dict:
-    return editing.edit_result(rows, written, notes, **members)
-
-
 # -----------------------------------------------------------------------------
 # Setting statements
 
@@ -556,7 +550,7 @@ def _new_place(files: _Files, items: dict, includes: list, placed: dict, key: tu
     return files.end_of(every[-1]) if every else files.section_end()
 
 
-def read_rest_statements(binary: str, statements: list, where: Callable = None) -> list:
+def read_rest_statements(binary: str, statements: list, where: Callable) -> list:
     """The REST items CREATE statements make (_read_statement); two of one
     item are refused."""
     given = [_read_statement(binary, sql, index, where) for index, sql in enumerate(statements)]
@@ -597,32 +591,27 @@ class RestChange:
             drops: [(key, {kind, service, schema, object})] of the items to drop.
         """
         self.given = given
+        self.keys = [statement["key"] for statement in given]
         self.renamed = renamed
-        self.drops = drops
         self.replaced = {}
         self.removed = []
         self.notes = []
-        keys = [statement["key"] for statement in given]
         if renamed is not None:
-            objects = [statement for statement in given if statement["key"][0] == "object"]
+            objects = [key for key in self.keys if key[0] == "object"]
             if len(objects) != 1:
                 raise ValueError("replaces goes with the statement of one REST object.")
-        for key, _ in drops:
-            for created in keys + ([renamed] if renamed else []):
-                at = created
-                while at is not None:
-                    if at == key:
-                        raise ValueError(
-                            "A statement creates or renames an item the same call drops: drop "
-                            "and create in calls of their own."
-                        )
-                    at = _parent_key(at)
+        unique = dict(drops)
+        created = self.keys + ([renamed] if renamed else [])
+        if any(_in_subtree(key, dropped) for dropped in unique for key in created):
+            raise ValueError(
+                "A statement creates or renames an item the same call drops: drop and create "
+                "in calls of their own."
+            )
         # A drop on an item another drop takes along adds nothing
         self.drops = [
-            (key, drop) for key, drop in drops
-            if not any(other != key and _in_subtree(key, other) for other, _ in drops)
+            (key, drop) for key, drop in unique.items()
+            if not any(other != key and _in_subtree(key, other) for other in unique)
         ]
-        self.drops = list({key: (key, drop) for key, drop in self.drops}.values())
 
     def check_request(self, outlined: dict) -> None:
         """Refuses a drop of an item Section 180 does not have, and replaces
@@ -634,8 +623,7 @@ class RestChange:
                     f"Section {REST_DEFINITION_SECTION_ID} has no REST {key[0]} "
                     f"{_describe_drop(key, drop)}."
                 )
-        keys = [statement["key"] for statement in self.given]
-        if self.renamed is not None and self.renamed not in keys:
+        if self.renamed is not None and self.renamed not in self.keys:
             if not _creates(items.get(self.renamed)):
                 _, service, schema, rest_object = self.renamed
                 raise ValueError(
@@ -649,10 +637,9 @@ class RestChange:
         items = self.items = _items(outlined)
         files = self.files = _Files(project, binary, outlined)
         includes = files.includes
-        keys = [statement["key"] for statement in self.given]
         renamed = self.renamed
-        old = items.get(renamed) if renamed is not None and renamed not in keys else None
-        self.changing = set(keys) | ({renamed} if old is not None else set())
+        old = items.get(renamed) if renamed is not None and renamed not in self.keys else None
+        self.changing = set(self.keys) | ({renamed} if old is not None else set())
         self.gone = {renamed} if old is not None else set()
 
         # Drops first: a new item is then never placed after a statement
@@ -742,8 +729,8 @@ class RestChange:
     def checking(self) -> Callable:
         """write_texts' check: refuses a result that changed more than asked,
         and returns the outline of the files as written."""
-        keys = {statement["key"] for statement in self.given}
-        return _checking(self.binary, self.outlined, self.items, self.changing, self.gone, keys)
+        return _checking(self.binary, self.outlined, self.items, self.changing, self.gone,
+                         set(self.keys))
 
     def entries(self, project, after_outline: dict) -> list:
         """What each create became, in the statements' order."""
@@ -752,53 +739,6 @@ class RestChange:
         after_files = _Files(project, self.binary, after_outline)
         return [_result_entry(statement, after_files, after, self.replaced[statement["key"]])
                 for statement in self.given]
-
-
-def set_rest_statements(
-    schema_project_path: str,
-    statements: list,
-    base_hash: Optional[str] = None,
-    replaces: dict = None,
-    lsp_path: str = None,
-) -> dict:
-    """Writes CREATE statements of REST services, schemas and objects into
-    MSM Section 180, where msm keeps them (see the module's docstring).
-
-    Args:
-        schema_project_path: The project folder.
-        statements: The CREATE REST SERVICE / SCHEMA / VIEW / PROCEDURE /
-            FUNCTION statements, one item each; a schema names its service
-            (ON SERVICE), an object its service and schema (ON SERVICE /svc
-            SCHEMA /schema). A new schema goes before its objects.
-        base_hash: The source_hash of the snapshot the caller knows; left
-            out, the project as it is (editing._project_at).
-        replaces: {kind: "object", service, schema, object}: the REST
-            object a statement renames, whose statements go; the renamed one
-            takes its place where Section 180 does not create it already.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's {rows, files, migration (none), migration_file (None),
-        notes}, and statements: [{kind, service, schema, object, file,
-        line (1-based), replaced}] for each statement written.
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        ValueError: For a statement that is not one CREATE of a REST item
-            naming its place, an IF NOT EXISTS, two statements of one item,
-            a rename of a service or schema, and a result that would change
-            more than the items given.
-    """
-    if not isinstance(statements, list) or not statements:
-        raise ValueError("No statements given: pass a list of CREATE REST statements.")
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path, rest_creates=statements, replaces=replaces,
-        base_hash=base_hash, lsp_path=lsp_path,
-    )
-    return _answer(result["rows"], result["files"], result["notes"],
-                   statements=result["rest_statements"])
 
 
 # -----------------------------------------------------------------------------
@@ -817,46 +757,3 @@ def _drop_key(kind: str, service, schema, rest_object) -> tuple:
                "object": "service, schema and object"}[kind] + "."
         )
     return (kind, *(rest_paths.path_key(path) for path in needed))
-
-
-def drop_rest_object(
-    schema_project_path: str,
-    kind: str,
-    service: str,
-    base_hash: Optional[str] = None,
-    schema: str = None,
-    rest_object: str = None,
-    lsp_path: str = None,
-) -> dict:
-    """Removes a REST service, schema or object from MSM Section 180: every
-    statement of it and of what is on it, with the comments right above
-    each (see the module's docstring).
-
-    Args:
-        schema_project_path: The project folder.
-        kind: service, schema or object.
-        service: The service's path as Section 180 writes it (mike,anna@/svc).
-        base_hash: The source_hash of the snapshot the caller knows; left
-            out, the project as it is (editing._project_at).
-        schema: The REST schema's path, for a schema or object.
-        rest_object: The REST object's path, for an object.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's {rows, files, migration (none), migration_file (None),
-        notes}, and removed: [{file, line (1-based, before the change)}],
-        one per statement removed or changed.
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        ValueError: For an item Section 180 neither creates nor names, and
-            a result that would change more than the item.
-    """
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path,
-        rest_drops=[{"kind": kind, "service": service, "schema": schema, "object": rest_object}],
-        base_hash=base_hash, lsp_path=lsp_path,
-    )
-    return _answer(result["rows"], result["files"], result["notes"], removed=result["removed"])

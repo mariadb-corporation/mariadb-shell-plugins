@@ -38,7 +38,7 @@ import shutil
 
 import pytest
 
-from msm_plugin.lib import diagrams, editing, lsp, management, modeling
+from msm_plugin.lib import diagrams, editing, lsp, management, modeling, statement_changes
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
 
@@ -1237,7 +1237,7 @@ def test_msms_templates_filled_are_added(project, kind, name, table, created):
 
     template = editing.get_object_templates()["templates"][kind]
     statement = Template(template).substitute(name=name, table=table, schema="shop")
-    result = editing.set_schema_statements(
+    result = statement_changes.set_schema_statements(
         project, [statement], base_hash(project),
         expect=[{"kind": kind, "name": name, "table": table}], lsp_path=EDIT_LSP,
     )
@@ -1266,11 +1266,11 @@ def test_what_the_edit_refuses_is_refused(project):
     before = dev_script(project)
     # Tables, views and sequences share one namespace
     with pytest.raises(ValueError, match="customer"):
-        editing.set_schema_statements(
+        statement_changes.set_schema_statements(
             project, ["CREATE VIEW `customer` AS SELECT 1"], base_hash(project), lsp_path=EDIT_LSP
         )
     with pytest.raises(ValueError, match="nowhere"):
-        editing.set_schema_statements(
+        statement_changes.set_schema_statements(
             project, ["CREATE TRIGGER `tr` BEFORE INSERT ON `nowhere` FOR EACH ROW SET @x = 1"],
             base_hash(project), lsp_path=EDIT_LSP,
         )
@@ -1286,7 +1286,7 @@ PROCEDURE_SQL = "CREATE PROCEDURE `p_count`()\nBEGIN\n    SELECT COUNT(*) FROM `
 
 
 def set_statements(path, *statements, **kwargs):
-    return editing.set_schema_statements(path, list(statements), base_hash(path),
+    return statement_changes.set_schema_statements(path, list(statements), base_hash(path),
                                          lsp_path=EDIT_LSP, **kwargs)
 
 
@@ -1404,7 +1404,7 @@ def test_one_bad_statement_writes_nothing(project):
     with pytest.raises(ValueError, match="same object"):
         set_statements(project, VIEW_SQL, VIEW_SQL.replace("`id`", "1"))
     with pytest.raises(editing.StaleSchemaError):
-        editing.set_schema_statements(project, [VIEW_SQL], "sha256:old", lsp_path=EDIT_LSP)
+        statement_changes.set_schema_statements(project, [VIEW_SQL], "sha256:old", lsp_path=EDIT_LSP)
     assert dev_script(project) == before
 
 
@@ -1412,15 +1412,15 @@ def test_one_bad_statement_writes_nothing(project):
 @needs_edit_ops("add_view", "drop_view", "add_routine", "drop_routine")
 def test_an_object_is_dropped_by_name(project):
     set_statements(project, VIEW_SQL, PROCEDURE_SQL)
-    editing.drop_schema_object(project, "view", "v_customer", base_hash(project), lsp_path=EDIT_LSP)
-    result = editing.drop_schema_object(
+    statement_changes.drop_schema_object(project, "view", "v_customer", base_hash(project), lsp_path=EDIT_LSP)
+    result = statement_changes.drop_schema_object(
         project, "procedure", "p_count", base_hash(project), lsp_path=EDIT_LSP
     )
     snapshot = result["rows"][0]["document"]
     assert "v_customer" not in [v["name"] for v in snapshot["views"]]
     assert "p_count" not in [r["name"] for r in snapshot["routines"]]
     with pytest.raises(ValueError, match="Unknown kind `index`"):
-        editing.drop_schema_object(project, "index", "x", base_hash(project), lsp_path=EDIT_LSP)
+        statement_changes.drop_schema_object(project, "index", "x", base_hash(project), lsp_path=EDIT_LSP)
 
 
 @needs_outline_objects
@@ -1585,7 +1585,7 @@ def test_without_base_hash_a_stale_snapshot_is_made_again_first(project):
         "140", "\n" + TABLES_SQL + "\n\nCREATE TABLE `note` (`id` INT);\n", dev_file)
     assert not modeling.snapshot_is_current(project)
 
-    result = editing.set_schema_statements(
+    result = statement_changes.set_schema_statements(
         project, ["CREATE TABLE `note` (`id` INT, `body` TEXT)"], lsp_path=EDIT_LSP)
     # The hand-written table is known, and replaced rather than added again
     assert result["statements"][0]["replaced"] is True
@@ -1601,7 +1601,7 @@ def test_without_base_hash_a_refused_edit_writes_no_snapshot(project):
         "140", "\n" + TABLES_SQL + "\n\nCREATE TABLE `note` (`id` INT);\n", dev_file)
     before = dev_script(project)
     with pytest.raises(ValueError, match="nowhere"):
-        editing.set_schema_statements(
+        statement_changes.set_schema_statements(
             project, ["CREATE TRIGGER `tr` BEFORE INSERT ON `nowhere` FOR EACH ROW SET @x = 1"],
             lsp_path=EDIT_LSP)
     # The stale snapshot was made again in memory only
@@ -1625,4 +1625,4 @@ def test_a_binary_that_cannot_take_outline_objects_back_is_refused(project, monk
     monkeypatch.setattr(lsp, "require_lsp", lambda path=None: "mariadb-lsp")
     monkeypatch.setattr(lsp, "edits_take_outline_objects", lambda binary: False)
     with pytest.raises(lsp.LspError, match="lsp-server #48"):
-        editing.set_schema_statements(project, [VIEW_SQL], base_hash(project))
+        statement_changes.set_schema_statements(project, [VIEW_SQL], base_hash(project))

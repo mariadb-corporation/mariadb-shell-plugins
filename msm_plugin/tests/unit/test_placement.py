@@ -33,7 +33,7 @@ import os
 
 import pytest
 
-from msm_plugin.lib import editing, lsp, management, modeling, sections
+from msm_plugin.lib import editing, lsp, management, modeling, sections, statement_changes
 from msm_plugin.tests.unit import helpers
 
 LSP = helpers.find_test_lsp(lsp.places_statements)
@@ -228,7 +228,7 @@ def test_statements_go_in_the_order_their_kinds_run(tmp_path, requests):
     """A view given before the function it calls is still written after
     it, and the statements' entries keep the order they were given in."""
     path = make_project(tmp_path)
-    result = editing.set_schema_statements(path, [
+    result = statement_changes.set_schema_statements(path, [
         "CREATE VIEW `v_f` AS SELECT `f_one`() AS `one`",
         "CREATE FUNCTION `f_one`() RETURNS INT DETERMINISTIC RETURN 1",
         "CREATE SEQUENCE `s_f`",
