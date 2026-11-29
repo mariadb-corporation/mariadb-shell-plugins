@@ -924,8 +924,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         Args:
             action: create, layout, set, rename or remove.
-            diagram: The diagram's name; for set, the document's name, which
-                it may leave out.
+            diagram: The diagram's name; set takes it from the document.
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
             tables: create: the tables to show, all of the schema's by
@@ -967,63 +966,15 @@ def register_msm_tools(server, function_groups=()) -> None:
             out, by the tables, views, sequences and groups they show) and
             connections_added.
         """
-        given = {
-            name: value for name, value in (
-                ("tables", tables), ("views", views), ("routines", routines),
-                ("events", events), ("sequences", sequences),
-                ("keep_placed", keep_placed), ("document", document),
-                ("new_name", new_name),
-            ) if value is not None
-        }
-        allowed = {
-            "create": {"tables", "views", "routines", "events", "sequences"},
-            "layout": {"tables", "views", "routines", "events", "sequences", "keep_placed"},
-            "set": {"document"},
-            "rename": {"new_name"},
-            "remove": set(),
-        }[action]
-        if set(given) - allowed:
-            raise ValueError(
-                f"{', '.join(sorted(set(given) - allowed))} does not go with action "
-                f"{action}" + (f", which takes {', '.join(sorted(allowed))}" if allowed else "")
-                + "."
-            )
-        if action == "set":
-            if document is None:
-                raise ValueError("Action set needs the document.")
-            if diagram is not None and document.get("name") not in (None, diagram):
-                raise ValueError(
-                    f"The document is named `{document.get('name')}`, not `{diagram}`."
-                )
-            document = {**document, "name": document.get("name", diagram)}
-        elif diagram is None:
-            raise ValueError(f"Action {action} needs the diagram's name.")
-        if action == "rename" and new_name is None:
-            raise ValueError("Action rename needs new_name.")
-
-        if action == "create":
-            return await _in_project(
-                ctx, schema_project_path, msm_modeling.create_schema_diagram, diagram,
-                **_kwargs(**given, lsp_path=_lsp_path()),
-            )
-        if action == "layout":
-            return await _in_project(
-                ctx, schema_project_path, msm_modeling.layout_schema_diagram, diagram,
-                **_kwargs(**given, lsp_path=_lsp_path()),
-            )
-        if action == "set":
-            files = await _in_project(
-                ctx, schema_project_path, msm_modeling.set_schema_diagram, document
-            )
-        elif action == "rename":
-            files = await _in_project(
-                ctx, schema_project_path, msm_modeling.rename_schema_diagram, diagram, new_name
-            )
-        else:
-            files = await _in_project(
-                ctx, schema_project_path, msm_modeling.remove_schema_diagram, diagram
-            )
-        return {"files": files}
+        return await _in_project(
+            ctx, schema_project_path, msm_modeling.edit_schema_diagram, action, diagram,
+            **_kwargs(
+                tables=tables, views=views, routines=routines, events=events,
+                sequences=sequences, keep_placed=keep_placed, document=document,
+                new_name=new_name,
+            ),
+            lsp_path=_lsp_path(),
+        )
 
     async def import_workbench_model(
         ctx: Context,

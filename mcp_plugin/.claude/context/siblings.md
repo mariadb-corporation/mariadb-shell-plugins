@@ -50,8 +50,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   `mariadb-lsp edit`, rows returned with pictures elided like `get_schema_diagrams`; the
   `lsp_path` is passed as for the snapshot tools), `msm.update_schema_definition`,
   `msm.edit_schema_diagram(action, diagram, ...)` (every write: `create`, `layout`,
-  `set`, `rename`, `remove`; an argument of another action is refused, naming the action
-  and what it takes; every answer a dict with `files`; create and layout pass
+  `set`, `rename`, `remove`; forwarded to msm's `modeling.edit_schema_diagram`, which
+  holds the rules (`_DIAGRAM_ACTIONS`): an argument of another action is refused, naming
+  the action and what it takes; set takes the name from the document; every answer a
+  dict with `files`; create and layout pass
   `lsp_path`: they make the snapshot again when the script changed; `tables`, `views`,
   `routines`, `events`, `sequences` name what to show, tables only by default), and `msm.import_workbench_model` (authorized like
   `msm.create_project`: the .mwb and target_path through `require_allowed_path`, the
