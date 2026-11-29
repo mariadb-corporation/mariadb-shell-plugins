@@ -339,16 +339,3 @@ session machinery the db tools sit on is in
   the separator a server publishes: internal callers (the VS Code extension) would then
   not need to know it, and the `--gui` dots default and the extension's `msm[._]`
   matching could go. The separator would then only decide what `tools/list` publishes.
-- **Paths allowed without asking (idea, not built).** The allow-list starts empty and nothing
-  is added at startup; a path a tool is given is offered to the user to trust (elicitation),
-  refused where the client cannot ask and always refused in multi-tenant mode. Two
-  additions, in this order:
-  - MCP roots: ask the client's `roots/list` (VS Code reports its workspace folders; check
-    whether Claude Code reports its trusted project folder) and allow those folders in
-    memory for that session, never written to the allow-list. Not the server's working
-    directory: a stdio server inherits it from the client, which is no trust signal
-    (Claude Desktop starts servers in `/`).
-  - A scratch folder: `tempfile.mkdtemp` (private, random name; never a fixed name in a
-    shared `/tmp`), allowed in memory for the server's lifetime and named in the server
-    instructions. Open: whether it is removed at shutdown (dumps written there would go)
-    and what multi-tenant mode gets (one per user, or none).
