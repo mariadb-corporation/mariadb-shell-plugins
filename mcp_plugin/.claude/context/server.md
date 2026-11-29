@@ -162,6 +162,25 @@ session machinery the db tools sit on is in
   `config.is_path_allowed` directly and just errors out) — but they DO take `ctx` now, see
   the connection-safeguards bullet above.
 
+- **Paths allowed without asking, for one run** (`lib/session_paths.py`; single-tenant,
+  not `--gui`, where every path is allowed): `config.is_path_allowed` also accepts
+  `session_paths.paths()`, kept in memory and never written to the allow-list.
+  - The client's roots, stdio only (an HTTP client's roots are folders on its machine):
+    `RootsMiddleware` (on `server.middleware`) marks them stale on
+    `notifications/initialized` and `notifications/roots/list_changed` and fetches
+    `roots/list` before the next `tools/call`, mid-request like elicitation. Claude Code
+    answers with the project folder the user trusted, VS Code with its workspace folders. A
+    client without the capability, or on 2026-07-28 (roots deprecated, SEP-2577, no
+    back-channel), has none; the `MCPDeprecationWarning` is silenced. Not the server's
+    working directory: no trust signal (Claude Desktop starts servers in `/`).
+  - The user's scratch folder, `mariadb-shell-mcp-<uid>` in the temp folder, made at `start`
+    (mode 0700) and named in the server instructions; the same folder every run (a server
+    killed by its client runs no cleanup, so one per run piled up), never emptied by the
+    server. An existing one is used only if it is a real folder of this user nobody else
+    may enter (a shared /tmp: someone may have made the name first or planted a link),
+    else a fresh `mkdtemp` one.
+  - Tests: `tests/unit/test_session_paths.py` (stdio through `helpers.mcp_session(roots=)`).
+
 - **dba group and task tools:** `general.FUNCTION_GROUP_DBA`; the
   `task.*` tools are registered once after the group loop when
   `tool_registrar.starts_tasks(server)`: a tool registered with

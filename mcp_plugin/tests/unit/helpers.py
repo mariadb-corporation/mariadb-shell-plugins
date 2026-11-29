@@ -277,7 +277,7 @@ def list_tool_names(function_groups, timeout=None, gui=False):
 
 
 @asynccontextmanager
-async def mcp_session(function_groups, timeout=None, gui=False):
+async def mcp_session(function_groups, timeout=None, gui=False, roots=None):
     """Opens a persistent stdio MCP session against a single server subprocess.
 
     Multiple tool calls made through the yielded ``call`` coroutine share the
@@ -290,10 +290,13 @@ async def mcp_session(function_groups, timeout=None, gui=False):
         timeout (float): Per-call timeout in seconds.
         gui (bool): Serve as the VS Code extension's server (--gui), which
             adds db.add_connection and db.delete_connection.
+        roots (list): Folders the client answers roots/list with, as Claude
+            Code answers with its project folder; None for a client without
+            the roots capability.
 
     Yields:
         An async ``call(tool_name, arguments=None)`` coroutine returning the
-        CallToolResult.
+        CallToolResult; its ``instructions`` are the server's.
     """
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
@@ -301,9 +304,22 @@ async def mcp_session(function_groups, timeout=None, gui=False):
     call_timeout = timeout if timeout is not None else _MCP_TIMEOUT
     params = _stdio_server_params(function_groups, gui=gui)
 
+    session_kwargs = {}
+    if roots is not None:
+        from pathlib import Path
+
+        from mcp import types
+
+        async def list_roots(context):
+            return types.ListRootsResult(
+                roots=[types.Root(uri=Path(root).as_uri()) for root in roots]
+            )
+
+        session_kwargs["list_roots_callback"] = list_roots
+
     async with stdio_client(params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
+        async with ClientSession(read, write, **session_kwargs) as session:
+            initialized = await session.initialize()
 
             async def call(tool_name, arguments=None):
                 return await asyncio.wait_for(
@@ -311,6 +327,7 @@ async def mcp_session(function_groups, timeout=None, gui=False):
                     timeout=call_timeout,
                 )
 
+            call.instructions = initialized.instructions
             yield call
 
 

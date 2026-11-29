@@ -1627,8 +1627,10 @@ def is_path_allowed(path: str, mcp_user_id=None) -> bool:
     """Returns whether the given path is within an allowed directory.
 
     A path is allowed if it equals one of the allowed directories or is located
-    inside one of them. If no allowed directories are configured, nothing is
-    allowed.
+    inside one of them, or in a single-tenant server, inside one of the paths
+    allowed for its run alone (the client's roots and the scratch folder, see
+    :mod:`mcp_plugin.lib.session_paths`). If no allowed directories are
+    configured, nothing is allowed.
 
     The one exception is a server started with ``--gui``, where EVERY path is
     allowed. The allow-list answers the question "should this client be trusted
@@ -1658,6 +1660,11 @@ def is_path_allowed(path: str, mcp_user_id=None) -> bool:
         return False
 
     allowed_paths = get_allowed_paths(mcp_user_id)
+    if not general.is_multi_tenant():
+        # The client's roots and the scratch folder, allowed for this run only
+        from mcp_plugin.lib import session_paths
+
+        allowed_paths = allowed_paths + session_paths.paths()
     if not allowed_paths:
         return False
 
