@@ -19,7 +19,6 @@ roots and the scratch folder (mcp_plugin.lib.session_paths)."""
 
 import asyncio
 import os
-import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,8 +79,9 @@ def test_file_roots_become_local_paths():
         SimpleNamespace(uri="file://localhost/srv/data"),
         SimpleNamespace(uri="https://example.com/repo"),
         SimpleNamespace(uri="file://otherhost/share"),
+        SimpleNamespace(uri="file:///tmp/a%2541"),
     ]
-    assert session_paths.root_paths(roots) == ("/tmp/my project", "/srv/data")
+    assert session_paths.root_paths(roots) == ("/tmp/my project", "/srv/data", "/tmp/a%41")
 
 
 def test_the_roots_are_fetched_before_the_first_tool_call_and_after_a_change(tmp_path):
@@ -134,11 +134,11 @@ def test_the_instructions_name_the_scratch_folder():
 
 def _vendor_call(roots, sandbox_dir):
     """sandbox.vendor on a folder, over stdio, from a client with those roots.
-    A callable sandbox_dir is given the server's instructions."""
+    sandbox_dir is given the server's instructions and returns the folder."""
 
     async def run():
         async with helpers.mcp_session(["sandbox"], roots=roots) as call:
-            folder = sandbox_dir(call.instructions) if callable(sandbox_dir) else sandbox_dir
+            folder = sandbox_dir(call.instructions)
             return await call(
                 "sandbox.vendor", {"port": helpers.find_free_port(), "sandbox_dir": str(folder)}
             )
@@ -155,17 +155,15 @@ def test_a_stdio_client_s_roots_are_allowed(no_allowed_paths):
     pytest.importorskip("mcp")
     with tempfile.TemporaryDirectory() as project:
         folder = os.path.join(project, "sandboxes")
-        assert not _not_allowed(_vendor_call([project], folder))
-        assert _not_allowed(_vendor_call(None, folder))
+        assert not _not_allowed(_vendor_call([project], lambda _: folder))
+        assert _not_allowed(_vendor_call(None, lambda _: folder))
 
 
 def test_the_scratch_folder_named_in_the_instructions_is_allowed(no_allowed_paths):
     pytest.importorskip("mcp")
-    scratch = []
 
     def in_scratch(instructions):
-        scratch.append(re.search(r"scratch folder (\S+):", instructions).group(1))
-        return os.path.join(scratch[0], "sandboxes")
+        return os.path.join(helpers.scratch_dir_from(instructions), "sandboxes")
 
     assert not _not_allowed(_vendor_call(None, in_scratch))
 
@@ -187,8 +185,8 @@ def test_every_run_of_a_user_shares_one_private_scratch_folder(temp_root):
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX permissions and links")
-@pytest.mark.parametrize("planted", ["link", "open to others"])
-def test_a_scratch_folder_someone_else_could_enter_is_not_used(temp_root, planted):
+@pytest.mark.parametrize("planted", ["link", "writable by others"])
+def test_a_scratch_folder_someone_else_could_write_to_is_not_used(temp_root, planted):
     """In a shared /tmp another user may have made the name first."""
     name = temp_root / f"mariadb-shell-mcp-{os.getuid()}"
     if planted == "link":
@@ -201,3 +199,13 @@ def test_a_scratch_folder_someone_else_could_enter_is_not_used(temp_root, plante
     scratch = session_paths.create_scratch_dir()
     assert scratch != str(name) and os.path.isdir(scratch)
     assert os.stat(scratch).st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX permissions")
+def test_an_own_scratch_folder_others_may_read_is_made_private(temp_root):
+    name = temp_root / f"mariadb-shell-mcp-{os.getuid()}"
+    name.mkdir()
+    name.chmod(0o755)
+
+    assert session_paths.create_scratch_dir() == str(name)
+    assert os.stat(name).st_mode & 0o777 == 0o700

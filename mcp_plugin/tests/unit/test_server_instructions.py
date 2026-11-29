@@ -23,8 +23,6 @@ they are the one place every session reads before its first tool call.
 
 # cSpell:ignore mysqlsh MariaDB
 
-import re
-
 import pytest
 
 # The MCP client SDK is required to talk to the stdio server.
@@ -38,7 +36,7 @@ def test_a_client_receives_the_instructions_at_initialize():
     """Over a real stdio transport, not just from the builder."""
     instructions = helpers.server_instructions(["db", "sandbox"])
     # The scratch folder is the running server's own, a fresh one each start
-    scratch = re.search(r"scratch folder (\S+):", instructions).group(1)
+    scratch = helpers.scratch_dir_from(instructions)
 
     assert instructions == server.server_instructions(["db", "sandbox"], scratch_dir=scratch)
 

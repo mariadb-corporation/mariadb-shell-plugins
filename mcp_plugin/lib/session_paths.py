@@ -38,13 +38,14 @@ the synchronous ones too. A multi-tenant server uses neither.
 """
 # cSpell:ignore mkdtemp mcpserver
 
+import asyncio
 import getpass
 import os
 import stat
 import tempfile
 import warnings
 from typing import Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from mcp_plugin.lib import general
@@ -52,6 +53,9 @@ from mcp_plugin.lib import general
 _roots: tuple = ()
 _roots_stale = True
 _scratch_dir: Optional[str] = None
+
+# How long a client may take to answer roots/list before it is taken to have none
+_ROOTS_TIMEOUT = 10
 
 # The methods after which the client's roots may have changed
 _ROOTS_CHANGED = ("notifications/initialized", "notifications/roots/list_changed")
@@ -63,11 +67,6 @@ def paths() -> list:
     return list(_roots) + ([_scratch_dir] if _scratch_dir else [])
 
 
-def scratch_dir() -> Optional[str]:
-    """The scratch folder, or None where the server made none."""
-    return _scratch_dir
-
-
 def create_scratch_dir() -> str:
     """Returns the user's scratch folder, made where it does not exist yet.
 
@@ -76,7 +75,8 @@ def create_scratch_dir() -> str:
     an earlier run wrote is still there. A temp folder can be shared (/tmp
     on Linux), and another user could have made that name first or put a
     link there: an existing one is used only where it is a real folder of
-    this user that nobody else may enter, else a fresh private one is made.
+    this user that nobody else may write to, else a fresh private one is
+    made. One others may still read or enter is made private first.
     """
     global _scratch_dir
 
@@ -85,20 +85,35 @@ def create_scratch_dir() -> str:
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
-        if not _is_private_folder(path):
+        if not _make_private(path):
             path = tempfile.mkdtemp(prefix="mariadb-shell-mcp-")
     _scratch_dir = path
     return path
 
 
-def _is_private_folder(path) -> bool:
-    """Whether a path is a folder, not a link, of this user alone."""
-    info = os.lstat(path)
+def _make_private(path) -> bool:
+    """Whether a path is a folder, not a link, of this user that nobody else
+    may write to; one others may read or enter is made private (0700).
+
+    One others could write to is refused, not repaired: they may have put
+    files or links in it already.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:  # removed again since, by the system's temp cleaner
+        return False
     if not stat.S_ISDIR(info.st_mode):
         return False
     if not hasattr(os, "getuid"):
         return True  # Windows: the temp folder is the user's own
-    return info.st_uid == os.getuid() and not info.st_mode & 0o077
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        return False
+    if info.st_mode & 0o077:
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            return False
+    return True
 
 
 def reset() -> None:
@@ -115,7 +130,9 @@ def root_paths(roots) -> tuple:
         parsed = urlparse(str(root.uri))
         if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
             continue
-        found.append(url2pathname(unquote(parsed.path)))
+        # url2pathname decodes the %-escapes itself; decoding them first as
+        # well would turn a folder named "a%41" into "aA"
+        found.append(url2pathname(parsed.path))
     return tuple(found)
 
 
@@ -133,15 +150,20 @@ async def refresh_roots(session) -> None:
             return
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", MCPDeprecationWarning)
-            result = await session.list_roots()
+            result = await asyncio.wait_for(session.list_roots(), _ROOTS_TIMEOUT)
         _roots = root_paths(result.roots)
     except Exception as e:  # noqa: BLE001 - no roots is the safe answer
         _roots = ()
-        general.log_event(f"server: the client's roots could not be read: {e}")
+        general.log_event(f"server: the client's roots could not be read: {e or type(e).__name__}")
 
 
 class RootsMiddleware:
     """Keeps the client's roots current for :func:`paths` (stdio servers)."""
+
+    def __init__(self):
+        # Tool calls a client sends side by side wait for one roots/list,
+        # so none of them runs with the roots not fetched yet
+        self._refreshing = asyncio.Lock()
 
     async def __call__(self, ctx, call_next):
         global _roots_stale
@@ -151,6 +173,10 @@ class RootsMiddleware:
             if ctx.method in _ROOTS_CHANGED:
                 _roots_stale = True
             return result
-        if ctx.method == "tools/call" and _roots_stale:
-            await refresh_roots(ctx.session)
+        # refresh_roots() clears the stale mark as it starts, so a call that
+        # comes in while it runs waits for it too
+        if ctx.method == "tools/call" and (_roots_stale or self._refreshing.locked()):
+            async with self._refreshing:
+                if _roots_stale:
+                    await refresh_roots(ctx.session)
         return await call_next(ctx)

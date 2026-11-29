@@ -1661,7 +1661,9 @@ def is_path_allowed(path: str, mcp_user_id=None) -> bool:
 
     allowed_paths = get_allowed_paths(mcp_user_id)
     if not general.is_multi_tenant():
-        # The client's roots and the scratch folder, allowed for this run only
+        # The client's roots and the scratch folder, allowed for this run
+        # only. start() fills them only in a single-tenant server; the guard
+        # is a second check so module state never widens a tenant's paths.
         from mcp_plugin.lib import session_paths
 
         allowed_paths = allowed_paths + session_paths.paths()

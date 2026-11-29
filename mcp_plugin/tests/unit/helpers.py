@@ -244,6 +244,13 @@ async def _ainstructions(function_groups):
             return result.instructions
 
 
+def scratch_dir_from(instructions) -> str:
+    """The scratch folder the server's instructions name."""
+    import re
+
+    return re.search(r"scratch folder (.+?): every tool", instructions).group(1)
+
+
 def server_instructions(function_groups):
     """Returns the instructions a server sends its clients over stdio.
 
