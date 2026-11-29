@@ -32,13 +32,10 @@ the page (the document's width and height).
 """
 
 import copy
-import uuid
 from typing import Optional
 
 from msm_plugin.lib import diagrams, layout
 
-# What a layer msm adds looks like where the edit leaves it open; Workbench's
-LAYER_COLOR = "#F0F1FE"
 # The space a layer keeps around the figures it is made for or grows to cover
 LAYER_MARGIN = 20
 # A new note's size where the edit leaves it open
@@ -68,7 +65,8 @@ _CONNECTION_MEMBERS = {
     "drawSplit": bool,
 }
 
-# Each op: the members it needs, and those it may have besides
+# Each op: the members it needs, and those it may have besides; an op in
+# _NEEDS_ONE_MORE needs at least one of the latter
 _OPS = {
     "move_figures": ({"figures"}, {"dx", "dy", "left", "top"}),
     "resize_figure": ({"figure"}, {"width", "height"}),
@@ -82,7 +80,7 @@ _OPS = {
     "put_on_layer": ({"figures", "layer"}, set()),
     "set_connection": ({"table", "foreignKey"}, set(_CONNECTION_MEMBERS)),
 }
-OPS = tuple(_OPS)
+_NEEDS_ONE_MORE = {"resize_figure", "set_figure", "set_layer", "set_connection"}
 
 
 class EditError(ValueError):
@@ -112,7 +110,7 @@ def apply_edits(document: dict, edits) -> tuple:
         op = edit.get("op") if isinstance(edit, dict) else None
         try:
             if op not in _OPS:
-                raise EditError(f"op has to be one of {', '.join(OPS)}.")
+                raise EditError(f"op has to be one of {', '.join(_OPS)}.")
             needs, may = _OPS[op]
             missing = sorted(needs - set(edit))
             if missing:
@@ -123,6 +121,8 @@ def apply_edits(document: dict, edits) -> tuple:
                     f"{', '.join(extra)} does not go with it; it takes "
                     f"{', '.join(sorted(needs | may))}."
                 )
+            if op in _NEEDS_ONE_MORE and not may & set(edit):
+                raise EditError(f"give at least one of {', '.join(sorted(may))}.")
             getattr(diagram, op)(edit)
         except EditError as e:
             raise EditError(f"Edit {number} ({op or 'no op'}): {e}") from None
@@ -135,9 +135,10 @@ def _number(edit: dict, key: str, positive: bool = False) -> Optional[float]:
     value = edit.get(key)
     if value is None:
         return None
-    if not diagrams.is_number(value) or (positive and value <= 0):
-        raise EditError(f"{key} has to be a {'positive ' if positive else ''}number.")
-    return float(value)
+    number = _typed(key, value, float)
+    if positive and number <= 0:
+        raise EditError(f"{key} has to be a positive number.")
+    return number
 
 
 def _typed(key: str, value, kind):
@@ -202,56 +203,36 @@ class _Diagram:
         return self.document["layers"]
 
     def figure(self, ref) -> dict:
-        if not isinstance(ref, str) or not ref:
-            raise EditError("a figure is named by its object's name, its own name or its id.")
-        for figure in self.figures:
-            if figure.get("id") == ref:
-                return figure
-        wanted = ref.lower()
-        found = [figure for figure in self.figures if _figure_label(figure).lower() == wanted]
-        if not found:
-            raise EditError(f"the diagram has no figure `{ref}`.")
-        if len(found) > 1:
-            raise EditError(
-                f"more than one figure is `{ref}`: name one by its id, "
-                + ", ".join(f"`{figure.get('id')}`" for figure in found) + "."
-            )
-        return found[0]
+        return _find(self.figures, ref, _figure_label, "figure",
+                     "its object's name, its own name or its id")
 
     def figure_list(self, edit: dict, key: str = "figures") -> list:
-        found = []
+        found = {}
         for ref in _names(edit, key):
             figure = self.figure(ref)
-            if all(figure is not other for other in found):
-                found.append(figure)
-        return found
+            found.setdefault(id(figure), figure)
+        return list(found.values())
 
     def layer(self, ref) -> dict:
-        if not isinstance(ref, str) or not ref:
-            raise EditError("a layer is named by its name or its id.")
-        for layer in self.layers:
-            if layer.get("id") == ref:
-                return layer
-        found = [layer for layer in self.layers if (layer.get("name") or "").lower() == ref.lower()]
-        if not found:
-            raise EditError(f"the diagram has no layer `{ref}`.")
-        if len(found) > 1:
-            raise EditError(
-                f"more than one layer is `{ref}`: name one by its id, "
-                + ", ".join(f"`{layer.get('id')}`" for layer in found) + "."
-            )
-        return found[0]
+        return _find(self.layers, ref, lambda layer: layer.get("name") or "", "layer",
+                     "its name or its id")
+
+    def layer_name(self, edit: dict, keep: Optional[dict] = None) -> str:
+        """An edit's name for a layer: not empty, nor another layer's."""
+        name = _typed("name", edit["name"], str).strip()
+        if not name:
+            raise EditError("a layer needs a name.")
+        if any(other is not keep and (other.get("name") or "").lower() == name.lower()
+               for other in self.layers):
+            raise EditError(f"the diagram has a layer `{name}` already.")
+        return name
 
     def layer_of(self, figure: dict) -> Optional[dict]:
         layer_id = figure.get("layer")
-        for layer in self.layers:
-            if layer_id is not None and layer.get("id") == layer_id:
-                return layer
-        if layer_id is None:
-            for layer in self.layers:
-                if figure.get("id") in (layer.get("figures") or []):
-                    return layer
-        return None
+        if layer_id is not None:
+            return next((layer for layer in self.layers if layer.get("id") == layer_id), None)
+        return next((layer for layer in self.layers
+                     if figure.get("id") in (layer.get("figures") or [])), None)
 
     def members(self, layer: dict) -> list:
         return [figure for figure in self.figures if self.layer_of(figure) is layer]
@@ -279,13 +260,6 @@ class _Diagram:
         left, top = self.page_position(figure)
         width, height = diagrams.footprint(figure)
         return left, top, left + width, top + height
-
-    def _new_id(self) -> str:
-        while True:
-            new = str(uuid.uuid4())
-            if new not in self._taken:
-                self._taken.add(new)
-                return new
 
     def _set_layer_rect(self, layer: dict, left, top, width, height) -> None:
         """Changes a layer's rectangle; its figures keep their page positions."""
@@ -336,14 +310,8 @@ class _Diagram:
         if not self._changed:
             return
         boxes = [self.box(figure) for figure in self.figures if _placed(figure)]
-        boxes += [_layer_box(layer) for layer in self.layers if _layer_box(layer)]
-        if not boxes:
-            return
-        right = max(box[2] for box in boxes) + layout.MARGIN
-        bottom = max(box[3] for box in boxes) + layout.MARGIN
-        width, height = self.document.get("width"), self.document.get("height")
-        self.document["width"] = float(max(right, width if diagrams.is_number(width) else 0))
-        self.document["height"] = float(max(bottom, height if diagrams.is_number(height) else 0))
+        boxes += [box for box in map(diagrams.layer_box, self.layers) if box]
+        diagrams.grow_page(self.document, boxes, layout.MARGIN)
 
     # --- The ops ----------------------------------------------------------------
 
@@ -361,15 +329,12 @@ class _Diagram:
             dy = top - min(position[1] for position in positions)
         for figure, (page_left, page_top) in zip(figures, positions):
             self.place(figure, page_left + dx, page_top + dy)
-        for layer in {id(self.layer_of(f)): self.layer_of(f) for f in figures}.values():
-            if layer is not None:
-                self._cover(layer)
+        for layer in {id(layer): layer for layer in map(self.layer_of, figures) if layer}.values():
+            self._cover(layer)
 
     def resize_figure(self, edit: dict) -> None:
         figure = self.figure(edit["figure"])
         width, height = _number(edit, "width", True), _number(edit, "height", True)
-        if width is None and height is None:
-            raise EditError("give width, height or both.")
         if width is not None:
             figure["width"] = width
         if height is not None:
@@ -383,11 +348,6 @@ class _Diagram:
     def set_figure(self, edit: dict) -> None:
         figure = self.figure(edit["figure"])
         changes = {key: value for key, value in edit.items() if key not in ("op", "figure")}
-        if not changes:
-            raise EditError(
-                "give a member to set: " + ", ".join(sorted(set(_FIGURE_MEMBERS) | set(_TYPE_MEMBERS)))
-                + "."
-            )
         kind = diagrams.figure_type(figure)
         for key, value in changes.items():
             if key in _TYPE_MEMBERS:
@@ -425,7 +385,7 @@ class _Diagram:
         height = _number(edit, "height", True) or NOTE_SIZE[1]
         color = _typed("color", edit.get("color", diagrams.NOTE_FIGURE_COLOR), str)
         figure = {
-            "id": self._new_id(), "type": diagrams.NOTE_FIGURE, "name": "",
+            "id": diagrams.new_id(self._taken), "type": diagrams.NOTE_FIGURE, "name": "",
             "left": left, "top": top, "width": width, "height": height,
             "color": color, "manualSizing": True, "text": text,
         }
@@ -433,34 +393,27 @@ class _Diagram:
         self._mark("figure", figure["id"], "added")
 
     def add_layer(self, edit: dict) -> None:
-        name = _typed("name", edit["name"], str).strip()
-        if not name:
-            raise EditError("a layer needs a name.")
-        if any((layer.get("name") or "").lower() == name.lower() for layer in self.layers):
-            raise EditError(f"the diagram has a layer `{name}` already.")
+        name = self.layer_name(edit)
         rect = [_number(edit, key, key in ("width", "height"))
                 for key in ("left", "top", "width", "height")]
         figures = self.figure_list(edit) if "figures" in edit else []
         if any(value is not None for value in rect) and None in rect:
             raise EditError("give left, top, width and height together, or none of them.")
-        if rect[0] is None and not figures:
-            raise EditError("give the layer's figures, its left, top, width and height, or both.")
+        if rect[0] is None:
+            if not figures:
+                raise EditError(
+                    "give the layer's figures, its left, top, width and height, or both."
+                )
+            # Empty at the figures' top left corner: covering them grows it
+            boxes = [self.box(figure) for figure in figures]
+            rect = [min(box[0] for box in boxes) - LAYER_MARGIN,
+                    min(box[1] for box in boxes) - LAYER_MARGIN, 0.0, 0.0]
         layer = {
-            "id": self._new_id(), "name": name,
-            "left": rect[0] or 0.0, "top": rect[1] or 0.0,
-            "width": rect[2] or 0.0, "height": rect[3] or 0.0,
-            "color": _typed("color", edit.get("color", LAYER_COLOR), str),
+            "id": diagrams.new_id(self._taken), "name": name,
+            **{key: float(value) for key, value in zip(("left", "top", "width", "height"), rect)},
+            "color": _typed("color", edit.get("color", diagrams.LAYER_COLOR), str),
             "description": "", "figures": [],
         }
-        if rect[0] is None:
-            boxes = [self.box(figure) for figure in figures]
-            left = min(box[0] for box in boxes) - LAYER_MARGIN
-            top = min(box[1] for box in boxes) - LAYER_MARGIN
-            layer.update(
-                left=float(left), top=float(top),
-                width=float(max(box[2] for box in boxes) + LAYER_MARGIN - left),
-                height=float(max(box[3] for box in boxes) + LAYER_MARGIN - top),
-            )
         self.layers.append(layer)
         self._mark("layer", layer["id"], "added")
         for figure in figures:
@@ -469,29 +422,18 @@ class _Diagram:
 
     def set_layer(self, edit: dict) -> None:
         layer = self.layer(edit["layer"])
-        if not any(key in edit for key in ("name", "color", "left", "top", "width", "height")):
-            raise EditError("give a member to set: name, color, left, top, width, height.")
         if "name" in edit:
-            name = _typed("name", edit["name"], str).strip()
-            if not name:
-                raise EditError("a layer needs a name.")
-            if any(other is not layer and (other.get("name") or "").lower() == name.lower()
-                   for other in self.layers):
-                raise EditError(f"the diagram has a layer `{name}` already.")
-            layer["name"] = name
+            layer["name"] = self.layer_name(edit, keep=layer)
         if "color" in edit:
             layer["color"] = _typed("color", edit["color"], str)
         rect = {key: _number(edit, key, key in ("width", "height"))
                 for key in ("left", "top", "width", "height")}
         if any(value is not None for value in rect.values()):
-            left, top = _layer_origin(layer)
-            self._set_layer_rect(
-                layer,
-                left if rect["left"] is None else rect["left"],
-                top if rect["top"] is None else rect["top"],
-                _size(layer.get("width")) if rect["width"] is None else rect["width"],
-                _size(layer.get("height")) if rect["height"] is None else rect["height"],
-            )
+            current = dict(zip(("left", "top"), _layer_origin(layer)),
+                           width=_size(layer.get("width")), height=_size(layer.get("height")))
+            self._set_layer_rect(layer, **{
+                key: current[key] if value is None else value for key, value in rect.items()
+            })
         self._mark("layer", layer.get("id"), "changed")
 
     def move_layer(self, edit: dict) -> None:
@@ -536,12 +478,29 @@ class _Diagram:
                 f"`{table}`; action layout adds the connections of the tables shown."
             )
         changes = {key: value for key, value in edit.items() if key in _CONNECTION_MEMBERS}
-        if not changes:
-            raise EditError("give a member to set: " + ", ".join(_CONNECTION_MEMBERS) + ".")
         for connection in found:
             for key, value in changes.items():
                 connection[key] = _typed(key, value, _CONNECTION_MEMBERS[key])
             self._mark("connection", connection.get("id"), "changed")
+
+
+def _find(items: list, ref, label, what: str, named_by: str) -> dict:
+    """A figure or layer by its id, else by its label (case ignored); one
+    label more than one has is refused, naming their ids."""
+    if not isinstance(ref, str) or not ref:
+        raise EditError(f"a {what} is named by {named_by}.")
+    for item in items:
+        if item.get("id") == ref:
+            return item
+    found = [item for item in items if label(item).lower() == ref.lower()]
+    if not found:
+        raise EditError(f"the diagram has no {what} `{ref}`.")
+    if len(found) > 1:
+        raise EditError(
+            f"more than one {what} is `{ref}`: name one by its id, "
+            + ", ".join(f"`{item.get('id')}`" for item in found) + "."
+        )
+    return found[0]
 
 
 def _figure_label(figure: dict) -> str:
@@ -564,10 +523,3 @@ def _layer_origin(layer: Optional[dict]) -> tuple:
     if layer is None:
         return 0.0, 0.0
     return _size(layer.get("left")), _size(layer.get("top"))
-
-
-def _layer_box(layer: dict) -> Optional[tuple]:
-    if not all(diagrams.is_number(layer.get(key)) for key in ("left", "top", "width", "height")):
-        return None
-    return (layer["left"], layer["top"], layer["left"] + layer["width"],
-            layer["top"] + layer["height"])

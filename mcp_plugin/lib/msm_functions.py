@@ -724,11 +724,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             base_hash,
             **_kwargs(lsp_path=_lsp_path()),
         )
-        result["rows"] = [
-            {**row, "hash": msm_diagrams.diagram_hash(row["document"])}
-            if row["format"] == msm_diagrams.DIAGRAM_FORMAT else row
-            for row in msm_diagrams.elide_row_images(result["rows"])
-        ]
+        result["rows"] = msm_diagrams.elide_row_images(msm_diagrams.with_hashes(result["rows"]))
         return result
 
     @tool(name="msm.get_object_templates", gui_only=True, read_only=True)

@@ -348,7 +348,7 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.get_schema_diagram_image` | `get_schema_diagram_image` (`msm_plugin/modeling.py`) |
 | `msm.update_schema_definition` | `update_schema_definition` (`msm_plugin/modeling.py`) |
 | `msm.edit_schema` | `edit_schema` (`msm_plugin/modeling.py`) |
-| `msm.edit_schema_diagram` | `edit_schema_diagram`, by `action`: `create_schema_diagram`, `layout_schema_diagram`, `set_schema_diagram`, `lib.modeling.edit_diagram`, `rename_schema_diagram`, `remove_schema_diagram` (`msm_plugin/modeling.py`) |
+| `msm.edit_schema_diagram` | `edit_schema_diagram` (`msm_plugin/modeling.py`), by `action`: `lib.modeling`'s `create_diagram`, `layout_diagram`, `set_diagram`, `edit_diagram`, `rename_diagram`, `remove_diagram` |
 | `msm.import_workbench_model` | `import_workbench_model` (`msm_plugin/modeling.py`) |
 
 The diagram tools work on MSM Section 160 of the development script, the

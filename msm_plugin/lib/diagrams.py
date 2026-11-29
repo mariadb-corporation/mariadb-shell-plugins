@@ -41,6 +41,7 @@ made from an outline.
 import hashlib
 import json
 import re
+import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -265,9 +266,16 @@ def diagram_hash(document: dict) -> str:
     """The hash of a stored diagram, as its readers get it: without the
     pictures (elide_images), whose sizes still count. A caller hands it back
     as base_hash; it is opaque to them."""
-    text = json.dumps(elide_images(document), sort_keys=True, ensure_ascii=False,
-                      separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return source_hash(json.dumps(elide_images(document), sort_keys=True, ensure_ascii=False,
+                                  separators=(",", ":")))
+
+
+def with_hashes(rows: list) -> list:
+    """The rows of the diagrams VIEW, each diagram's with its hash (diagram_hash)."""
+    return [
+        {**row, "hash": diagram_hash(row["document"])} if row["format"] == DIAGRAM_FORMAT else row
+        for row in rows
+    ]
 
 
 def check_diagram_hash(name: str, document: Optional[dict], base_hash: Optional[str]) -> None:
@@ -552,6 +560,7 @@ ROUTINE_FIGURE_COLOR = "#98D8A5"
 EVENT_FIGURE_COLOR = "#F5C39A"
 SEQUENCE_FIGURE_COLOR = "#C9B8E8"
 NOTE_FIGURE_COLOR = "#FEFDED"
+LAYER_COLOR = "#F0F1FE"
 # The names of the group figures msm adds to a diagram.
 ROUTINE_GROUP_NAME = "Routines"
 EVENT_GROUP_NAME = "Events"
@@ -701,6 +710,36 @@ def is_upright(figure: dict) -> bool:
     if isinstance(upright, bool):
         return upright
     return figure_type(figure) == REST_OBJECT_FIGURE
+
+
+def new_id(taken: set) -> str:
+    """A new figure, layer or connection id, not among those taken; it joins them."""
+    while True:
+        new = str(uuid.uuid4())
+        if new not in taken:
+            taken.add(new)
+            return new
+
+
+def layer_box(layer: dict) -> Optional[tuple]:
+    """A layer's (left, top, right, bottom) on the page; None where its
+    rectangle is not four numbers."""
+    if not all(is_number(layer.get(key)) for key in ("left", "top", "width", "height")):
+        return None
+    return (layer["left"], layer["top"], layer["left"] + layer["width"],
+            layer["top"] + layer["height"])
+
+
+def grow_page(diagram: dict, boxes: list, margin: float) -> None:
+    """Grows a diagram's page (width, height) to cover boxes ((left, top,
+    right, bottom) on the page) with a margin; it never shrinks."""
+    if not boxes:
+        return
+    right = max(box[2] for box in boxes) + margin
+    bottom = max(box[3] for box in boxes) + margin
+    width, height = diagram.get("width"), diagram.get("height")
+    diagram["width"] = float(max(right, width if is_number(width) else 0))
+    diagram["height"] = float(max(bottom, height if is_number(height) else 0))
 
 
 def footprint(figure: dict) -> tuple:
