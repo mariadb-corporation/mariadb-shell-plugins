@@ -168,7 +168,9 @@ session machinery the db tools sit on is in
   - The client's roots, stdio only (an HTTP client's roots are folders on its machine):
     `RootsMiddleware` (on `server.middleware`) marks them stale on
     `notifications/initialized` and `notifications/roots/list_changed` and fetches
-    `roots/list` before the next `tools/call`, mid-request like elicitation. Claude Code
+    `roots/list` before the next `tools/call`, mid-request like elicitation; calls sent
+    side by side wait on one fetch (an `asyncio.Lock`), and a client that does not answer
+    within 10 s (`_ROOTS_TIMEOUT`) has none. Claude Code
     answers with the project folder the user trusted, VS Code with its workspace folders. A
     client without the capability, or on 2026-07-28 (roots deprecated, SEP-2577, no
     back-channel), has none; the `MCPDeprecationWarning` is silenced. Not the server's
@@ -177,8 +179,11 @@ session machinery the db tools sit on is in
     (mode 0700) and named in the server instructions; the same folder every run (a server
     killed by its client runs no cleanup, so one per run piled up), never emptied by the
     server. An existing one is used only if it is a real folder of this user nobody else
-    may enter (a shared /tmp: someone may have made the name first or planted a link),
-    else a fresh `mkdtemp` one.
+    may write to (a shared /tmp: someone may have made the name first or planted a link);
+    one others may only read or enter is made 0700 first. Otherwise a fresh `mkdtemp`
+    one: a folder others could write to may hold their files already, which chmod would
+    not remove. Root URIs are decoded once (`url2pathname`; an extra `unquote` turned
+    `a%41` into `aA`).
   - Tests: `tests/unit/test_session_paths.py` (stdio through `helpers.mcp_session(roots=)`).
 
 - **dba group and task tools:** `general.FUNCTION_GROUP_DBA`; the
