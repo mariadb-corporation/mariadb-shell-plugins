@@ -371,12 +371,10 @@ def write_sections_to_file(
             f"The file {file_path} already exists. Please explicitly allow to replace existing files."
         )
 
-    with open(file_path, "w") as f:
-        f.write(
-            "\n".join(
-                sections[section_id].get("full_content") for section_id in sections
-            )
-        )
+    lib.sections.write_text(
+        file_path,
+        "\n".join(sections[section_id].get("full_content") for section_id in sections),
+    )
 
 
 def convert_string_to_valid_filename(name: str) -> str:
@@ -744,8 +742,7 @@ def project_settings_text(settings: dict) -> str:
 def write_project_settings(schema_project_path: str, settings: dict) -> str:
     """Writes a project's msm.project.json (project_settings_text); its path."""
     path = os.path.join(schema_project_path, "msm.project.json")
-    with open(path, "w") as f:
-        f.write(project_settings_text(settings))
+    lib.sections.write_text(path, project_settings_text(settings))
     return path
 
 

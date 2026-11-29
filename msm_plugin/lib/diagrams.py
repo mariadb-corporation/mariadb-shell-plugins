@@ -253,6 +253,47 @@ def parse_view_sql(sql: str) -> list:
 # The schema snapshot
 
 
+class StaleSchemaError(ValueError):
+    """The development script changed since the snapshot the edits are for."""
+
+
+class StaleDiagramError(StaleSchemaError):
+    """A diagram changed since the version a change was made against."""
+
+
+def diagram_hash(document: dict) -> str:
+    """The hash of a stored diagram, as its readers get it: without the
+    pictures (elide_images), whose sizes still count. A caller hands it back
+    as base_hash; it is opaque to them."""
+    text = json.dumps(elide_images(document), sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_diagram_hash(name: str, document: Optional[dict], base_hash: Optional[str]) -> None:
+    """Refuses a change made against another version of a diagram.
+
+    Args:
+        name: The diagram's name.
+        document: The stored document, or None where there is no such diagram.
+        base_hash: The diagram_hash() the change was made against; None
+            checks nothing.
+
+    Raises:
+        StaleDiagramError: Where the stored diagram's hash is another.
+    """
+    if base_hash is None:
+        return
+    if document is None:
+        raise StaleDiagramError(f"The diagram `{name}` does not exist, so no base_hash matches.")
+    stored = diagram_hash(document)
+    if base_hash != stored:
+        raise StaleDiagramError(
+            f"The diagram `{name}` changed since the version the change was made against "
+            f"(`{base_hash}`, now `{stored}`): read it again and redo the change."
+        )
+
+
 def source_hash(text: str) -> str:
     """The hash a snapshot records of the SQL it was made from."""
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()

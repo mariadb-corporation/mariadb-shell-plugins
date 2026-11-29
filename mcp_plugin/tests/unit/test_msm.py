@@ -668,7 +668,7 @@ def _parameters(tools, name):
 AGENT_TOOLS = {
     "msm.create_project", "msm.list_projects", "msm.get_project_information",
     "msm.set_development_version", "msm.get_section_sql_content",
-    "msm.set_section_sql_content", "msm.set_schema_statements",
+    "msm.set_section_sql_content", "msm.set_schema_statements", "msm.edit_schema",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
     "msm.list_live_schema_objects", "msm.import_live_schema",
     "msm.get_schema_diagrams", "msm.edit_schema_diagram",
@@ -687,7 +687,7 @@ def test_an_agent_is_served_the_agent_tools_and_the_extension_every_tool(gui_mod
 
     every_tool = registered()
     assert AGENT_TOOLS < every_tool
-    assert {"msm.edit_schema", "msm.get_schema_diagram_image", "msm.add_project"} <= every_tool
+    assert {"msm.get_schema_diagram_image", "msm.add_project"} <= every_tool
     general.set_gui_mode(False)
     assert registered() == AGENT_TOOLS
 
@@ -1044,6 +1044,7 @@ def test_diagrams_are_kept_through_the_tools(project_lists, allowed_temp_dir):
     }
     _set_diagram(tools, path, _diagram())
     listed = _call(tools, "msm.get_schema_diagrams", path)
+    assert listed["diagrams"][0].pop("hash").startswith("sha256:")
     assert listed["diagrams"] == [{"name": "Main", "figures": 1, "connections": 0}]
     rows = _call(tools, "msm.get_schema_diagrams", path, "Main")
     assert [row["name"] for row in rows] == ["Main"]
@@ -1069,6 +1070,36 @@ def test_diagrams_are_kept_through_the_tools(project_lists, allowed_temp_dir):
     assert _call(tools, "msm.get_schema_diagrams", path, all_rows=True) == []
 
 
+def test_a_diagram_is_edited_against_the_hash_it_was_read_with(project_lists, allowed_temp_dir):
+    """Two servers may write one project: a change made against an older
+    version of a diagram is refused, so neither overwrites the other."""
+    tools = helpers.msm_tools()
+    path = _diagram_project(tools, allowed_temp_dir)
+    first = _set_diagram(tools, path, _diagram())["hash"]
+    assert _call(tools, "msm.get_schema_diagrams", path)["diagrams"][0]["hash"] == first
+
+    moved = _call(
+        tools, "msm.edit_schema_diagram", "edit", "Main", path,
+        edits=[{"op": "move_figures", "figures": ["customer"], "dx": 40, "dy": 0},
+               {"op": "add_layer", "name": "Core", "figures": ["customer"]}],
+        base_hash=first,
+    )
+    assert moved["hash"] != first and moved["files"]
+    assert [(c["type"], c["action"]) for c in moved["changed"]] == [
+        ("figure", "changed"), ("layer", "added")
+    ]
+    row = _call(tools, "msm.get_schema_diagrams", path, "Main")[-1]
+    assert row["hash"] == moved["hash"]
+    assert row["document"]["figures"][0]["layer"] == row["document"]["layers"][0]["id"]
+
+    with pytest.raises(Exception, match="The diagram `Main` changed since the version"):
+        _call(tools, "msm.edit_schema_diagram", "set", schema_project_path=path,
+              document=_diagram(), base_hash=first)
+    with pytest.raises(Exception, match="base_hash does not go with action rename"):
+        _call(tools, "msm.edit_schema_diagram", "rename", "Main", path, new_name="X",
+              base_hash=first)
+
+
 @pytest.mark.skipif(msm_lsp.find_lsp() is None, reason="no mariadb-lsp binary")
 def test_the_schema_snapshot_is_made_through_the_tools(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
@@ -1083,6 +1114,7 @@ def test_the_schema_snapshot_is_made_through_the_tools(project_lists, allowed_te
     assert _call(tools, "msm.get_schema_diagrams", path)["schema_definition"] == {
         "tables": 2,
         "current": True,
+        "source_hash": schema["document"]["source_hash"],
     }
 
 
@@ -1361,4 +1393,5 @@ def test_a_workbench_model_is_imported_through_the_tools(project_lists, allowed_
         result["project_path"]
     ]
     listed = _call(tools, "msm.get_schema_diagrams", result["project_path"])
+    assert listed["schema_definition"].pop("source_hash").startswith("sha256:")
     assert listed["schema_definition"] == {"tables": 1, "current": True}

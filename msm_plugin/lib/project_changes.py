@@ -38,15 +38,28 @@ edit_schema (the snapshot its base_hash is checked against). The bump after
 them then finds nothing left to do.
 
 A function only ever called from a marked one needs no mark of its own.
+
+The outermost marked call also holds the project's write lock (project_lock)
+from before it reads the project until the years are moved, so two servers
+changing one project - the VS Code extension's and an agent's - take turns
+instead of the last writer winning. Reads take no lock: every file is
+replaced whole (sections.write_text), so a reader sees it before or after.
 """
 
+import contextlib
 import contextvars
 import functools
+import getpass
+import hashlib
 import inspect
+import os
+import tempfile
 from typing import Callable, Optional
 
 # Whether a marked call is running in this context
 _in_change = contextvars.ContextVar("msm_in_project_change", default=False)
+# The projects whose write lock this context holds (project_lock)
+_held_locks = contextvars.ContextVar("msm_held_project_locks", default=frozenset())
 
 
 def changes_project(function: Callable):
@@ -70,15 +83,15 @@ def changes_project(function: Callable):
     def wrapper(*args, **kwargs):
         if _in_change.get():
             return function(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        path = _project_path(bound.arguments)
         token = _in_change.set(True)
         try:
-            result = function(*args, **kwargs)
-            # An empty list of the files written: nothing was written
-            if result != []:
-                bound = signature.bind(*args, **kwargs)
-                bound.apply_defaults()
-                path = _project_path(bound.arguments)
-                if path is not None:
+            with project_lock(path):
+                result = function(*args, **kwargs)
+                # An empty list of the files written: nothing was written
+                if result != [] and path is not None:
                     from msm_plugin.lib import management
 
                     management.update_copyright_years(path)
@@ -87,6 +100,39 @@ def changes_project(function: Callable):
             _in_change.reset(token)
 
     return wrapper
+
+
+@contextlib.contextmanager
+def project_lock(schema_project_path: Optional[str]):
+    """Holds the write lock of a schema project; none for no project yet.
+
+    Advisory (projects.file_lock), on a lock file outside the project, so
+    nothing appears in it: ``<temp>/mariadb-shell-msm-locks-<user>/<hash>.lock``,
+    the hash of the project's real path in the spelling projects compare by.
+    Every process of the user finds the same file. Taken again inside
+    itself (a caller that reads the result back under the same lock), it
+    holds it already: a second flock would wait for the first.
+    """
+    if not schema_project_path or not os.path.isdir(schema_project_path):
+        yield
+        return
+    from msm_plugin.lib import projects
+
+    real = projects._folded(os.path.realpath(schema_project_path))
+    held = _held_locks.get()
+    if real in held:
+        yield
+        return
+    owner = os.getuid() if hasattr(os, "getuid") else getpass.getuser()
+    folder = os.path.join(tempfile.gettempdir(), f"mariadb-shell-msm-locks-{owner}")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    name = hashlib.sha256(real.encode("utf-8")).hexdigest()[:32]
+    with projects.file_lock(os.path.join(folder, name)):
+        token = _held_locks.set(held | {real})
+        try:
+            yield
+        finally:
+            _held_locks.reset(token)
 
 
 def _project_path(arguments: dict) -> Optional[str]:

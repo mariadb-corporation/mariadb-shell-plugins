@@ -514,25 +514,30 @@ _DIAGRAM_ACTIONS = {
     "create": (create_schema_diagram, {"tables", "views", "routines", "events", "sequences"}),
     "layout": (layout_schema_diagram,
                {"tables", "views", "routines", "events", "sequences", "keep_placed"}),
-    "set": (set_schema_diagram, {"document"}),
+    "set": (set_schema_diagram, {"document", "base_hash"}),
+    "edit": (None, {"edits", "base_hash"}),
     "rename": (rename_schema_diagram, {"new_name"}),
     "remove": (remove_schema_diagram, set()),
 }
 
 
 def edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
-    """Creates, lays out, sets, renames or removes a diagram, as the
+    """Creates, lays out, sets, edits, renames or removes a diagram, as the
     function of that action does (the mcp tool msm.edit_schema_diagram).
 
+    The project's write lock is held from the action until the diagram's
+    hash is read back, so the hash is that of what the action wrote.
+
     Args:
-        action: create, layout, set, rename or remove.
+        action: create, layout, set, edit, rename or remove.
         name: The diagram's name; set takes it from the document instead.
         **kwargs: schema_project_path and lsp_path, and the arguments of
             the action (_DIAGRAM_ACTIONS); one of another action is
             refused, naming the action and what it takes.
 
     Returns:
-        The action's result, with files: the files written.
+        The action's result, with files: the files written, and but for
+        remove hash: the diagram's hash (lib.diagrams.diagram_hash) after it.
     """
     if action not in _DIAGRAM_ACTIONS:
         raise ValueError(
@@ -553,16 +558,36 @@ def edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
             )
         if "document" not in given:
             raise ValueError("Action set needs the document.")
-        return {"files": set_schema_diagram(given.get("document"), **common)}
-    if name is None:
+    elif name is None:
         raise ValueError(f"Action {action} needs the diagram's name.")
-    if action == "rename":
-        if "new_name" not in given:
-            raise ValueError("Action rename needs new_name.")
-        return {"files": rename_schema_diagram(name, given["new_name"], **common)}
-    if action == "remove":
-        return {"files": remove_schema_diagram(name, **common)}
-    return function(name, **given, **common)
+    if action == "rename" and "new_name" not in given:
+        raise ValueError("Action rename needs new_name.")
+    if action == "edit" and "edits" not in given:
+        raise ValueError("Action edit needs edits, a list of {op, ...}.")
+
+    project = _project(common)
+    with lib.project_changes.project_lock(project):
+        if action == "set":
+            document = _plain(given["document"])
+            result = {
+                "files": lib.modeling.set_diagram(project, document, given.get("base_hash"))
+            }
+            name = document.get("name")
+        elif action == "edit":
+            result = lib.modeling.edit_diagram(
+                project, name, _plain(given["edits"]), given.get("base_hash")
+            )
+        elif action == "rename":
+            result = {"files": rename_schema_diagram(name, given["new_name"], **common)}
+            name = given["new_name"].strip()
+        elif action == "remove":
+            return {"files": remove_schema_diagram(name, **common)}
+        else:
+            result = function(name, **given, **common)
+            if result is None:  # printed instead, in an interactive shell
+                return None
+        result["hash"] = lib.modeling.diagram_hash(project, name)
+    return result
 
 
 def _prompted_copyright_holder(kwargs) -> str:
