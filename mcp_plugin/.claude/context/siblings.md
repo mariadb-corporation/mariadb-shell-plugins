@@ -40,17 +40,20 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   and `mcp_access_only=not is_gui_mode()` (dependency warnings never name hidden projects).
   Tests in `test_msm.py`: restricted, released, and a real rename when a binary with the
   `rename_schema` edit op is found (`MSM_TEST_LSP`, patched into `config.get_lsp_path`).
-- **Schema diagrams (#82 section 160, #83 layout, #84 Workbench import, #85 views/routines/notes/images):** ten tools in
+- **Schema diagrams (#82 section 160, #83 layout, #84 Workbench import, #85 views/routines/notes/images):** six tools in
   `lib/msm_functions.py` over `msm_plugin.modeling` (imported as `msm_modeling`):
-  `msm.list_schema_diagrams`, `msm.get_schema_diagrams`, `msm.get_schema_diagram_image`
+  `msm.get_schema_diagrams` (the summary by default, `list_schema_diagrams`; with
+  `diagram` that row and the snapshot, with `all_rows` every row: reads only),
+  `msm.get_schema_diagram_image`
   (one ImageFigure's picture, the data URL `get_schema_diagrams` elides; for the VS Code
   extension's diagram viewer), `msm.edit_schema` (schema edits made in the SQL through
   `mariadb-lsp edit`, rows returned with pictures elided like `get_schema_diagrams`; the
   `lsp_path` is passed as for the snapshot tools), `msm.update_schema_definition`,
-  `msm.set_schema_diagram`, `msm.remove_schema_diagram`, `msm.create_schema_diagram`
-  and `msm.layout_schema_diagram` (both pass `lsp_path`: they make the snapshot again
-  when the script changed; `tables`, `views` and `routines` name what to show, tables
-  only by default), and `msm.import_workbench_model` (authorized like
+  `msm.edit_schema_diagram(action, diagram, ...)` (every write: `create`, `layout`,
+  `set`, `rename`, `remove`; an argument of another action is refused, naming the action
+  and what it takes; every answer a dict with `files`; create and layout pass
+  `lsp_path`: they make the snapshot again when the script changed; `tables`, `views`,
+  `routines`, `events`, `sequences` name what to show, tables only by default), and `msm.import_workbench_model` (authorized like
   `msm.create_project`: the .mwb and target_path through `require_allowed_path`, the
   project folder - its name from the model's schema, so the model is read first in a
   worker thread - through `require_project_access`; registered with the `mcp_access` GUI
