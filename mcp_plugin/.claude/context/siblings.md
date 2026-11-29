@@ -74,6 +74,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   around `run_sync`. `lsp_path` is only `mcp setup --lspPath` (`config.get_lsp_path()`);
   without it msm searches itself (shell folder, PATH, ~/.local/bin), so no `--version`
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
+- **Project information:** `msm.get_project_information` returns the settings and every
+  version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
+  ...; msm's `lib.management.get_project_info`). There are no separate version tools.
 - **Schema statement tool:** `msm.set_schema_statements(statements, base_hash?, expect?,
   renames?, dropped_columns?, replaces?)` is the one SQL-in tool for schema objects AND
   REST items: CREATE and DROP statements of both, mixed, one change (msm's

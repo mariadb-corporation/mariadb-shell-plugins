@@ -175,7 +175,7 @@ def test_stdio_deploy_schema_requires_the_db_group():
     assert "msm.deploy_schema" not in msm_only
     # The tools registered around it are unaffected by the gate.
     assert "msm.create_project" in msm_only
-    assert "msm.get_deployment_script_versions" in msm_only
+    assert "msm.generate_deployment_script" in msm_only
 
     # msm.import_live_schema too, and with it the task tools that follow it
     assert "msm.import_live_schema" not in msm_only and "task.get" not in msm_only
@@ -186,7 +186,7 @@ def test_stdio_deploy_schema_requires_the_db_group():
     # A server without --gui: no gui_only tool (AGENT_TOOLS below)
     assert "msm.online_alter_table" not in with_db and "task.get" in with_db
     assert "msm.import_live_schema" in with_db and "msm.list_live_schema_objects" in with_db
-    assert "msm.get_deployment_script_versions" in with_db
+    assert "msm.generate_deployment_script" in with_db
     assert "db.connect" in with_db
 
 
@@ -233,31 +233,9 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                 )
             )
             assert info["currentDevelopmentVersion"] == "0.0.1"
-
-            assert payload(
-                await call(
-                    "msm.get_released_versions",
-                    {"schema_project_path": project_path},
-                )
-            ) in ([], None)
-            assert payload(
-                await call(
-                    "msm.get_last_released_version",
-                    {"schema_project_path": project_path},
-                )
-            ) is None
-            assert payload(
-                await call(
-                    "msm.get_last_deployment_version",
-                    {"schema_project_path": project_path},
-                )
-            ) is None
-            assert payload(
-                await call(
-                    "msm.get_deployment_script_versions",
-                    {"schema_project_path": project_path},
-                )
-            ) in ([], None)
+            assert info["lastReleasedVersion"] is None
+            assert info["releasedVersions"] == [] and info["deploymentScriptVersions"] == []
+            assert info["missingDeploymentScripts"] == []
 
             # Bump the development version and confirm it round-trips, then set
             # it back so the release below is created as 0.0.1.
@@ -319,19 +297,17 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             )
             assert isinstance(generated, list) and len(generated) == 1
 
-            # The release now shows up as the last released version.
-            assert payload(
+            # The release now shows up as the last released version, still
+            # without its deployment script.
+            info = payload(
                 await call(
-                    "msm.get_released_versions",
+                    "msm.get_project_information",
                     {"schema_project_path": project_path},
                 )
-            ) == [[0, 0, 1]]
-            assert payload(
-                await call(
-                    "msm.get_last_released_version",
-                    {"schema_project_path": project_path},
-                )
-            ) == [0, 0, 1]
+            )
+            assert info["lastReleasedVersion"] == "0.0.1"
+            assert info["releasedVersions"] == ["0.0.1"]
+            assert info["missingDeploymentScripts"] == ["0.0.1"]
 
             # Generate the deployment script for the release; it must be created
             # as a real file and then be listed among the deployment versions.
@@ -344,12 +320,14 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             assert isinstance(deployment_script, str) and os.path.isfile(
                 deployment_script
             )
-            assert payload(
+            info = payload(
                 await call(
-                    "msm.get_deployment_script_versions",
+                    "msm.get_project_information",
                     {"schema_project_path": project_path},
                 )
-            ) == [[0, 0, 1]]
+            )
+            assert info["deploymentScriptVersions"] == ["0.0.1"]
+            assert info["missingDeploymentScripts"] == []
 
             # Deploy the release onto the sandbox. msm.deploy_schema is the only
             # msm tool that needs a database connection, so the db group is
@@ -683,9 +661,7 @@ def _parameters(tools, name):
 # release and deploy a schema project with SQL.
 AGENT_TOOLS = {
     "msm.create_project", "msm.list_projects", "msm.get_project_information",
-    "msm.set_development_version", "msm.get_released_versions",
-    "msm.get_last_released_version", "msm.get_last_deployment_version",
-    "msm.get_deployment_script_versions", "msm.get_section_sql_content",
+    "msm.set_development_version", "msm.get_section_sql_content",
     "msm.set_section_sql_content", "msm.set_schema_statements",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
     "msm.list_live_schema_objects", "msm.import_live_schema",
@@ -784,7 +760,7 @@ def test_an_agent_cannot_reach_a_project_kept_from_it(project_lists, allowed_tem
 
     refused = [
         ("msm.get_project_information", (), {"schema_project_path": shop}),
-        ("msm.get_released_versions", (), {"schema_project_path": shop}),
+        ("msm.generate_deployment_script", ("0.0.1",), {"schema_project_path": shop}),
         ("msm.prepare_release", ("0.0.1",), {"schema_project_path": shop}),
         ("msm.get_section_sql_content", (os.path.join(shop, "x.sql"), "100"), {}),
         ("msm.add_project", (shop,), {"caption": "mine now"}),

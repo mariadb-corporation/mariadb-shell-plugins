@@ -1508,24 +1508,35 @@ def get_project_info(schema_project_path: str) -> dict:
         schema_project_path: The path to the schema project folder.
 
     Returns:
-        A dict with information about the project
+        The project's settings (msm.project.json), and its versions as
+        "major.minor.patch": currentDevelopmentVersion, lastReleasedVersion
+        (None before the first release), releasedVersions and
+        deploymentScriptVersions (oldest first), and
+        missingDeploymentScripts: the released versions without a
+        deployment script, which deploy_schema needs for each of them.
+        schemaDevelopmentFilePath is the development script.
     """
 
     project_info = get_project_settings(schema_project_path)
     project_info["currentDevelopmentVersion"] = get_schema_development_version(
         schema_project_path=schema_project_path
     )
-    last_released_version = get_last_released_version(schema_project_path)
-    project_info["lastReleasedVersion"] = (
-        "%d.%d.%d" % tuple(last_released_version)
-        if last_released_version is not None
-        else None
-    )
+    released = [_version_text(v) for v in get_released_versions(schema_project_path)]
+    scripts = [_version_text(v) for v in get_deployment_script_versions(schema_project_path)]
+    project_info["lastReleasedVersion"] = released[-1] if released else None
+    project_info["releasedVersions"] = released
+    project_info["deploymentScriptVersions"] = scripts
+    project_info["missingDeploymentScripts"] = [v for v in released if v not in scripts]
     project_info["schemaDevelopmentFilePath"] = get_schema_development_file_path(
         schema_project_path
     )
 
     return project_info
+
+
+def _version_text(version: list) -> str:
+    """[1, 0, 0] as "1.0.0"."""
+    return "%d.%d.%d" % tuple(version)
 
 
 def sql_content_has_no_statement(

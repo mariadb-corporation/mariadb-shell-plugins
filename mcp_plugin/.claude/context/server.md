@@ -53,7 +53,7 @@ session machinery the db tools sit on is in
     `update_schema_definition`, `split_sections`, `edit_schema`, `get_object_templates`,
     `dump_rest_sdk`, `import_workbench_model`, `rename_schema`, the online-ALTER
     settings/defaults, `set_project_settings`, `online_alter_table`); an agent gets the
-    other 26. Only msm uses the flag so far; db (`is_gui_mode()` branch) and extension
+    others (`AGENT_TOOLS` in `tests/unit/test_msm.py`). Only msm uses the flag so far; db (`is_gui_mode()` branch) and extension
     groups (`mcp["gui"]`) gate their own way, a candidate to move onto it. The
     in-process msm tests register every tool through `helpers.msm_tools()`, which
     patches `serves_gui_only_tools`.
@@ -274,7 +274,7 @@ session machinery the db tools sit on is in
 - **Never guard a tool registration with an early `return` in a registrar** — the tools
   defined AFTER it silently stop being registered. `msm.deploy_schema`'s gate first used
   `if db not in function_groups: return` placed mid-registrar, which would have dropped
-  `msm.get_deployment_script_versions` from every msm-only server. Register conditional
+  every tool defined after it from every msm-only server. Register conditional
   tools LAST, inside an `if`, and assert the neighbouring tools still exist in both
   configurations (`test_stdio_deploy_schema_requires_the_db_group` does).
 
