@@ -297,8 +297,8 @@ The following tools wrap the corresponding functions of the MariaDB Schema
 Management (`msm`) plugin. A server started without `--gui` serves only the
 tools an agent needs to develop, release and deploy a schema with SQL and to
 keep its diagrams (the others are registered `gui_only`): `create_project`,
-`list_projects`, `get_project_information`, `set_development_version`, the four
-version getters, `get_section_sql_content`, `set_section_sql_content`,
+`list_projects`, `get_project_information`, `set_development_version`,
+`get_section_sql_content`, `set_section_sql_content`,
 `set_schema_statements`, the diagram tools `list_schema_diagrams`,
 `get_schema_diagrams`, `create_schema_diagram`, `layout_schema_diagram`,
 `set_schema_diagram`, `rename_schema_diagram` and `remove_schema_diagram`,
@@ -325,15 +325,11 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.create_project` | `create_new_project_folder` |
 | `msm.get_project_information` | `get_project_information` |
 | `msm.set_development_version` | `set_development_version` |
-| `msm.get_released_versions` | `get_released_versions` |
-| `msm.get_last_released_version` | `get_last_released_version` |
-| `msm.get_last_deployment_version` | `get_last_deployment_version` |
 | `msm.prepare_release` | `prepare_release` |
 | `msm.get_section_sql_content` | `get_sql_content_from_section` |
 | `msm.set_section_sql_content` | `set_section_sql_content` |
 | `msm.split_sections` | `split_sections` |
 | `msm.generate_deployment_script` | `generate_deployment_script` |
-| `msm.get_deployment_script_versions` | `get_deployment_script_versions` |
 | `msm.deploy_schema` | `deploy_schema` |
 | `msm.online_alter_table` | `online_alter_table` (as a task; with the db group) |
 | `msm.get_object_templates` | `get_object_templates` (`msm_plugin/modeling.py`) |

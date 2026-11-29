@@ -74,6 +74,22 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   around `run_sync`. `lsp_path` is only `mcp setup --lspPath` (`config.get_lsp_path()`);
   without it msm searches itself (shell folder, PATH, ~/.local/bin), so no `--version`
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
+- **Fewer msm tools, what is left** (the user's plan; rules: never merge a read with a
+  write, as clients approve per tool; merge only where one call does what several could
+  not; one tool name for agents and `--gui`, no aliases; the shell functions stay apart):
+  - `msm.list_schema_diagrams` into `msm.get_schema_diagrams` (no `diagram`: the summary
+    list; names: those documents and the snapshot).
+  - `create_schema_diagram`, `layout_schema_diagram`, `set_schema_diagram`,
+    `rename_schema_diagram`, `remove_schema_diagram` into
+    `msm.edit_schema_diagram(diagram, action, ...)`; errors name the action whose
+    argument is wrong.
+  - Then mark the read tools `readOnlyHint`: built-in tools carry no annotations yet
+    (`tool_registrar.tool` passes none; only extension functions get `ToolAnnotations`,
+    `extension_functions.py`).
+  Each step needs the extension and the ai-plugins skills switched in the same release.
+- **Project information:** `msm.get_project_information` returns the settings and every
+  version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
+  `unreleasedDeploymentScripts`, ...; msm's `lib.management.get_project_info`). There are no separate version tools.
 - **Schema statement tool:** `msm.set_schema_statements(statements, base_hash?, expect?,
   renames?, dropped_columns?, replaces?)` is the one SQL-in tool for schema objects AND
   REST items: CREATE and DROP statements of both, mixed, one change (msm's

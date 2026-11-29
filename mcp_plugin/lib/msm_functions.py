@@ -414,14 +414,23 @@ def register_msm_tools(server, function_groups=()) -> None:
         ctx: Context,
         schema_project_path: Optional[str] = None,
     ) -> Optional[dict]:
-        """Returns information about a database schema project.
+        """Returns a schema project's settings and versions.
 
         Args:
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
 
         Returns:
-            A dict with information about the schema project.
+            The settings of msm.project.json (schemaName, copyrights,
+            license, ...), and the versions as "major.minor.patch":
+            currentDevelopmentVersion; lastReleasedVersion (null before the
+            first release); releasedVersions and deploymentScriptVersions,
+            oldest first; what keeps msm.deploy_schema from running:
+            missingDeploymentScripts, the released versions without a
+            deployment script (generate each with
+            msm.generate_deployment_script), and unreleasedDeploymentScripts,
+            deployment scripts of no release; and schemaDevelopmentFilePath,
+            the development script.
         """
         await _authorize_project(ctx, schema_project_path)
         return msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
@@ -446,59 +455,6 @@ def register_msm_tools(server, function_groups=()) -> None:
         # the project's includes for the snapshot's hash
         return await _in_project(
             ctx, schema_project_path, msm.set_development_version, **_kwargs(version=version)
-        )
-
-    @tool(name="msm.get_released_versions")
-    async def get_released_versions(
-        ctx: Context,
-        schema_project_path: Optional[str] = None,
-    ) -> Optional[list]:
-        """Returns all released versions of a database schema.
-
-        Args:
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            The list of released versions.
-        """
-        await _authorize_project(ctx, schema_project_path)
-        return msm.get_released_versions(**_kwargs(schema_project_path=schema_project_path))
-
-    @tool(name="msm.get_last_released_version")
-    async def get_last_released_version(
-        ctx: Context,
-        schema_project_path: Optional[str] = None,
-    ) -> Optional[list]:
-        """Returns the last released version of a database schema.
-
-        Args:
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            The last released version.
-        """
-        await _authorize_project(ctx, schema_project_path)
-        return msm.get_last_released_version(**_kwargs(schema_project_path=schema_project_path))
-
-    @tool(name="msm.get_last_deployment_version")
-    async def get_last_deployment_version(
-        ctx: Context,
-        schema_project_path: Optional[str] = None,
-    ) -> Optional[list]:
-        """Returns the last deployment version of a database schema.
-
-        Args:
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            The last deployment version.
-        """
-        await _authorize_project(ctx, schema_project_path)
-        return msm.get_last_deployment_version(
-            **_kwargs(schema_project_path=schema_project_path)
         )
 
     @tool(name="msm.prepare_release")
@@ -1420,25 +1376,6 @@ def register_msm_tools(server, function_groups=()) -> None:
             **_kwargs(
                 version=version, overwrite_existing=overwrite_existing, lsp_path=_lsp_path()
             ),
-        )
-
-    @tool(name="msm.get_deployment_script_versions")
-    async def get_deployment_script_versions(
-        ctx: Context,
-        schema_project_path: Optional[str] = None,
-    ) -> Optional[list]:
-        """Returns the list of deployment script versions.
-
-        Args:
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            The list of deployed versions.
-        """
-        await _authorize_project(ctx, schema_project_path)
-        return msm.get_deployment_script_versions(
-            **_kwargs(schema_project_path=schema_project_path)
         )
 
     # Registered last, and only together with the db group: deploying needs a

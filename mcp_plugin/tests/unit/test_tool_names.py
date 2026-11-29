@@ -100,12 +100,12 @@ def test_an_explicit_null_is_still_accepted(tenant_config):
     signature, never with the published schema.
     """
     mcp_server, tools = _tools(".")
-    [versions] = [tool for tool in tools if tool.name == "msm.get_released_versions"]
-    assert versions.input_schema["properties"]["schema_project_path"] == {"type": "string"}
+    [info] = [tool for tool in tools if tool.name == "msm.get_project_information"]
+    assert info.input_schema["properties"]["schema_project_path"] == {"type": "string"}
 
     def outcome(arguments):
         try:
-            return asyncio.run(mcp_server.call_tool("msm.get_released_versions", arguments))
+            return asyncio.run(mcp_server.call_tool("msm.get_project_information", arguments))
         except Exception as error:  # whatever the working directory makes of it
             return type(error), str(error)
 

@@ -651,6 +651,11 @@ def convert_version_str_to_list(version: str) -> list[int]:
     ]
 
 
+def convert_version_list_to_str(version: list[int]) -> str:
+    """[1, 0, 0] as "1.0.0"."""
+    return "%d.%d.%d" % tuple(version)
+
+
 class MsmDbExec:
     def __init__(self, sql: str, params=[], binary_formatter=None) -> None:
         self._sql = sql
