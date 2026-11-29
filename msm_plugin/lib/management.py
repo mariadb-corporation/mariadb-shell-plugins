@@ -1459,11 +1459,13 @@ def get_deployment_script_versions(
     if schema_project_path is None:
         raise ValueError("No schema_project_path given.")
 
-    # Look at all files and get the highest version
+    # Look at all files and get the highest version; a project without
+    # the folder has no deployment script yet
+    deployment_dir = os.path.join(schema_project_path, "releases", "deployment")
+    if not os.path.isdir(deployment_dir):
+        return []
     files = []
-    for file in next(
-        os.walk(os.path.join(schema_project_path, "releases", "deployment"))
-    )[2]:
+    for file in next(os.walk(deployment_dir))[2]:
         files.append(file)
 
     versions = []
@@ -2724,13 +2726,18 @@ def deploy_schema(
     # Every release needs its deployment script, and every script a release
     missing, unreleased = deployment_script_gaps(released_versions, deployment_script_versions)
     if missing or unreleased:
-        err_msg = (
-            f"Deployment script(s) missing for {', '.join(missing)}: generate the "
-            "deployment script of every released version first."
-            if missing else
-            f"Deployment script(s) of no release: {', '.join(unreleased)}. Remove them "
-            "from releases/deployment, or release those versions."
-        )
+        problems = []
+        if missing:
+            problems.append(
+                f"Deployment script(s) missing for {', '.join(missing)}: generate the "
+                "deployment script of every released version first."
+            )
+        if unreleased:
+            problems.append(
+                f"Deployment script(s) of no release: {', '.join(unreleased)}. Remove them "
+                "from releases/deployment, or release those versions."
+            )
+        err_msg = " ".join(problems)
         lib.core.write_to_msm_schema_update_log("ERROR", err_msg)
         raise Exception(err_msg)
 

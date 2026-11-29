@@ -825,6 +825,12 @@ def test_project_information_lists_the_versions(tmp_path):
     info = get_project_information(schema_project_path=project_path)
     assert info["unreleasedDeploymentScripts"] == ["0.0.3"]
 
+    # A project without the folder has no deployment scripts
+    shutil.rmtree(os.path.join(releases, "deployment"))
+    info = get_project_information(schema_project_path=project_path)
+    assert info["deploymentScriptVersions"] == []
+    assert info["missingDeploymentScripts"] == ["0.0.2", "0.0.10"]
+
 
 def test_prepare_release(sandbox_session, project_path):
     # Since the project has just been created, there is no deployment script yet

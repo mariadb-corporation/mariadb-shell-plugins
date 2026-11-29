@@ -297,8 +297,8 @@ The following tools wrap the corresponding functions of the MariaDB Schema
 Management (`msm`) plugin. A server started without `--gui` serves only the
 tools an agent needs to develop, release and deploy a schema with SQL and to
 keep its diagrams (the others are registered `gui_only`): `create_project`,
-`list_projects`, `get_project_information`, `set_development_version`, the four
-version getters, `get_section_sql_content`, `set_section_sql_content`,
+`list_projects`, `get_project_information`, `set_development_version`,
+`get_section_sql_content`, `set_section_sql_content`,
 `set_schema_statements`, the diagram tools `list_schema_diagrams`,
 `get_schema_diagrams`, `create_schema_diagram`, `layout_schema_diagram`,
 `set_schema_diagram`, `rename_schema_diagram` and `remove_schema_diagram`,
