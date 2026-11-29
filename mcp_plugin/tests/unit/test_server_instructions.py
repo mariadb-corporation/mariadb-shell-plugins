@@ -35,8 +35,10 @@ import mcp_plugin.tests.unit.helpers as helpers
 def test_a_client_receives_the_instructions_at_initialize():
     """Over a real stdio transport, not just from the builder."""
     instructions = helpers.server_instructions(["db", "sandbox"])
+    # The scratch folder is the running server's own, a fresh one each start
+    scratch = helpers.scratch_dir_from(instructions)
 
-    assert instructions == server.server_instructions(["db", "sandbox"])
+    assert instructions == server.server_instructions(["db", "sandbox"], scratch_dir=scratch)
 
 
 def test_the_instructions_rule_out_the_command_line_clients():
