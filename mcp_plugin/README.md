@@ -299,9 +299,8 @@ tools an agent needs to develop, release and deploy a schema with SQL and to
 keep its diagrams (the others are registered `gui_only`): `create_project`,
 `list_projects`, `get_project_information`, `set_development_version`,
 `get_section_sql_content`, `set_section_sql_content`,
-`set_schema_statements`, the diagram tools `list_schema_diagrams`,
-`get_schema_diagrams`, `create_schema_diagram`, `layout_schema_diagram`,
-`set_schema_diagram`, `rename_schema_diagram` and `remove_schema_diagram`,
+`set_schema_statements`, the diagram tools `get_schema_diagrams` and
+`edit_schema_diagram`,
 `prepare_release`, `generate_deployment_script`, and, with the `db` group,
 `deploy_schema`, `list_live_schema_objects` and `import_live_schema`. The
 others serve the MariaDB VS Code extension's views (project list, diagram
@@ -345,16 +344,11 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.add_project` | `add_project` |
 | `msm.update_project` | `update_project` |
 | `msm.remove_project` | `remove_project` |
-| `msm.list_schema_diagrams` | `list_schema_diagrams` (`msm_plugin/modeling.py`) |
-| `msm.get_schema_diagrams` | `get_schema_diagrams` (`msm_plugin/modeling.py`) |
+| `msm.get_schema_diagrams` | `list_schema_diagrams`, or `get_schema_diagrams` with `diagram` / `all_rows` (`msm_plugin/modeling.py`) |
 | `msm.get_schema_diagram_image` | `get_schema_diagram_image` (`msm_plugin/modeling.py`) |
 | `msm.update_schema_definition` | `update_schema_definition` (`msm_plugin/modeling.py`) |
 | `msm.edit_schema` | `edit_schema` (`msm_plugin/modeling.py`) |
-| `msm.set_schema_diagram` | `set_schema_diagram` (`msm_plugin/modeling.py`) |
-| `msm.remove_schema_diagram` | `remove_schema_diagram` (`msm_plugin/modeling.py`) |
-| `msm.rename_schema_diagram` | `rename_schema_diagram` (`msm_plugin/modeling.py`) |
-| `msm.create_schema_diagram` | `create_schema_diagram` (`msm_plugin/modeling.py`) |
-| `msm.layout_schema_diagram` | `layout_schema_diagram` (`msm_plugin/modeling.py`) |
+| `msm.edit_schema_diagram` | by `action`: `create_schema_diagram`, `layout_schema_diagram`, `set_schema_diagram`, `rename_schema_diagram`, `remove_schema_diagram` (`msm_plugin/modeling.py`) |
 | `msm.import_workbench_model` | `import_workbench_model` (`msm_plugin/modeling.py`) |
 
 The diagram tools work on MSM Section 160 of the development script, the
@@ -364,10 +358,10 @@ the script's CREATE statements by the MariaDB SQL language server's binary
 diagram. `msm.update_schema_definition` and `msm.prepare_release` run the binary;
 a release fails without it, or when a statement of the script cannot be read. Every
 file a SOURCE directive of the script includes must be within the allowed paths.
-`msm.create_schema_diagram` and `msm.layout_schema_diagram` lay tables out in layers,
+`msm.edit_schema_diagram`'s `create` and `layout` actions lay tables out in layers,
 a table a foreign key refers to above the tables referring to it; views (a figure
 each) and routines (listed on one routine group figure) go below the tables, without
-connections. Notes and images stay where they are. Both tools make the snapshot again
+connections. Notes and images stay where they are. Both make the snapshot again
 first when the script changed since it was made.
 `msm.split_sections` moves the statements of Sections 140, 150 and 170 into
 breakout files under `development/sections/` by object kind (tables, table additions,
@@ -380,7 +374,7 @@ diagrams with their table, view, routine group, note and image figures (a pictur
 embedded as a data URL, up to 512 KB each and 4 MB per diagram). Scripts attached to
 the model are listed, not imported. `msm.get_schema_diagrams` leaves the pictures out
 (`image_size` says their length; `msm.get_schema_diagram_image` returns one by its
-figure's id), and `msm.set_schema_diagram` keeps the stored one for a figure sent
+figure's id), and the `set` action keeps the stored one for a figure sent
 without it. `msm.edit_schema` changes tables, columns, indexes and foreign keys in the
 SQL (the CREATE statements stay the source of truth) through `mariadb-lsp edit`:
 diagrams follow renamed objects, the snapshot is made again, and once the project has

@@ -508,6 +508,63 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
         return result
 
 
+# The diagram actions of edit_schema_diagram: each one's function and the
+# arguments it takes
+_DIAGRAM_ACTIONS = {
+    "create": (create_schema_diagram, {"tables", "views", "routines", "events", "sequences"}),
+    "layout": (layout_schema_diagram,
+               {"tables", "views", "routines", "events", "sequences", "keep_placed"}),
+    "set": (set_schema_diagram, {"document"}),
+    "rename": (rename_schema_diagram, {"new_name"}),
+    "remove": (remove_schema_diagram, set()),
+}
+
+
+def edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
+    """Creates, lays out, sets, renames or removes a diagram, as the
+    function of that action does (the mcp tool msm.edit_schema_diagram).
+
+    Args:
+        action: create, layout, set, rename or remove.
+        name: The diagram's name; set takes it from the document instead.
+        **kwargs: schema_project_path and lsp_path, and the arguments of
+            the action (_DIAGRAM_ACTIONS); one of another action is
+            refused, naming the action and what it takes.
+
+    Returns:
+        The action's result, with files: the files written.
+    """
+    if action not in _DIAGRAM_ACTIONS:
+        raise ValueError(
+            f"Unknown action `{action}`: take one of {', '.join(_DIAGRAM_ACTIONS)}."
+        )
+    function, takes = _DIAGRAM_ACTIONS[action]
+    common = {key: kwargs.pop(key) for key in ("schema_project_path", "lsp_path") if key in kwargs}
+    given = {key: value for key, value in kwargs.items() if value is not None}
+    extra = sorted(set(given) - takes)
+    if extra:
+        takes_text = f", which takes {', '.join(sorted(takes))}" if takes else ""
+        raise ValueError(f"{', '.join(extra)} does not go with action {action}{takes_text}.")
+
+    if action == "set":
+        if name is not None:
+            raise ValueError(
+                "Action set takes the diagram's name from the document: leave the name out."
+            )
+        if "document" not in given:
+            raise ValueError("Action set needs the document.")
+        return {"files": set_schema_diagram(given.get("document"), **common)}
+    if name is None:
+        raise ValueError(f"Action {action} needs the diagram's name.")
+    if action == "rename":
+        if "new_name" not in given:
+            raise ValueError("Action rename needs new_name.")
+        return {"files": rename_schema_diagram(name, given["new_name"], **common)}
+    if action == "remove":
+        return {"files": remove_schema_diagram(name, **common)}
+    return function(name, **given, **common)
+
+
 def _prompted_copyright_holder(kwargs) -> str:
     """An import's copyright holder, asked for in an interactive shell where none is given."""
     copyright_holder = kwargs.get("copyright_holder")

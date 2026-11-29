@@ -519,6 +519,12 @@ def project_lists(tmp_path, monkeypatch):
     return projects
 
 
+def _set_diagram(tools, path, document):
+    """Adds or replaces a diagram through msm.edit_schema_diagram."""
+    return _call(tools, "msm.edit_schema_diagram", "set", schema_project_path=path,
+                 document=document)
+
+
 def _call(tools, name, *args, **kwargs):
     """Calls one of the async msm tools, as a single-tenant stdio client."""
     return asyncio.run(tools[name](None, *args, **kwargs))
@@ -665,9 +671,7 @@ AGENT_TOOLS = {
     "msm.set_section_sql_content", "msm.set_schema_statements",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
     "msm.list_live_schema_objects", "msm.import_live_schema",
-    "msm.list_schema_diagrams", "msm.get_schema_diagrams", "msm.create_schema_diagram",
-    "msm.layout_schema_diagram", "msm.set_schema_diagram", "msm.rename_schema_diagram",
-    "msm.remove_schema_diagram",
+    "msm.get_schema_diagrams", "msm.edit_schema_diagram",
 }
 
 
@@ -1034,41 +1038,49 @@ def test_diagrams_are_kept_through_the_tools(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
 
-    assert _call(tools, "msm.list_schema_diagrams", path) == {
+    assert _call(tools, "msm.get_schema_diagrams", path) == {
         "schema_definition": None,
         "diagrams": [],
     }
-    _call(tools, "msm.set_schema_diagram", _diagram(), path)
-    listed = _call(tools, "msm.list_schema_diagrams", path)
+    _set_diagram(tools, path, _diagram())
+    listed = _call(tools, "msm.get_schema_diagrams", path)
     assert listed["diagrams"] == [{"name": "Main", "figures": 1, "connections": 0}]
     rows = _call(tools, "msm.get_schema_diagrams", path, "Main")
     assert [row["name"] for row in rows] == ["Main"]
 
     with pytest.raises(Exception, match="format"):
-        _call(tools, "msm.set_schema_diagram", {**_diagram(), "format": "mwb-diagram/1"}, path)
+        _set_diagram(tools, path, {**_diagram(), "format": "mwb-diagram/1"})
 
-    _call(tools, "msm.rename_schema_diagram", diagram="Main", new_name="Orders",
-          schema_project_path=path)
-    assert [row["name"] for row in _call(tools, "msm.get_schema_diagrams", path)] == ["Orders"]
+    _call(tools, "msm.edit_schema_diagram", "rename", "Main", path, new_name="Orders")
+    assert [row["name"] for row in _call(tools, "msm.get_schema_diagrams", path, all_rows=True)] == [
+        "Orders"
+    ]
     with pytest.raises(Exception, match="no diagram `Main`"):
-        _call(tools, "msm.rename_schema_diagram", "Main", "Other", path)
+        _call(tools, "msm.edit_schema_diagram", "rename", "Main", path, new_name="Other")
 
-    _call(tools, "msm.remove_schema_diagram", diagram="Orders", schema_project_path=path)
-    assert _call(tools, "msm.get_schema_diagrams", path) == []
+    _call(tools, "msm.edit_schema_diagram", "remove", "Orders", path)
+
+    with pytest.raises(Exception, match="new_name does not go with action layout"):
+        _call(tools, "msm.edit_schema_diagram", "layout", "Main", path, new_name="X")
+    with pytest.raises(Exception, match="needs the diagram.s name"):
+        _call(tools, "msm.edit_schema_diagram", "remove", schema_project_path=path)
+    with pytest.raises(Exception, match="diagram or all_rows"):
+        _call(tools, "msm.get_schema_diagrams", path, "Main", True)
+    assert _call(tools, "msm.get_schema_diagrams", path, all_rows=True) == []
 
 
 @pytest.mark.skipif(msm_lsp.find_lsp() is None, reason="no mariadb-lsp binary")
 def test_the_schema_snapshot_is_made_through_the_tools(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
-    _call(tools, "msm.set_schema_diagram", _diagram(), path)
+    _set_diagram(tools, path, _diagram())
 
     result = _call(tools, "msm.update_schema_definition", path)
     assert result["tables"] == 2
-    schema = _call(tools, "msm.get_schema_diagrams", path)[0]
+    schema = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]
     assert schema["format"] == "msm-schema/1"
     assert {table["name"] for table in schema["document"]["tables"]} == {"customer", "orders"}
-    assert _call(tools, "msm.list_schema_diagrams", path)["schema_definition"] == {
+    assert _call(tools, "msm.get_schema_diagrams", path)["schema_definition"] == {
         "tables": 2,
         "current": True,
     }
@@ -1079,10 +1091,9 @@ def test_diagrams_are_laid_out_through_the_tools(project_lists, allowed_temp_dir
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
 
-    result = _call(tools, "msm.create_schema_diagram", diagram="Main", tables=["customer"],
-                   schema_project_path=path)
+    result = _call(tools, "msm.edit_schema_diagram", "create", "Main", path, tables=["customer"])
     assert (result["figures"], result["connections"]) == (1, 0)
-    result = _call(tools, "msm.layout_schema_diagram", "Main", ["orders"], True, path)
+    result = _call(tools, "msm.edit_schema_diagram", "layout", "Main", path, tables=["orders"])
     assert (result["added"], result["placed"], result["connections_added"]) == (
         ["orders"], ["orders"], 1,
     )
@@ -1090,8 +1101,7 @@ def test_diagrams_are_laid_out_through_the_tools(project_lists, allowed_temp_dir
     figures = {figure["table"]: figure for figure in document["figures"]}
     assert figures["customer"]["top"] < figures["orders"]["top"]
 
-    result = _call(tools, "msm.layout_schema_diagram", diagram="Main", keep_placed=False,
-                   schema_project_path=path)
+    result = _call(tools, "msm.edit_schema_diagram", "layout", "Main", path, keep_placed=False)
     assert sorted(result["placed"]) == ["customer", "orders"]
 
 
@@ -1120,13 +1130,13 @@ def test_pictures_stay_out_of_the_tool_results(project_lists, allowed_temp_dir):
         "id": "logo", "type": "ImageFigure", "name": "Logo", "left": 1.0, "top": 1.0,
         "width": 10.0, "height": 10.0, "image": picture,
     })
-    _call(tools, "msm.set_schema_diagram", document, path)
+    _set_diagram(tools, path, document)
     rows = _call(tools, "msm.get_schema_diagrams", path, "Pics")
     logo = next(f for f in rows[-1]["document"]["figures"] if f["id"] == "logo")
     assert "image" not in logo
     assert logo["image_size"] == len(picture)
     # Sent back as received, the figure keeps its picture.
-    _call(tools, "msm.set_schema_diagram", rows[-1]["document"], path)
+    _set_diagram(tools, path, rows[-1]["document"])
     stored = modeling.get_diagram_rows(path, "Pics")[-1]["document"]
     assert next(f for f in stored["figures"] if f["id"] == "logo")["image"] == picture
     # And the picture itself comes by its figure.
@@ -1141,9 +1151,9 @@ def test_schema_edits_go_through_the_tool(project_lists, allowed_temp_dir, monke
     picture = "data:image/png;base64,iVBORw0KGgo="
     document = _diagram()
     document["figures"].append({"id": "logo", "type": "ImageFigure", "name": "Logo", "image": picture})
-    _call(tools, "msm.set_schema_diagram", document, path)
+    _set_diagram(tools, path, document)
     _call(tools, "msm.update_schema_definition", path)
-    base = _call(tools, "msm.get_schema_diagrams", path)[0]["document"]["source_hash"]
+    base = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]["source_hash"]
 
     def edit(binary, sql, source_dir, request):
         lines = sql.split("\n")
@@ -1199,7 +1209,7 @@ def test_rest_items_are_set_and_dropped_through_the_tools(
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
     _call(tools, "msm.update_schema_definition", path)
-    base = _call(tools, "msm.get_schema_diagrams", path)[0]["document"]["source_hash"]
+    base = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]["source_hash"]
 
     result = _call(tools, "msm.set_schema_statements", [
         "CREATE REST SERVICE /svc",
@@ -1257,7 +1267,7 @@ def test_schema_objects_are_set_and_dropped_through_the_tools(
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
     _call(tools, "msm.update_schema_definition", path)
-    base = _call(tools, "msm.get_schema_diagrams", path)[0]["document"]["source_hash"]
+    base = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]["source_hash"]
 
     result = _call(tools, "msm.set_schema_statements",
                    ["CREATE VIEW `v_customer` AS SELECT `id` FROM `customer`"], base,
@@ -1289,9 +1299,9 @@ def test_a_diagram_include_outside_the_allowed_paths_is_refused(
     management.set_section_sql_content("160", f"SOURCE '{outside}';", dev_file)
 
     with pytest.raises(Exception, match="allowed"):
-        _call(tools, "msm.get_schema_diagrams", path)
+        _call(tools, "msm.get_schema_diagrams", path, all_rows=True)
     with pytest.raises(Exception, match="allowed"):
-        _call(tools, "msm.list_schema_diagrams", path)
+        _call(tools, "msm.get_schema_diagrams", path)
 
 
 # --- MySQL Workbench import ------------------------------------------------------
@@ -1350,5 +1360,5 @@ def test_a_workbench_model_is_imported_through_the_tools(project_lists, allowed_
     assert [project["project_path"] for project in _call(tools, "msm.list_projects")] == [
         result["project_path"]
     ]
-    listed = _call(tools, "msm.list_schema_diagrams", result["project_path"])
+    listed = _call(tools, "msm.get_schema_diagrams", result["project_path"])
     assert listed["schema_definition"] == {"tables": 1, "current": True}

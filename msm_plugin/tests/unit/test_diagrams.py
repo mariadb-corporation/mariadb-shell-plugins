@@ -1034,3 +1034,32 @@ def test_a_diagram_can_be_given_as_a_file(project, tmp_path):
         wrappers.set_schema_diagram(document_file=str(tmp_path / "missing.json"), schema_project_path=project)
     with pytest.raises(ValueError, match="No diagram"):
         wrappers.set_schema_diagram(schema_project_path=project)
+
+
+def test_one_function_takes_every_diagram_action(project):
+    """edit_schema_diagram: set, rename and remove answer with files, and an
+    argument of another action is refused before anything is written."""
+    from msm_plugin import modeling as wrappers
+
+    edit = wrappers.edit_schema_diagram
+    assert edit("set", document=diagram("Main"), schema_project_path=project)["files"]
+    assert edit("rename", "Main", new_name="Orders", schema_project_path=project)["files"]
+    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Orders"]
+
+    refusals = [
+        (("layout", "Orders"), {"new_name": "X"},
+         "new_name does not go with action layout, which takes events, keep_placed"),
+        (("remove", "Orders"), {"tables": ["t"]}, "tables does not go with action remove[.]"),
+        (("set", "Orders"), {"document": diagram("Orders")}, "from the document"),
+        (("set",), {}, "set needs the document"),
+        (("remove",), {}, "remove needs the diagram's name"),
+        (("rename", "Orders"), {}, "rename needs new_name"),
+        (("draw", "Orders"), {}, "Unknown action `draw`"),
+    ]
+    for args, kwargs, message in refusals:
+        with pytest.raises(ValueError, match=message):
+            edit(*args, schema_project_path=project, **kwargs)
+    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Orders"]
+
+    assert edit("remove", "Orders", schema_project_path=project, lsp_path=None)["files"]
+    assert modeling.read_diagram_rows(project) == []

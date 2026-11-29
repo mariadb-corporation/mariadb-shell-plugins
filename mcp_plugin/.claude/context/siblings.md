@@ -40,17 +40,22 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   and `mcp_access_only=not is_gui_mode()` (dependency warnings never name hidden projects).
   Tests in `test_msm.py`: restricted, released, and a real rename when a binary with the
   `rename_schema` edit op is found (`MSM_TEST_LSP`, patched into `config.get_lsp_path`).
-- **Schema diagrams (#82 section 160, #83 layout, #84 Workbench import, #85 views/routines/notes/images):** ten tools in
+- **Schema diagrams (#82 section 160, #83 layout, #84 Workbench import, #85 views/routines/notes/images):** six tools in
   `lib/msm_functions.py` over `msm_plugin.modeling` (imported as `msm_modeling`):
-  `msm.list_schema_diagrams`, `msm.get_schema_diagrams`, `msm.get_schema_diagram_image`
+  `msm.get_schema_diagrams` (the summary by default, `list_schema_diagrams`; with
+  `diagram` that row and the snapshot, with `all_rows` every row: reads only),
+  `msm.get_schema_diagram_image`
   (one ImageFigure's picture, the data URL `get_schema_diagrams` elides; for the VS Code
   extension's diagram viewer), `msm.edit_schema` (schema edits made in the SQL through
   `mariadb-lsp edit`, rows returned with pictures elided like `get_schema_diagrams`; the
   `lsp_path` is passed as for the snapshot tools), `msm.update_schema_definition`,
-  `msm.set_schema_diagram`, `msm.remove_schema_diagram`, `msm.create_schema_diagram`
-  and `msm.layout_schema_diagram` (both pass `lsp_path`: they make the snapshot again
-  when the script changed; `tables`, `views` and `routines` name what to show, tables
-  only by default), and `msm.import_workbench_model` (authorized like
+  `msm.edit_schema_diagram(action, diagram, ...)` (every write: `create`, `layout`,
+  `set`, `rename`, `remove`; forwarded to msm's `modeling.edit_schema_diagram`, which
+  holds the rules (`_DIAGRAM_ACTIONS`): an argument of another action is refused, naming
+  the action and what it takes; set takes the name from the document; every answer a
+  dict with `files`; create and layout pass
+  `lsp_path`: they make the snapshot again when the script changed; `tables`, `views`,
+  `routines`, `events`, `sequences` name what to show, tables only by default), and `msm.import_workbench_model` (authorized like
   `msm.create_project`: the .mwb and target_path through `require_allowed_path`, the
   project folder - its name from the model's schema, so the model is read first in a
   worker thread - through `require_project_access`; registered with the `mcp_access` GUI
@@ -61,7 +66,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   `msm.get_section_sql_content`, beside `msm.set_section_sql_content`.
   `msm.get_schema_diagrams` returns diagrams through `diagrams.elide_images` (an
   ImageFigure's data URL replaced by `image_size`, so no base64 reaches the LLM), and
-  `set_schema_diagram` keeps the stored picture of a figure sent without one (by id, in
+  `msm.edit_schema_diagram`'s `set` keeps the stored picture of a figure sent without one (by id, in
   msm's `set_diagram`). `msm.split_sections(sections=None, schema_project_path=None)`
   wraps `msm_plugin.management.split_sections` (imported as `msm`) with `lsp_path`: it
   moves Sections 140/150/170 into breakout files by object kind (routines before views)
@@ -77,16 +82,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - **Fewer msm tools, what is left** (the user's plan; rules: never merge a read with a
   write, as clients approve per tool; merge only where one call does what several could
   not; one tool name for agents and `--gui`, no aliases; the shell functions stay apart):
-  - `msm.list_schema_diagrams` into `msm.get_schema_diagrams` (no `diagram`: the summary
-    list; names: those documents and the snapshot).
-  - `create_schema_diagram`, `layout_schema_diagram`, `set_schema_diagram`,
-    `rename_schema_diagram`, `remove_schema_diagram` into
-    `msm.edit_schema_diagram(diagram, action, ...)`; errors name the action whose
-    argument is wrong.
-  - Then mark the read tools `readOnlyHint`: built-in tools carry no annotations yet
+  - Mark the read tools `readOnlyHint`: built-in tools carry no annotations yet
     (`tool_registrar.tool` passes none; only extension functions get `ToolAnnotations`,
     `extension_functions.py`).
-  Each step needs the extension and the ai-plugins skills switched in the same release.
+  (The hints change no tool name, so the extension and ai-plugins need nothing.)
 - **Project information:** `msm.get_project_information` returns the settings and every
   version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
   `unreleasedDeploymentScripts`, ...; msm's `lib.management.get_project_info`). There are no separate version tools.
