@@ -557,8 +557,6 @@ def read_rest_statements(
 
 def rest_drop_key(drop: dict) -> tuple:
     """The key of a REST item to drop, {kind, service, schema?, object?}."""
-    if not hasattr(drop, "get"):
-        raise ValueError("A REST item to drop is {kind, service, schema?, object?}.")
     return _drop_key(drop.get("kind"), drop.get("service"), drop.get("schema"), drop.get("object"))
 
 

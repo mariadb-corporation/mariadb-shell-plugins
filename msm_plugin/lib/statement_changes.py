@@ -62,10 +62,8 @@ def _schema_drop_keys(schema_drops: list) -> list:
     as editing.schema_drop_edit checks it."""
     keys = []
     for drop in schema_drops:
-        if not hasattr(drop, "get"):
-            raise ValueError("A schema object to drop is {kind, name}.")
-        editing.schema_drop_edit(drop.get("kind"), drop.get("name"))
-        keys.append((drop.get("kind"), drop.get("name").lower()))
+        editing.schema_drop_edit(drop["kind"], drop["name"])
+        keys.append((drop["kind"], drop["name"].lower()))
     if len(set(keys)) != len(keys):
         raise ValueError("Two drops name the same object: name each once.")
     return keys
@@ -416,7 +414,9 @@ def apply_statements(
         # Checked with the statements' own numbers, nulls kept
         expect = editing._check_expect(expect, len(statements))
 
-    where = _labels(None, None)
+    def where(index):
+        return f"Statement {index + 1}"
+
     described = lsp.describe_statements(lsp.require_lsp(lsp_path), statements)
     # The index in statements of each schema and REST CREATE, and of each drop
     creates = {"schema": [], "rest": []}

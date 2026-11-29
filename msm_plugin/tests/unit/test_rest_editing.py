@@ -32,7 +32,7 @@ import os
 
 import pytest
 
-from msm_plugin.lib import editing, lsp, management, modeling, rest_editing
+from msm_plugin.lib import editing, lsp, management, modeling, rest_editing, statement_changes
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
@@ -104,13 +104,16 @@ def body(path) -> str:
 
 
 def set_statements(path, *statements, **kwargs):
-    return helpers.set_rest_statements(path, list(statements), base_hash(path),
-                                            lsp_path=LSP, **kwargs)
+    return statement_changes.change_statements(
+        path, rest_creates=list(statements), base_hash=base_hash(path), lsp_path=LSP, **kwargs
+    )
 
 
 def drop(path, kind, service, schema=None, rest_object=None):
-    return helpers.drop_rest_object(path, kind, service, base_hash(path), schema=schema,
-                                  rest_object=rest_object, lsp_path=LSP)
+    drop = {"kind": kind, "service": service, "schema": schema, "object": rest_object}
+    return statement_changes.change_statements(
+        path, rest_drops=[drop], base_hash=base_hash(path), lsp_path=LSP
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -121,7 +124,7 @@ def test_a_new_service_goes_into_an_empty_section(tmp_path):
     path = make_project(tmp_path, rest_sql="")
     result = set_statements(path, "CREATE REST SERVICE /notes")
     assert body(path) == "CREATE OR REPLACE REST SERVICE /notes;"
-    (entry,) = result["statements"]
+    (entry,) = result["rest_statements"]
     assert entry["kind"] == "service" and entry["service"] == "/notes"
     assert entry["replaced"] is False
     assert entry["file"] == management.get_schema_development_file_path(path)
@@ -164,7 +167,7 @@ def test_an_item_there_is_replaced_where_it_stands(project):
         project, "CREATE OR REPLACE REST VIEW /item ON SERVICE /svc SCHEMA /shop "
                  "AS `shop`.`item` CLASS `Item`;"
     )
-    assert result["statements"][0]["replaced"] is True
+    assert result["rest_statements"][0]["replaced"] is True
     assert body(project) == REST_SQL.replace("AS `shop`.`item`;", "AS `shop`.`item` CLASS `Item`;")
 
 
@@ -266,13 +269,18 @@ def test_two_statements_of_one_item_are_refused(project):
 
 def test_a_stale_base_hash_is_refused(project):
     with pytest.raises(editing.StaleSchemaError):
-        helpers.set_rest_statements(project, ["CREATE REST SERVICE /x"], "stale", lsp_path=LSP)
+        statement_changes.change_statements(
+            project, rest_creates=["CREATE REST SERVICE /x"], base_hash="stale", lsp_path=LSP
+        )
 
 
 def test_without_base_hash_the_project_as_it_is_is_changed(project):
-    helpers.set_rest_statements(project, ["CREATE REST SERVICE /x"], lsp_path=LSP)
+    statement_changes.change_statements(project, rest_creates=["CREATE REST SERVICE /x"],
+                                        lsp_path=LSP)
     assert "CREATE OR REPLACE REST SERVICE /x;" in body(project)
-    helpers.drop_rest_object(project, "service", "/x", lsp_path=LSP)
+    statement_changes.change_statements(
+        project, rest_drops=[{"kind": "service", "service": "/x"}], lsp_path=LSP
+    )
     assert "REST SERVICE /x;" not in body(project)
 
 
@@ -292,7 +300,7 @@ def test_a_failed_check_puts_every_file_back(project, monkeypatch):
 def test_a_service_path_with_developers_is_the_same_service(tmp_path):
     path = make_project(tmp_path, "CREATE OR REPLACE REST SERVICE mike,anna@/svc;")
     result = set_statements(path, "CREATE REST SERVICE anna, mike@/svc COMMENT 'x'")
-    assert result["statements"][0]["replaced"] is True
+    assert result["rest_statements"][0]["replaced"] is True
     assert body(path) == "CREATE OR REPLACE REST SERVICE anna, mike@/svc COMMENT 'x';"
 
 
@@ -312,7 +320,7 @@ def test_a_new_object_goes_into_the_breakout_file_its_schema_is_in(tmp_path):
         text = f.read()
     assert "AS `shop`.`item`;\n\nCREATE OR REPLACE REST VIEW /n ON SERVICE /svc SCHEMA /shop " \
            "AS `shop`.`n`;\n\nALTER REST SERVICE /svc COMMENT" in text
-    assert result["statements"][0]["file"] == breakout
+    assert result["rest_statements"][0]["file"] == breakout
 
 
 # -----------------------------------------------------------------------------
@@ -327,7 +335,7 @@ def test_an_object_is_dropped_with_its_comments(project):
     )
     (removed,) = result["removed"]
     assert removed["file"] == management.get_schema_development_file_path(project)
-    assert result["notes"] == []
+    assert result["rest_notes"] == []
 
 
 def test_a_schema_is_dropped_with_its_objects_and_keeps_the_service_in_use(project):
@@ -354,7 +362,7 @@ def test_what_is_put_on_a_service_only_named_is_dropped_with_a_note(tmp_path):
                                   "CREATE OR REPLACE REST SCHEMA /s ON SERVICE /shared FROM `shop`;")
     result = drop(path, "service", "/shared")
     assert body(path) == "CREATE OR REPLACE REST SERVICE /svc;"
-    assert "only names it" in result["notes"][0]
+    assert "only names it" in result["rest_notes"][0]
 
 
 def test_an_item_not_there_is_refused(project):

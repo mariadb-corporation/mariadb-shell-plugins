@@ -94,50 +94,10 @@ def find_test_lsp(capable) -> "str | None":
 
 
 def set_schema_statements(schema_project_path, statements, base_hash=None, **kwargs):
-    """CREATE statements of schema objects put into a project, as
-    statement_changes.change_statements makes them, with their entries as
-    statements."""
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path, schema_creates=statements, base_hash=base_hash, **kwargs
-    )
-    return {**result, "statements": result["schema_statements"]}
-
-
-def drop_schema_object(schema_project_path, kind, name, base_hash=None, **kwargs):
-    """One schema object dropped, as statement_changes.change_statements
-    drops it."""
+    """CREATE statements of schema objects put into a project by
+    statement_changes.change_statements; its result."""
     from msm_plugin.lib import statement_changes
 
     return statement_changes.change_statements(
-        schema_project_path, schema_drops=[{"kind": kind, "name": name}],
-        base_hash=base_hash, **kwargs
+        schema_project_path, schema_creates=statements, base_hash=base_hash, **kwargs
     )
-
-
-def set_rest_statements(schema_project_path, statements, base_hash=None, **kwargs):
-    """CREATE REST statements put into a project, as
-    statement_changes.change_statements makes them, with their REST notes as
-    notes and their entries as statements."""
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path, rest_creates=statements, base_hash=base_hash, **kwargs
-    )
-    return {**result, "notes": result["rest_notes"], "statements": result["rest_statements"]}
-
-
-def drop_rest_object(schema_project_path, kind, service, base_hash=None, schema=None,
-                     rest_object=None, **kwargs):
-    """One REST item dropped, as statement_changes.change_statements drops
-    it, with its REST notes as notes."""
-    from msm_plugin.lib import statement_changes
-
-    result = statement_changes.change_statements(
-        schema_project_path,
-        rest_drops=[{"kind": kind, "service": service, "schema": schema, "object": rest_object}],
-        base_hash=base_hash, **kwargs
-    )
-    return {**result, "notes": result["rest_notes"]}
-
