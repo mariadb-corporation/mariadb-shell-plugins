@@ -1063,6 +1063,25 @@ async def require_allowed_path(ctx, path) -> None:
     raise tool_error(path_not_allowed(path))
 
 
+async def require_allowed_executable(ctx, path) -> None:
+    """Refuses an executable outside the allowed paths, as a tool that runs
+    the file a client names could otherwise run any file on the machine.
+
+    None is skipped: it means the tool finds its executable as usual
+    (require_allowed_path would check it as the working directory in
+    multi-tenant mode).
+
+    Args:
+        ctx: The MCP request context.
+        path: The executable or its folder, as the client gave it, or None.
+
+    Returns:
+        None
+    """
+    if path is not None:
+        await require_allowed_path(ctx, path)
+
+
 def require_project_access(ctx, path) -> None:
     """Refuses a path in a schema project LLMs may not work on.
 

@@ -159,19 +159,21 @@ def test_sandbox_dir_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_pat
     assert isinstance(payload, str) and "not allowed" in payload
 
 
-@pytest.mark.parametrize(
-    "tool_name", ["sandbox.deploy", "sandbox.start", "sandbox.vendor", "sandbox.version"]
-)
-def test_mariadbd_path_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_path, tool_name):
-    """Every tool that takes mariadbd_path may run that binary (vendor and
-    version, which a client may call unasked, to ask its version): one
-    outside the allowed paths is refused before anything runs."""
-    disallowed = tmp_path / "not_allowed" / "mariadbd"
+@pytest.mark.parametrize("tool_name, argument", [
+    ("sandbox.deploy", "mariadbd_path"), ("sandbox.deploy", "openssl_path"),
+    ("sandbox.start", "mariadbd_path"), ("sandbox.vendor", "mariadbd_path"),
+    ("sandbox.version", "mariadbd_path"),
+])
+def test_an_executable_outside_allowed_paths_is_rejected(
+    allowed_temp_dir, tmp_path, tool_name, argument
+):
+    """An executable outside the allowed paths is refused before anything runs."""
+    disallowed = tmp_path / "not_allowed" / "binary"
     disallowed.parent.mkdir()
     disallowed.write_text("")
 
     result = _sandbox_call(
-        tool_name, {"port": helpers.find_free_port(), "mariadbd_path": str(disallowed)}
+        tool_name, {"port": helpers.find_free_port(), argument: str(disallowed)}
     )
 
     assert result.is_error is True

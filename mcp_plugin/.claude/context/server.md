@@ -53,11 +53,7 @@ session machinery the db tools sit on is in
     that change nothing on the machine, the server or a cloud:
     `dba.validate_vendor_object_settings` too; not `migrator.plan`, which writes its
     artifacts, nor `db.test_connection`, whose failed logins count toward the server's
-    `max_connect_errors` / `max_password_errors`). Every sandbox tool that takes
-    `mariadbd_path` (deploy, start, vendor, version) runs that binary, so
-    `_require_allowed_binary` checks it against the allowed paths first and the
-    docstrings say so; deploy checks only the path given, not the one server_version
-    resolves.; `_READS` in `tests/unit/test_tool_names.py` lists them and
+    `max_connect_errors` / `max_password_errors`); `_READS` in `tests/unit/test_tool_names.py` lists them and
     `test_every_group_publishes_its_reads_as_read_only` checks, with `--gui` and without,
     that exactly those carry it and that every listed read of a served group is served,
     so a new read goes into both. Extension groups pass `mcp["readOnly"]` /
@@ -286,6 +282,15 @@ session machinery the db tools sit on is in
   `test_streamable_http_rejects_a_foreign_host_header` binds `--host=LOCALHOST` precisely to
   sit outside that match; do not "fix" it to 127.0.0.1, it would then pass on the SDK's
   behaviour and stop testing ours.
+
+- **An argument that names a file the shell runs goes through
+  `general.require_allowed_executable`** (None skipped: the tool finds its own; any other
+  path checked like `require_allowed_path`): `mariadbd_path` of sandbox.deploy, start,
+  vendor and version, `openssl_path` of deploy, `restd_path` of restd.start_restd and
+  configure_restd; the docstrings say it must lie within the allowed paths. A path the
+  tool resolves itself (deploy's `server_version`) is not checked. Known limit:
+  `mariadbd_options` passes `[mysqld]` options as given, so `plugin_dir`, `plugin_load`
+  or `init_file` can still point the server at files outside the allowed paths.
 
 - **Never guard a tool registration with an early `return` in a registrar** — the tools
   defined AFTER it silently stop being registered. `msm.deploy_schema`'s gate first used

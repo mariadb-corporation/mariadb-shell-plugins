@@ -280,14 +280,15 @@ def register_restd_tools(server, function_groups=()) -> None:
             directory: The deployment's folder, as restd.get_restd_status lists
                 it.
             restd_path: The mariadb-restd executable to run, or its folder.
-                Found on the PATH or among the installed
+                It is run, so it must lie within the allowed paths. Found on
+                the PATH or among the installed
                 releases when empty.
 
         Returns:
             The deployment's status, as restd.get_restd_status reports it.
         """
         directory = await _require_deployment_access(ctx, directory)
-        await general.require_allowed_path(ctx, restd_path)
+        await general.require_allowed_executable(ctx, restd_path)
 
         def work():
             executable = restd.find_restd(restd_path)
@@ -619,6 +620,7 @@ def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
             metadata_schema: The REST metadata schema to serve. Needed only
                 when the server has several.
             restd_path: The mariadb-restd executable to use, or its folder.
+                It is run, so it must lie within the allowed paths.
             restd_version: The lowest mariadb-restd version to use, such as
                 '26.10.1'. An installed one that is older is passed over, and
                 when none is new enough, exactly this release is installed.
@@ -635,7 +637,7 @@ def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
             one wanted: older than the lowest version, or not this install's.
         """
         await general.require_allowed_path(ctx, sandbox_dir)
-        await general.require_allowed_path(ctx, restd_path)
+        await general.require_allowed_executable(ctx, restd_path)
         # The same two ways the shell is installed. A version given is pinned
         # as the extension pins the shell: the release tag it names is the one
         # installed, strictly. Without one, as the ai-plugins launchers: a
