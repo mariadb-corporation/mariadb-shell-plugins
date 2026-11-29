@@ -74,21 +74,19 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   around `run_sync`. `lsp_path` is only `mcp setup --lspPath` (`config.get_lsp_path()`);
   without it msm searches itself (shell folder, PATH, ~/.local/bin), so no `--version`
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
-- **Schema statement tools:** `msm.set_schema_statements(statements, base_hash, expect?)`
-  and `msm.drop_schema_object(kind, name, base_hash)` wrap `msm_plugin.modeling`'s
-  functions through `_in_project` with `lsp_path`, rows elided as for `msm.edit_schema`.
-  They are the SQL-in twins of the REST tools below. Test: `test_schema_objects_are_set_and_dropped_through_the_tools`
-  (a binary with `add_view`/`drop_view`, patched into `config.get_lsp_path`).
-- **REST definition tools:** `msm.set_rest_statements(statements, base_hash, replaces?)`
-  and `msm.drop_rest_object(kind, service, base_hash, schema?, object?)` wrap
-  `msm_plugin.modeling.set_rest_statements` / `drop_rest_object` through `_in_project` with
-  `lsp_path`, rows returned with pictures elided like `msm.edit_schema`. msm decides
-  where each statement goes in Section 180 (see msm_plugin's PROJECT_CONTEXT, "Changing
-  the REST definition"), so agents use these, not `msm.set_section_sql_content`, for
-  REST items. They need a mariadb-lsp whose outline has `rest_statements`; the test
-  (`test_rest_items_are_set_and_dropped_through_the_tools`) patches such a binary
-  (`MSM_TEST_LSP`, else the one msm finds) into `config.get_lsp_path` and is skipped
-  without one.
+- **Schema statement tool:** `msm.set_schema_statements(statements, base_hash?, expect?,
+  renames?, dropped_columns?, replaces?)` is the one SQL-in tool for schema objects AND
+  REST items: CREATE and DROP statements of both, mixed, one change (msm's
+  `lib/statement_changes.apply_statements`, routed by mariadb-lsp `describe`, lsp-server
+  #59). There is no separate drop or REST tool, in mcp or as a shell function: drops
+  are DROP statements, REST items CREATE / DROP REST statements, both in this call.
+  Wraps `msm_plugin.modeling.set_schema_statements` through `_in_project` with
+  `lsp_path`, rows elided as for `msm.edit_schema`. Agents use it, not
+  `msm.set_section_sql_content`, for objects and REST items. Tests:
+  `test_schema_objects_are_set_and_dropped_through_the_tools` and
+  `test_rest_items_are_set_and_dropped_through_the_tools` (a binary with the edit ops,
+  REST `rest_statements` and `describe`, patched into `config.get_lsp_path`; skipped
+  without one).
 - **REST client SDK of a project's service:** `msm.dump_rest_sdk(service, directory,
   options?, schema_project_path?)` wraps `msm_plugin.modeling.dump_rest_sdk` through
   `_in_project` with `lsp_path`, after `require_allowed_path` on `directory` (it writes

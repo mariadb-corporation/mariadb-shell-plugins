@@ -91,3 +91,13 @@ def find_test_lsp(capable) -> "str | None":
         if binary is not None and capable(binary):
             return binary
     return None
+
+
+def set_schema_statements(schema_project_path, statements, base_hash=None, **kwargs):
+    """CREATE statements of schema objects put into a project by
+    statement_changes.change_statements; its result."""
+    from msm_plugin.lib import statement_changes
+
+    return statement_changes.change_statements(
+        schema_project_path, schema_creates=statements, base_hash=base_hash, **kwargs
+    )

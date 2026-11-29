@@ -137,9 +137,9 @@ def require_lsp(lsp_path: Optional[str] = None) -> str:
     return binary
 
 
-def _run(binary: str, arguments: list, sql: str) -> subprocess.CompletedProcess:
-    """Runs a subcommand of the binary on SQL text from stdin; stdout and
-    stderr are bytes.
+def _run(binary: str, arguments: list, sql: Optional[str]) -> subprocess.CompletedProcess:
+    """Runs a subcommand of the binary on SQL text from stdin (none for a
+    command that reads its arguments only); stdout and stderr are bytes.
 
     Raises:
         LspError: Where the binary could not be run or did not finish.
@@ -148,6 +148,11 @@ def _run(binary: str, arguments: list, sql: str) -> subprocess.CompletedProcess:
     # Bytes, not text mode: text mode writes os.linesep for every line break,
     # and the offsets `split` answers count the bytes the binary read.
     try:
+        if sql is None:
+            return subprocess.run(
+                [binary, *arguments], stdin=subprocess.DEVNULL, capture_output=True,
+                timeout=_RUN_TIMEOUT, check=False,
+            )
         return subprocess.run(
             [binary, *arguments, "-"],
             input=sql.encode("utf-8"),
@@ -165,7 +170,7 @@ def _stderr(answer: subprocess.CompletedProcess) -> str:
     return answer.stderr.decode("utf-8", "replace").strip()
 
 
-def _run_json(binary: str, arguments: list, sql: str):
+def _run_json(binary: str, arguments: list, sql: Optional[str]):
     """Runs a subcommand of the binary on SQL text from stdin; returns its JSON."""
     name = f"{LSP_BINARY_NAME} {arguments[0]}"
     answer = _run(binary, arguments, sql)
@@ -407,6 +412,75 @@ def edit_ops(binary: str) -> frozenset:
         return frozenset()
     listed = re.search(r"^\s+edit ops:(.*)$", _help(binary), re.MULTILINE)
     return frozenset(listed.group(1).split()) if listed else RENAME_OPS
+
+
+def describes_statements(binary: str) -> bool:
+    """Whether the binary has the ``describe`` command (lsp-server #59), as
+    its --help lists it."""
+    return re.search(r"^  describe ", _help(binary), re.MULTILINE) is not None
+
+
+def describe_statements(binary: str, statements: list) -> list:
+    """What each statement does, as the binary describes it.
+
+    Args:
+        binary: The binary, from find_lsp().
+        statements: The statements, one SQL string each.
+
+    Returns:
+        One entry per statement, in their order: {index, status, verb,
+        kind, objects, or_replace, if_exists, if_not_exists, temporary,
+        rest, current_schema, message?} (lsp-server docs/describe-format.md).
+
+    Raises:
+        LspError: For a binary without `describe` (before lsp-server #59),
+            and where it could not be run or did not answer as it should.
+        ValueError: For a statement that is not a string.
+    """
+    if not describes_statements(binary):
+        raise LspError(
+            f"The MariaDB SQL language server's binary `{binary}` cannot describe statements "
+            f"yet (lsp-server #59). Update {LSP_BINARY_NAME}, or the MariaDB Shell, which "
+            "comes with it."
+        )
+    for index, sql in enumerate(statements):
+        if not isinstance(sql, str):
+            raise ValueError(f"Statement {index + 1} has to be SQL text.")
+    with tempfile.TemporaryDirectory() as folder:
+        statements_file = os.path.join(folder, "statements.json")
+        with open(statements_file, "w", encoding="utf-8") as f:
+            json.dump(statements, f)
+        answer = _run_json(binary, ["describe", "--statements", statements_file], None)
+    described = answer.get("statements") if isinstance(answer, dict) else None
+    if not isinstance(described, list) or len(described) != len(statements):
+        raise LspError(f"`{LSP_BINARY_NAME} describe` did not describe each statement.")
+    return described
+
+
+# Why describe's statuses are refused, beyond its own message
+_STATUS_HINTS = {
+    "several-statements": "pass one statement per item",
+    "unsupported": (
+        "leave DELIMITER lines out (msm writes them where a statement needs them), and pass "
+        "valid UTF-8 under an sql_mode the parser reads"
+    ),
+    "source-directive": "msm does not take SOURCE lines here",
+    "empty": "pass one statement per item",
+}
+
+
+def refuse_undescribed(described: dict, where: str) -> None:
+    """Refuses a statement describe could not read, with its message and
+    what to do about it.
+
+    Raises:
+        ValueError: Where the statement's status is not "ok".
+    """
+    status = described.get("status")
+    if status != "ok":
+        hint = _STATUS_HINTS.get(status)
+        message = described.get("message") or status
+        raise ValueError(f"{where}: {message}" + (f"; {hint}." if hint else "."))
 
 
 def edit(binary: str, sql: str, source_dir: str, request: dict) -> dict:

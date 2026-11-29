@@ -23,22 +23,22 @@ Clients (the extension's REST dialogs, agents) hand msm the statements of a
 REST service, schema or object, or name one to drop; msm alone decides where
 in the project they go and in what form:
 
-- set_rest_statements takes CREATE statements. Section 180 runs on every
+- RestChange (through statement_changes.change_statements) takes CREATE statements. Section 180 runs on every
   deployment, so each is written as CREATE OR REPLACE. An item Section 180
   creates already has its CREATE replaced where it stands, and its other
   CREATEs, DROPs and ALTERs (but those that only link or unlink auth apps)
   removed, as they would override what was saved. A new item goes after
   the statements of its parent (a service after the whole definition),
   into the file they are in, a breakout file too.
-- drop_rest_object removes every statement of an item and of what is on it, with
-  the comments right above each. It never writes a DROP: Section 280 of the
+- A drop (a DROP REST statement, through statement_changes)
+  removes every statement of an item and of what is on it, with the
+  comments right above each. It never writes a DROP: Section 280 of the
   next release's update script drops what the release no longer defines.
 
 Every statement of each item comes from mariadb-lsp's outline (feature
-rest_statements) and its delimiter from the binary's splitter, so msm reads
-no REST SQL itself, but for the words of a CREATE before its item's name
-(OR REPLACE, IF NOT EXISTS). The result is checked by
-outlining it again: the REST definition may differ only in the items named,
+rest_statements) and its delimiter from the binary's splitter, and what a
+CREATE is (OR REPLACE, IF NOT EXISTS) from its `describe`, so msm reads no
+REST SQL itself. The result is checked by outlining it again: the REST definition may differ only in the items named,
 and no statement may stop being applied; otherwise every file is put back.
 """
 
@@ -46,12 +46,11 @@ import bisect
 import collections
 import os
 import re
-from typing import Optional
+from typing import Callable, Optional
 
-from msm_plugin.lib import diagrams, editing, lsp, management, modeling, rest_paths, rest_removal
+from msm_plugin.lib import diagrams, editing, lsp, modeling, rest_paths, rest_removal
 from msm_plugin.lib import source
 from msm_plugin.lib import statements as statements_lib
-from msm_plugin.lib.project_changes import changes_project
 
 REST_DEFINITION_SECTION_ID = rest_removal.REST_DEFINITION_SECTION_ID
 STATEMENTS_FEATURE = "rest_statements"
@@ -60,10 +59,6 @@ STATEMENTS_FEATURE = "rest_statements"
 OBJECT_KINDS = ("view", "procedure", "function")
 DROP_KINDS = ("service", "schema", "object")
 
-# The start of a REST CREATE statement up to its item's name: whether it
-# replaces, and whether it is IF NOT EXISTS.
-_CREATE = re.compile(r"^CREATE\b(\s+OR\s+REPLACE\b)?", re.IGNORECASE)
-_IF_NOT_EXISTS = re.compile(r"\bIF\s+NOT\s+EXISTS\s*$", re.IGNORECASE)
 # The `file:line: ` a note on an included statement starts with.
 _NOTE_PLACE = re.compile(r"^[^\s:]+:\d+: ")
 # What an item's fingerprint leaves out: where it is written, and what is
@@ -275,15 +270,6 @@ class _Files:
     def add(self, path: str, start: int, end: int, new_text: str) -> None:
         self.spans[path].append((start, end, new_text))
 
-    def new_texts(self) -> dict:
-        """{path: (old, new)} of every file with spans."""
-        texts = {}
-        for path, spans in self.spans.items():
-            spans = editing.checked_spans(spans, f"msm's changes to `{path}` overlap.")
-            old = self.text(path)
-            texts[path] = (old, editing.apply_spans(old, spans))
-        return texts
-
 
 def _order(statement: dict, includes: list) -> tuple:
     """Where a statement runs, for ordering statements across files."""
@@ -320,19 +306,18 @@ def _subtree_statements(items: dict, root: tuple, includes: list) -> list:
 # A statement a client gives
 
 
-def _read_statement(binary: str, sql, index: int) -> dict:
-    """The REST item one statement a client gave creates.
+def _read_statement(binary: str, sql, index: int, where: Callable, described: dict) -> dict:
+    """The REST item one statement a client gave creates; where(index)
+    names the statement in messages, described is what the binary's
+    `describe` says of it (or_replace, if_not_exists).
 
     Returns:
         {key, kind, paths (the service's, the schema's, the object's, as far
         as the item goes), text}: text is the statement in the form Section
         180 needs, without its delimiter.
     """
-    where = f"Statement {index + 1}"
-    if not isinstance(sql, str) or not sql.strip():
-        raise ValueError(f"{where} is empty: pass one CREATE REST statement each.")
-    if len([entry for entry in lsp.split(binary, sql) if entry.get("kind") == "sql"]) != 1:
-        raise ValueError(f"{where} has to be one statement, a CREATE REST ... of one item.")
+    # describe said it is one statement it could read (refuse_undescribed)
+    where = where(index)
     outlined = lsp.outline(binary, sql)
     unread = diagrams.unread_statements(outlined)
     if unread:
@@ -353,21 +338,20 @@ def _read_statement(binary: str, sql, index: int) -> dict:
     statement = _creates(item)[0]
     starts = editing.line_starts(sql)
     start = editing._offset(sql, starts, statement["range"]["start"])
-    name = editing._offset(sql, starts, statement["selection_range"]["start"])
     end = editing._offset(sql, starts, statement["range"]["end"])
+    # The statement's range starts at its first keyword
     text = sql[start:end]
-    head = text[: name - start]
-    if _IF_NOT_EXISTS.search(head):
+    if described.get("if_not_exists"):
         raise ValueError(
             f"{where} is CREATE ... IF NOT EXISTS, which would never update a deployed "
             f"endpoint: Section {REST_DEFINITION_SECTION_ID} runs on every deployment and "
             "writes CREATE OR REPLACE."
         )
-    found = _CREATE.match(text)
-    if found is None:
+    if described.get("verb") != "create":
         raise ValueError(f"{where} has to start with CREATE.")
-    if not found.group(1):
-        text = text[: found.end()] + " OR REPLACE" + text[found.end():]
+    if not described.get("or_replace"):
+        # After the first keyword, CREATE
+        text = text[:6] + " OR REPLACE" + text[6:]
     paths, at = [], key
     while at is not None:
         paths.insert(0, items[at]["node"]["path"])
@@ -376,7 +360,7 @@ def _read_statement(binary: str, sql, index: int) -> dict:
 
 
 def _result_entry(statement: dict, files: _Files, items: dict, replaced: bool) -> dict:
-    """What set_rest_statements says about a statement it wrote."""
+    """What is reported about a REST statement written."""
     paths = statement["paths"]
     entry = {
         "kind": statement["kind"],
@@ -460,27 +444,6 @@ def _checking(binary: str, before_outline: dict, before: dict, changing: set, go
         return outlined
 
     return check
-
-
-def _start(schema_project_path: str, base_hash: Optional[str], lsp_path: Optional[str]) -> tuple:
-    """(project, binary) once base_hash is checked; without one, the
-    project as it is (editing._project_at)."""
-    project, _ = editing._project_at(schema_project_path, base_hash, lsp_path, need_rows=False)
-    return project, require_lsp(lsp_path)
-
-
-def _move_years(schema_project_path: str, project, binary: str, outlined: dict) -> tuple:
-    """(project, outline) once the copyright years moved, after the request
-    was checked: a refused call leaves them. As edit_schema does, a change
-    of its own, not undone."""
-    if management.update_copyright_years(schema_project_path):
-        project = modeling._Project.load(schema_project_path)
-        outlined = modeling.outline(project, binary)
-    return project, outlined
-
-
-def _answer(rows: list, written: list, notes: list, **members) -> dict:
-    return editing.edit_result(rows, written, notes, **members)
 
 
 # -----------------------------------------------------------------------------
@@ -571,128 +534,219 @@ def _new_place(files: _Files, items: dict, includes: list, placed: dict, key: tu
     return files.end_of(every[-1]) if every else files.section_end()
 
 
-@changes_project
-def set_rest_statements(
-    schema_project_path: str,
-    statements: list,
-    base_hash: Optional[str] = None,
-    replaces: dict = None,
-    lsp_path: str = None,
-) -> dict:
-    """Writes CREATE statements of REST services, schemas and objects into
-    MSM Section 180, where msm keeps them (see the module's docstring).
+def read_rest_statements(
+    binary: str, statements: list, where: Callable, described: list = None
+) -> list:
+    """The REST items CREATE statements make (_read_statement); two of one
+    item are refused.
 
-    Args:
-        schema_project_path: The project folder.
-        statements: The CREATE REST SERVICE / SCHEMA / VIEW / PROCEDURE /
-            FUNCTION statements, one item each; a schema names its service
-            (ON SERVICE), an object its service and schema (ON SERVICE /svc
-            SCHEMA /schema). A new schema goes before its objects.
-        base_hash: The source_hash of the snapshot the caller knows; left
-            out, the project as it is (editing._project_at).
-        replaces: {kind: "object", service, schema, object}: the REST
-            object a statement renames, whose statements go; the renamed one
-            takes its place where Section 180 does not create it already.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's {rows, files, migration (none), migration_file (None),
-        notes}, and statements: [{kind, service, schema, object, file,
-        line (1-based), replaced}] for each statement written.
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        ValueError: For a statement that is not one CREATE of a REST item
-            naming its place, an IF NOT EXISTS, two statements of one item,
-            a rename of a service or schema, and a result that would change
-            more than the items given.
+    described is what the binary's `describe` says of each statement;
+    left out, it is asked here.
     """
-    if not isinstance(statements, list) or not statements:
-        raise ValueError("No statements given: pass a list of CREATE REST statements.")
-    renamed = _check_replaces(replaces)
-    project, binary = _start(schema_project_path, base_hash, lsp_path)
-    given = [_read_statement(binary, sql, index) for index, sql in enumerate(statements)]
+    if described is None:
+        described = lsp.describe_statements(binary, statements)
+    for index, entry in enumerate(described):
+        lsp.refuse_undescribed(entry, where(index))
+    given = [_read_statement(binary, sql, index, where, described[index])
+             for index, sql in enumerate(statements)]
     keys = [statement["key"] for statement in given]
     if len(set(keys)) != len(keys):
         raise ValueError("Two statements create the same REST item: pass one statement each.")
-    if renamed is not None:
-        objects = [statement for statement in given if statement["key"][0] == "object"]
-        if len(objects) != 1:
-            raise ValueError("replaces goes with the statement of one REST object.")
+    return given
 
-    outlined = modeling.outline(project, binary)
-    # The REST object a statement renames, where it is another one
-    old = None
-    if renamed is not None and renamed not in keys:
-        old = _items(outlined).get(renamed)
-        if not _creates(old):
+
+def rest_drop_key(drop: dict) -> tuple:
+    """The key of a REST item to drop, {kind, service, schema?, object?}."""
+    return _drop_key(drop.get("kind"), drop.get("service"), drop.get("schema"), drop.get("object"))
+
+
+def _describe_drop(key: tuple, drop: dict) -> str:
+    return {"service": drop.get("service"),
+            "schema": f"{drop.get('schema')} on {drop.get('service')}",
+            "object": f"{drop.get('object')} on {drop.get('service')} {drop.get('schema')}"}[key[0]]
+
+
+class RestChange:
+    """REST creates and drops in Section 180, worked out and not yet
+    written: spans() gives the changes, checking() the check of the files
+    as written, entries() what each create became.
+
+    Every check that needs only the outline runs in check_request, before
+    the copyright years move; the changes are worked out from the outline
+    after.
+    """
+
+    def __init__(self, given: list, renamed: Optional[tuple], drops: list):
+        """
+        Args:
+            given: read_rest_statements' statements.
+            renamed: The key of the REST object replaces names, or None.
+            drops: [(key, {kind, service, schema, object})] of the items to drop.
+        """
+        self.given = given
+        self.keys = [statement["key"] for statement in given]
+        self.renamed = renamed
+        self.replaced = {}
+        self.removed = []
+        self.notes = []
+        # The keys of drops IF EXISTS of items Section 180 lacks
+        self.skipped = set()
+        if renamed is not None:
+            objects = [key for key in self.keys if key[0] == "object"]
+            if len(objects) != 1:
+                raise ValueError("replaces goes with the statement of one REST object.")
+        unique = dict(drops)
+        if len(unique) != len(drops):
+            # As for schema drops: two of one item, one maybe IF EXISTS and
+            # one not, would leave one of them unchecked
+            raise ValueError("Two drops name the same REST item: name each item once.")
+        created = self.keys + ([renamed] if renamed else [])
+        if any(_in_subtree(key, dropped) for dropped in unique for key in created):
             raise ValueError(
-                f"Section {REST_DEFINITION_SECTION_ID} creates no REST object "
-                f"{replaces['object']} on {replaces['service']} {replaces['schema']} "
-                "to rename."
+                "A statement creates or renames an item the same call drops: drop and create "
+                "in calls of their own."
+            )
+        # Each checked in check_request, before those another drop takes
+        # along are left out
+        self.drops = list(unique.items())
+
+    def check_request(self, outlined: dict) -> None:
+        """Refuses a drop of an item Section 180 does not have (one IF
+        EXISTS is left out), and replaces naming an object it does not
+        create."""
+        items = _items(outlined)
+        for key, drop in self.drops:
+            if key in items:
+                continue
+            if drop.get("if_exists"):
+                self.skipped.add(key)
+            else:
+                raise ValueError(
+                    f"Section {REST_DEFINITION_SECTION_ID} has no REST {key[0]} "
+                    f"{_describe_drop(key, drop)}."
+                )
+        made = [(key, drop) for key, drop in self.drops if key not in self.skipped]
+        # A drop on an item another drop takes along adds nothing
+        self.drops = [
+            (key, drop) for key, drop in made
+            if not any(other != key and _in_subtree(key, other) for other, _ in made)
+        ]
+        if self.renamed is not None and self.renamed not in self.keys:
+            if not _creates(items.get(self.renamed)):
+                _, service, schema, rest_object = self.renamed
+                raise ValueError(
+                    f"Section {REST_DEFINITION_SECTION_ID} creates no REST object "
+                    f"{rest_object} on {service} {schema} to rename."
+                )
+
+    def plan(self, project, binary: str, outlined: dict) -> None:
+        """Works the changes out against the project's outline."""
+        self.binary, self.outlined = binary, outlined
+        items = self.items = _items(outlined)
+        files = self.files = _Files(project, binary, outlined)
+        includes = files.includes
+        renamed = self.renamed
+        old = items.get(renamed) if renamed is not None and renamed not in self.keys else None
+        self.changing = set(self.keys) | ({renamed} if old is not None else set())
+        self.gone = {renamed} if old is not None else set()
+
+        # Drops first: a new item is then never placed after a statement
+        # that goes
+        for key, _ in self.drops:
+            self._drop(key)
+
+        placed = {}
+
+        def replacing(statement):
+            return bool(_creates(items.get(statement["key"]))) or (
+                old is not None and statement["key"][0] == "object"
             )
 
-    project, outlined = _move_years(schema_project_path, project, binary, outlined)
-    items = _items(outlined)
-    if old is not None:
-        old = items[renamed]
-    files = _Files(project, binary, outlined)
-    includes = files.includes
-    # Where each new item went, for the items on it that follow
-    placed = {}
-    changing, replaced = set(keys) | ({renamed} if old is not None else set()), {}
-
-    def replacing(statement):
-        return bool(_creates(items.get(statement["key"]))) or (
-            old is not None and statement["key"][0] == "object"
-        )
-
-    # Replacements first, so no new item is placed after a statement a
-    # later replacement removes; each group in the order given
-    for statement in sorted(given, key=lambda statement: not replacing(statement)):
-        key, text = statement["key"], statement["text"]
-        item = items.get(key)
-        # The renamed object goes with the one object statement
-        renaming = old if key[0] == "object" else None
-        if _creates(item):
-            # Replaced where it stands; the renamed one goes
-            _replace(files, _creates(item)[0], text)
-            for other in _overridden(item) + (renaming["node"].get("statements", []) if renaming else []):
-                files.remove(other)
-            replaced[key] = True
-        elif renaming is not None:
-            # Where the renamed one stood
-            first = _creates(renaming)[0]
-            _replace(files, first, text)
-            for other in renaming["node"].get("statements", []):
-                if other is not first:
+        # Replacements first, so no new item is placed after a statement a
+        # later replacement removes; each group in the order given
+        for statement in sorted(self.given, key=lambda statement: not replacing(statement)):
+            key, text = statement["key"], statement["text"]
+            item = items.get(key)
+            # The renamed object goes with the one object statement
+            renaming = old if key[0] == "object" else None
+            if _creates(item):
+                # Replaced where it stands; the renamed one goes
+                _replace(files, _creates(item)[0], text)
+                for other in _overridden(item) + (
+                    renaming["node"].get("statements", []) if renaming else []
+                ):
                     files.remove(other)
-            replaced[key] = True
-        else:
-            anchor = _new_place(files, items, includes, placed, key)
-            path, offset, delimiter = anchor
-            files.add(path, offset, offset, "\n\n" + text + delimiter)
-            placed[key] = anchor
-            replaced[key] = False
-            # A parent that was not there appears with it
-            parent = _parent_key(key)
-            while parent is not None:
-                if parent not in items:
-                    changing.add(parent)
-                parent = _parent_key(parent)
+                self.replaced[key] = True
+            elif renaming is not None:
+                # Where the renamed one stood
+                first = _creates(renaming)[0]
+                _replace(files, first, text)
+                for other in renaming["node"].get("statements", []):
+                    if other is not first:
+                        files.remove(other)
+                self.replaced[key] = True
+            else:
+                anchor = _new_place(files, items, includes, placed, key)
+                path, offset, delimiter = anchor
+                files.add(path, offset, offset, "\n\n" + text + delimiter)
+                placed[key] = anchor
+                self.replaced[key] = False
+                # A parent that was not there appears with it
+                parent = _parent_key(key)
+                while parent is not None:
+                    if parent not in items:
+                        self.changing.add(parent)
+                    parent = _parent_key(parent)
 
-    gone = {renamed} if old is not None else set()
-    rows, written, after_outline = editing.write_texts(
-        project, files.new_texts(), lsp_path,
-        check=_checking(binary, outlined, items, changing, gone, set(keys)),
-    )
-    after = _items(after_outline)
-    # The project's files stay where they are; the includes are the new outline's
-    after_files = _Files(project, binary, after_outline)
-    return _answer(rows, written, [], statements=[
-        _result_entry(statement, after_files, after, replaced[statement["key"]])
-        for statement in given
-    ])
+    def _drop(self, key: tuple) -> None:
+        items, files = self.items, self.files
+        item = items[key]
+        for statement in _subtree_statements(items, key, files.includes):
+            path = files.path(statement.get("source"))
+            self.removed.append({"file": os.path.normpath(path),
+                                 "line": statement["range"]["start"]["line"] + 1})
+            if statement.get("shared") and key[0] == "schema":
+                # USE REST SERVICE s SCHEMA p: the service stays in use
+                service_use = next(
+                    (s for s in items[("service", key[1])]["node"].get("statements", [])
+                     if s.get("shared") and s["range"] == statement["range"]
+                     and s.get("source") == statement.get("source")),
+                    None,
+                )
+                if service_use is not None:
+                    end = files.offset(path, statement["range"]["end"])
+                    files.add(path, files.offset(path, service_use["selection_range"]["end"]),
+                              end, "")
+                    continue
+            files.remove(statement)
+        if item["node"].get("declared") is False:
+            self.notes.append(
+                f"Section {REST_DEFINITION_SECTION_ID} does not create the REST {key[0]} "
+                f"{item['node'].get('path')}, it only names it: what it put on it is removed, "
+                f"the {key[0]} itself stays where it is created."
+            )
+        dropped = {other for other in items if _in_subtree(other, key)}
+        self.changing |= dropped
+        self.gone |= dropped
+
+    def spans(self) -> dict:
+        """{path: (old text, spans)} of the changes."""
+        return {path: (self.files.text(path), list(spans))
+                for path, spans in self.files.spans.items()}
+
+    def checking(self) -> Callable:
+        """write_texts' check: refuses a result that changed more than asked,
+        and returns the outline of the files as written."""
+        return _checking(self.binary, self.outlined, self.items, self.changing, self.gone,
+                         set(self.keys))
+
+    def entries(self, project, after_outline: dict) -> list:
+        """What each create became, in the statements' order."""
+        after = _items(after_outline)
+        # The project's files stay where they are; the includes are the new outline's
+        after_files = _Files(project, self.binary, after_outline)
+        return [_result_entry(statement, after_files, after, self.replaced[statement["key"]])
+                for statement in self.given]
 
 
 # -----------------------------------------------------------------------------
@@ -711,84 +765,3 @@ def _drop_key(kind: str, service, schema, rest_object) -> tuple:
                "object": "service, schema and object"}[kind] + "."
         )
     return (kind, *(rest_paths.path_key(path) for path in needed))
-
-
-@changes_project
-def drop_rest_object(
-    schema_project_path: str,
-    kind: str,
-    service: str,
-    base_hash: Optional[str] = None,
-    schema: str = None,
-    rest_object: str = None,
-    lsp_path: str = None,
-) -> dict:
-    """Removes a REST service, schema or object from MSM Section 180: every
-    statement of it and of what is on it, with the comments right above
-    each (see the module's docstring).
-
-    Args:
-        schema_project_path: The project folder.
-        kind: service, schema or object.
-        service: The service's path as Section 180 writes it (mike,anna@/svc).
-        base_hash: The source_hash of the snapshot the caller knows; left
-            out, the project as it is (editing._project_at).
-        schema: The REST schema's path, for a schema or object.
-        rest_object: The REST object's path, for an object.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's {rows, files, migration (none), migration_file (None),
-        notes}, and removed: [{file, line (1-based, before the change)}],
-        one per statement removed or changed.
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        ValueError: For an item Section 180 neither creates nor names, and
-            a result that would change more than the item.
-    """
-    key = _drop_key(kind, service, schema, rest_object)
-    project, binary = _start(schema_project_path, base_hash, lsp_path)
-    outlined = modeling.outline(project, binary)
-    if key not in _items(outlined):
-        what = {"service": service, "schema": f"{schema} on {service}",
-                "object": f"{rest_object} on {service} {schema}"}[kind]
-        raise ValueError(f"Section {REST_DEFINITION_SECTION_ID} has no REST {kind} {what}.")
-    project, outlined = _move_years(schema_project_path, project, binary, outlined)
-    items = _items(outlined)
-    item = items[key]
-
-    files = _Files(project, binary, outlined)
-    removed = []
-    for statement in _subtree_statements(items, key, files.includes):
-        path = files.path(statement.get("source"))
-        removed.append({"file": os.path.normpath(path),
-                        "line": statement["range"]["start"]["line"] + 1})
-        if statement.get("shared") and key[0] == "schema":
-            # USE REST SERVICE s SCHEMA p: the service stays in use
-            service_use = next(
-                (s for s in items[("service", key[1])]["node"].get("statements", [])
-                 if s.get("shared") and s["range"] == statement["range"]
-                 and s.get("source") == statement.get("source")),
-                None,
-            )
-            if service_use is not None:
-                end = files.offset(path, statement["range"]["end"])
-                files.add(path, files.offset(path, service_use["selection_range"]["end"]), end, "")
-                continue
-        files.remove(statement)
-
-    notes = []
-    declared = item["node"].get("declared")
-    if declared is False:
-        notes.append(
-            f"Section {REST_DEFINITION_SECTION_ID} does not create the REST {kind} "
-            f"{item['node'].get('path')}, it only names it: what it put on it is removed, the "
-            f"{kind} itself stays where it is created."
-        )
-    gone = {other for other in items if _in_subtree(other, key)}
-    rows, written, _ = editing.write_texts(
-        project, files.new_texts(), lsp_path,
-        check=_checking(binary, outlined, items, gone, gone, set()),
-    )
-    return _answer(rows, written, notes, removed=removed)

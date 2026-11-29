@@ -228,12 +228,12 @@ def test_statements_go_in_the_order_their_kinds_run(tmp_path, requests):
     """A view given before the function it calls is still written after
     it, and the statements' entries keep the order they were given in."""
     path = make_project(tmp_path)
-    result = editing.set_schema_statements(path, [
+    result = helpers.set_schema_statements(path, [
         "CREATE VIEW `v_f` AS SELECT `f_one`() AS `one`",
         "CREATE FUNCTION `f_one`() RETURNS INT DETERMINISTIC RETURN 1",
         "CREATE SEQUENCE `s_f`",
     ], base_hash(path), lsp_path=LSP)
-    assert [entry["name"] for entry in result["statements"]] == ["v_f", "f_one", "s_f"]
+    assert [entry["name"] for entry in result["schema_statements"]] == ["v_f", "f_one", "s_f"]
     assert [edit["op"] for edit in requests[-1]] == ["add_sequence", "add_routine", "add_view"]
     objects = section(path, "150")
     assert objects.index("FUNCTION `f_one`") < objects.index("VIEW `v_f`")

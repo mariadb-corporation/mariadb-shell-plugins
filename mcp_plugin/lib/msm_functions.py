@@ -752,9 +752,8 @@ def register_msm_tools(server, function_groups=()) -> None:
         an edit gives no `at` or `form`. Diagrams follow renamed objects and the schema snapshot
         is made again. Once the project has a release, the statements that
         take a deployed schema along are kept for the next release's update
-        script. Everything is written, or nothing. To add or replace objects
-        from SQL, use msm.set_schema_statements; to drop one by name,
-        msm.drop_schema_object.
+        script. Everything is written, or nothing. To add, replace or drop
+        objects with SQL, use msm.set_schema_statements.
 
         Args:
             edits: The edits, applied in order (a later one uses the names
@@ -821,115 +820,6 @@ def register_msm_tools(server, function_groups=()) -> None:
         """
         return msm_modeling.get_object_templates()
 
-    @tool(name="msm.set_rest_statements")
-    async def set_rest_statements(
-        ctx: Context,
-        statements: list[str],
-        base_hash: Optional[str] = None,
-        replaces: Optional[dict] = None,
-        schema_project_path: Optional[str] = None,
-    ) -> dict:
-        """Writes REST services, schemas and objects into MSM Section 180 of a schema project.
-
-        Use this, not msm.set_section_sql_content, to add or change a REST
-        service, schema or object: msm decides where each statement goes and
-        in what form. Each statement is one CREATE REST SERVICE, SCHEMA, VIEW,
-        PROCEDURE or FUNCTION; a schema names its service (ON SERVICE /svc),
-        an object its service and schema (ON SERVICE /svc SCHEMA /schema). It
-        is written as CREATE OR REPLACE, as the section runs on every
-        deployment (IF NOT EXISTS is refused). An item the section creates
-        already is replaced where it stands (its later ALTERs go, but those
-        that only link or unlink auth apps); a new one goes after the
-        statements of its service or schema. The result is checked: nothing
-        but the items given may change. The snapshot is made again.
-        Everything is written, or nothing.
-
-        Args:
-            statements: The CREATE statements, one item each; a new schema
-                before its objects.
-            base_hash: The source_hash of the schema snapshot the caller
-                knows: refused where the snapshot was made again since.
-                Left out, the change is made against the project as it is.
-            replaces: {kind: "object", service, schema, object}: the REST
-                object the one statement renames; its statements go, and the
-                renamed one takes its place. A service or schema cannot be
-                renamed this way.
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            rows (the diagrams VIEW afterwards, the schema snapshot first,
-            with its source_hash), files (written), migration (the
-            statements kept for the next release's update script),
-            migration_file and notes, and statements: [{kind, service,
-            schema, object, file, line (1-based), replaced}].
-        """
-        from msm_plugin.lib import diagrams as msm_diagrams
-
-        result = await _in_project(
-            ctx,
-            schema_project_path,
-            msm_modeling.set_rest_statements,
-            statements,
-            base_hash,
-            **_kwargs(replaces=replaces, lsp_path=_lsp_path()),
-        )
-        result["rows"] = msm_diagrams.elide_row_images(result["rows"])
-        return result
-
-    @tool(name="msm.drop_rest_object")
-    async def drop_rest_object(
-        ctx: Context,
-        kind: str,
-        service: str,
-        base_hash: Optional[str] = None,
-        schema: Optional[str] = None,
-        object: Optional[str] = None,
-        schema_project_path: Optional[str] = None,
-    ) -> dict:
-        """Removes a REST service, schema or object from MSM Section 180 of a schema project.
-
-        Every statement of it and of what is on it goes, with the comments
-        right above each; a `USE REST SERVICE s SCHEMA p` of a dropped schema
-        keeps the service in use. No DROP is written: the next release's
-        update script drops what the release no longer defines. The result
-        is checked: nothing but the item may change. The snapshot is made
-        again. Everything is written, or nothing.
-
-        Args:
-            kind: service, schema or object.
-            service: The service's path as Section 180 writes it (/svc,
-                mike,anna@/svc).
-            base_hash: The source_hash of the schema snapshot the caller
-                knows: refused where the snapshot was made again since.
-                Left out, the change is made against the project as it is.
-            schema: The REST schema's path, for a schema or an object.
-            object: The REST object's path, for an object.
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            rows (the diagrams VIEW afterwards, the schema snapshot first,
-            with its source_hash), files (written), migration (the
-            statements kept for the next release's update script),
-            migration_file and notes (one says where Section 180 only names
-            the item, which then stays), and removed: [{file, line (1-based,
-            before the change)}].
-        """
-        from msm_plugin.lib import diagrams as msm_diagrams
-
-        result = await _in_project(
-            ctx,
-            schema_project_path,
-            msm_modeling.drop_rest_object,
-            kind,
-            service,
-            base_hash,
-            **_kwargs(schema=schema, object=object, lsp_path=_lsp_path()),
-        )
-        result["rows"] = msm_diagrams.elide_row_images(result["rows"])
-        return result
-
     @tool(name="msm.dump_rest_sdk", gui_only=True)
     async def dump_rest_sdk(
         ctx: Context,
@@ -979,49 +869,71 @@ def register_msm_tools(server, function_groups=()) -> None:
         ctx: Context,
         statements: list[str],
         base_hash: Optional[str] = None,
-        expect: Optional[list[dict]] = None,
+        expect: Optional[list[Optional[dict]]] = None,
         renames: Optional[dict[str, dict[str, str]]] = None,
         dropped_columns: Optional[dict[str, list[str]]] = None,
+        replaces: Optional[dict] = None,
         schema_project_path: Optional[str] = None,
     ) -> dict:
-        """Puts CREATE statements of schema objects into a schema project, where msm keeps them.
+        """Puts SQL statements into a schema project: CREATE and DROP of schema objects and REST endpoints.
 
-        Use this, not msm.set_section_sql_content, to add or change a table,
-        sequence, view, procedure, function, trigger or event from SQL: msm
-        decides where each statement goes and in what form. Each statement
-        is one CREATE, named without its schema. An object the project lacks
-        is added (a table or sequence in MSM Section 140, the others in
-        Section 150, written to run again). A view, routine, trigger or event
-        the project has is replaced where it stands; an unchanged definition
-        is left as it is. A table the project has is changed to the
-        definition given, complete as a CREATE TABLE: its columns, keys,
-        checks and options are changed where the script defines them, and
-        once the project has a release, the ALTER TABLE a deployed server
-        needs is kept for the next update script. Give the table options
-        (ENGINE, DEFAULT CHARSET, ...) as the project has them: one left out
-        is removed. A sequence the project has is refused. All statements
-        are one edit: everything is written, or nothing; the snapshot is
-        made again.
+        Use this, not msm.set_section_sql_content, to add, change or drop a
+        table, sequence, view, procedure, function, trigger or event, or a
+        REST service, schema, view, procedure or function: pass plain SQL,
+        one statement per item, and msm decides where each goes and in what
+        form. All statements are one change: everything is written, or
+        nothing, and the snapshot is made again once.
 
-        A column the new definition lacks is dropped, with its data on a
-        deployed server. Name a renamed column in renames, which keeps the
-        data. Where a dropped and an added column are alike apart from the
-        name, the call is refused unless renames names the rename or
-        dropped_columns confirms the drop.
+        - CREATE of a schema object, named without its schema: one the
+          project lacks is added (a table or sequence in MSM Section 140, the
+          others in Section 150, written to run again); a view, routine,
+          trigger or event it has is replaced where it stands, an unchanged
+          one left as it is. A table it has is changed to the definition
+          given, complete as a CREATE TABLE (give its table options as the
+          project has them: one left out is removed); once the project has a
+          release, the ALTER TABLE a deployed server needs is kept for the
+          next update script. A sequence the project has is refused.
+        - DROP of a schema object (DROP TABLE t, u drops both): its
+          statements go; once released, the DROP is kept for the update
+          script. Refused for an object another one needs. With IF EXISTS,
+          one the project lacks is skipped.
+        - CREATE REST SERVICE, SCHEMA, VIEW, PROCEDURE or FUNCTION: written
+          into MSM Section 180 as CREATE OR REPLACE (IF NOT EXISTS is
+          refused); a schema names its service (ON SERVICE /svc), an object
+          its service and schema (ON SERVICE /svc SCHEMA /schema). An item
+          the section creates is replaced where it stands; a new one goes
+          after the statements of its service or schema, a new schema
+          before its objects.
+        - DROP REST SERVICE, SCHEMA, VIEW, PROCEDURE or FUNCTION (FROM
+          SERVICE /svc SCHEMA /schema): every statement of the item and of
+          what is on it goes. No DROP is written: the next release's update
+          script drops what the release no longer defines.
+
+        Anything else (ALTER, RENAME, SELECT, DELIMITER lines) is refused,
+        naming the statement. A column a table's new definition lacks is
+        dropped, with its data on a deployed server: name a renamed column
+        in renames, which keeps the data. Where a dropped and an added
+        column are alike apart from the name, the call is refused unless
+        renames names the rename or dropped_columns confirms the drop.
 
         Args:
-            statements: The CREATE statements, one object each.
+            statements: The SQL statements, one per item, without DELIMITER
+                lines; a trailing ; is optional.
             base_hash: The source_hash of the schema snapshot the caller
                 knows: refused where the snapshot was made again since.
-                Left out, the edit is made against the project as it is.
-            expect: One {kind, name, table?} per statement (kind: table,
-                sequence, view, procedure, function, trigger or event; table
-                for a trigger). A statement that creates another object is
-                refused before anything is written.
+                Left out, the change is made against the project as it is.
+            expect: One {kind, name, table?} or null per statement (kind:
+                table, sequence, view, procedure, function, trigger or
+                event; table for a trigger): a CREATE of a schema object that
+                creates another object is refused before anything is
+                written. Only for CREATEs of schema objects.
             renames: {table: {old column: new column}}: the columns renamed
                 in the new definitions of tables the project has.
             dropped_columns: {table: [column]}: the columns whose drop is
                 meant where the call was refused as a possible rename.
+            replaces: {kind: "object", service, schema, object}: the REST
+                object the one CREATE of a REST object renames; its
+                statements go, and the renamed one takes its place.
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
 
@@ -1029,9 +941,15 @@ def register_msm_tools(server, function_groups=()) -> None:
             rows (the diagrams VIEW afterwards, the schema snapshot first,
             with its source_hash), files (written), migration (the
             statements kept for the next release's update script),
-            migration_file and notes (what could not be changed or should
-            be checked: still-referenced, no-migration, ...), and statements:
-            [{kind, name, file, line (1-based), replaced, changed}].
+            migration_file, notes (what could not be changed or should be
+            checked), rest_notes (on the REST changes), removed (file and
+            line of each REST statement a DROP removed), and statements: one
+            entry per statement, in order, with its action (added, replaced,
+            unchanged, dropped, or skipped for a DROP IF EXISTS of nothing):
+            {kind, name, file, line, replaced, changed} for a CREATE of a
+            schema object, {kind, names, skipped} for a DROP of schema
+            objects, {kind, service, schema, object} for a REST item (with
+            file, line and replaced for a CREATE).
         """
         from msm_plugin.lib import diagrams as msm_diagrams
 
@@ -1042,53 +960,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             statements,
             base_hash,
             **_kwargs(expect=expect, renames=renames, dropped_columns=dropped_columns,
-                      lsp_path=_lsp_path()),
-        )
-        result["rows"] = msm_diagrams.elide_row_images(result["rows"])
-        return result
-
-    @tool(name="msm.drop_schema_object")
-    async def drop_schema_object(
-        ctx: Context,
-        kind: str,
-        name: str,
-        base_hash: Optional[str] = None,
-        schema_project_path: Optional[str] = None,
-    ) -> dict:
-        """Drops a table, sequence, view, procedure, function, trigger or event from a schema project.
-
-        Its statements are removed from the project's SQL; once the
-        project has a release, the DROP is kept for the next update
-        script. Refused for an object another one needs (a table a foreign
-        key references, a sequence a table uses, a trigger another one
-        follows or precedes).
-
-        Args:
-            kind: table, sequence, view, procedure, function, trigger or event.
-            name: The object's name.
-            base_hash: The source_hash of the schema snapshot the caller
-                knows: refused where the snapshot was made again since.
-                Left out, the drop is made against the project as it is.
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            rows (the diagrams VIEW afterwards, the schema snapshot first,
-            with its source_hash), files (written), migration (the
-            statements kept for the next release's update script),
-            migration_file and notes (what could not be changed or should
-            be checked: still-referenced, no-migration, ...).
-        """
-        from msm_plugin.lib import diagrams as msm_diagrams
-
-        result = await _in_project(
-            ctx,
-            schema_project_path,
-            msm_modeling.drop_schema_object,
-            kind,
-            name,
-            base_hash,
-            **_kwargs(lsp_path=_lsp_path()),
+                      replaces=replaces, lsp_path=_lsp_path()),
         )
         result["rows"] = msm_diagrams.elide_row_images(result["rows"])
         return result

@@ -364,7 +364,9 @@ def check_request(binary: str, edits: list) -> None:
         )
 
 
-def placed(project, binary: str, script: str, edits: list, schema_name: str) -> list:
+def placed(
+    project, binary: str, script: str, edits: list, schema_name: str, outline: dict = None
+) -> list:
     """The edits with `at` and `form` on each add op.
 
     Args:
@@ -373,6 +375,8 @@ def placed(project, binary: str, script: str, edits: list, schema_name: str) -> 
         script: The development script as the request sends it.
         edits: The edits.
         schema_name: The project's schema.
+        outline: The binary's outline of script, where the caller has it
+            (modeling.outline of the project); else the binary is run.
 
     Returns:
         A copy of the edits, the add ops placed; the edits themselves where
@@ -382,8 +386,9 @@ def placed(project, binary: str, script: str, edits: list, schema_name: str) -> 
         return edits
     # The positions are those of the files before the request, as the
     # binary takes every `at`
-    placer = _Placer(project, binary, script, lsp.outline(binary, script, project.development),
-                     schema_name)
+    if outline is None:
+        outline = lsp.outline(binary, script, project.development)
+    placer = _Placer(project, binary, script, outline, schema_name)
     result = []
     for edit in edits:
         if edit["op"] in _ADD_OPS:

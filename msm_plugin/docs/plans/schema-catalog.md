@@ -70,7 +70,7 @@ side is `SHOW CREATE` per object run through `mariadb-lsp outline`, which
   `notes`, `rest`, `rest_outline`, `outline_format` are dropped. Routine,
   trigger and event bodies stay.
 - The mcp / shell answers of `get_schema_diagrams`, `edit_schema`,
-  `set_schema_statements`, `set_rest_statements` and friends keep returning
+  `set_schema_statements` and friends keep returning
   the rows **with the `msm-schema/1` snapshot first**, built from the file.
   Clients see no change; only the storage moves.
 - `source_hash` keeps excluding Section 160 (diagram changes must not
