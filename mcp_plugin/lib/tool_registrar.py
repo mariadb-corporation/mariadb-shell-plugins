@@ -382,6 +382,8 @@ def tool_registrar(server):
         if gui_only and not serves_gui_only_tools():
             return lambda func: func
         if read_only or destructive:
+            if "annotations" in kwargs:
+                raise TypeError("pass read_only / destructive or annotations, not both")
             from mcp.types import ToolAnnotations
 
             kwargs["annotations"] = ToolAnnotations(
