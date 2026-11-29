@@ -66,7 +66,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   `msm.get_section_sql_content`, beside `msm.set_section_sql_content`.
   `msm.get_schema_diagrams` returns diagrams through `diagrams.elide_images` (an
   ImageFigure's data URL replaced by `image_size`, so no base64 reaches the LLM), and
-  `set_schema_diagram` keeps the stored picture of a figure sent without one (by id, in
+  `msm.edit_schema_diagram`'s `set` keeps the stored picture of a figure sent without one (by id, in
   msm's `set_diagram`). `msm.split_sections(sections=None, schema_project_path=None)`
   wraps `msm_plugin.management.split_sections` (imported as `msm`) with `lsp_path`: it
   moves Sections 140/150/170 into breakout files by object kind (routines before views)

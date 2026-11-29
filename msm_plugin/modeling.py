@@ -548,7 +548,9 @@ def edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
 
     if action == "set":
         if name is not None:
-            raise ValueError("Action set takes the diagram's name from the document, not as name.")
+            raise ValueError(
+                "Action set takes the diagram's name from the document: leave the name out."
+            )
         if "document" not in given:
             raise ValueError("Action set needs the document.")
         return {"files": set_schema_diagram(given.get("document"), **common)}

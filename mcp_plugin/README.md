@@ -299,9 +299,8 @@ tools an agent needs to develop, release and deploy a schema with SQL and to
 keep its diagrams (the others are registered `gui_only`): `create_project`,
 `list_projects`, `get_project_information`, `set_development_version`,
 `get_section_sql_content`, `set_section_sql_content`,
-`set_schema_statements`, the diagram tools `list_schema_diagrams`,
-`get_schema_diagrams`, `create_schema_diagram`, `layout_schema_diagram`,
-`set_schema_diagram`, `rename_schema_diagram` and `remove_schema_diagram`,
+`set_schema_statements`, the diagram tools `get_schema_diagrams` and
+`edit_schema_diagram`,
 `prepare_release`, `generate_deployment_script`, and, with the `db` group,
 `deploy_schema`, `list_live_schema_objects` and `import_live_schema`. The
 others serve the MariaDB VS Code extension's views (project list, diagram
