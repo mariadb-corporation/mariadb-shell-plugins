@@ -671,7 +671,7 @@ AGENT_TOOLS = {
     "msm.set_section_sql_content", "msm.set_schema_statements", "msm.edit_schema",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
     "msm.list_live_schema_objects", "msm.import_live_schema",
-    "msm.get_schema_diagrams", "msm.edit_schema_diagram",
+    "msm.get_schema_diagrams", "msm.edit_schema_diagram", "msm.import_workbench_model",
 }
 
 

@@ -300,7 +300,7 @@ keep its diagrams (the others are registered `gui_only`): `create_project`,
 `list_projects`, `get_project_information`, `set_development_version`,
 `get_section_sql_content`, `set_section_sql_content`,
 `set_schema_statements`, `edit_schema`, the diagram tools `get_schema_diagrams` and
-`edit_schema_diagram`,
+`edit_schema_diagram`, `import_workbench_model`,
 `prepare_release`, `generate_deployment_script`, and, with the `db` group,
 `deploy_schema`, `list_live_schema_objects` and `import_live_schema`. The
 others serve the MariaDB VS Code extension's views (project list, diagram
