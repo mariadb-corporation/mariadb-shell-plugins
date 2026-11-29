@@ -63,9 +63,12 @@ def _schema_drop_keys(schema_drops: list) -> list:
     keys = []
     for drop in schema_drops:
         editing.schema_drop_edit(drop["kind"], drop["name"])
-        keys.append((drop["kind"], drop["name"].lower()))
-    if len(set(keys)) != len(keys):
-        raise ValueError("Two drops name the same object: name each once.")
+        key = (drop["kind"], drop["name"].lower())
+        if key in keys:
+            raise ValueError(
+                f"Two drops name the {drop['kind']} `{drop['name']}`: name each object once."
+            )
+        keys.append(key)
     return keys
 
 
@@ -306,6 +309,11 @@ def _route(described: dict, where: str) -> tuple:
     if kind in editing.STATEMENT_KINDS and verb in ("create", "drop"):
         # A CREATE is read again, with its name checked (editing._read_object)
         if verb == "create":
+            if described.get("temporary"):
+                raise ValueError(
+                    f"{where} is CREATE TEMPORARY {kind.upper()}, which makes no object of "
+                    f"the project: create it with CREATE {kind.upper()}."
+                )
             return "schema_create", None
         if described.get("temporary"):
             raise ValueError(
@@ -345,8 +353,11 @@ def _route(described: dict, where: str) -> tuple:
             "object": rest.get("path") if drop_kind == "object" else None,
             "if_exists": bool(described.get("if_exists")),
         }
-    what = ("not a statement msm takes" if kind in (None, "other") or verb in (None, "other")
-            else f"{verb.upper()} of a {kind.replace('_', ' ')}")
+    if kind in (None, "other") or verb in (None, "other"):
+        what = "not a statement msm takes"
+    else:
+        noun = kind.replace("_", " ")
+        what = f"{verb.upper()} of {'an' if noun[0] in 'aeiou' else 'a'} {noun}"
     raise ValueError(
         f"{where} is {what}: msm takes CREATE and DROP of tables, "
         "sequences, views, procedures, functions, triggers and events, and CREATE and DROP of "

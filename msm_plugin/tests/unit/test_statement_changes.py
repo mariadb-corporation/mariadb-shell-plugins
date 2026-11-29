@@ -276,6 +276,23 @@ def test_drop_temporary_is_refused(project):
     assert script(project) == before
 
 
+def test_create_temporary_is_refused(project):
+    before = script(project)
+    with pytest.raises(ValueError, match="CREATE TEMPORARY TABLE"):
+        apply(project, "CREATE TEMPORARY TABLE t_tmp (id INT)")
+    assert script(project) == before
+
+
+def test_a_rest_item_dropped_twice_is_refused(project):
+    with pytest.raises(ValueError, match="Two drops name the same REST item"):
+        apply(project, "DROP REST SERVICE /gone", "DROP REST SERVICE IF EXISTS /gone")
+
+
+def test_a_schema_object_dropped_twice_is_named(project):
+    with pytest.raises(ValueError, match="Two drops name the table `A`"):
+        apply(project, "DROP TABLE a", "DROP TABLE IF EXISTS A")
+
+
 def test_a_drop_under_a_skipped_one_is_still_checked(project):
     with pytest.raises(ValueError, match="no REST object"):
         apply(project, "DROP REST SERVICE IF EXISTS /old",

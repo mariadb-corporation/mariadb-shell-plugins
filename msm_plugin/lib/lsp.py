@@ -460,7 +460,10 @@ def describe_statements(binary: str, statements: list) -> list:
 # Why describe's statuses are refused, beyond its own message
 _STATUS_HINTS = {
     "several-statements": "pass one statement per item",
-    "unsupported": "leave DELIMITER lines out: msm writes them where a statement needs them",
+    "unsupported": (
+        "leave DELIMITER lines out (msm writes them where a statement needs them), and pass "
+        "valid UTF-8 under an sql_mode the parser reads"
+    ),
     "source-directive": "msm does not take SOURCE lines here",
     "empty": "pass one statement per item",
 }

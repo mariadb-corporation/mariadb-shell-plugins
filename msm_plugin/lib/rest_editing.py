@@ -596,6 +596,10 @@ class RestChange:
             if len(objects) != 1:
                 raise ValueError("replaces goes with the statement of one REST object.")
         unique = dict(drops)
+        if len(unique) != len(drops):
+            # As for schema drops: two of one item, one maybe IF EXISTS and
+            # one not, would leave one of them unchecked
+            raise ValueError("Two drops name the same REST item: name each item once.")
         created = self.keys + ([renamed] if renamed else [])
         if any(_in_subtree(key, dropped) for dropped in unique for key in created):
             raise ValueError(
