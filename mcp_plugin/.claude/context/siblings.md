@@ -81,12 +81,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
 - **The msm tool set** (the user's rules: never merge a read with a write, as clients
   approve per tool; merge only where one call does what several could not; one tool name
-  for agents and `--gui`, no aliases; the shell functions stay apart). The reads carry
-  `readOnlyHint` (`read_only=True` on `tool_registrar`'s decorator): `list_projects`,
-  `get_project_information`, `get_schema_diagrams`, `get_section_sql_content`,
-  `list_live_schema_objects`, and the `--gui` ones `get_schema_diagram_image`,
-  `get_object_templates`, `get_online_alter_defaults`, `get_online_alter_settings`
-  (`test_the_msm_reads_are_published_as_read_only`). A new read gets it too.
+  for agents and `--gui`, no aliases; the shell functions stay apart). Every read carries
+  `readOnlyHint` (`read_only=True` on `tool_registrar`'s decorator; the set is asserted in
+  `test_the_msm_reads_are_published_as_read_only`); a new read gets it too.
 - **Project information:** `msm.get_project_information` returns the settings and every
   version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
   `unreleasedDeploymentScripts`, ...; msm's `lib.management.get_project_info`). There are no separate version tools.

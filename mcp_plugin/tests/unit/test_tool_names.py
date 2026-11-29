@@ -230,12 +230,12 @@ def test_a_server_refuses_an_unknown_separator_before_serving(tenant_config, mon
 
 
 def test_the_msm_reads_are_published_as_read_only(tenant_config):
-    """A client may run a tool marked readOnlyHint without asking; only
-    msm's reads carry it, and with either separator."""
+    """A client may run a tool marked readOnlyHint without asking: msm's
+    reads carry it, kept through the renaming the `_` separator does."""
     for separator in (".", "_"):
         _, tools = _tools(separator)
         read_only = {
-            tool.name.replace("_", ".", 1) if separator == "_" else tool.name
+            tool.name.replace("msm_", "msm.", 1)
             for tool in tools
             if tool.name.startswith("msm") and tool.annotations and tool.annotations.read_only_hint
         }

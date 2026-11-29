@@ -545,8 +545,6 @@ def register_extension_tools(server, function_groups) -> None:
     Returns:
         None
     """
-    from mcp.types import ToolAnnotations
-
     from mcp_plugin.lib.tool_registrar import tool_registrar
 
     register = tool_registrar(server)
@@ -590,16 +588,10 @@ def register_extension_tools(server, function_groups) -> None:
             )
 
         function = _make_tool_function(tool, description, _runner(tool))
-        annotations = None
-        if tool.mcp["readOnly"] or tool.mcp["destructive"]:
-            annotations = ToolAnnotations(
-                readOnlyHint=tool.mcp["readOnly"] or None,
-                destructiveHint=tool.mcp["destructive"] or None,
-            )
         try:
             register(
-                name=tool.tool_name, annotations=annotations,
-                starts_tasks=tool.mcp["task"],
+                name=tool.tool_name, read_only=tool.mcp["readOnly"],
+                destructive=tool.mcp["destructive"], starts_tasks=tool.mcp["task"],
             )(function)
         except Exception as e:  # one plugin's tool must not stop the server
             general.log_event(

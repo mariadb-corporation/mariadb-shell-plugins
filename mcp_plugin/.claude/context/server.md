@@ -46,10 +46,12 @@ session machinery the db tools sit on is in
   - `db_functions.register_db_tools()` registers `_register_connection_management_tools`
     instead of the plain `db.list_connections`, adding `db.add_connection` and
     `db.delete_connection`.
-  - `read_only=True` on `tool_registrar`'s decorator publishes the tool with
-    `ToolAnnotations(readOnlyHint=True)`, so a client may run it without asking (the SDK's
-    attribute is `read_only_hint`; the constructor takes the wire name). msm marks its reads;
-    extension groups set it from `mcp["readOnly"]` themselves.
+  - `read_only=True` / `destructive=True` on `tool_registrar`'s decorator publish the
+    tool's `readOnlyHint` / `destructiveHint`, so a client may run a read without asking
+    (the SDK's attributes are `read_only_hint` and so on; the constructor takes the wire
+    names). Pass these, never `annotations=`. msm marks its reads; extension groups pass
+    `mcp["readOnly"]` / `["destructive"]` through. Still unmarked: the reads of db, sql,
+    dba, sandbox, restd and task (`db.list_*`, `sql.check`, `task.get`, ...).
   - `tool_registrar.serves_gui_only_tools()`: a tool registered with `gui_only=True` is
     left unregistered without `--gui`, as every tool counts against a client's limit
     (GitHub Copilot in VS Code: 128 per request). msm marks its 15 tools for the
