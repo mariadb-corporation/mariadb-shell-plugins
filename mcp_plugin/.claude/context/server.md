@@ -53,8 +53,9 @@ session machinery the db tools sit on is in
     that change nothing on the machine, the server or a cloud: `db.test_connection` and
     `dba.validate_vendor_object_settings` too; not `migrator.plan`, which writes its
     artifacts); `_READS` in `tests/unit/test_tool_names.py` lists them and
-    `test_every_group_publishes_its_reads_as_read_only` checks exactly those carry it, so
-    a new read goes into both. Extension groups pass `mcp["readOnly"]` /
+    `test_every_group_publishes_its_reads_as_read_only` checks, with `--gui` and without,
+    that exactly those carry it and that every listed read of a served group is served,
+    so a new read goes into both. Extension groups pass `mcp["readOnly"]` /
     `["destructive"]` through.
   - `tool_registrar.serves_gui_only_tools()`: a tool registered with `gui_only=True` is
     left unregistered without `--gui`, as every tool counts against a client's limit

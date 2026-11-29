@@ -46,9 +46,14 @@ def _dotted_names_afterwards():
     tool_registrar._registered.clear()
 
 
-def _tools(separator):
-    mcp_server = server.build_mcp_server(["db", "msm"], tool_name_separator=separator)
+def _tools(separator=".", groups=("db", "msm")):
+    mcp_server = server.build_mcp_server(list(groups), tool_name_separator=separator)
     return mcp_server, asyncio.run(mcp_server.list_tools())
+
+
+def _read_only(tools) -> set:
+    """The names of the tools published with readOnlyHint."""
+    return {tool.name for tool in tools if tool.annotations and tool.annotations.read_only_hint}
 
 
 def test_tools_keep_their_dotted_names_by_default(tenant_config):
@@ -229,39 +234,10 @@ def test_a_server_refuses_an_unknown_separator_before_serving(tenant_config, mon
         server.start("127.0.0.1", 0, "stdio", ["db"], tool_name_separator="/")
 
 
-def test_the_msm_reads_are_published_as_read_only(tenant_config):
-    """A client may run a tool marked readOnlyHint without asking: msm's
-    reads carry it, kept through the renaming the `_` separator does."""
-    for separator in (".", "_"):
-        _, tools = _tools(separator)
-        read_only = {
-            tool.name.replace("msm_", "msm.", 1)
-            for tool in tools
-            if tool.name.startswith("msm") and tool.annotations and tool.annotations.read_only_hint
-        }
-        assert read_only == {
-            "msm.list_projects", "msm.get_project_information", "msm.get_schema_diagrams",
-            "msm.get_section_sql_content", "msm.list_live_schema_objects",
-        }
-
-
-def test_the_gui_only_msm_reads_are_published_as_read_only(tenant_config):
-    """The reads only a --gui server serves carry readOnlyHint too."""
-    from unittest import mock
-
-    with mock.patch.object(tool_registrar, "serves_gui_only_tools", return_value=True):
-        _, tools = _tools(".")
-    read_only = {
-        tool.name
-        for tool in tools
-        if tool.name.startswith("msm.") and tool.annotations and tool.annotations.read_only_hint
-    }
-    assert read_only == {
-        "msm.list_projects", "msm.get_project_information", "msm.get_schema_diagrams",
-        "msm.get_section_sql_content", "msm.list_live_schema_objects",
-        "msm.get_schema_diagram_image", "msm.get_object_templates",
-        "msm.get_online_alter_defaults", "msm.get_online_alter_settings",
-    }
+def test_the_read_only_hint_survives_the_renaming(tenant_config):
+    """The `_` separator renames the published tools; the hint stays."""
+    _, tools = _tools("_")
+    assert {"db_list_schemas", "msm_list_projects"} <= _read_only(tools)
 
 
 # Every tool that changes nothing, by group; the others may not carry the hint
@@ -283,18 +259,28 @@ _READS = {
     "util.inspect_dump",
     "msm.list_projects", "msm.get_project_information", "msm.get_schema_diagrams",
     "msm.get_section_sql_content", "msm.list_live_schema_objects",
+    "msm.get_schema_diagram_image", "msm.get_object_templates",
+    "msm.get_online_alter_defaults", "msm.get_online_alter_settings",
 }
 
 
 def test_every_group_publishes_its_reads_as_read_only(tenant_config):
-    """Of every tool a server serves, exactly the reads carry readOnlyHint.
-    A group a machine cannot serve (no binary, no install) is left out of
-    both sides."""
-    mcp_server = server.build_mcp_server(list(general.SUPPORTED_FUNCTION_GROUPS))
-    tools = asyncio.run(mcp_server.list_tools())
-    served = {tool.name for tool in tools}
-    read_only = {
-        tool.name for tool in tools if tool.annotations and tool.annotations.read_only_hint
-    }
-    assert read_only == _READS & served
-    assert {"db.list_schemas", "task.get"} <= read_only
+    """Of every tool a server serves, with --gui and without, exactly the
+    reads carry readOnlyHint, and every read listed of a group served is
+    served. A group a machine cannot serve (no binary, no install) is left
+    out."""
+    groups = list(general.SUPPORTED_FUNCTION_GROUPS)
+    previous = general.is_gui_mode()
+    general.set_gui_mode(False)
+    try:
+        _, tools = _tools(groups=groups)
+        general.set_gui_mode(True)
+        _, gui_tools = _tools(groups=groups)
+    finally:
+        general.set_gui_mode(previous)
+    for served in (tools, gui_tools):
+        assert _read_only(served) == _READS & {tool.name for tool in served}
+    served = {tool.name for tool in tools + gui_tools}
+    served_groups = {name.split(".")[0] for name in served}
+    assert {name for name in _READS if name.split(".")[0] in served_groups} <= served
+    assert {"db.list_schemas", "db.test_connection", "task.get"} <= served
