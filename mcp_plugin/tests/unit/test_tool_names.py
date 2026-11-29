@@ -227,3 +227,19 @@ def test_a_server_refuses_an_unknown_separator_before_serving(tenant_config, mon
     monkeypatch.setattr(server, "_serve_stdio", serve)
     with pytest.raises(mysqlsh.Error, match="--toolNameSeparator must be one of"):
         server.start("127.0.0.1", 0, "stdio", ["db"], tool_name_separator="/")
+
+
+def test_the_msm_reads_are_published_as_read_only(tenant_config):
+    """A client may run a tool marked readOnlyHint without asking; only
+    msm's reads carry it, and with either separator."""
+    for separator in (".", "_"):
+        _, tools = _tools(separator)
+        read_only = {
+            tool.name.replace("_", ".", 1) if separator == "_" else tool.name
+            for tool in tools
+            if tool.name.startswith("msm") and tool.annotations and tool.annotations.read_only_hint
+        }
+        assert read_only == {
+            "msm.list_projects", "msm.get_project_information", "msm.get_schema_diagrams",
+            "msm.get_section_sql_content", "msm.list_live_schema_objects",
+        }

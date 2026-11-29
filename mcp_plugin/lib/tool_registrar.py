@@ -359,11 +359,13 @@ def tool_registrar(server):
     """Returns a ``server.tool`` replacement bound to ``server``.
 
     The returned decorator factory forwards every argument to ``server.tool``
-    unchanged, so it accepts whatever that accepts, and two more:
+    unchanged, so it accepts whatever that accepts, and three more:
     ``starts_tasks=True`` for a tool that starts background tasks (see
-    :func:`starts_tasks`), and ``gui_only=True`` for a tool only a ``--gui``
-    server serves (see :func:`serves_gui_only_tools`); elsewhere the
-    decorator leaves the function unregistered.
+    :func:`starts_tasks`), ``gui_only=True`` for a tool only a ``--gui``
+    server serves (see :func:`serves_gui_only_tools`; elsewhere the
+    decorator leaves the function unregistered), and ``read_only=True`` for
+    a tool that changes nothing: it is published with the readOnlyHint
+    annotation, so a client may run it without asking.
 
     Args:
         server: The MCPServer the tools are registered on.
@@ -372,9 +374,16 @@ def tool_registrar(server):
         A decorator factory with the same signature as ``server.tool``.
     """
 
-    def mcp_tool(*args: Any, starts_tasks: bool = False, gui_only: bool = False, **kwargs: Any):
+    def mcp_tool(
+        *args: Any, starts_tasks: bool = False, gui_only: bool = False, read_only: bool = False,
+        **kwargs: Any,
+    ):
         if gui_only and not serves_gui_only_tools():
             return lambda func: func
+        if read_only:
+            from mcp.types import ToolAnnotations
+
+            kwargs["annotations"] = ToolAnnotations(readOnlyHint=True)
 
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
             from mcp.server.mcpserver.exceptions import ResourceError, ToolError

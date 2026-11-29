@@ -269,7 +269,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 
     _register_with_gui_argument(tool, "msm.create_project", create_project)
 
-    @tool(name="msm.list_projects")
+    @tool(name="msm.list_projects", read_only=True)
     async def list_projects(ctx: Context) -> list:
         """Lists the schema projects in the project list.
 
@@ -409,7 +409,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         general.require_project_access(ctx, schema_project_path)
         return msm_projects.remove_project(schema_project_path, owner=general.get_client_identity(ctx).user)
 
-    @tool(name="msm.get_project_information")
+    @tool(name="msm.get_project_information", read_only=True)
     async def get_project_information(
         ctx: Context,
         schema_project_path: Optional[str] = None,
@@ -500,7 +500,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             ),
         )
 
-    @tool(name="msm.get_schema_diagrams")
+    @tool(name="msm.get_schema_diagrams", read_only=True)
     async def get_schema_diagrams(
         ctx: Context,
         schema_project_path: Optional[str] = None,
@@ -551,7 +551,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         )
         return msm_diagrams.elide_row_images(rows)
 
-    @tool(name="msm.get_schema_diagram_image", gui_only=True)
+    @tool(name="msm.get_schema_diagram_image", gui_only=True, read_only=True)
     async def get_schema_diagram_image(
         ctx: Context,
         diagram: str,
@@ -721,7 +721,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         result["rows"] = msm_diagrams.elide_row_images(result["rows"])
         return result
 
-    @tool(name="msm.get_object_templates", gui_only=True)
+    @tool(name="msm.get_object_templates", gui_only=True, read_only=True)
     def get_object_templates() -> dict:
         """Returns msm's templates of the objects to add with msm.set_schema_statements.
 
@@ -1113,7 +1113,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             mcp_access_only=not general.is_gui_mode(),
         )
 
-    @tool(name="msm.get_online_alter_defaults", gui_only=True)
+    @tool(name="msm.get_online_alter_defaults", gui_only=True, read_only=True)
     def get_online_alter_defaults() -> dict:
         """Returns the online ALTER TABLE options msm uses where nothing is set.
 
@@ -1126,7 +1126,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         """
         return msm.get_online_alter_defaults()
 
-    @tool(name="msm.get_online_alter_settings", gui_only=True)
+    @tool(name="msm.get_online_alter_settings", gui_only=True, read_only=True)
     async def get_online_alter_settings(
         ctx: Context, table: Optional[str] = None, schema_project_path: Optional[str] = None
     ) -> dict:
@@ -1205,7 +1205,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             **_kwargs(lsp_path=_lsp_path()),
         )
 
-    @tool(name="msm.get_section_sql_content")
+    @tool(name="msm.get_section_sql_content", read_only=True)
     async def get_section_sql_content(
         ctx: Context, file_path: str, section_id: str
     ) -> Optional[str]:
@@ -1440,7 +1440,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             tasks.start(task, work)
             return {"task_id": task.id, "status": task.status}
 
-        @tool(name="msm.list_live_schema_objects")
+        @tool(name="msm.list_live_schema_objects", read_only=True)
         async def list_live_schema_objects(ctx: Context, connection_id: str, schema: str) -> dict:
             """Lists the objects of a schema on a server that msm.import_live_schema can import.
 
