@@ -559,6 +559,10 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             "MariaDB", "MySQL", or None if the vendor cannot be determined.
         """
         await general.require_allowed_path(ctx, sandbox_dir)
+        # The binary is run (--version) when the sandbox recorded no
+        # answer; a read a client may run unasked must not run any file.
+        if mariadbd_path is not None:
+            await general.require_allowed_path(ctx, mariadbd_path)
         return sandbox.vendor(
             port,
             _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),
@@ -584,6 +588,10 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             determined.
         """
         await general.require_allowed_path(ctx, sandbox_dir)
+        # The binary is run (--version) when the sandbox recorded no
+        # answer; a read a client may run unasked must not run any file.
+        if mariadbd_path is not None:
+            await general.require_allowed_path(ctx, mariadbd_path)
         return sandbox.version(
             port,
             _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),

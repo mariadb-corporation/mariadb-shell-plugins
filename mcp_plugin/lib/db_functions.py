@@ -3192,7 +3192,7 @@ def _register_connection_management_tools(tool) -> None:
 
         return target_uri
 
-    @tool(name="db.test_connection", read_only=True)
+    @tool(name="db.test_connection")
     def test_connection(uri: str, password: str = None) -> str:
         """Checks that a URI and password open a session, storing nothing.
 

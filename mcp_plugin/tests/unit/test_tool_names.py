@@ -237,12 +237,15 @@ def test_a_server_refuses_an_unknown_separator_before_serving(tenant_config, mon
 def test_the_read_only_hint_survives_the_renaming(tenant_config):
     """The `_` separator renames the published tools; the hint stays."""
     _, tools = _tools("_")
+    names = {tool.name for tool in tools}
+    renamed = {name.replace(".", "_", 1) for name in _READS}
     assert {"db_list_schemas", "msm_list_projects"} <= _read_only(tools)
+    assert _read_only(tools) == renamed & names
 
 
 # Every tool that changes nothing, by group; the others may not carry the hint
 _READS = {
-    "db.list_connections", "db.test_connection", "db.list_schemas", "db.list_objects",
+    "db.list_connections", "db.list_schemas", "db.list_objects",
     "db.get_object_details",
     "dba.list_vendors", "dba.list_vendor_object_support", "dba.get_vendor_object_info",
     "dba.get_vendor_object_settings_info", "dba.validate_vendor_object_settings",
@@ -283,4 +286,4 @@ def test_every_group_publishes_its_reads_as_read_only(tenant_config):
     served = {tool.name for tool in tools + gui_tools}
     served_groups = {name.split(".")[0] for name in served}
     assert {name for name in _READS if name.split(".")[0] in served_groups} <= served
-    assert {"db.list_schemas", "db.test_connection", "task.get"} <= served
+    assert {"db.list_schemas", "msm.get_schema_diagram_image", "task.get"} <= served

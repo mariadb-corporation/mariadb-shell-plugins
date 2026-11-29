@@ -159,6 +159,23 @@ def test_sandbox_dir_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_pat
     assert isinstance(payload, str) and "not allowed" in payload
 
 
+@pytest.mark.parametrize("tool_name", ["sandbox.vendor", "sandbox.version"])
+def test_mariadbd_path_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_path, tool_name):
+    """sandbox.vendor and .version may run the binary mariadbd_path names,
+    and a client may call them unasked (readOnlyHint): the path is checked."""
+    disallowed = tmp_path / "not_allowed" / "mariadbd"
+    disallowed.parent.mkdir()
+    disallowed.write_text("")
+
+    result = _sandbox_call(
+        tool_name, {"port": helpers.find_free_port(), "mariadbd_path": str(disallowed)}
+    )
+
+    assert result.is_error is True
+    payload = helpers.tool_payload(result)
+    assert isinstance(payload, str) and "not allowed" in payload
+
+
 def _list_instances_tool(monkeypatch, sandbox_dir, versions=None):
     """Registers the sandbox tools against stand-ins; returns list_instances.
 

@@ -50,9 +50,11 @@ session machinery the db tools sit on is in
     tool's `readOnlyHint` / `destructiveHint`, so a client may run a read without asking
     (the SDK's attributes are `read_only_hint` and so on; the constructor takes the wire
     names). Pass these, never `annotations=`. Every built-in group marks its reads (tools
-    that change nothing on the machine, the server or a cloud: `db.test_connection` and
+    that change nothing on the machine, the server or a cloud:
     `dba.validate_vendor_object_settings` too; not `migrator.plan`, which writes its
-    artifacts); `_READS` in `tests/unit/test_tool_names.py` lists them and
+    artifacts, nor `db.test_connection`, whose failed logins count toward the server's
+    `max_connect_errors` / `max_password_errors`; `sandbox.vendor` / `version` may run
+    the `mariadbd_path` binary, so they check it against the allowed paths); `_READS` in `tests/unit/test_tool_names.py` lists them and
     `test_every_group_publishes_its_reads_as_read_only` checks, with `--gui` and without,
     that exactly those carry it and that every listed read of a served group is served,
     so a new read goes into both. Extension groups pass `mcp["readOnly"]` /
