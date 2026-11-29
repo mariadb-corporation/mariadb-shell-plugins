@@ -38,7 +38,7 @@ import shutil
 
 import pytest
 
-from msm_plugin.lib import diagrams, editing, lsp, management, modeling, statement_changes
+from msm_plugin.lib import diagrams, editing, lsp, management, modeling
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
 
@@ -1412,15 +1412,15 @@ def test_one_bad_statement_writes_nothing(project):
 @needs_edit_ops("add_view", "drop_view", "add_routine", "drop_routine")
 def test_an_object_is_dropped_by_name(project):
     set_statements(project, VIEW_SQL, PROCEDURE_SQL)
-    statement_changes.drop_schema_object(project, "view", "v_customer", base_hash(project), lsp_path=EDIT_LSP)
-    result = statement_changes.drop_schema_object(
+    helpers.drop_schema_object(project, "view", "v_customer", base_hash(project), lsp_path=EDIT_LSP)
+    result = helpers.drop_schema_object(
         project, "procedure", "p_count", base_hash(project), lsp_path=EDIT_LSP
     )
     snapshot = result["rows"][0]["document"]
     assert "v_customer" not in [v["name"] for v in snapshot["views"]]
     assert "p_count" not in [r["name"] for r in snapshot["routines"]]
     with pytest.raises(ValueError, match="Unknown kind `index`"):
-        statement_changes.drop_schema_object(project, "index", "x", base_hash(project), lsp_path=EDIT_LSP)
+        helpers.drop_schema_object(project, "index", "x", base_hash(project), lsp_path=EDIT_LSP)
 
 
 @needs_outline_objects

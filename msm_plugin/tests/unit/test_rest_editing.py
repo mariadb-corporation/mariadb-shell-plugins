@@ -32,7 +32,7 @@ import os
 
 import pytest
 
-from msm_plugin.lib import editing, lsp, management, modeling, rest_editing, statement_changes
+from msm_plugin.lib import editing, lsp, management, modeling, rest_editing
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
@@ -104,17 +104,17 @@ def body(path) -> str:
 
 
 def set_statements(path, *statements, **kwargs):
-    return statement_changes.set_rest_statements(path, list(statements), base_hash(path),
+    return helpers.set_rest_statements(path, list(statements), base_hash(path),
                                             lsp_path=LSP, **kwargs)
 
 
 def drop(path, kind, service, schema=None, rest_object=None):
-    return statement_changes.drop_rest_object(path, kind, service, base_hash(path), schema=schema,
+    return helpers.drop_rest_object(path, kind, service, base_hash(path), schema=schema,
                                   rest_object=rest_object, lsp_path=LSP)
 
 
 # -----------------------------------------------------------------------------
-# set_rest_statements
+# REST CREATE statements
 
 
 def test_a_new_service_goes_into_an_empty_section(tmp_path):
@@ -266,13 +266,13 @@ def test_two_statements_of_one_item_are_refused(project):
 
 def test_a_stale_base_hash_is_refused(project):
     with pytest.raises(editing.StaleSchemaError):
-        statement_changes.set_rest_statements(project, ["CREATE REST SERVICE /x"], "stale", lsp_path=LSP)
+        helpers.set_rest_statements(project, ["CREATE REST SERVICE /x"], "stale", lsp_path=LSP)
 
 
 def test_without_base_hash_the_project_as_it_is_is_changed(project):
-    statement_changes.set_rest_statements(project, ["CREATE REST SERVICE /x"], lsp_path=LSP)
+    helpers.set_rest_statements(project, ["CREATE REST SERVICE /x"], lsp_path=LSP)
     assert "CREATE OR REPLACE REST SERVICE /x;" in body(project)
-    statement_changes.drop_rest_object(project, "service", "/x", lsp_path=LSP)
+    helpers.drop_rest_object(project, "service", "/x", lsp_path=LSP)
     assert "REST SERVICE /x;" not in body(project)
 
 
@@ -316,7 +316,7 @@ def test_a_new_object_goes_into_the_breakout_file_its_schema_is_in(tmp_path):
 
 
 # -----------------------------------------------------------------------------
-# drop_rest_object
+# REST drops
 
 
 def test_an_object_is_dropped_with_its_comments(project):

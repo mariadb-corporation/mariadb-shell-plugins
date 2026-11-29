@@ -79,8 +79,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   REST items: CREATE and DROP statements of both, mixed, one change (msm's
   `lib/statement_changes.apply_statements`, routed by mariadb-lsp `describe`, lsp-server
   #59). It replaced `msm.drop_schema_object`, `msm.set_rest_statements` and
-  `msm.drop_rest_object` (2026-11-28; msm tools 41 -> 38, agents 26 -> 23); the shell
-  functions `msm.dropSchemaObject`, `msm.set.restStatements`, `msm.dropRestObject` stay.
+  `msm.drop_rest_object` (2026-11-28; msm tools 41 -> 38, agents 26 -> 23; the shell
+  functions `msm.dropSchemaObject`, `msm.set.restStatements`, `msm.dropRestObject` went
+  too, 2026-11-29).
   Wraps `msm_plugin.modeling.set_schema_statements` through `_in_project` with
   `lsp_path`, rows elided as for `msm.edit_schema`. Agents use it, not
   `msm.set_section_sql_content`, for objects and REST items. Tests:

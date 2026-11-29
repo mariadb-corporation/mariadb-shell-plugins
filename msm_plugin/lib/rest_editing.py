@@ -23,15 +23,14 @@ Clients (the extension's REST dialogs, agents) hand msm the statements of a
 REST service, schema or object, or name one to drop; msm alone decides where
 in the project they go and in what form:
 
-- RestChange (through statement_changes.set_rest_statements and
-  apply_statements) takes CREATE statements. Section 180 runs on every
+- RestChange (through statement_changes.change_statements) takes CREATE statements. Section 180 runs on every
   deployment, so each is written as CREATE OR REPLACE. An item Section 180
   creates already has its CREATE replaced where it stands, and its other
   CREATEs, DROPs and ALTERs (but those that only link or unlink auth apps)
   removed, as they would override what was saved. A new item goes after
   the statements of its parent (a service after the whole definition),
   into the file they are in, a breakout file too.
-- A drop (statement_changes.drop_rest_object, a DROP REST statement)
+- A drop (a DROP REST statement, through statement_changes)
   removes every statement of an item and of what is on it, with the
   comments right above each. It never writes a DROP: Section 280 of the
   next release's update script drops what the release no longer defines.
@@ -361,7 +360,7 @@ def _read_statement(binary: str, sql, index: int, where: Callable, described: di
 
 
 def _result_entry(statement: dict, files: _Files, items: dict, replaced: bool) -> dict:
-    """What set_rest_statements says about a statement it wrote."""
+    """What is reported about a REST statement written."""
     paths = statement["paths"]
     entry = {
         "kind": statement["kind"],

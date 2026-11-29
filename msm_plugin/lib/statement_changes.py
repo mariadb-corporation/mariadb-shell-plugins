@@ -41,9 +41,7 @@ change) runs on the files as written, before the snapshot is made.
 apply_statements is the entry point for SQL (shell msm.set.schemaStatements,
 mcp msm.set_schema_statements): a list of statements of any of these kinds,
 each routed by what the mariadb-lsp binary's `describe` command says it is
-(lsp-server #59). The shell functions msm.dropSchemaObject,
-msm.set.restStatements and msm.dropRestObject make one kind each through
-the wrappers at the end.
+(lsp-server #59).
 """
 
 from typing import Callable, Optional
@@ -95,15 +93,16 @@ def change_statements(
     Args:
         schema_project_path: The project folder.
         schema_creates: CREATE statements of tables, sequences, views,
-            routines, triggers and events, as set_schema_statements takes
-            them.
-        schema_drops: [{kind, name, if_exists?}] of schema objects to drop,
-            as drop_schema_object takes them; with if_exists, one the
-            project lacks is left out instead of refused.
-        rest_creates: CREATE REST statements, as
-            set_rest_statements takes them.
+            routines, triggers and events.
+        schema_drops: [{kind, name, if_exists?}] of schema objects to drop
+            (kind table, sequence, view, procedure, function, trigger or
+            event); with if_exists, one the project lacks is left out
+            instead of refused.
+        rest_creates: CREATE REST SERVICE / SCHEMA / VIEW / PROCEDURE /
+            FUNCTION statements naming their place (ON SERVICE /svc
+            SCHEMA /schema); a new schema before its objects.
         rest_drops: [{kind, service, schema?, object?, if_exists?}] of REST
-            items to drop, as drop_rest_object takes them; one on an item
+            items to drop (kind service, schema or object); one on an item
             another drop takes along adds nothing, and with if_exists one
             Section 180 lacks is left out instead of refused.
         base_hash: The source_hash of the snapshot the caller knows; left
@@ -279,7 +278,7 @@ def change_statements(
 # says each one is
 
 # describe's kinds of the REST items msm keeps in Section 180, with
-# drop_rest_object's kind for a drop
+# change_statements' kind for a REST drop
 _REST_KINDS = {
     "rest_service": "service",
     "rest_schema": "schema",
@@ -375,10 +374,8 @@ def apply_statements(
     Each statement is one CREATE or DROP of a table, sequence, view,
     procedure, function, trigger or event, or of a REST service, schema,
     view, procedure or function; the binary's `describe` says which, and
-    change_statements makes them: schema CREATEs as set_schema_statements,
-    DROPs of objects as drop_schema_object (DROP TABLE t, u drops both; with
-    IF EXISTS, one the project lacks is left out), REST CREATEs as
-    set_rest_statements and REST DROPs as drop_rest_object. Everything is
+    change_statements makes them all as one change (DROP TABLE t, u drops
+    both; with IF EXISTS, one the project lacks is left out). Everything is
     written, or nothing.
 
     Args:
@@ -475,132 +472,3 @@ def apply_statements(
     ]
     members = ("rows", "files", "migration", "migration_file", "rest_notes", "removed")
     return {**{name: result[name] for name in members}, "notes": notes, "statements": entries}
-
-
-# -----------------------------------------------------------------------------
-# One kind of change each, as the shell functions msm.dropSchemaObject,
-# msm.set.restStatements and msm.dropRestObject make it
-
-
-def _edit_result(result: dict, notes: str = "notes") -> dict:
-    """edit_schema's members of a change_statements result, notes taken
-    from its member of that name (rest_notes for the REST tools)."""
-    members = {name: result[name] for name in ("rows", "files", "migration", "migration_file")}
-    return {**members, "notes": result[notes]}
-
-
-@changes_project
-def drop_schema_object(
-    schema_project_path: str, kind: str, name: str, base_hash: Optional[str] = None,
-    lsp_path: str = None,
-) -> dict:
-    """Drops a table, sequence, view, procedure, function, trigger or event
-    from a project: edit_schema's drop_table, drop_sequence, drop_view,
-    drop_routine, drop_trigger or drop_event, which remove its statements;
-    once the project has a release, the DROP is kept for the next update
-    script.
-
-    Args:
-        schema_project_path: The project folder.
-        kind: table, sequence, view, procedure, function, trigger or event.
-        name: The object's name.
-        base_hash: The source_hash of the snapshot the caller knows. Left
-            out, the drop is made against the project as it is, as by
-            set_schema_statements.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's result.
-    """
-    result = change_statements(
-        schema_project_path, schema_drops=[{"kind": kind, "name": name}],
-        base_hash=base_hash, lsp_path=lsp_path,
-    )
-    return _edit_result(result)
-
-
-@changes_project
-def set_rest_statements(
-    schema_project_path: str,
-    statements: list,
-    base_hash: Optional[str] = None,
-    replaces: dict = None,
-    lsp_path: str = None,
-) -> dict:
-    """Writes CREATE statements of REST services, schemas and objects into
-    MSM Section 180, where msm keeps them (see the module's docstring).
-
-    Args:
-        schema_project_path: The project folder.
-        statements: The CREATE REST SERVICE / SCHEMA / VIEW / PROCEDURE /
-            FUNCTION statements, one item each; a schema names its service
-            (ON SERVICE), an object its service and schema (ON SERVICE /svc
-            SCHEMA /schema). A new schema goes before its objects.
-        base_hash: The source_hash of the snapshot the caller knows; left
-            out, the project as it is (editing._project_at).
-        replaces: {kind: "object", service, schema, object}: the REST
-            object a statement renames, whose statements go; the renamed one
-            takes its place where Section 180 does not create it already.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's {rows, files, migration (none), migration_file (None),
-        notes}, and statements: [{kind, service, schema, object, file,
-        line (1-based), replaced}] for each statement written.
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        ValueError: For a statement that is not one CREATE of a REST item
-            naming its place, an IF NOT EXISTS, two statements of one item,
-            a rename of a service or schema, and a result that would change
-            more than the items given.
-    """
-    if not isinstance(statements, list) or not statements:
-        raise ValueError("No statements given: pass a list of CREATE REST statements.")
-    result = change_statements(
-        schema_project_path, rest_creates=statements, replaces=replaces,
-        base_hash=base_hash, lsp_path=lsp_path,
-    )
-    return {**_edit_result(result, "rest_notes"), "statements": result["rest_statements"]}
-
-
-@changes_project
-def drop_rest_object(
-    schema_project_path: str,
-    kind: str,
-    service: str,
-    base_hash: Optional[str] = None,
-    schema: str = None,
-    rest_object: str = None,
-    lsp_path: str = None,
-) -> dict:
-    """Removes a REST service, schema or object from MSM Section 180: every
-    statement of it and of what is on it, with the comments right above
-    each (see the module's docstring).
-
-    Args:
-        schema_project_path: The project folder.
-        kind: service, schema or object.
-        service: The service's path as Section 180 writes it (mike,anna@/svc).
-        base_hash: The source_hash of the snapshot the caller knows; left
-            out, the project as it is (editing._project_at).
-        schema: The REST schema's path, for a schema or object.
-        rest_object: The REST object's path, for an object.
-        lsp_path: The mariadb-lsp binary or its folder.
-
-    Returns:
-        edit_schema's {rows, files, migration (none), migration_file (None),
-        notes}, and removed: [{file, line (1-based, before the change)}],
-        one per statement removed or changed.
-
-    Raises:
-        StaleSchemaError: For a stale base_hash.
-        ValueError: For an item Section 180 neither creates nor names, and
-            a result that would change more than the item.
-    """
-    result = change_statements(
-        schema_project_path,
-        rest_drops=[{"kind": kind, "service": service, "schema": schema, "object": rest_object}],
-        base_hash=base_hash, lsp_path=lsp_path,
-    )
-    return {**_edit_result(result, "rest_notes"), "removed": result["removed"]}
