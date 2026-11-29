@@ -159,10 +159,13 @@ def test_sandbox_dir_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_pat
     assert isinstance(payload, str) and "not allowed" in payload
 
 
-@pytest.mark.parametrize("tool_name", ["sandbox.vendor", "sandbox.version"])
+@pytest.mark.parametrize(
+    "tool_name", ["sandbox.deploy", "sandbox.start", "sandbox.vendor", "sandbox.version"]
+)
 def test_mariadbd_path_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_path, tool_name):
-    """sandbox.vendor and .version may run the binary mariadbd_path names,
-    and a client may call them unasked (readOnlyHint): the path is checked."""
+    """Every tool that takes mariadbd_path may run that binary (vendor and
+    version, which a client may call unasked, to ask its version): one
+    outside the allowed paths is refused before anything runs."""
     disallowed = tmp_path / "not_allowed" / "mariadbd"
     disallowed.parent.mkdir()
     disallowed.write_text("")

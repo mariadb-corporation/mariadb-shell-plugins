@@ -53,8 +53,11 @@ session machinery the db tools sit on is in
     that change nothing on the machine, the server or a cloud:
     `dba.validate_vendor_object_settings` too; not `migrator.plan`, which writes its
     artifacts, nor `db.test_connection`, whose failed logins count toward the server's
-    `max_connect_errors` / `max_password_errors`; `sandbox.vendor` / `version` may run
-    the `mariadbd_path` binary, so they check it against the allowed paths); `_READS` in `tests/unit/test_tool_names.py` lists them and
+    `max_connect_errors` / `max_password_errors`). Every sandbox tool that takes
+    `mariadbd_path` (deploy, start, vendor, version) runs that binary, so
+    `_require_allowed_binary` checks it against the allowed paths first and the
+    docstrings say so; deploy checks only the path given, not the one server_version
+    resolves.; `_READS` in `tests/unit/test_tool_names.py` lists them and
     `test_every_group_publishes_its_reads_as_read_only` checks, with `--gui` and without,
     that exactly those carry it and that every listed read of a served group is served,
     so a new read goes into both. Extension groups pass `mcp["readOnly"]` /
