@@ -80,16 +80,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - **Fewer msm tools, what is left** (the user's plan; rules: never merge a read with a
   write, as clients approve per tool; merge only where one call does what several could
   not; one tool name for agents and `--gui`, no aliases; the shell functions stay apart):
-  - `msm.list_schema_diagrams` into `msm.get_schema_diagrams` (no `diagram`: the summary
-    list; names: those documents and the snapshot).
-  - `create_schema_diagram`, `layout_schema_diagram`, `set_schema_diagram`,
-    `rename_schema_diagram`, `remove_schema_diagram` into
-    `msm.edit_schema_diagram(diagram, action, ...)`; errors name the action whose
-    argument is wrong.
-  - Then mark the read tools `readOnlyHint`: built-in tools carry no annotations yet
+  - Mark the read tools `readOnlyHint`: built-in tools carry no annotations yet
     (`tool_registrar.tool` passes none; only extension functions get `ToolAnnotations`,
     `extension_functions.py`).
-  Each step needs the extension and the ai-plugins skills switched in the same release.
+  (The hints change no tool name, so the extension and ai-plugins need nothing.)
 - **Project information:** `msm.get_project_information` returns the settings and every
   version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
   `unreleasedDeploymentScripts`, ...; msm's `lib.management.get_project_info`). There are no separate version tools.
