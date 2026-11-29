@@ -159,6 +159,29 @@ def test_sandbox_dir_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_pat
     assert isinstance(payload, str) and "not allowed" in payload
 
 
+@pytest.mark.parametrize("tool_name, argument", [
+    ("sandbox.deploy", "mariadbd_path"), ("sandbox.deploy", "openssl_path"),
+    ("sandbox.start", "mariadbd_path"), ("sandbox.vendor", "mariadbd_path"),
+    ("sandbox.version", "mariadbd_path"),
+])
+def test_an_executable_outside_allowed_paths_is_rejected(
+    allowed_temp_dir, tmp_path, tool_name, argument
+):
+    """An executable outside the allowed paths is refused before anything runs."""
+    disallowed = tmp_path / "not_allowed" / "binary"
+    disallowed.parent.mkdir()
+    disallowed.write_text("")
+
+    arguments = {"port": helpers.find_free_port(), argument: str(disallowed)}
+    if argument == "openssl_path":
+        arguments["ssl"] = True  # openssl is only run for certificates
+    result = _sandbox_call(tool_name, arguments)
+
+    assert result.is_error is True
+    payload = helpers.tool_payload(result)
+    assert isinstance(payload, str) and "not allowed" in payload
+
+
 def _list_instances_tool(monkeypatch, sandbox_dir, versions=None):
     """Registers the sandbox tools against stand-ins; returns list_instances.
 

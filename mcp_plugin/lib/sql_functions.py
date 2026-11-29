@@ -276,7 +276,7 @@ def register_sql_tools(server, function_groups=()) -> None:
             )
         return done.stdout
 
-    @tool(name="sql.check")
+    @tool(name="sql.check", read_only=True)
     def check(
         ctx: Context,
         sql: Optional[str] = None,
@@ -341,7 +341,7 @@ def register_sql_tools(server, function_groups=()) -> None:
             "notes": _with_positions(checked.get("notes", []), convert),
         }
 
-    @tool(name="sql.outline")
+    @tool(name="sql.outline", read_only=True)
     def outline(
         ctx: Context,
         sql: Optional[str] = None,
@@ -395,7 +395,7 @@ def register_sql_tools(server, function_groups=()) -> None:
             ]
         return result
 
-    @tool(name="sql.format")
+    @tool(name="sql.format", read_only=True)
     def format_sql(
         ctx: Context,
         sql: Optional[str] = None,

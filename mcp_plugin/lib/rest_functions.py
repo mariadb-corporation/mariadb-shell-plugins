@@ -83,7 +83,7 @@ def register_rest_tools(server, function_groups=()) -> None:
 
         return await anyio.to_thread.run_sync(_run)
 
-    @tool(name="rest.version")
+    @tool(name="rest.version", read_only=True)
     def version() -> str:
         """Returns the version of the MariaDB REST Service plugin.
 
@@ -92,7 +92,7 @@ def register_rest_tools(server, function_groups=()) -> None:
         """
         return rest_general.version()
 
-    @tool(name="rest.get_sdk_base_classes")
+    @tool(name="rest.get_sdk_base_classes", read_only=True)
     def get_sdk_base_classes(
         sdk_language: str = "TypeScript",
         prepare_for_runtime: bool = False,
@@ -111,7 +111,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             sdk_language=sdk_language, prepare_for_runtime=prepare_for_runtime
         )
 
-    @tool(name="rest.get_sdk_options")
+    @tool(name="rest.get_sdk_options", read_only=True)
     async def get_sdk_options(ctx: Context, directory: str) -> Optional[dict]:
         """Reads the SDK options stored with an exported client SDK.
 
@@ -124,7 +124,7 @@ def register_rest_tools(server, function_groups=()) -> None:
         await general.require_allowed_path(ctx, directory)
         return rest_services.get_stored_sdk_options(directory)
 
-    @tool(name="rest.get_folder_mrs_script_language")
+    @tool(name="rest.get_folder_mrs_script_language", read_only=True)
     async def get_folder_mrs_script_language(
         ctx: Context,
         path: str,
@@ -144,7 +144,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             path, **_kwargs(ignore_list=ignore_list)
         )
 
-    @tool(name="rest.get_folder_mrs_script_definitions")
+    @tool(name="rest.get_folder_mrs_script_definitions", read_only=True)
     async def get_folder_mrs_script_definitions(
         ctx: Context,
         path: str,
@@ -170,7 +170,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             )
         )
 
-    @tool(name="rest.get_file_mrs_script_definitions")
+    @tool(name="rest.get_file_mrs_script_definitions", read_only=True)
     async def get_file_mrs_script_definitions(
         ctx: Context,
         path: str,
@@ -196,7 +196,7 @@ def register_rest_tools(server, function_groups=()) -> None:
     if general.FUNCTION_GROUP_DB not in function_groups:
         return
 
-    @tool(name="rest.get_sdk_service_classes")
+    @tool(name="rest.get_sdk_service_classes", read_only=True)
     async def get_sdk_service_classes(
         ctx: Context,
         connection_id: str,
@@ -259,7 +259,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             ),
         )
 
-    @tool(name="rest.get_runtime_management_code")
+    @tool(name="rest.get_runtime_management_code", read_only=True)
     async def get_runtime_management_code(ctx: Context, connection_id: str) -> str:
         """Returns the TypeScript code that manages REST services at runtime.
 

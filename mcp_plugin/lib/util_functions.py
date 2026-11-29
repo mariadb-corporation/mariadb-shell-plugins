@@ -459,7 +459,7 @@ def register_util_tools(server, function_groups=()) -> None:
             urls=[url], result={"url": url}, packaging=packaging,
         )
 
-    @tool(name="util.inspect_dump")
+    @tool(name="util.inspect_dump", read_only=True)
     async def inspect_dump(ctx: Context, url: str, schema: Optional[str] = None) -> dict:
         """Tells what a dump holds, from its metadata, without loading it.
 

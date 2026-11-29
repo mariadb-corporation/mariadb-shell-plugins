@@ -1093,7 +1093,7 @@ def test_a_login_connection_is_its_grants_alone(tenant_config, monkeypatch):
         user, grant = access.claims[general.MCP_USER_ID_CLAIM], access.claims[general.GRANT_CLAIM]
 
         recorder = SimpleNamespace(tools={})
-        recorder.tool = lambda name: (lambda fn: recorder.tools.setdefault(name, fn))
+        recorder.tool = lambda name, **_: (lambda fn: recorder.tools.setdefault(name, fn))
         opened = []
         monkeypatch.setattr(db_functions, "_open_login_session",
                             lambda uri, u, g: opened.append((uri, u, g)) or SimpleNamespace(close=lambda: None))

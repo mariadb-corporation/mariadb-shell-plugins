@@ -42,7 +42,7 @@ def register_task_tools(server) -> None:
 
     tool = tool_registrar(server)
 
-    @tool(name="task.get")
+    @tool(name="task.get", read_only=True)
     def get_task(
         ctx: Context,
         task_id: str,
@@ -75,7 +75,7 @@ def register_task_tools(server) -> None:
 
         return task.snapshot(since)
 
-    @tool(name="task.list")
+    @tool(name="task.list", read_only=True)
     def list_tasks(ctx: Context, task_type: Optional[str] = None) -> list:
         """Lists the background tasks this client started that are still kept.
 

@@ -49,9 +49,15 @@ session machinery the db tools sit on is in
   - `read_only=True` / `destructive=True` on `tool_registrar`'s decorator publish the
     tool's `readOnlyHint` / `destructiveHint`, so a client may run a read without asking
     (the SDK's attributes are `read_only_hint` and so on; the constructor takes the wire
-    names). Pass these, never `annotations=`. msm marks its reads; extension groups pass
-    `mcp["readOnly"]` / `["destructive"]` through. Still unmarked: the reads of db, sql,
-    dba, sandbox, restd and task (`db.list_*`, `sql.check`, `task.get`, ...).
+    names). Pass these, never `annotations=`. Every built-in group marks its reads (tools
+    that change nothing on the machine, the server or a cloud:
+    `dba.validate_vendor_object_settings` too; not `migrator.plan`, which writes its
+    artifacts, nor `db.test_connection`, whose failed logins count toward the server's
+    `max_connect_errors` / `max_password_errors`); `_READS` in `tests/unit/test_tool_names.py` lists them and
+    `test_every_group_publishes_its_reads_as_read_only` checks, with `--gui` and without,
+    that exactly those carry it and that every listed read of a served group is served,
+    so a new read goes into both. Extension groups pass `mcp["readOnly"]` /
+    `["destructive"]` through.
   - `tool_registrar.serves_gui_only_tools()`: a tool registered with `gui_only=True` is
     left unregistered without `--gui`, as every tool counts against a client's limit
     (GitHub Copilot in VS Code: 128 per request). msm marks its 15 tools for the
@@ -277,6 +283,15 @@ session machinery the db tools sit on is in
   sit outside that match; do not "fix" it to 127.0.0.1, it would then pass on the SDK's
   behaviour and stop testing ours.
 
+- **An argument that names a file the shell runs goes through
+  `general.require_allowed_executable`** (None or empty skipped: the tool finds its own;
+  any other path checked like `require_allowed_path`): `mariadbd_path` of sandbox.deploy,
+  start, vendor and version, `openssl_path` of deploy (with `ssl` only, when it is run), `restd_path` of restd.start_restd and
+  configure_restd; the docstrings say it must lie within the allowed paths. A path the
+  tool resolves itself (deploy's `server_version`) is not checked. Known limit:
+  `mariadbd_options` passes `[mysqld]` options as given, so `plugin_dir`, `plugin_load`
+  or `init_file` can still point the server at files outside the allowed paths.
+
 - **Never guard a tool registration with an early `return` in a registrar** — the tools
   defined AFTER it silently stop being registered. `msm.deploy_schema`'s gate first used
   `if db not in function_groups: return` placed mid-registrar, which would have dropped
@@ -305,3 +320,16 @@ session machinery the db tools sit on is in
   the separator a server publishes: internal callers (the VS Code extension) would then
   not need to know it, and the `--gui` dots default and the extension's `msm[._]`
   matching could go. The separator would then only decide what `tools/list` publishes.
+- **Paths allowed without asking (idea, not built).** The allow-list starts empty and nothing
+  is added at startup; a path a tool is given is offered to the user to trust (elicitation),
+  refused where the client cannot ask and always refused in multi-tenant mode. Two
+  additions, in this order:
+  - MCP roots: ask the client's `roots/list` (VS Code reports its workspace folders; check
+    whether Claude Code reports its trusted project folder) and allow those folders in
+    memory for that session, never written to the allow-list. Not the server's working
+    directory: a stdio server inherits it from the client, which is no trust signal
+    (Claude Desktop starts servers in `/`).
+  - A scratch folder: `tempfile.mkdtemp` (private, random name; never a fixed name in a
+    shared `/tmp`), allowed in memory for the server's lifetime and named in the server
+    instructions. Open: whether it is removed at shutdown (dumps written there would go)
+    and what multi-tenant mode gets (one per user, or none).

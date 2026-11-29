@@ -2894,7 +2894,7 @@ def _register_connection_management_tools(tool) -> None:
         None
     """
 
-    @tool(name="db.list_connections")
+    @tool(name="db.list_connections", read_only=True)
     def list_connections(kind: str = config.DEFAULT_CONNECTION_KIND) -> list:
         """Lists the configured database connections of one kind.
 
@@ -3327,7 +3327,7 @@ def register_db_tools(server, function_groups=()) -> None:
     if general.is_gui_mode():
         _register_connection_management_tools(tool)
     else:
-        @tool(name="db.list_connections")
+        @tool(name="db.list_connections", read_only=True)
         def list_connections(ctx: Context) -> list:
             """Lists the configured database connection URIs.
 
@@ -3487,7 +3487,7 @@ def register_db_tools(server, function_groups=()) -> None:
 
         return connection_id
 
-    @tool(name="db.list_schemas")
+    @tool(name="db.list_schemas", read_only=True)
     def list_schemas(ctx: Context, connection_id: str) -> list:
         """Lists the database schemas available on an open connection.
 
@@ -3503,7 +3503,7 @@ def register_db_tools(server, function_groups=()) -> None:
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
             return _query_rows(session, _LIST_SCHEMAS_SQL)
 
-    @tool(name="db.list_objects")
+    @tool(name="db.list_objects", read_only=True)
     def list_objects(
         ctx: Context,
         connection_id: str,
@@ -3531,7 +3531,7 @@ def register_db_tools(server, function_groups=()) -> None:
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
             return _query_rows(session, sql, [schema_name])
 
-    @tool(name="db.get_object_details")
+    @tool(name="db.get_object_details", read_only=True)
     def get_object_details(
         ctx: Context,
         connection_id: str,

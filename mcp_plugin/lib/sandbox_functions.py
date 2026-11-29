@@ -161,7 +161,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
     # Sync, and with no ``ctx``: it touches no path and asks the user nothing,
     # so it needs neither the request context nor a coroutine. It reads one
     # small file that ships with the plugin.
-    @tool(name="sandbox.list_available_versions")
+    @tool(name="sandbox.list_available_versions", read_only=True)
     def list_available_versions(series: Optional[str] = None) -> list:
         """Lists the MariaDB server versions sandbox.deploy can be asked for.
 
@@ -224,6 +224,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             ssl: Whether to generate certificates and enable TLS. Defaults
                 to False, so that openssl is not needed.
             openssl_path: Path to the openssl executable or its directory.
+                It is run, so it must lie within the allowed paths.
             server_version: The MariaDB server version to run: '11.8.9',
                 '11.8' (the latest patch release of that series) or '11'
                 (the latest release of that major version). The server on
@@ -233,7 +234,8 @@ def register_sandbox_tools(server, function_groups=()) -> None:
                 lists the versions on offer. Leave empty for the server on
                 the PATH. Not with mariadbd_path.
             mariadbd_path: Path to the mariadbd binary or its
-                installation directory.
+                installation directory. It is run, so it must lie within
+                the allowed paths.
             mariadbd_options: Additional server options for the [mysqld]
                 section, as 'option=value' strings.
             timeout: Seconds to wait for the instance to start. Defaults to 60.
@@ -255,6 +257,10 @@ def register_sandbox_tools(server, function_groups=()) -> None:
                 "one found or downloaded, or mariadbd_path to use a specific "
                 "binary."
             )
+        await general.require_allowed_executable(ctx, mariadbd_path)
+        if ssl:
+            # Only run when certificates are generated.
+            await general.require_allowed_executable(ctx, openssl_path)
 
         resolved = None
         if server_version is not None:
@@ -338,7 +344,8 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             port: The port of the instance to start.
             sandbox_dir: Path where the instance is located.
             mariadbd_path: Path to the mariadbd binary or its
-                installation directory.
+                installation directory. It is run, so it must lie within
+                the allowed paths.
             timeout: Seconds to wait for the instance to start. Defaults to 60.
 
         Returns:
@@ -348,6 +355,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             start (the instance is started all the same).
         """
         await general.require_allowed_path(ctx, sandbox_dir)
+        await general.require_allowed_executable(ctx, mariadbd_path)
         sandbox.start(
             port,
             _options(
@@ -485,7 +493,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
 
     # Sync, and with no ctx or sandbox_dir: it only ever looks in the default
     # sandbox path, so there is no path to authorize and nothing to ask.
-    @tool(name="sandbox.list_instances")
+    @tool(name="sandbox.list_instances", read_only=True)
     def list_instances(port: Optional[int] = None) -> list:
         """Lists the sandbox instances deployed in the default sandbox path.
 
@@ -540,7 +548,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             for port in ports
         ]
 
-    @tool(name="sandbox.vendor")
+    @tool(name="sandbox.vendor", read_only=True)
     async def vendor(
         ctx: Context,
         port: int,
@@ -553,18 +561,20 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             port: The port of the existing sandbox to report the vendor of.
             sandbox_dir: Path where the instance is located.
             mariadbd_path: Path to the mariadbd/mysqld binary or its
-                installation directory.
+                installation directory. It is run, so it must lie within
+                the allowed paths.
 
         Returns:
             "MariaDB", "MySQL", or None if the vendor cannot be determined.
         """
         await general.require_allowed_path(ctx, sandbox_dir)
+        await general.require_allowed_executable(ctx, mariadbd_path)
         return sandbox.vendor(
             port,
             _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),
         )
 
-    @tool(name="sandbox.version")
+    @tool(name="sandbox.version", read_only=True)
     async def version(
         ctx: Context,
         port: int,
@@ -577,13 +587,15 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             port: The port of the existing sandbox to report the version of.
             sandbox_dir: Path where the instance is located.
             mariadbd_path: Path to the mariadbd binary or its
-                installation directory.
+                installation directory. It is run, so it must lie within
+                the allowed paths.
 
         Returns:
             The version as major.minor.patch, or None if it cannot be
             determined.
         """
         await general.require_allowed_path(ctx, sandbox_dir)
+        await general.require_allowed_executable(ctx, mariadbd_path)
         return sandbox.version(
             port,
             _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),
