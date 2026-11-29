@@ -69,7 +69,7 @@ def register_dba_tools(server, function_groups=()) -> None:
         except DbaError as e:
             raise tool_error(str(e)) from e
 
-    @tool(name="dba.list_vendors")
+    @tool(name="dba.list_vendors", read_only=True)
     def list_vendors(feature_set: Optional[str] = None) -> list:
         """Lists the cloud vendors MariaDB can be deployed on.
 
@@ -85,7 +85,7 @@ def register_dba_tools(server, function_groups=()) -> None:
         """
         return _run(lambda: operations.list_vendors(feature_set, context))
 
-    @tool(name="dba.list_vendor_object_support")
+    @tool(name="dba.list_vendor_object_support", read_only=True)
     def list_vendor_object_support(vendor_name: Optional[str] = None) -> list:
         """Lists the standardized object types, such as vms or volumes.
 
@@ -99,7 +99,7 @@ def register_dba_tools(server, function_groups=()) -> None:
         """
         return _run(lambda: operations.object_support(vendor_name))
 
-    @tool(name="dba.get_vendor_object_info")
+    @tool(name="dba.get_vendor_object_info", read_only=True)
     def get_vendor_object_info(
         vendor_name: str, object_type: str, project: Optional[str] = None
     ) -> dict:
@@ -118,7 +118,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.object_info(vendor_name, object_type, project, context)
         )
 
-    @tool(name="dba.get_vendor_object_settings_info")
+    @tool(name="dba.get_vendor_object_settings_info", read_only=True)
     def get_vendor_object_settings_info(
         vendor_name: str, object_type: str, project: Optional[str] = None
     ) -> dict:
@@ -145,7 +145,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.settings_info(vendor_name, object_type, project, context)
         )
 
-    @tool(name="dba.validate_vendor_object_settings")
+    @tool(name="dba.validate_vendor_object_settings", read_only=True)
     def validate_vendor_object_settings(
         vendor_name: str,
         object_type: str,
@@ -179,7 +179,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    @tool(name="dba.list_vendor_objects")
+    @tool(name="dba.list_vendor_objects", read_only=True)
     def list_vendor_objects(
         vendor_name: str,
         object_type: str,
@@ -204,7 +204,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.list_objects(vendor_name, object_type, tags, project, context)
         )
 
-    @tool(name="dba.get_vendor_object_status")
+    @tool(name="dba.get_vendor_object_status", read_only=True)
     def get_vendor_object_status(
         vendor_name: str, object_type: str, object_name: str, project: Optional[str] = None
     ) -> dict:

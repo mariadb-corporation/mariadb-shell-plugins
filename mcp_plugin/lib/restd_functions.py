@@ -244,7 +244,7 @@ def register_restd_tools(server, function_groups=()) -> None:
         await general.require_allowed_path(ctx, directory)
         return resolved
 
-    @tool(name="restd.get_restd_status")
+    @tool(name="restd.get_restd_status", read_only=True)
     def get_restd_status() -> list:
         """Lists the REST Daemon deployments, and whether each is running.
 
@@ -312,7 +312,7 @@ def register_restd_tools(server, function_groups=()) -> None:
         directory = await _require_deployment_access(ctx, directory)
         return await anyio.to_thread.run_sync(lambda: restd.stop(directory))
 
-    @tool(name="restd.get_certificate_status")
+    @tool(name="restd.get_certificate_status", read_only=True)
     def get_certificate_status() -> dict:
         """Says whether this system trusts the REST Daemons' HTTPS certificate.
 

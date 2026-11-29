@@ -161,7 +161,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
     # Sync, and with no ``ctx``: it touches no path and asks the user nothing,
     # so it needs neither the request context nor a coroutine. It reads one
     # small file that ships with the plugin.
-    @tool(name="sandbox.list_available_versions")
+    @tool(name="sandbox.list_available_versions", read_only=True)
     def list_available_versions(series: Optional[str] = None) -> list:
         """Lists the MariaDB server versions sandbox.deploy can be asked for.
 
@@ -485,7 +485,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
 
     # Sync, and with no ctx or sandbox_dir: it only ever looks in the default
     # sandbox path, so there is no path to authorize and nothing to ask.
-    @tool(name="sandbox.list_instances")
+    @tool(name="sandbox.list_instances", read_only=True)
     def list_instances(port: Optional[int] = None) -> list:
         """Lists the sandbox instances deployed in the default sandbox path.
 
@@ -540,7 +540,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             for port in ports
         ]
 
-    @tool(name="sandbox.vendor")
+    @tool(name="sandbox.vendor", read_only=True)
     async def vendor(
         ctx: Context,
         port: int,
@@ -564,7 +564,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),
         )
 
-    @tool(name="sandbox.version")
+    @tool(name="sandbox.version", read_only=True)
     async def version(
         ctx: Context,
         port: int,
