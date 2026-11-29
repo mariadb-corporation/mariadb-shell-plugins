@@ -807,7 +807,7 @@ def test_project_information_lists_the_versions(tmp_path):
     info = get_project_information(schema_project_path=project_path)
     assert info["lastReleasedVersion"] is None
     assert info["releasedVersions"] == info["deploymentScriptVersions"] == []
-    assert info["missingDeploymentScripts"] == []
+    assert info["missingDeploymentScripts"] == info["unreleasedDeploymentScripts"] == []
 
     releases = os.path.join(project_path, "releases")
     for version in ("0.0.10", "0.0.2"):
@@ -819,6 +819,11 @@ def test_project_information_lists_the_versions(tmp_path):
     assert info["lastReleasedVersion"] == "0.0.10"
     assert info["deploymentScriptVersions"] == ["0.0.2"]
     assert info["missingDeploymentScripts"] == ["0.0.10"]
+    assert info["unreleasedDeploymentScripts"] == []
+
+    Path(releases, "deployment", "my_schema_deployment_0.0.3.sql").write_text("")
+    info = get_project_information(schema_project_path=project_path)
+    assert info["unreleasedDeploymentScripts"] == ["0.0.3"]
 
 
 def test_prepare_release(sandbox_session, project_path):

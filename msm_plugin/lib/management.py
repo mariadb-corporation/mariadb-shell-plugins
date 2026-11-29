@@ -1425,7 +1425,7 @@ def listed_last_released_version(schema_project_path: str) -> str | None:
         last = get_last_released_version(schema_project_path)
     except (OSError, ValueError, StopIteration):
         return None
-    return "%d.%d.%d" % tuple(last) if last is not None else None
+    return lib.core.convert_version_list_to_str(last) if last is not None else None
 
 
 def get_last_released_version(schema_project_path: str) -> list[int, int, int] | None:
@@ -1482,25 +1482,6 @@ def get_deployment_script_versions(
     return versions
 
 
-def get_last_deployment_script_version(
-    schema_project_path: str,
-) -> list[int, int, int] | None:
-    """Returns the last deployment version of the database schema
-
-    Args:
-        schema_project_path: The path to the schema project folder.
-
-    Returns:
-        The version of the last deployment or None if no version was released yet
-    """
-    versions = get_deployment_script_versions(schema_project_path)
-
-    if len(versions) > 0:
-        return versions[-1]
-    else:
-        return None
-
-
 def get_project_info(schema_project_path: str) -> dict:
     """Returns information about the project
 
@@ -1511,22 +1492,27 @@ def get_project_info(schema_project_path: str) -> dict:
         The project's settings (msm.project.json), and its versions as
         "major.minor.patch": currentDevelopmentVersion, lastReleasedVersion
         (None before the first release), releasedVersions and
-        deploymentScriptVersions (oldest first), and
-        missingDeploymentScripts: the released versions without a
-        deployment script, which deploy_schema needs for each of them.
-        schemaDevelopmentFilePath is the development script.
+        deploymentScriptVersions (oldest first), and what keeps
+        deploy_schema from running (deployment_script_gaps):
+        missingDeploymentScripts, the released versions without a
+        deployment script, and unreleasedDeploymentScripts, the deployment
+        scripts of no release. schemaDevelopmentFilePath is the development
+        script.
     """
 
     project_info = get_project_settings(schema_project_path)
     project_info["currentDevelopmentVersion"] = get_schema_development_version(
         schema_project_path=schema_project_path
     )
-    released = [_version_text(v) for v in get_released_versions(schema_project_path)]
-    scripts = [_version_text(v) for v in get_deployment_script_versions(schema_project_path)]
-    project_info["lastReleasedVersion"] = released[-1] if released else None
-    project_info["releasedVersions"] = released
-    project_info["deploymentScriptVersions"] = scripts
-    project_info["missingDeploymentScripts"] = [v for v in released if v not in scripts]
+    released = get_released_versions(schema_project_path)
+    scripts = get_deployment_script_versions(schema_project_path)
+    missing, unreleased = deployment_script_gaps(released, scripts)
+    text = lib.core.convert_version_list_to_str
+    project_info["lastReleasedVersion"] = text(released[-1]) if released else None
+    project_info["releasedVersions"] = [text(v) for v in released]
+    project_info["deploymentScriptVersions"] = [text(v) for v in scripts]
+    project_info["missingDeploymentScripts"] = missing
+    project_info["unreleasedDeploymentScripts"] = unreleased
     project_info["schemaDevelopmentFilePath"] = get_schema_development_file_path(
         schema_project_path
     )
@@ -1534,9 +1520,13 @@ def get_project_info(schema_project_path: str) -> dict:
     return project_info
 
 
-def _version_text(version: list) -> str:
-    """[1, 0, 0] as "1.0.0"."""
-    return "%d.%d.%d" % tuple(version)
+def deployment_script_gaps(released: list, scripts: list) -> tuple[list, list]:
+    """What keeps deploy_schema from running, as "x.y.z": the released
+    versions without a deployment script, and the deployment scripts of no
+    release. Both arguments are lists of [major, minor, patch]."""
+    text = lib.core.convert_version_list_to_str
+    return ([text(v) for v in released if v not in scripts],
+            [text(v) for v in scripts if v not in released])
 
 
 def sql_content_has_no_statement(
@@ -1665,7 +1655,8 @@ def prepare_release(
 
     # The release the update script goes from; None where it has none
     previous_version = (
-        "%d.%d.%d" % tuple(last_released_version) if last_released_version is not None else None
+        lib.core.convert_version_list_to_str(last_released_version)
+        if last_released_version is not None else None
     )
     if previous_version == version:
         previous_version = None
@@ -2730,11 +2721,15 @@ def deploy_schema(
         lib.core.write_to_msm_schema_update_log("ERROR", err_msg)
         raise Exception(err_msg)
 
-    # Check if there is a difference in released versions and deployment scripts
-    if released_versions != deployment_script_versions:
+    # Every release needs its deployment script, and every script a release
+    missing, unreleased = deployment_script_gaps(released_versions, deployment_script_versions)
+    if missing or unreleased:
         err_msg = (
-            "Deployment script(s) missing. Please generate deployment "
-            "scripts for all released versions first."
+            f"Deployment script(s) missing for {', '.join(missing)}: generate the "
+            "deployment script of every released version first."
+            if missing else
+            f"Deployment script(s) of no release: {', '.join(unreleased)}. Remove them "
+            "from releases/deployment, or release those versions."
         )
         lib.core.write_to_msm_schema_update_log("ERROR", err_msg)
         raise Exception(err_msg)

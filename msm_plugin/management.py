@@ -396,9 +396,8 @@ def get_last_deployment_version(**kwargs) -> list[int, int, int] | None:
     """
     schema_project_path = kwargs.get("schema_project_path", lib.core.get_working_dir())
 
-    last_version = lib.management.get_last_deployment_script_version(
-        schema_project_path=schema_project_path
-    )
+    versions = lib.management.get_deployment_script_versions(schema_project_path)
+    last_version = versions[-1] if versions else None
 
     if lib.core.get_interactive_default():
         print("%d.%d.%d" % tuple(last_version) if last_version is not None else "None")

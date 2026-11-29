@@ -235,7 +235,7 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             assert info["currentDevelopmentVersion"] == "0.0.1"
             assert info["lastReleasedVersion"] is None
             assert info["releasedVersions"] == [] and info["deploymentScriptVersions"] == []
-            assert info["missingDeploymentScripts"] == []
+            assert info["missingDeploymentScripts"] == info["unreleasedDeploymentScripts"] == []
 
             # Bump the development version and confirm it round-trips, then set
             # it back so the release below is created as 0.0.1.

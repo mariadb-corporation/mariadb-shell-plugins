@@ -425,10 +425,12 @@ def register_msm_tools(server, function_groups=()) -> None:
             license, ...), and the versions as "major.minor.patch":
             currentDevelopmentVersion; lastReleasedVersion (null before the
             first release); releasedVersions and deploymentScriptVersions,
-            oldest first; missingDeploymentScripts, the released versions
-            without a deployment script (generate each with
-            msm.generate_deployment_script before msm.deploy_schema); and
-            schemaDevelopmentFilePath, the development script.
+            oldest first; what keeps msm.deploy_schema from running:
+            missingDeploymentScripts, the released versions without a
+            deployment script (generate each with
+            msm.generate_deployment_script), and unreleasedDeploymentScripts,
+            deployment scripts of no release; and schemaDevelopmentFilePath,
+            the development script.
         """
         await _authorize_project(ctx, schema_project_path)
         return msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
