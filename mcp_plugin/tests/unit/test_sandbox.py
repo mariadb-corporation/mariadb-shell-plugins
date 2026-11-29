@@ -172,9 +172,10 @@ def test_an_executable_outside_allowed_paths_is_rejected(
     disallowed.parent.mkdir()
     disallowed.write_text("")
 
-    result = _sandbox_call(
-        tool_name, {"port": helpers.find_free_port(), argument: str(disallowed)}
-    )
+    arguments = {"port": helpers.find_free_port(), argument: str(disallowed)}
+    if argument == "openssl_path":
+        arguments["ssl"] = True  # openssl is only run for certificates
+    result = _sandbox_call(tool_name, arguments)
 
     assert result.is_error is True
     payload = helpers.tool_payload(result)

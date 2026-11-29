@@ -258,7 +258,9 @@ def register_sandbox_tools(server, function_groups=()) -> None:
                 "binary."
             )
         await general.require_allowed_executable(ctx, mariadbd_path)
-        await general.require_allowed_executable(ctx, openssl_path)
+        if ssl:
+            # Only run when certificates are generated.
+            await general.require_allowed_executable(ctx, openssl_path)
 
         resolved = None
         if server_version is not None:

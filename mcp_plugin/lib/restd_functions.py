@@ -281,8 +281,7 @@ def register_restd_tools(server, function_groups=()) -> None:
                 it.
             restd_path: The mariadb-restd executable to run, or its folder.
                 It is run, so it must lie within the allowed paths. Found on
-                the PATH or among the installed
-                releases when empty.
+                the PATH or among the installed releases when empty.
 
         Returns:
             The deployment's status, as restd.get_restd_status reports it.
