@@ -299,12 +299,12 @@ tools an agent needs to develop, release and deploy a schema with SQL and to
 keep its diagrams (the others are registered `gui_only`): `create_project`,
 `list_projects`, `get_project_information`, `set_development_version`,
 `get_section_sql_content`, `set_section_sql_content`,
-`set_schema_statements`, the diagram tools `get_schema_diagrams` and
+`set_schema_statements`, `edit_schema`, the diagram tools `get_schema_diagrams` and
 `edit_schema_diagram`,
 `prepare_release`, `generate_deployment_script`, and, with the `db` group,
 `deploy_schema`, `list_live_schema_objects` and `import_live_schema`. The
 others serve the MariaDB VS Code extension's views (project list, diagram
-pictures, settings, templates, online ALTER TABLE, `edit_schema`) and are
+pictures, settings, templates, online ALTER TABLE) and are
 served with `--gui` only: every tool counts against an MCP client's limit
 (GitHub Copilot in VS Code takes at most 128).
 
@@ -348,7 +348,7 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.get_schema_diagram_image` | `get_schema_diagram_image` (`msm_plugin/modeling.py`) |
 | `msm.update_schema_definition` | `update_schema_definition` (`msm_plugin/modeling.py`) |
 | `msm.edit_schema` | `edit_schema` (`msm_plugin/modeling.py`) |
-| `msm.edit_schema_diagram` | by `action`: `create_schema_diagram`, `layout_schema_diagram`, `set_schema_diagram`, `rename_schema_diagram`, `remove_schema_diagram` (`msm_plugin/modeling.py`) |
+| `msm.edit_schema_diagram` | `edit_schema_diagram` (`msm_plugin/modeling.py`), by `action`: `lib.modeling`'s `create_diagram`, `layout_diagram`, `set_diagram`, `edit_diagram`, `rename_diagram`, `remove_diagram` |
 | `msm.import_workbench_model` | `import_workbench_model` (`msm_plugin/modeling.py`) |
 
 The diagram tools work on MSM Section 160 of the development script, the
@@ -362,7 +362,13 @@ file a SOURCE directive of the script includes must be within the allowed paths.
 a table a foreign key refers to above the tables referring to it; views (a figure
 each) and routines (listed on one routine group figure) go below the tables, without
 connections. Notes and images stay where they are. Both make the snapshot again
-first when the script changed since it was made.
+first when the script changed since it was made. Its `edit` action moves, sizes and
+removes figures, adds notes, manages layers and sets connections by a list of edits,
+all or nothing, in page coordinates. Every diagram has a `hash` (in
+`msm.get_schema_diagrams` and in each answer), which `set` and `edit` take back as
+`base_hash`: a change made against another version is refused, so an agent's server
+and the VS Code extension's can edit one project. Every change to a project holds the
+project's write lock, and files are replaced whole.
 `msm.split_sections` moves the statements of Sections 140, 150 and 170 into
 breakout files under `development/sections/` by object kind (tables, table additions,
 inserts; procedures and functions, views, triggers, events; roles), which the

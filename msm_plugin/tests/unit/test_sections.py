@@ -320,7 +320,9 @@ def test_a_current_snapshot_stays_current(tmp_path):
     result = modeling.split_sections(path)
     assert result["snapshot_updated"]
     listed = modeling.list_diagrams(path)
+    assert listed["schema_definition"].pop("source_hash").startswith("sha256:")
     assert listed["schema_definition"] == {"tables": 2, "current": True}
+    assert listed["diagrams"][0].pop("hash").startswith("sha256:")
     assert listed["diagrams"] == [{"name": "Main", "figures": 4, "connections": 1}]
     # The snapshot now says where each object is written
     schema = modeling.get_diagram_rows(path)[0]["document"]

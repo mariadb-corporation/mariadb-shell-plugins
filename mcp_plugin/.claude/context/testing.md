@@ -162,6 +162,15 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 
 ## Gotchas / things not to repeat
 
+- **CI can wait an hour for its runner while "Start GCE Instance" passed.** The
+  verification job runs on one self-hosted runner, `devtools-ci`, a GCE VM the
+  `ensure-runner` job starts. A start issued while the VM is still up but about to
+  stop after idling returns at once ("VM started", no long boot) and does nothing; the
+  VM then stops and the job sits queued until another run's `ensure-runner` boots it
+  (seen on PR #145: 55 minutes). Re-run, or push anything that starts a run. The fix
+  is the workflow's: wait for the runner to show online after the start, or keep the
+  VM up while a job is queued. Runs also queue behind each other on that one runner.
+
 - **THE SUITE USED TO RUN ON THE DEVELOPER'S OWN SECRET STORE, and every run
   moved their filed connections to the top level.** A config home does not
   change the secret store - it is the macOS keychain / Windows credential

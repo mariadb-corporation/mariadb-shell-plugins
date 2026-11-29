@@ -60,12 +60,12 @@ session machinery the db tools sit on is in
     `["destructive"]` through.
   - `tool_registrar.serves_gui_only_tools()`: a tool registered with `gui_only=True` is
     left unregistered without `--gui`, as every tool counts against a client's limit
-    (GitHub Copilot in VS Code: 128 per request). msm marks its 15 tools for the
+    (GitHub Copilot in VS Code: 128 per request). msm marks its 14 tools for the
     extension's views so (project list add/update/remove, `get_schema_diagram_image`,
-    `update_schema_definition`, `split_sections`, `edit_schema`, `get_object_templates`,
+    `update_schema_definition`, `split_sections`, `get_object_templates`,
     `dump_rest_sdk`, `import_workbench_model`, `rename_schema`, the online-ALTER
     settings/defaults, `set_project_settings`, `online_alter_table`); an agent gets the
-    others (`AGENT_TOOLS` in `tests/unit/test_msm.py`). Only msm uses the flag so far; db (`is_gui_mode()` branch) and extension
+    others, `edit_schema` among them since agents edit diagrams and columns too (`AGENT_TOOLS` in `tests/unit/test_msm.py`). Only msm uses the flag so far; db (`is_gui_mode()` branch) and extension
     groups (`mcp["gui"]`) gate their own way, a candidate to move onto it. The
     in-process msm tests register every tool through `helpers.msm_tools()`, which
     patches `serves_gui_only_tools`.
@@ -168,7 +168,9 @@ session machinery the db tools sit on is in
   - The client's roots, stdio only (an HTTP client's roots are folders on its machine):
     `RootsMiddleware` (on `server.middleware`) marks them stale on
     `notifications/initialized` and `notifications/roots/list_changed` and fetches
-    `roots/list` before the next `tools/call`, mid-request like elicitation. Claude Code
+    `roots/list` before the next `tools/call`, mid-request like elicitation; calls sent
+    side by side wait on one fetch (an `asyncio.Lock`), and a client that does not answer
+    within 10 s (`_ROOTS_TIMEOUT`) has none. Claude Code
     answers with the project folder the user trusted, VS Code with its workspace folders. A
     client without the capability, or on 2026-07-28 (roots deprecated, SEP-2577, no
     back-channel), has none; the `MCPDeprecationWarning` is silenced. Not the server's
@@ -177,8 +179,11 @@ session machinery the db tools sit on is in
     (mode 0700) and named in the server instructions; the same folder every run (a server
     killed by its client runs no cleanup, so one per run piled up), never emptied by the
     server. An existing one is used only if it is a real folder of this user nobody else
-    may enter (a shared /tmp: someone may have made the name first or planted a link),
-    else a fresh `mkdtemp` one.
+    may write to (a shared /tmp: someone may have made the name first or planted a link);
+    one others may only read or enter is made 0700 first. Otherwise a fresh `mkdtemp`
+    one: a folder others could write to may hold their files already, which chmod would
+    not remove. Root URIs are decoded once (`url2pathname`; an extra `unquote` turned
+    `a%41` into `aA`).
   - Tests: `tests/unit/test_session_paths.py` (stdio through `helpers.mcp_session(roots=)`).
 
 - **dba group and task tools:** `general.FUNCTION_GROUP_DBA`; the

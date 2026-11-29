@@ -82,8 +82,8 @@ _DROP_WITHOUT_IF_EXISTS = re.compile(
 )
 
 
-class StaleSchemaError(ValueError):
-    """The development script changed since the snapshot the edits are for."""
+# Defined with the format, so modeling can refuse a stale diagram with a subclass
+StaleSchemaError = diagrams.StaleSchemaError
 
 
 # -----------------------------------------------------------------------------
@@ -601,8 +601,7 @@ def write_texts(
                 if os.path.exists(path):
                     os.remove(path)
             elif sections_lib.read_if_exists(path) != old:
-                with open(path, "w") as f:
-                    f.write(old)
+                sections_lib.write_text(path, old)
         raise
     return rows, written, outline
 

@@ -35,7 +35,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Optional
 
-from msm_plugin.lib import diagrams, layout, lsp, management, source
+from msm_plugin.lib import diagram_edits, diagrams, layout, lsp, management, source
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib import workbench
 from msm_plugin.lib.project_changes import changes_project
@@ -538,9 +538,10 @@ def list_diagrams(schema_project_path: str) -> dict:
     """Says what the project's diagrams VIEW holds.
 
     Returns:
-        {schema_definition: {tables, current} or None, diagrams: [{name,
-        figures, connections}]}; current says whether the snapshot was made
-        from the development script as it is now.
+        {schema_definition: {tables, current, source_hash} or None,
+        diagrams: [{name, figures, connections, hash}]}; current says
+        whether the snapshot was made from the development script as it is
+        now, hash is diagrams.diagram_hash().
     """
     project = _Project.load(schema_project_path)
     rows = _rows(project)
@@ -550,6 +551,7 @@ def list_diagrams(schema_project_path: str) -> dict:
         info = {
             "tables": len(schema["document"].get("tables", [])),
             "current": _snapshot_is_current(project, schema),
+            "source_hash": schema["document"].get("source_hash"),
         }
     return {
         "schema_definition": info,
@@ -558,6 +560,7 @@ def list_diagrams(schema_project_path: str) -> dict:
                 "name": row["name"],
                 "figures": len(row["document"].get("figures", [])),
                 "connections": len(row["document"].get("connections", [])),
+                "hash": diagrams.diagram_hash(row["document"]),
             }
             for row in rows
             if _is_diagram(row)
@@ -566,18 +569,26 @@ def list_diagrams(schema_project_path: str) -> dict:
 
 
 def get_diagram_rows(schema_project_path: str, name: str = None) -> list:
-    """Returns the rows of the diagrams VIEW: all, or the schema row and one diagram.
+    """Returns the rows of the diagrams VIEW: all, or the schema row and one
+    diagram; a diagram's row has its hash (diagrams.diagram_hash) besides.
 
     Raises:
         ValueError: For a diagram name the VIEW does not hold.
     """
     rows = read_diagram_rows(schema_project_path)
     if name is None:
-        return rows
+        return diagrams.with_hashes(rows)
     found = [row for row in rows if _is_diagram(row, name)]
     if not found:
         raise ValueError(f"The project has no diagram `{name}`.")
-    return [row for row in rows if row["format"] == diagrams.SCHEMA_FORMAT] + found
+    return [row for row in rows if row["format"] == diagrams.SCHEMA_FORMAT] + diagrams.with_hashes(found)
+
+
+def diagram_hash(schema_project_path: str, name: str) -> Optional[str]:
+    """The diagrams.diagram_hash() of a stored diagram; None for no such diagram."""
+    row = next((row for row in read_diagram_rows(schema_project_path) if _is_diagram(row, name)),
+               None)
+    return None if row is None else diagrams.diagram_hash(row["document"])
 
 
 def get_diagram_image(schema_project_path: str, name: str, figure_id: str) -> str:
@@ -609,12 +620,20 @@ def get_diagram_image(schema_project_path: str, name: str, figure_id: str) -> st
 
 
 @changes_project
-def set_diagram(schema_project_path: str, document: dict) -> list:
+def set_diagram(schema_project_path: str, document: dict, base_hash: str = None) -> list:
     """Adds a diagram to the VIEW, or replaces the one of the same name.
 
     An image figure given without its picture keeps the one the replaced
     diagram holds for that figure id (get_diagram_rows' callers may leave
     the data URL out).
+
+    Args:
+        base_hash: The hash of the stored diagram the document was made
+            from (diagrams.diagram_hash); None replaces whatever is stored.
+
+    Raises:
+        diagrams.StaleDiagramError: Where the stored diagram's hash is not
+            base_hash.
 
     Returns:
         The files written.
@@ -627,12 +646,48 @@ def set_diagram(schema_project_path: str, document: dict) -> list:
         (index for index, existing in enumerate(rows) if _is_diagram(existing, document["name"])),
         None,
     )
+    diagrams.check_diagram_hash(
+        document["name"], None if index is None else rows[index]["document"], base_hash
+    )
     if index is None:
         rows.append(row)
     else:
         diagrams.keep_images(document, rows[index]["document"])
         rows[index] = row
     return _write(project, rows)
+
+
+@changes_project
+def edit_diagram(schema_project_path: str, name: str, edits: list, base_hash: str = None) -> dict:
+    """Applies edits to a stored diagram, all or nothing (diagram_edits).
+
+    Args:
+        name: The diagram's name.
+        edits: The edits, each {op, ...}.
+        base_hash: The hash of the diagram the edits were made against
+            (diagrams.diagram_hash); None edits it as it is stored.
+
+    Raises:
+        diagrams.StaleDiagramError: Where the stored diagram's hash is not
+            base_hash.
+        ValueError: For no diagram `name`, or an edit refused.
+
+    Returns:
+        files, the files written, changed, what changed (see
+        diagram_edits.apply_edits), and hash, the diagram's afterwards.
+    """
+    project = _Project.load(schema_project_path)
+    rows = _rows(project)
+    row = next((row for row in rows if _is_diagram(row, name)), None)
+    diagrams.check_diagram_hash(name, None if row is None else row["document"], base_hash)
+    if row is None:
+        raise ValueError(f"The project has no diagram `{name}`.")
+    row["document"], changed = diagram_edits.apply_edits(row["document"], edits)
+    return {
+        "files": _write(project, rows) if changed else [],
+        "changed": changed,
+        "hash": diagrams.diagram_hash(row["document"]),
+    }
 
 
 @changes_project
@@ -707,14 +762,6 @@ def _current_snapshot(project: _Project, rows: list, lsp_path: str = None) -> tu
     return document, rows
 
 
-def _new_id(taken: set) -> str:
-    while True:
-        new = str(uuid.uuid4())
-        if new not in taken:
-            taken.add(new)
-            return new
-
-
 def _require_known(what: str, objects: dict, names: list) -> None:
     unknown = [name for name in names if name.lower() not in objects]
     if unknown:
@@ -729,7 +776,7 @@ def _new_figure(figure_type: str, name: str, taken: set, **members) -> dict:
     """A figure msm adds: not placed or sized yet, expanded, in the kind's
     colour, with the members naming what it shows."""
     return {
-        "id": _new_id(taken),
+        "id": diagrams.new_id(taken),
         "type": figure_type,
         "name": name,
         **members,
@@ -840,7 +887,7 @@ def _add_connections(diagram: dict, tables: dict, schema_name: str, taken: set) 
             drawn.add(key)
             diagram["connections"].append(
                 {
-                    "id": _new_id(taken),
+                    "id": diagrams.new_id(taken),
                     "foreignKey": foreign_key["name"],
                     "table": tables[name]["name"],
                     "startFigure": start["id"],
@@ -914,9 +961,7 @@ def _place(diagram: dict, catalog: dict, keep_placed: bool) -> list:
         left = figure["left"] + (layer.get("left", 0) if layer else 0)
         top = figure["top"] + (layer.get("top", 0) if layer else 0)
         boxes.append(extent(left, top, diagrams.footprint(figure)))
-    for layer in layers.values():
-        if all(diagrams.is_number(layer.get(key)) for key in ("left", "top", "width", "height")):
-            boxes.append(extent(layer["left"], layer["top"], (layer["width"], layer["height"])))
+    boxes += [box for box in map(diagrams.layer_box, layers.values()) if box]
 
     if moving:
         sizes = {}
@@ -942,12 +987,7 @@ def _place(diagram: dict, catalog: dict, keep_placed: bool) -> list:
             figure["top"] = float(origin_top + top)
             boxes.append(extent(figure["left"], figure["top"], sizes[figure["id"]]))
 
-    if boxes:
-        right = max(box[2] for box in boxes) + layout.MARGIN
-        bottom = max(box[3] for box in boxes) + layout.MARGIN
-        width, height = diagram.get("width"), diagram.get("height")
-        diagram["width"] = float(max(right, width if diagrams.is_number(width) else 0))
-        diagram["height"] = float(max(bottom, height if diagrams.is_number(height) else 0))
+    diagrams.grow_page(diagram, boxes, layout.MARGIN)
     return [diagrams.figure_object_name(figure) for figure, _ in moving]
 
 
@@ -977,7 +1017,7 @@ def _fill(diagram: dict, document: dict, tables: list, keep_placed: bool, **othe
     # The layout keys the figures by id; a document may leave one out.
     for item in items:
         if not item.get("id"):
-            item["id"] = _new_id(taken)
+            item["id"] = diagrams.new_id(taken)
     added = _add_object_figures(diagram, diagrams.TABLE_FIGURE, catalog, tables, taken)
     for figure_type in _OTHER_FIGURES:
         kind = diagrams.FIGURE_KINDS[figure_type]
@@ -1015,7 +1055,8 @@ def create_diagram(
         sequences: Sequences to show; none by default.
 
     Returns:
-        {name, figures, connections, files}.
+        {name, figures, connections, files, hash}: hash is the diagram's
+        (diagrams.diagram_hash).
     """
     project = _Project.load(schema_project_path)
     rows = _rows(project)
@@ -1047,6 +1088,7 @@ def create_diagram(
         "figures": len(diagram["figures"]),
         "connections": len(diagram["connections"]),
         "files": _write(project, rows),
+        "hash": diagrams.diagram_hash(diagram),
     }
 
 
@@ -1086,7 +1128,7 @@ def layout_diagram(
     Returns:
         {name, added: the objects added, placed: the figures laid out (the
         tables, views and sequences, and the groups they show),
-        connections_added, files}.
+        connections_added, files, hash: the diagram's (diagrams.diagram_hash)}.
     """
     project = _Project.load(schema_project_path)
     rows = _rows(project)
@@ -1104,6 +1146,7 @@ def layout_diagram(
         "placed": placed,
         "connections_added": connections_added,
         "files": _write(project, rows),
+        "hash": diagrams.diagram_hash(diagram),
     }
 
 

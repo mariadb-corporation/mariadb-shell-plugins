@@ -48,10 +48,11 @@ import os
 import re
 import shutil
 import uuid
+from contextlib import nullcontext
 from string import Template
 from typing import Optional
 
-from msm_plugin.lib import editing, lsp, management, modeling, projects, source
+from msm_plugin.lib import editing, lsp, management, modeling, project_changes, projects, source
 from msm_plugin.lib import sections as sections_lib
 
 # The language server's edit op that renames the schema
@@ -538,25 +539,29 @@ def rename_schema(
         new_name = _checked_name(new_schema_name, settings, allow_special_chars)
         new_path = _new_project_path(path, old_name, new_name)
 
-        staging = _sibling(path, "renaming")
-        # Gone once it took the folder's place; else thrown away
-        try:
-            shutil.copytree(path, staging, symlinks=True)
-            written, warnings = _rename_in(staging, old_name, new_name, binary, not dry_run)
-            result = {
-                **answer(new_path),
-                "previous_project_path": path,
-                "files": sorted({
-                    os.path.join(new_path, os.path.relpath(file, staging)) for file in written
-                }),
-            }
-            warnings += _dependent_projects(path, old_name, owner, mcp_access_only)
-            if dry_run:
-                result["warnings"] = warnings
-                return result
-            backup = _swap(path, staging, new_path)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
+        # The other server's writes wait until the renamed copy took the
+        # folder's place: one made to the folder after the copy would be lost
+        locked = nullcontext() if dry_run else project_changes.project_lock(path)
+        with locked:
+            staging = _sibling(path, "renaming")
+            # Gone once it took the folder's place; else thrown away
+            try:
+                shutil.copytree(path, staging, symlinks=True)
+                written, warnings = _rename_in(staging, old_name, new_name, binary, not dry_run)
+                result = {
+                    **answer(new_path),
+                    "previous_project_path": path,
+                    "files": sorted({
+                        os.path.join(new_path, os.path.relpath(file, staging)) for file in written
+                    }),
+                }
+                warnings += _dependent_projects(path, old_name, owner, mcp_access_only)
+                if dry_run:
+                    result["warnings"] = warnings
+                    return result
+                backup = _swap(path, staging, new_path)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
     except RenameRefused as refusal:
         if dry_run:
             return refused(path, refusal.reason, str(refusal))

@@ -523,10 +523,13 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         Returns:
             Without diagram and all_rows, the summary: schema_definition, the
-            snapshot's table count and whether it was made from the
-            development script as it is now (current), or null without one;
-            diagrams, the name, figures and connections of each.
-            Otherwise the rows, each name, format and document. The
+            snapshot's table count, whether it was made from the
+            development script as it is now (current) and its source_hash
+            (msm.edit_schema's base_hash), or null without one; diagrams,
+            the name, figures, connections and hash of each.
+            Otherwise the rows, each name, format and document, and a
+            diagram's row its hash too. A diagram's hash is what
+            msm.edit_schema_diagram's set and edit take as base_hash. The
             msm-schema/1 document holds the snapshot: tables (columns,
             indexes, foreign_keys with many, mandatory and
             referenced_mandatory, checks), views, routines, triggers, events
@@ -648,7 +651,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             **_kwargs(sections=sections, lsp_path=_lsp_path()),
         )
 
-    @tool(name="msm.edit_schema", gui_only=True)
+    @tool(name="msm.edit_schema")
     async def edit_schema(
         ctx: Context,
         edits: list,
@@ -696,14 +699,17 @@ def register_msm_tools(server, function_groups=()) -> None:
                 takes the snapshot's default, so modify_column needs the
                 column's whole definition. A binary without an op refuses it.
             base_hash: The snapshot's source_hash the edits were made
-                against; refused when the snapshot was made again since.
+                against: msm.get_schema_diagrams' summary has it as
+                schema_definition.source_hash (and the snapshot row as its
+                document's source_hash). Refused when the snapshot was made
+                again since: read it again and redo the edits.
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
 
         Returns:
             rows (the diagrams VIEW afterwards, the new snapshot first, with
-            the source_hash for the next call; pictures left out as by
-            msm.get_schema_diagrams), files written, migration (the
+            the source_hash for the next call, each diagram with its hash;
+            pictures left out as by msm.get_schema_diagrams), files written, migration (the
             statements kept for the next update script), migration_file and
             notes on what the edits could not change, for a person to check
             (still-referenced, no-migration, name-in-string, ...).
@@ -718,7 +724,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             base_hash,
             **_kwargs(lsp_path=_lsp_path()),
         )
-        result["rows"] = msm_diagrams.elide_row_images(result["rows"])
+        result["rows"] = msm_diagrams.elide_row_images(msm_diagrams.with_hashes(result["rows"]))
         return result
 
     @tool(name="msm.get_object_templates", gui_only=True, read_only=True)
@@ -882,7 +888,7 @@ def register_msm_tools(server, function_groups=()) -> None:
     @tool(name="msm.edit_schema_diagram")
     async def edit_schema_diagram(
         ctx: Context,
-        action: Literal["create", "layout", "set", "rename", "remove"],
+        action: Literal["create", "layout", "set", "edit", "rename", "remove"],
         diagram: Optional[str] = None,
         schema_project_path: Optional[str] = None,
         tables: Optional[list[str]] = None,
@@ -892,9 +898,11 @@ def register_msm_tools(server, function_groups=()) -> None:
         sequences: Optional[list[str]] = None,
         keep_placed: Optional[bool] = None,
         document: Optional[dict] = None,
+        edits: Optional[list[dict]] = None,
+        base_hash: Optional[str] = None,
         new_name: Optional[str] = None,
     ) -> dict:
-        """Creates, lays out, sets, renames or removes a schema diagram of a project.
+        """Creates, lays out, sets, edits, renames or removes a schema diagram of a project.
 
         action create adds a diagram of the schema's tables, laid out: a
         table a foreign key refers to goes above the tables referring to it,
@@ -917,7 +925,25 @@ def register_msm_tools(server, function_groups=()) -> None:
         development script changed since it was made.
 
         action set adds a diagram, or replaces the one of its name, from an
-        msm-diagram/1 document. action rename changes only the name: the
+        msm-diagram/1 document.
+
+        action edit changes the stored diagram by edits, applied in order,
+        all or nothing. Figures are named by the object they show (table,
+        view or sequence name; a REST object by its restObject path), a
+        note, image or group figure by its name, or any figure by its id;
+        layers by name or id; a name more than one has is refused, naming
+        their ids. Coordinates given and returned are page coordinates,
+        also for figures on a layer (msm converts). A layer figures are put
+        on grows to cover them and never shrinks; so does the page. Adding
+        schema objects to a diagram is action layout's.
+
+        set and edit take base_hash, the diagram's hash from
+        msm.get_schema_diagrams or the last answer: refused, with "The
+        diagram `<name>` changed since the version the change was made
+        against", when the stored diagram has another. Left out, the
+        change applies to the diagram as stored.
+
+        action rename changes only the name: the
         figures, pictures and place among the diagrams stay; refused for a
         name another diagram has already (case-insensitively) and for
         `schema_definition`. action remove removes the diagram.
@@ -956,22 +982,48 @@ def register_msm_tools(server, function_groups=()) -> None:
                 width x depth of it, depth 20 by default, and height is how
                 high it stands; false: it lies flat, covering width x height).
                 Without it, a REST object figure stands and the others lie.
+            edits: edit: the edits, each an object with its op:
+                move_figures (figures, and dx and dy or left and top: the
+                figures keep their arrangement, its top left corner goes
+                there), resize_figure (figure, width and/or height; sets
+                manualSizing), set_figure (figure and any of color, upright,
+                depth, expanded, columnsExpanded, indicesExpanded,
+                foreignKeysExpanded, triggersExpanded; name for a note,
+                image or group figure, text for a note), remove_figures
+                (figures; their connections go too), add_note (text, left,
+                top, width?, height?, color?), add_layer (name, color?,
+                figures?, left?, top?, width?, height?: the rectangle all
+                four or none, then the figures' bounding box plus a margin;
+                refused with neither), set_layer (layer and any of name,
+                color, left, top, width, height; its figures stay where
+                they are on the page), move_layer (layer, dx, dy; its
+                figures move with it), remove_layer (layer; its figures
+                stay where they are on the page), put_on_layer (figures,
+                layer; null takes them off any layer; they stay where they
+                are on the page), set_connection (table, foreignKey and any
+                of visible, caption, middleSegmentOffset, drawSplit; the
+                foreign key needs a connection on the diagram).
+            base_hash: set, edit: the diagram's hash the change was made
+                against.
             new_name: rename: the new name (surrounding whitespace is
                 dropped).
 
         Returns:
-            files, the files written (none where rename keeps the name); for
+            files, the files written (none where rename keeps the name),
+            and but for remove hash, the diagram's hash afterwards; for
             create also name, figures and connections (counts); for layout
             also name, added (the objects added), placed (the figures laid
             out, by the tables, views, sequences and groups they show) and
-            connections_added.
+            connections_added; for edit also changed, each {type: figure,
+            layer or connection, id, action: added, changed or removed},
+            the ids of added notes and layers among them.
         """
         return await _in_project(
             ctx, schema_project_path, msm_modeling.edit_schema_diagram, action, diagram,
             **_kwargs(
                 tables=tables, views=views, routines=routines, events=events,
                 sequences=sequences, keep_placed=keep_placed, document=document,
-                new_name=new_name,
+                edits=edits, base_hash=base_hash, new_name=new_name,
             ),
             lsp_path=_lsp_path(),
         )

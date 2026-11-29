@@ -400,7 +400,7 @@ def normalize_details(folder, caption, color, mcp_access=None) -> dict:
 
 
 @contextlib.contextmanager
-def _file_lock(path: str):
+def file_lock(path: str):
     """Holds an exclusive lock for a read-modify-write of one file.
 
     Advisory, on a lock file of its own (``<path>.lock``), so readers are
@@ -720,7 +720,7 @@ def _change(owner, project_path, changes, must_be_listed, new_mcp_access=None) -
     ``new_mcp_access`` is what a project not listed yet gets unless the
     changes say; every entry written says, so the file shows the setting."""
     path = get_projects_file_path(owner)
-    with _file_lock(path):
+    with file_lock(path):
         entries = _read_file(path, strict=True)
         stored = _stored_key(entries, project_path)
         if stored is None and must_be_listed:
@@ -759,7 +759,7 @@ def remove_project(project_path, owner=None) -> str:
     project_path = normalize_project_path(project_path)
 
     path = get_projects_file_path(owner)
-    with _file_lock(path):
+    with file_lock(path):
         entries = _read_file(path, strict=True)
         stored = _stored_key(entries, project_path)
         if stored is None:
@@ -806,7 +806,7 @@ def move_project(project_path, new_project_path) -> list:
     problems = []
     for path in _all_list_files():
         try:
-            with _file_lock(path):
+            with file_lock(path):
                 entries = _read_file(path, strict=True)
                 stored = _stored_key(entries, project_path)
                 if stored is None:

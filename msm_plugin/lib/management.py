@@ -38,7 +38,7 @@ import mysqlsh
 from msm_plugin.lib import online_alter as online_alter_lib
 from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
-from msm_plugin.lib.project_changes import changes_project
+from msm_plugin.lib.project_changes import changes_project, project_lock
 
 # Regex to match MSM sections, excluding the license and the last section
 MSM_SECTIONS_REGEX = r"--\s+#+\s+--\s+MSM\s+Section\s+(\d+):\s*(.*?)$\s+.*?--\s+#+"
@@ -371,12 +371,10 @@ def write_sections_to_file(
             f"The file {file_path} already exists. Please explicitly allow to replace existing files."
         )
 
-    with open(file_path, "w") as f:
-        f.write(
-            "\n".join(
-                sections[section_id].get("full_content") for section_id in sections
-            )
-        )
+    lib.sections.write_text(
+        file_path,
+        "\n".join(sections[section_id].get("full_content") for section_id in sections),
+    )
 
 
 def convert_string_to_valid_filename(name: str) -> str:
@@ -744,8 +742,7 @@ def project_settings_text(settings: dict) -> str:
 def write_project_settings(schema_project_path: str, settings: dict) -> str:
     """Writes a project's msm.project.json (project_settings_text); its path."""
     path = os.path.join(schema_project_path, "msm.project.json")
-    with open(path, "w") as f:
-        f.write(project_settings_text(settings))
+    lib.sections.write_text(path, project_settings_text(settings))
     return path
 
 
@@ -921,10 +918,7 @@ def copy_template_file_and_substitute(
     Returns:
         None
     """
-    script = render_template_file(source_file_path, substitutions)
-
-    with open(target_file_path, "w") as f:
-        f.write(script)
+    lib.sections.write_text(target_file_path, render_template_file(source_file_path, substitutions))
 
 
 def render_template_file(source_file_path: str, substitutions: dict) -> str:
@@ -1253,8 +1247,9 @@ def get_schema_development_version(
     )
 
 
-# Not marked: with write_to_file it writes through write_sections_to_file,
-# which is, and without it writes nothing.
+# Not marked (it writes through write_sections_to_file, which is, and
+# without write_to_file nothing), but it holds the project's write lock
+# from its read to that write.
 def set_development_version(
     new_version: str,
     schema_project_path: str = None,
@@ -1272,12 +1267,13 @@ def set_development_version(
     Returns:
         None
     """
-    return schema_development_version(
-        schema_project_path=schema_project_path,
-        sections=sections,
-        new_version=new_version,
-        write_to_file=write_to_file,
-    )
+    with project_lock(schema_project_path if write_to_file else None):
+        return schema_development_version(
+            schema_project_path=schema_project_path,
+            sections=sections,
+            new_version=new_version,
+            write_to_file=write_to_file,
+        )
 
 
 def get_project_settings(schema_project_path: str) -> dict:

@@ -766,7 +766,9 @@ def test_the_snapshot_is_made_from_the_create_statements(project):
     assert lines[start["line"]][start["character"] :].startswith("`orders`")
 
     listing = modeling.list_diagrams(project)
-    assert listing["schema_definition"] == {"tables": 3, "current": True}
+    assert listing["schema_definition"] == {
+        "tables": 3, "current": True, "source_hash": schema["source_hash"]
+    }
     management.set_section_sql_content(
         "140",
         TABLES_SQL.replace("`reviewer_id` INT UNSIGNED,", "`reviewer_id` INT UNSIGNED NOT NULL,"),

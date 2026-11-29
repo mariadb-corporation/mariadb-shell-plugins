@@ -188,6 +188,8 @@ def set_schema_diagram(document: dict = None, **kwargs) -> list:
     Keyword Args:
         document_file (str): A JSON file holding the diagram, instead of document.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
+        base_hash (str): The hash of the stored diagram the document was made from; refused
+            when the stored diagram has another. Defaults to replacing whatever is stored.
 
     Returns:
         The files written.
@@ -195,7 +197,7 @@ def set_schema_diagram(document: dict = None, **kwargs) -> list:
     document = _json_argument(document, kwargs, "document", "diagram")
     if document is None:
         raise ValueError("No diagram given: pass document or document_file.")
-    return lib.modeling.set_diagram(_project(kwargs), _plain(document))
+    return lib.modeling.set_diagram(_project(kwargs), _plain(document), kwargs.get("base_hash"))
 
 
 @plugin_function("msm.editSchema", shell=True, cli=True, web=True)
@@ -508,61 +510,87 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
         return result
 
 
-# The diagram actions of edit_schema_diagram: each one's function and the
-# arguments it takes
+# The diagram actions of edit_schema_diagram: the arguments each one needs
+# (the diagram's name, or the document set takes it from) and those it may
+# take besides
+_OBJECTS = {"tables", "views", "routines", "events", "sequences"}
 _DIAGRAM_ACTIONS = {
-    "create": (create_schema_diagram, {"tables", "views", "routines", "events", "sequences"}),
-    "layout": (layout_schema_diagram,
-               {"tables", "views", "routines", "events", "sequences", "keep_placed"}),
-    "set": (set_schema_diagram, {"document"}),
-    "rename": (rename_schema_diagram, {"new_name"}),
-    "remove": (remove_schema_diagram, set()),
+    "create": ({"name"}, _OBJECTS),
+    "layout": ({"name"}, _OBJECTS | {"keep_placed"}),
+    "set": ({"document"}, {"base_hash"}),
+    "edit": ({"name", "edits"}, {"base_hash"}),
+    "rename": ({"name", "new_name"}, set()),
+    "remove": ({"name"}, set()),
 }
 
 
 def edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
-    """Creates, lays out, sets, renames or removes a diagram, as the
-    function of that action does (the mcp tool msm.edit_schema_diagram).
+    """Creates, lays out, sets, edits, renames or removes a diagram (the mcp
+    tool msm.edit_schema_diagram).
 
     Args:
-        action: create, layout, set, rename or remove.
+        action: create, layout, set, edit, rename or remove.
         name: The diagram's name; set takes it from the document instead.
         **kwargs: schema_project_path and lsp_path, and the arguments of
             the action (_DIAGRAM_ACTIONS); one of another action is
             refused, naming the action and what it takes.
 
     Returns:
-        The action's result, with files: the files written.
+        The action's result, with files: the files written, and but for
+        remove hash: the diagram's hash (lib.diagrams.diagram_hash) after it.
     """
     if action not in _DIAGRAM_ACTIONS:
         raise ValueError(
             f"Unknown action `{action}`: take one of {', '.join(_DIAGRAM_ACTIONS)}."
         )
-    function, takes = _DIAGRAM_ACTIONS[action]
-    common = {key: kwargs.pop(key) for key in ("schema_project_path", "lsp_path") if key in kwargs}
+    needs, may = _DIAGRAM_ACTIONS[action]
+    project = _project(kwargs)
+    lsp_path = kwargs.pop("lsp_path", None)
+    kwargs.pop("schema_project_path", None)
     given = {key: value for key, value in kwargs.items() if value is not None}
-    extra = sorted(set(given) - takes)
-    if extra:
-        takes_text = f", which takes {', '.join(sorted(takes))}" if takes else ""
-        raise ValueError(f"{', '.join(extra)} does not go with action {action}{takes_text}.")
-
-    if action == "set":
-        if name is not None:
+    if name is not None:
+        if action == "set":
             raise ValueError(
                 "Action set takes the diagram's name from the document: leave the name out."
             )
-        if "document" not in given:
-            raise ValueError("Action set needs the document.")
-        return {"files": set_schema_diagram(given.get("document"), **common)}
-    if name is None:
-        raise ValueError(f"Action {action} needs the diagram's name.")
-    if action == "rename":
-        if "new_name" not in given:
-            raise ValueError("Action rename needs new_name.")
-        return {"files": rename_schema_diagram(name, given["new_name"], **common)}
+        given["name"] = name
+    extra = sorted(set(given) - needs - may)
+    if extra:
+        takes = sorted((needs | may) - {"name"})
+        takes_text = f", which takes {', '.join(takes)}" if takes else ""
+        raise ValueError(f"{', '.join(extra)} does not go with action {action}{takes_text}.")
+    missing = sorted(needs - set(given))
+    if missing:
+        what = {"name": "the diagram's name", "document": "the document",
+                "edits": "edits, a list of {op, ...}"}
+        raise ValueError(
+            f"Action {action} needs " + " and ".join(what.get(key, key) for key in missing) + "."
+        )
+
+    modeling = lib.modeling
+    if action == "create":
+        return modeling.create_diagram(
+            project, name, given.pop("tables", None), lsp_path,
+            **{key: given.get(key) for key in _OBJECTS - {"tables"}},
+        )
+    if action == "layout":
+        return modeling.layout_diagram(
+            project, name, given.get("tables"), bool(given.get("keep_placed", True)), lsp_path,
+            **{key: given.get(key) for key in _OBJECTS - {"tables"}},
+        )
+    if action == "set":
+        # The copy set_diagram gives the stored pictures to is the one hashed
+        document = _plain(given["document"])
+        files = modeling.set_diagram(project, document, given.get("base_hash"))
+        return {"files": files, "hash": lib.diagrams.diagram_hash(document)}
+    if action == "edit":
+        return modeling.edit_diagram(project, name, _plain(given["edits"]), given.get("base_hash"))
     if action == "remove":
-        return {"files": remove_schema_diagram(name, **common)}
-    return function(name, **given, **common)
+        return {"files": modeling.remove_diagram(project, name)}
+    # rename: read back under the lock, so the hash is that of what it wrote
+    with lib.project_changes.project_lock(project):
+        files = modeling.rename_diagram(project, name, given["new_name"])
+        return {"files": files, "hash": modeling.diagram_hash(project, given["new_name"].strip())}
 
 
 def _prompted_copyright_holder(kwargs) -> str:

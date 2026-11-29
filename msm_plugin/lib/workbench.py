@@ -843,7 +843,7 @@ def _diagram_documents(model: Model, schema_ids: dict, archive) -> tuple:
                 "top": float(layer.get("top", 0)),
                 "width": float(layer.get("width", 0)),
                 "height": float(layer.get("height", 0)),
-                "color": layer.get("color") or "#F0F1FE",
+                "color": layer.get("color") or diagrams.LAYER_COLOR,
                 "description": layer.get("description", ""),
                 "figures": [
                     f["_id"] for f in (model.objects.get(x) for x in layer.get("figures", []))

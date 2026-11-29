@@ -35,6 +35,8 @@ its whole script in one file.
 import functools
 import os
 import re
+import stat
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 
@@ -149,13 +151,40 @@ def read_if_exists(path: str) -> Optional[str]:
         return f.read()
 
 
+def write_text(path: str, text: str) -> None:
+    """Replaces a project file whole and atomically.
+
+    The text goes to a temporary file in the same folder, renamed over the
+    file (os.replace), so a reader - the VS Code extension's file watcher,
+    another server - never sees half a file. The temporary file's name ends
+    in ``.tmp``, never ``.sql`` or ``.json``, so a watcher of those ignores
+    it. An existing file keeps its permissions; a new one gets the umask's.
+    A symbolic link stays one: the file it points to is replaced.
+    """
+    path = os.path.realpath(path)
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    temporary = os.path.join(folder, f".{os.path.basename(path)}.{uuid.uuid4().hex[:12]}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        try:
+            os.chmod(temporary, stat.S_IMODE(os.stat(path).st_mode))
+        except FileNotFoundError:
+            pass
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
+
+
 def write_if_changed(path: str, text: str, old: Optional[str]) -> bool:
     """Writes a file unless it holds the text already; says whether it wrote."""
     if old == text:
         return False
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(text)
+    write_text(path, text)
     return True
 
 
