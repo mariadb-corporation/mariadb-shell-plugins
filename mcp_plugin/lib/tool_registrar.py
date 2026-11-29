@@ -359,11 +359,14 @@ def tool_registrar(server):
     """Returns a ``server.tool`` replacement bound to ``server``.
 
     The returned decorator factory forwards every argument to ``server.tool``
-    unchanged, so it accepts whatever that accepts, and two more:
+    unchanged, so it accepts whatever that accepts, and four more:
     ``starts_tasks=True`` for a tool that starts background tasks (see
-    :func:`starts_tasks`), and ``gui_only=True`` for a tool only a ``--gui``
-    server serves (see :func:`serves_gui_only_tools`); elsewhere the
-    decorator leaves the function unregistered.
+    :func:`starts_tasks`), ``gui_only=True`` for a tool only a ``--gui``
+    server serves (see :func:`serves_gui_only_tools`; elsewhere the
+    decorator leaves the function unregistered), and ``read_only=True`` for
+    a tool that changes nothing and ``destructive=True`` for one that may
+    remove what it changes: they are published as the readOnlyHint and
+    destructiveHint annotations, so a client may run a read without asking.
 
     Args:
         server: The MCPServer the tools are registered on.
@@ -372,9 +375,20 @@ def tool_registrar(server):
         A decorator factory with the same signature as ``server.tool``.
     """
 
-    def mcp_tool(*args: Any, starts_tasks: bool = False, gui_only: bool = False, **kwargs: Any):
+    def mcp_tool(
+        *args: Any, starts_tasks: bool = False, gui_only: bool = False, read_only: bool = False,
+        destructive: bool = False, **kwargs: Any,
+    ):
         if gui_only and not serves_gui_only_tools():
             return lambda func: func
+        if read_only or destructive:
+            if "annotations" in kwargs:
+                raise TypeError("pass read_only / destructive or annotations, not both")
+            from mcp.types import ToolAnnotations
+
+            kwargs["annotations"] = ToolAnnotations(
+                readOnlyHint=read_only or None, destructiveHint=destructive or None
+            )
 
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
             from mcp.server.mcpserver.exceptions import ResourceError, ToolError

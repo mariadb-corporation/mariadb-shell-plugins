@@ -79,13 +79,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   around `run_sync`. `lsp_path` is only `mcp setup --lspPath` (`config.get_lsp_path()`);
   without it msm searches itself (shell folder, PATH, ~/.local/bin), so no `--version`
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
-- **Fewer msm tools, what is left** (the user's plan; rules: never merge a read with a
-  write, as clients approve per tool; merge only where one call does what several could
-  not; one tool name for agents and `--gui`, no aliases; the shell functions stay apart):
-  - Mark the read tools `readOnlyHint`: built-in tools carry no annotations yet
-    (`tool_registrar.tool` passes none; only extension functions get `ToolAnnotations`,
-    `extension_functions.py`).
-  (The hints change no tool name, so the extension and ai-plugins need nothing.)
+- **The msm tool set** (the user's rules: never merge a read with a write, as clients
+  approve per tool; merge only where one call does what several could not; one tool name
+  for agents and `--gui`, no aliases; the shell functions stay apart). Every read carries
+  `readOnlyHint` (`read_only=True` on `tool_registrar`'s decorator; the set is asserted in
+  `test_the_msm_reads_are_published_as_read_only` and, for the `--gui` ones,
+  `test_the_gui_only_msm_reads_are_published_as_read_only`); a new read gets it too.
 - **Project information:** `msm.get_project_information` returns the settings and every
   version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
   `unreleasedDeploymentScripts`, ...; msm's `lib.management.get_project_info`). There are no separate version tools.

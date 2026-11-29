@@ -694,7 +694,7 @@ class ToolRecorder:
     def __init__(self):
         self.tools = {}
 
-    def tool(self, name):
+    def tool(self, name, annotations=None):
         def decorator(fn):
             self.tools[name] = fn
             return fn
