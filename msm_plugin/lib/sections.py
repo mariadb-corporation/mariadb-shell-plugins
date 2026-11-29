@@ -159,7 +159,9 @@ def write_text(path: str, text: str) -> None:
     another server - never sees half a file. The temporary file's name ends
     in ``.tmp``, never ``.sql`` or ``.json``, so a watcher of those ignores
     it. An existing file keeps its permissions; a new one gets the umask's.
+    A symbolic link stays one: the file it points to is replaced.
     """
+    path = os.path.realpath(path)
     folder = os.path.dirname(path) or "."
     os.makedirs(folder, exist_ok=True)
     temporary = os.path.join(folder, f".{os.path.basename(path)}.{uuid.uuid4().hex[:12]}.tmp")

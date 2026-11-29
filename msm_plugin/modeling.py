@@ -188,6 +188,8 @@ def set_schema_diagram(document: dict = None, **kwargs) -> list:
     Keyword Args:
         document_file (str): A JSON file holding the diagram, instead of document.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
+        base_hash (str): The hash of the stored diagram the document was made from; refused
+            when the stored diagram has another. Defaults to replacing whatever is stored.
 
     Returns:
         The files written.
@@ -195,7 +197,7 @@ def set_schema_diagram(document: dict = None, **kwargs) -> list:
     document = _json_argument(document, kwargs, "document", "diagram")
     if document is None:
         raise ValueError("No diagram given: pass document or document_file.")
-    return lib.modeling.set_diagram(_project(kwargs), _plain(document))
+    return lib.modeling.set_diagram(_project(kwargs), _plain(document), kwargs.get("base_hash"))
 
 
 @plugin_function("msm.editSchema", shell=True, cli=True, web=True)

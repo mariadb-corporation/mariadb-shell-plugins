@@ -130,10 +130,13 @@ def apply_edits(document: dict, edits) -> tuple:
     return diagram.document, diagram.changes()
 
 
-def _number(edit: dict, key: str, positive: bool = False) -> Optional[float]:
-    """An edit's number, or None where it has none."""
+def _number(edit: dict, key: str, positive: bool = False,
+            required: bool = False) -> Optional[float]:
+    """An edit's number, or None where it has none (refused where required)."""
     value = edit.get(key)
     if value is None:
+        if required:
+            raise EditError(f"{key} has to be a number.")
         return None
     number = _typed(key, value, float)
     if positive and number <= 0:
@@ -380,7 +383,8 @@ class _Diagram:
 
     def add_note(self, edit: dict) -> None:
         text = _typed("text", edit["text"], str)
-        left, top = _number(edit, "left"), _number(edit, "top")
+        left = _number(edit, "left", required=True)
+        top = _number(edit, "top", required=True)
         width = _number(edit, "width", True) or NOTE_SIZE[0]
         height = _number(edit, "height", True) or NOTE_SIZE[1]
         color = _typed("color", edit.get("color", diagrams.NOTE_FIGURE_COLOR), str)
@@ -438,7 +442,7 @@ class _Diagram:
 
     def move_layer(self, edit: dict) -> None:
         layer = self.layer(edit["layer"])
-        dx, dy = _number(edit, "dx"), _number(edit, "dy")
+        dx, dy = _number(edit, "dx", required=True), _number(edit, "dy", required=True)
         left, top = _layer_origin(layer)
         layer["left"], layer["top"] = float(left + dx), float(top + dy)
         self._mark("layer", layer.get("id"), "changed")

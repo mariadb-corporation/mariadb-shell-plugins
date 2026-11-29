@@ -315,3 +315,30 @@ def test_files_are_replaced_whole_keeping_their_permissions(tmp_path):
     assert path.read_text() == "two" and os.stat(path).st_ino != before
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o640
     assert os.listdir(path.parent) == ["x.sql"]
+
+
+@pytest.mark.parametrize("op", [
+    {"op": "move_layer", "layer": "Core", "dx": None, "dy": 5},
+    {"op": "add_note", "text": "x", "left": None, "top": 0},
+])
+def test_a_required_number_may_not_be_null(op):
+    with pytest.raises(ValueError, match=r"Edit 1 \(\w+\): \w+ has to be a number"):
+        edit(layered(), op)
+
+
+def test_a_linked_file_stays_a_link(tmp_path):
+    target, link = tmp_path / "shared.sql", tmp_path / "linked.sql"
+    target.write_text("one")
+    link.symlink_to(target)
+    sections.write_text(str(link), "two")
+    assert link.is_symlink() and target.read_text() == "two"
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX permissions")
+def test_a_lock_folder_others_may_write_to_is_refused(project, tmp_path, monkeypatch):
+    monkeypatch.setattr(project_changes.tempfile, "gettempdir", lambda: str(tmp_path))
+    folder = tmp_path / f"mariadb-shell-msm-locks-{os.getuid()}"
+    folder.mkdir()
+    folder.chmod(0o777)
+    with pytest.raises(PermissionError, match="not a folder only this user can write to"):
+        modeling.set_diagram(project, diagram())

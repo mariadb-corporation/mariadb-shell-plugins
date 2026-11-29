@@ -53,6 +53,7 @@ import getpass
 import hashlib
 import inspect
 import os
+import stat
 import tempfile
 from typing import Callable, Optional
 
@@ -126,6 +127,14 @@ def project_lock(schema_project_path: Optional[str]):
     owner = os.getuid() if hasattr(os, "getuid") else getpass.getuser()
     folder = os.path.join(tempfile.gettempdir(), f"mariadb-shell-msm-locks-{owner}")
     os.makedirs(folder, mode=0o700, exist_ok=True)
+    if hasattr(os, "getuid"):
+        # In a shared temp folder another user could have made it first
+        info = os.lstat(folder)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+            raise PermissionError(
+                f"The lock folder {folder} is not a folder only this user can write to."
+            )
     name = hashlib.sha256(real.encode("utf-8")).hexdigest()[:32]
     with projects.file_lock(os.path.join(folder, name)):
         token = _held_locks.set(held | {real})
