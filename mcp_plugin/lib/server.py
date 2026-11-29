@@ -126,7 +126,7 @@ def _registrar(group):
 
 
 def server_instructions(
-    function_groups, tool_name_separator=".", authenticated=False
+    function_groups, tool_name_separator=".", authenticated=False, scratch_dir=None
 ) -> str:
     """Returns the instructions the server hands every client at initialize.
 
@@ -150,6 +150,8 @@ def server_instructions(
         authenticated (bool): Whether the server authenticates its callers.
             Their connections then come from their sign-in or from the
             administrator, not from a setup they run themselves.
+        scratch_dir (str): The scratch folder the tools may use without
+            asking (see :mod:`mcp_plugin.lib.session_paths`), or None.
 
     Returns:
         str: The instructions, or an empty string when no rule applies.
@@ -246,6 +248,13 @@ def server_instructions(
             "--dbaApiKeyStdin`."
         )
 
+    if scratch_dir and groups:
+        rules.append(
+            f"- For dumps, exports and other files nobody asked to keep in a "
+            f"particular place, use the scratch folder {scratch_dir}: every "
+            "tool may read and write there without asking the user."
+        )
+
     if not rules:
         return ""
 
@@ -258,7 +267,9 @@ def server_instructions(
     )
 
 
-def build_mcp_server(function_groups, auth=None, tool_name_separator="."):
+def build_mcp_server(
+    function_groups, auth=None, tool_name_separator=".", scratch_dir=None, client_roots=False
+):
     """Builds and configures the MariaDB MCP server.
 
     The host and port are not part of the server itself; they are transport
@@ -274,6 +285,10 @@ def build_mcp_server(function_groups, auth=None, tool_name_separator="."):
         tool_name_separator (str): What separates a tool's group from its name
             in the names the tools are published under (see
             :func:`mcp_plugin.lib.config.get_tool_name_separator`).
+        scratch_dir (str): The scratch folder the instructions name, or None.
+        client_roots (bool): Whether the client's roots are allowed paths for
+            this run (a stdio single-tenant server; see
+            :mod:`mcp_plugin.lib.session_paths`).
 
     Returns:
         The configured MCPServer instance.
@@ -291,11 +306,16 @@ def build_mcp_server(function_groups, auth=None, tool_name_separator="."):
         "MariaDB MCP Server",
         # None, not "", when no rule applies: no instructions are sent then.
         instructions=server_instructions(
-            function_groups, tool_name_separator, authenticated=auth is not None
+            function_groups, tool_name_separator, authenticated=auth is not None,
+            scratch_dir=scratch_dir,
         )
         or None,
         **server_kwargs,
     )
+    if client_roots:
+        from mcp_plugin.lib import session_paths
+
+        server.middleware.append(session_paths.RootsMiddleware())
     # The full list of enabled groups is handed to every registrar, so a group
     # can leave out the tools that depend on another group not being served.
     from mcp_plugin.lib import tool_registrar
@@ -471,10 +491,23 @@ def start(
                 oauth_config.public_url_host(auth.public_url)
             ]
 
+    # A single-tenant server allows two kinds of path without asking, for
+    # this run only: a scratch folder, and over stdio the client's roots (see
+    # session_paths). In GUI mode every path is allowed already.
+    scratch_dir, client_roots = None, False
+    if not multi_tenant and not gui:
+        from mcp_plugin.lib import session_paths
+
+        scratch_dir = session_paths.create_scratch_dir()
+        client_roots = transport == general.TRANSPORT_STDIO
+        general.log_event(f"server: the scratch folder is {scratch_dir}")
+
     mcp_server = build_mcp_server(
         function_groups=function_groups,
         auth=auth,
         tool_name_separator=tool_name_separator,
+        scratch_dir=scratch_dir,
+        client_roots=client_roots,
     )
 
     if transport == general.TRANSPORT_STDIO:
