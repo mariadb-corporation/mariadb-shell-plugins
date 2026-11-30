@@ -1100,9 +1100,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         await _add_new_project(result["project_path"], owner, mcp_access)
         return result
 
-    _register_with_gui_argument(
-        tool, "msm.import_workbench_model", import_workbench_model, gui_only=True
-    )
+    _register_with_gui_argument(tool, "msm.import_workbench_model", import_workbench_model)
 
     @tool(name="msm.rename_schema", gui_only=True)
     async def rename_schema(
