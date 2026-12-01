@@ -28,6 +28,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
     `\n` (user's decision, 2026-10-19), as a file read in text mode already
     is, so a directive after a lone `\r` is expanded; a `\r` in a string
     literal of an inline script arrives as `\n`, as from a file.
+  - Where the directive's line had a line break and the selected part does
+    not end with one, the line break stays (a script segment, so `locate`
+    maps it to the directive's line): the include's last line is not glued
+    to the next script line. lsp-server's expansion does the same.
   - Expanded BEFORE `split_script` (a directive can be in a routine body)
     and before the session is used. Every include is resolved, checked and
     read up front: relative to the file_path's folder, or to the new
