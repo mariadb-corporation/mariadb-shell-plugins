@@ -58,7 +58,7 @@ def expectation(name: str) -> dict:
 
 def found_sections(script: str) -> list:
     """What get_script_sections finds, in the fixtures' shape (1-based lines)."""
-    text = script.replace("\r\n", "\n")
+    text = script_format.normalize_line_breaks(script)
     starts = source.line_starts(text)
 
     def line(offset: int) -> int:
@@ -95,6 +95,20 @@ def test_get_script_sections_reads_a_fixture(name):
         assert found == [(s["id"], s["title"]) for s in expected["sections"]]
         return
     assert found_sections(read_fixture(name)) == expected["sections"]
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_a_fixture_reads_the_same_as_msm_reads_files(name):
+    # msm opens files in text mode, which turns \r\n and a lone \r into \n;
+    # a script handed over as it is on disk must read the same.
+    expected = expectation(name)
+    if "error" in expected:
+        return
+    with open(FIXTURES / f"{name}.sql") as f:
+        as_msm_reads = f.read()
+    assert script_format.get_script_sections(read_fixture(name)) == (
+        script_format.get_script_sections(as_msm_reads)
+    )
 
 
 def test_the_refusals_name_the_lines():

@@ -140,8 +140,10 @@ last:     "-- " followed by one or more "#", nothing else but trailing blanks
   is told by its first section, its kind `003`, and has the template's
   order. An included file holds no banners (a breakout file's header is
   none, see below).
-- **Line breaks**: `\n` or `\r\n`. msm reads either and **writes `\n`**,
-  so a CRLF script becomes LF on its first write by msm.
+- **Line breaks**: `\n`, `\r\n` or a lone `\r` (as Python's text mode and
+  LSP count them, so a line ending in `\r\r\n` is followed by an empty
+  line). msm reads any and **writes `\n`**, so a CRLF script becomes LF on
+  its first write by msm.
 - **Inside a string literal or a routine body** a banner-shaped comment is a
   banner to msm and the VS Code extension, which read lines, and none to
   lsp-server, which tokenizes the SQL. Don't write one there.
