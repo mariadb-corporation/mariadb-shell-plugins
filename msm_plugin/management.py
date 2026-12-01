@@ -311,7 +311,7 @@ def set_development_version(**kwargs) -> None:
         )
         if version == "":
             version = current_dev_version
-        elif re.match(r"\d+\.\d+\.\d+", version) is None:
+        elif re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise ValueError(
                 "The version has to be provided in the following format: major.minor.patch"
             )
@@ -448,7 +448,7 @@ def prepare_release(**kwargs) -> list[str]:
         )
         if version == "":
             version = current_dev_version
-        elif re.match(r"\d+\.\d+\.\d+", version) is None:
+        elif re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise ValueError(
                 "The version has to be provided in the following format: major.minor.patch"
             )

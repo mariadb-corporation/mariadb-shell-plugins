@@ -1326,14 +1326,16 @@ def release_file_names(schema_project_path: str, folder: str) -> list[str]:
     """
     require_project_folder(schema_project_path)
     directory = os.path.join(schema_project_path, "releases", folder)
-    if not os.path.isdir(directory):
+    try:
+        with os.scandir(directory) as entries:
+            return [entry.name for entry in entries if entry.is_file()]
+    except (FileNotFoundError, NotADirectoryError):
+        # Not os.path.isdir: it is False for a folder it may not look into too
         return []
-    with os.scandir(directory) as entries:
-        return [entry.name for entry in entries if entry.is_file()]
 
 
 # A version or deployment script's name, as msm writes it
-_VERSION_FILE = re.compile(r".*?(\d+)\.(\d+)\.(\d+)\.sql")
+_VERSION_FILE = re.compile(r".*?(\d+)\.(\d+)\.(\d+)\.sql$")
 
 
 def _script_versions(schema_project_path: str, folder: str) -> list[list[int]]:
