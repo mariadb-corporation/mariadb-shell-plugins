@@ -174,3 +174,50 @@ def get_script_sections(script: str) -> dict:
             "end_position": end,
         }
     return sections
+
+
+def banner_lines(text: str) -> dict:
+    """The banners of a text by 0-based line, each its id. Lines are counted
+    as msm reads files (normalize_line_breaks), which is how LSP counts
+    them, so they compare with a language server's positions."""
+    text = normalize_line_breaks(text)
+    return {text.count("\n", 0, match.start()): match.group(1) for match in find_banners(text)}
+
+
+def banner_difference(texts: list, outline_sections: list):
+    """The first place where msm's banners and a language server's differ.
+
+    msm reads banners line by line, so a banner-shaped comment inside a
+    string literal, a block comment or a routine body is one to it;
+    mariadb-lsp tokenizes the SQL and does not take it (its `outline`
+    feature `sections`). Such a script splits differently depending on
+    the reader, so msm refuses it.
+
+    Args:
+        texts: The texts the outline was made of: the script first, then
+            each file of the outline's `includes`, in their order (None for
+            one that could not be read, which is skipped).
+        outline_sections: The outline's `sections`.
+
+    Returns:
+        (text index, 0-based line, id, whether msm sees it), or None where
+        both readers agree.
+    """
+    found = {}
+    for entry in outline_sections:
+        index = entry["source"] + 1 if isinstance(entry.get("source"), int) else 0
+        found.setdefault(index, {})[entry["range"]["start"]["line"]] = entry["id"]
+    for index, text in enumerate(texts):
+        if text is None:
+            continue
+        mine, theirs = banner_lines(text), found.get(index, {})
+        differing = set(mine) ^ set(theirs)
+        if differing:
+            line = min(differing)
+            return index, line, {**theirs, **mine}[line], line in mine
+    return None
+
+
+def join_sections(sections: dict) -> str:
+    """The script of get_script_sections' sections, as msm writes it."""
+    return "\n".join(section["full_content"] for section in sections.values())

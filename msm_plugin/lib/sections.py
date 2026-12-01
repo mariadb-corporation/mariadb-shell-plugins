@@ -40,7 +40,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
-from msm_plugin.lib import lsp, management, source
+from msm_plugin.lib import lsp, management, script_format, source
 from msm_plugin.lib import statements as statements_lib
 from msm_plugin.lib.project_changes import changes_project
 
@@ -101,6 +101,54 @@ def get_max_inline_section_size(project_settings: dict) -> int:
             f"characters, not `{value}`."
         )
     return value
+
+
+def check_banners(script: str, files: list, outline: dict, read=source.read_include) -> None:
+    """Refuses a script whose banners msm and mariadb-lsp read differently.
+
+    Args:
+        script: The script the outline was made of.
+        files: The names of the script and of each of the outline's
+            `includes`, in that order, for the message.
+        outline: The binary's outline of it. One without `sections` (a
+            binary older than that feature) checks nothing.
+        read: Reads an included file as source.read_include does.
+
+    Raises:
+        ValueError: Naming the first line one reader takes as a banner and
+            the other does not.
+    """
+    if outline.get("sections") is None:
+        return
+    texts = [script]
+    seen = set()
+    for include in outline.get("includes", []):
+        # The binary lists a file's banners once, under its first directive,
+        # and none for a directive it could not include.
+        if include.get("error") or include["file"] in seen:
+            texts.append(None)
+            continue
+        seen.add(include["file"])
+        try:
+            texts.append(read(include["file"])[1])
+        except (OSError, ValueError):
+            texts.append(None)
+    difference = script_format.banner_difference(texts, outline["sections"])
+    if difference is None:
+        return
+    index, line, section_id, seen_by_msm = difference
+    where = f"Line {line + 1} of `{files[index]}`"
+    if seen_by_msm:
+        raise ValueError(
+            f"{where} looks like the banner of MSM Section {section_id}, but the SQL "
+            "parser reads it as part of a statement (inside a string literal, a block "
+            "comment or a routine body, or after a statement that is not closed); move "
+            "it or change the text, so msm and the SQL parser split the script alike."
+        )
+    raise ValueError(
+        f"{where} is the banner of MSM Section {section_id} to the SQL parser but not "
+        "to msm; check it against docs/script-format.md \"Section banners\"."
+    )
 
 
 def breakout_header(project_settings: dict, section_id: str, title: str) -> str:
@@ -376,7 +424,7 @@ def complete_script(
         schema_project_path, management.get_script_sections(script), project_settings
     )
     if added:
-        script = "\n".join(section["full_content"] for section in sections.values())
+        script = script_format.join_sections(sections)
         sections = management.get_script_sections(script)
     return script, sections, added
 

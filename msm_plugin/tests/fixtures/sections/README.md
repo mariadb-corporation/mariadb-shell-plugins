@@ -33,7 +33,9 @@ finds in it:
   reader finds.
 - `tokenizer`, only where a reader that tokenizes the SQL (lsp-server) finds
   other sections than a line-based one (msm, the extension): a banner inside
-  a string literal or a routine body is no banner to it.
+  a string literal or a routine body is no banner to it. Where the two
+  differ, msm refuses the script when a binary with the outline's
+  `sections` is at hand.
 
 `template_next.sql` is msm's `templates/scripts/schema_next.sql` rendered
 with fixed values (`TEMPLATE_VALUES` in the test; one line each, so the

@@ -101,3 +101,15 @@ def set_schema_statements(schema_project_path, statements, base_hash=None, **kwa
     return statement_changes.change_statements(
         schema_project_path, schema_creates=statements, base_hash=base_hash, **kwargs
     )
+
+
+def write_section_unchecked(file_path, section_id, sql_content):
+    """management.set_section_sql_content without its check against
+    mariadb-lsp's banners: for a test that needs a script msm would refuse
+    to write (a statement left open, a cut include)."""
+    from unittest import mock
+
+    from msm_plugin.lib import management
+
+    with mock.patch.object(management, "_check_development_banners"):
+        management.set_section_sql_content(section_id, sql_content, file_path)

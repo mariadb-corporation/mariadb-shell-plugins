@@ -35,7 +35,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Optional
 
-from msm_plugin.lib import diagram_edits, diagrams, layout, lsp, management, source
+from msm_plugin.lib import diagram_edits, diagrams, layout, lsp, management, script_format, source
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib import workbench
 from msm_plugin.lib.project_changes import changes_project
@@ -249,11 +249,8 @@ def _write(project: _Project, rows: list) -> list:
     )
     schema = _schema_row(rows)
 
-    def joined(sections) -> str:
-        return "\n".join(item["full_content"] for item in sections.values())
-
     breakout, sections, moves_out = _plan_write(project, rows)
-    script = joined(sections)
+    script = script_format.join_sections(sections)
     delta = script.count("\n") - old_lines
     if delta and schema is not None:
         # In place, so the caller's snapshot is the one written. Moving a
@@ -262,7 +259,7 @@ def _write(project: _Project, rows: list) -> list:
         # file stays as decided.
         _shift_script_lines(schema["document"], first_line, delta)
         breakout, sections, _ = _plan_write(project, rows, moves_out)
-        script = joined(sections)
+        script = script_format.join_sections(sections)
         if script.count("\n") - old_lines != delta:
             raise ValueError(
                 f"MSM Section {DIAGRAMS_SECTION_ID} changed its line count when the "
@@ -314,6 +311,35 @@ def _outline_input(project: _Project) -> tuple:
     return script, hashed
 
 
+def _outline_files(project: _Project, outline: dict) -> list:
+    """The names of the script and of each of the outline's includes,
+    relative to development/ (the snapshot's `files`)."""
+    return [os.path.basename(project.dev_file)] + [
+        os.path.relpath(include["file"], project.development).replace(os.sep, "/")
+        for include in outline.get("includes", [])
+    ]
+
+
+def check_banners(project: _Project, binary: str) -> None:
+    """Refuses the project's development script where mariadb-lsp reads its
+    banners differently from msm (sections.check_banners), outlined as the
+    snapshot is (Section 160 blanked)."""
+    script, _ = _outline_input(project)
+    # Every include is checked before the binary reads it, as for the
+    # snapshot; one that is refused or missing leaves msm's reading taken
+    # (the snapshot refuses it).
+    try:
+        source.expand_source_directives(script, project.development, read=project.read)
+    except (OSError, ValueError):
+        return
+    try:
+        outlined = lsp.outline(binary, script, project.development)
+    except lsp.LspError:
+        # A binary that does not answer is as none: msm's reading is taken
+        return
+    sections_lib.check_banners(script, _outline_files(project, outlined), outlined, read=project.read)
+
+
 def outline(project: _Project, binary: str) -> dict:
     """The binary's outline of the project's script, as the snapshot is made
     from it (Section 160 blanked)."""
@@ -354,10 +380,7 @@ def _build_schema_definition(
     binary = lsp.find_lsp(lsp_path) if outline else lsp.require_lsp(lsp_path)
     if not outline:
         outline = lsp.outline(binary, script, project.development)
-    files = [script_name] + [
-        os.path.relpath(include["file"], project.development).replace(os.sep, "/")
-        for include in outline.get("includes", [])
-    ]
+    files = _outline_files(project, outline)
     unread = diagrams.unread_statements(outline)
     if unread:
         # A note on an included statement is at that statement, in its file
@@ -371,6 +394,10 @@ def _build_schema_definition(
             f"{len(unread)} statement(s) of `{script_name}` were not applied, so the "
             f"schema snapshot would miss what they define: {details}"
         )
+    # After the notes, which name a statement left open better; before
+    # anything is written: a banner only one reader sees would split the
+    # release differently from what the snapshot describes.
+    sections_lib.check_banners(script, files, outline, read=project.read)
 
     schema_name = management.get_effective_schema_name(project.settings)
     document = diagrams.schema_document_from_outline(outline, schema_name, files, hash_value)

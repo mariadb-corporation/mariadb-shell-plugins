@@ -322,8 +322,10 @@ def test_a_stale_snapshot_is_left_stale(tmp_path):
 def test_a_statement_that_runs_into_the_next_section_is_reported(tmp_path):
     path = make_project(tmp_path)
     dev_file = management.get_schema_development_file_path(path)
-    management.set_section_sql_content(
-        "140", "\nCREATE TABLE a (i INT);\nCREATE TABLE b (i INT)\n", dev_file)
+    # msm.set.sectionSqlContent refuses it (the statement runs over the next
+    # banner, which mariadb-lsp then does not see), a hand edit does not
+    helpers.write_section_unchecked(
+        dev_file, "140", "\nCREATE TABLE a (i INT);\nCREATE TABLE b (i INT)\n")
     original = dev_script(path)
 
     result = sections.split_sections(path, ["140"])

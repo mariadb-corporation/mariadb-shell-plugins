@@ -144,9 +144,15 @@ last:     "-- " followed by one or more "#", nothing else but trailing blanks
   LSP count them, so a line ending in `\r\r\n` is followed by an empty
   line). msm reads any and **writes `\n`**, so a CRLF script becomes LF on
   its first write by msm.
-- **Inside a string literal or a routine body** a banner-shaped comment is a
-  banner to msm and the VS Code extension, which read lines, and none to
-  lsp-server, which tokenizes the SQL. Don't write one there.
+- **Inside a string literal, a block comment or a routine body**, or after a
+  statement that is not closed, a banner-shaped comment is a banner to msm
+  and the VS Code extension, which read lines, and none to lsp-server, which
+  tokenizes the SQL. Where a `mariadb-lsp` with the outline's `sections` is
+  at hand, msm refuses such a development script: when it makes the schema
+  snapshot (so every release) and in `msm.set.sectionSqlContent`, before
+  anything is written ("Line 212 of `x_next.sql` looks like the banner of
+  MSM Section 150, but the SQL parser reads it as part of a statement …").
+  Without one, msm's own reading is taken.
 - **The templates hold no example SQL**: a commented-out example in a
   `/* … */` block, with the schema name rendered into it, was ended early by
   a name with `/*<msm:…>*/` placeholders. Projects created with such

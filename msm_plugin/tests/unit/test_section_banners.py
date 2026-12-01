@@ -35,7 +35,10 @@ from string import Template
 
 import pytest
 
-from msm_plugin.lib import editing, management, script_format, source
+from msm_plugin.lib import editing, lsp, management, script_format, source
+from msm_plugin.lib import sections as sections_lib
+from msm_plugin.lib.management import create_schema_project_folder
+from msm_plugin.tests.unit import helpers
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "sections"
 CASES = sorted(path.stem for path in FIXTURES.glob("*.sql"))
@@ -174,3 +177,68 @@ def test_the_pending_update_template_is_written_with_banner():
     template = editing._pending_update_template({"copyrights": []})
     read = script_format.get_script_sections(template)
     assert [i for i in read if i != "license"] == [editing.CHANGES_SECTION_ID, editing.REMOVALS_SECTION_ID]
+
+
+# msm against the tokenizer: lsp-server's outline feature `sections`.
+
+def _outline_sections(entries: list) -> list:
+    """A fixture's sections in the outline's shape (0-based positions)."""
+    return [
+        {"id": s["id"], "title": s["title"],
+         "range": {"start": {"line": s["banner_line"] - 1, "character": 0}}}
+        for s in entries
+    ]
+
+
+def test_banner_difference_names_the_first_banner_only_one_reader_sees():
+    script = read_fixture("banner_in_string_literal")
+    tokenizer = _outline_sections(expectation("banner_in_string_literal")["tokenizer"]["sections"])
+    assert script_format.banner_difference([script], tokenizer) == (0, 6, "150", True)
+    # A banner only the parser sees, and none where both agree
+    assert script_format.banner_difference(["SELECT 1;\n"], tokenizer) == (0, 0, "140", False)
+    msm = _outline_sections(expectation("banner_in_string_literal")["sections"])
+    assert script_format.banner_difference([script], msm) is None
+
+
+def test_without_the_sections_feature_msm_s_reading_is_taken():
+    # An outline from a binary older than the feature has no `sections`.
+    sections_lib.check_banners(read_fixture("banner_in_string_literal"), ["x.sql"], {})
+
+
+SECTIONS_LSP = helpers.find_test_lsp(lambda binary: "sections" in lsp.outline_features(binary))
+needs_sections_lsp = pytest.mark.skipif(
+    SECTIONS_LSP is None, reason="no mariadb-lsp whose outline has `sections`"
+)
+
+
+@needs_sections_lsp
+@pytest.mark.parametrize("name", CASES)
+def test_the_binary_agrees_with_msm_except_in_a_string_literal(name):
+    script = read_fixture(name)
+    outline = lsp.outline(SECTIONS_LSP, script, str(FIXTURES))
+    if "tokenizer" in expectation(name):
+        with pytest.raises(ValueError, match=r"Line 7 of `x.sql` looks like the banner of MSM Section 150"):
+            sections_lib.check_banners(script, ["x.sql"], outline)
+    else:
+        sections_lib.check_banners(script, ["x.sql"], outline)
+
+
+@needs_sections_lsp
+def test_a_development_script_with_a_banner_in_a_string_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(lsp, "find_lsp", lambda lsp_path=None: SECTIONS_LSP)
+    path = create_schema_project_folder(
+        schema_name="banners", target_path=str(tmp_path), copyright_holder="Example Ltd.", license="MIT",
+    )
+    dev_file = management.get_schema_development_file_path(path)
+    with open(dev_file) as f:
+        before = f.read()
+    sql = (
+        "\nCREATE TABLE notes (body TEXT);\nINSERT INTO notes VALUES ('\n"
+        + script_format.banner("145", "Inside a String") + "');\n"
+    )
+    with pytest.raises(ValueError, match="looks like the banner of MSM Section 145"):
+        management.set_section_sql_content("140", sql, dev_file)
+    with open(dev_file) as f:
+        assert f.read() == before
+    # The same text outside a string is a section of its own, as both read it.
+    management.set_section_sql_content("140", "\nCREATE TABLE notes (body TEXT);\n", dev_file)

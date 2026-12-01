@@ -286,7 +286,7 @@ def pending_update_text(old: Optional[str], project_settings: dict, statements: 
         section = sections[section_id]
         body = _section_body(section)
         sections_lib.set_section_body(section, f"{body}\n\n{sql}" if body else sql)
-    return "\n".join(item["full_content"] for item in sections.values())
+    return script_format.join_sections(sections)
 
 
 def clear_pending_update(path: str, project_settings: dict) -> bool:

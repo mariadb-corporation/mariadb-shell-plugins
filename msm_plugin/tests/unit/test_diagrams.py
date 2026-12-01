@@ -691,7 +691,9 @@ def test_an_include_that_would_cut_the_view_is_refused(project):
         f.write("-- header\n" + diagrams.render_view_sql([]) + "\n-- footer\n")
     dev_file = management.get_schema_development_file_path(project)
     # An end line counted from the start does not move with a larger VIEW
-    management.set_section_sql_content("160", "SOURCE './sections/160.sql'[ln2:ln3];", dev_file)
+    # (written by hand: msm.set.sectionSqlContent refuses an include that
+    # leaves the VIEW open over the next banner)
+    helpers.write_section_unchecked(dev_file, "160", "SOURCE './sections/160.sql'[ln2:ln3];")
     with pytest.raises(ValueError, match="whole diagrams VIEW"):
         modeling.set_diagram(project, diagram())
     # Counted from the end, it does
