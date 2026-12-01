@@ -2625,6 +2625,18 @@ def _update_steps_handler(session, script, schema_name, schema_version, settings
     return handle
 
 
+def _remove_backup(backup_directory: str, default_location: bool) -> None:
+    """Removes a backup no longer needed, and msm's backups folder with it
+    once it holds nothing else; a backup_directory the caller gave is
+    removed alone."""
+    shutil.rmtree(backup_directory)
+    if default_location:
+        try:
+            os.rmdir(os.path.dirname(backup_directory))
+        except OSError:
+            pass  # another backup is still in it
+
+
 def deploy_schema(
     session: object,
     schema_project_path: str,
@@ -2828,7 +2840,8 @@ def deploy_schema(
                 f"{schema_version} in order to be roll back in case of an error.",
             )
 
-            if backup_directory is None:
+            default_backup_directory = backup_directory is None
+            if default_backup_directory:
                 backup_directory = os.path.join(
                     lib.core.get_msm_plugin_data_path(),
                     "backups",
@@ -2866,7 +2879,8 @@ def deploy_schema(
                 except:
                     err_msg = (
                         "Failed to enable the local_infile option. Please execute "
-                        "SET PERSIST GLOBAL local_infile=1; on the MariaDB Server."
+                        "SET GLOBAL local_infile=1; on the MariaDB Server, or set "
+                        "local_infile=1 in its option file."
                     )
                     lib.core.write_to_msm_schema_update_log("ERROR", err_msg)
 
@@ -2934,9 +2948,8 @@ def deploy_schema(
 
             lib.core.write_to_msm_schema_update_log("INFO", info_msg)
 
-            # Remove the backup directory as it is no longer needed
             if backup_available:
-                shutil.rmtree(backup_directory)
+                _remove_backup(backup_directory, default_backup_directory)
 
             return info_msg
         except Exception as e:
@@ -2973,8 +2986,7 @@ def deploy_schema(
                             "INFO", "Restored local_infile option."
                         )
 
-                    # Remove the backup directory as it is no longer needed
-                    shutil.rmtree(backup_directory)
+                    _remove_backup(backup_directory, default_backup_directory)
                 except Exception as e_dump_load:
                     err_str = (
                         "An error occurred while updating the database schema "

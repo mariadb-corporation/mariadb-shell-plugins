@@ -205,11 +205,6 @@ def get_db_schema_version(session, schema_name):
     return [row["major"], row["minor"], row["patch"]]
 
 
-def get_db_schema_version_int(session):
-    row = get_db_schema_version(session)
-    return row[0] * 10000 + row[1] * 100 + row[2]
-
-
 def db_schema_exists(session, schema_name):
     row = MsmDbExec("""
         SELECT COUNT(*) > 0 AS schema_exists
@@ -460,8 +455,9 @@ class MsmDbExec:
 
             self._result = session.run_sql(self._sql, self._params)
         except Exception as e:
-            mysqlsh.globals.shell.log(LogLevel.WARNING.name, f"[{e}\nsql: {
-                    self._sql}\nparams: {self._params}")
+            mysqlsh.globals.shell.log(
+                LogLevel.WARNING.name, f"[{e}\nsql: {self._sql}\nparams: {self._params}"
+            )
             raise
         return self
 
@@ -654,66 +650,6 @@ def convert_version_str_to_list(version: str) -> list[int]:
 def convert_version_list_to_str(version: list[int]) -> str:
     """[1, 0, 0] as "1.0.0"."""
     return "%d.%d.%d" % tuple(version)
-
-
-class MsmDbExec:
-    def __init__(self, sql: str, params=[], binary_formatter=None) -> None:
-        self._sql = sql
-        self._result = None
-        self._params = params
-        self._binary_formatter = binary_formatter
-
-    def _convert_to_database(self, var):
-        if isinstance(var, list):
-            return ",".join(var)
-        if isinstance(var, dict):
-            return json.dumps(dict(var))
-        return var
-
-    @property
-    def dump(self) -> "MsmDbExec":
-        print(f"sql: {self._sql}\nparams: {self._params}")
-        return self
-
-    def exec(self, session, params=[]) -> "MsmDbExec":
-        self._params = self._params + params
-        try:
-            # convert lists and dicts to store in the database
-            self._params = [self._convert_to_database(param) for param in self._params]
-
-            self._result = session.run_sql(self._sql, self._params)
-        except Exception as e:
-            mysqlsh.globals.shell.log(
-                LogLevel.WARNING.name, f"[{e}\nsql: {self._sql}\nparams: {self._params}"
-            )
-            raise
-        return self
-
-    def __str__(self):
-        return self._sql
-
-    @property
-    def items(self):
-        return get_sql_result_as_dict_list(self._result, self._binary_formatter)
-
-    @property
-    def first(self):
-        result = get_sql_result_as_dict_list(self._result, self._binary_formatter)
-        if not result:
-            return None
-        return result[0]
-
-    @property
-    def success(self):
-        return self._result.get_affected_items_count() > 0
-
-    @property
-    def id(self):
-        return self._result.auto_increment_value
-
-    @property
-    def affected_count(self):
-        return self._result.get_affected_items_count()
 
 
 def execute_msm_sql_script(
