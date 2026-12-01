@@ -209,6 +209,16 @@ hand it verifies the regex against the tokenizer, once per load:
   binary is there, before writing.
 - The string-literal fixture's expectation flips to the error. One test
   without a binary shows the regex result is still taken.
+- Compare by offset, not by line number: the outline's `range`/`body_range`
+  are LSP positions, and LSP counts a lone `\r` as a line break, where msm
+  counts `\n` only (lsp-server's `docs/outline-format.md` says so). Turn
+  the positions into offsets with the LSP line rule (`\r`, `\n`, `\r\n`
+  each end a line) before comparing.
+- Known gap, shared by both readers: an included file whose selected text
+  does not end with a line break is glued to the next script line by the
+  SOURCE expansion, so a banner right after its directive is no banner to
+  either. Adding a line break or a warning is a change to the SOURCE rules
+  (lsp-server `docs/plans/source-includes.md`), decided separately.
 
 ## Sequence
 
