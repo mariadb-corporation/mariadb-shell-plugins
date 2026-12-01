@@ -293,9 +293,14 @@ def _check_development_banners(file_path: str, sections: dict) -> None:
     from msm_plugin.lib import lsp, modeling
 
     project_path = find_schema_project_path(file_path)
-    if project_path is None or os.path.realpath(file_path) != os.path.realpath(
-        get_schema_development_file_path(project_path)
-    ):
+    if project_path is None:
+        return
+    try:
+        dev_file = get_schema_development_file_path(project_path)
+    except ValueError:
+        # A project without its development script: not the file written
+        return
+    if os.path.realpath(file_path) != os.path.realpath(dev_file):
         return
     binary = lsp.find_lsp()
     if binary is None:

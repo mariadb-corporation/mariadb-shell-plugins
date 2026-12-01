@@ -121,7 +121,14 @@ def check_banners(script: str, files: list, outline: dict, read=source.read_incl
     if outline.get("sections") is None:
         return
     texts = [script]
+    seen = set()
     for include in outline.get("includes", []):
+        # The binary lists a file's banners once, under its first directive,
+        # and none for a directive it could not include.
+        if include.get("error") or include["file"] in seen:
+            texts.append(None)
+            continue
+        seen.add(include["file"])
         try:
             texts.append(read(include["file"])[1])
         except (OSError, ValueError):

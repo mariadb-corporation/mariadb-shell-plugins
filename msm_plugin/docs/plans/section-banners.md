@@ -197,8 +197,9 @@ overview skill's banner wording is left to the ai-plugins repo.
 ## PR D (msm_plugin): the tokenizer as the check
 
 **Done.** As built, differing from the text below in these points:
+
 - The check (`sections.check_banners`, the comparison
-  `script_format.banner_differences`) runs where msm already outlines the
+  `script_format.banner_difference`) runs where msm already outlines the
   development script: the snapshot (`modeling._build_schema_definition`,
   after the unapplied-statement notes, which name a statement left open
   better), so every release and every snapshot that is made again; and in

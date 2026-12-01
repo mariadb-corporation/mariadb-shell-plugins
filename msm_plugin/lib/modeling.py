@@ -325,7 +325,18 @@ def check_banners(project: _Project, binary: str) -> None:
     banners differently from msm (sections.check_banners), outlined as the
     snapshot is (Section 160 blanked)."""
     script, _ = _outline_input(project)
-    outlined = lsp.outline(binary, script, project.development)
+    # Every include is checked before the binary reads it, as for the
+    # snapshot; one that is refused or missing leaves msm's reading taken
+    # (the snapshot refuses it).
+    try:
+        source.expand_source_directives(script, project.development, read=project.read)
+    except (OSError, ValueError):
+        return
+    try:
+        outlined = lsp.outline(binary, script, project.development)
+    except lsp.LspError:
+        # A binary that does not answer is as none: msm's reading is taken
+        return
     sections_lib.check_banners(script, _outline_files(project, outlined), outlined, read=project.read)
 
 
