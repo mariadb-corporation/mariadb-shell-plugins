@@ -279,9 +279,33 @@ def set_section_sql_content(
     set_sql_content(section=section, sql_content=sql_content)
 
     if file_path is not None:
+        _check_development_banners(file_path, sections)
         write_sections_to_file(
             file_path=file_path, sections=sections, overwrite_existing=True
         )
+
+
+def _check_development_banners(file_path: str, sections: dict) -> None:
+    """Refuses new text for a project's development script whose banners
+    mariadb-lsp reads differently from msm (lib.sections.check_banners),
+    where a binary with the outline's `sections` is at hand; without one
+    msm's own reading is taken."""
+    from msm_plugin.lib import lsp, sections as sections_lib
+
+    project = find_schema_project_path(file_path)
+    if project is None or os.path.realpath(file_path) != os.path.realpath(
+        get_schema_development_file_path(project)
+    ):
+        return
+    binary = lsp.find_lsp()
+    if binary is None or "sections" not in lsp.outline_features(binary):
+        return
+    script = "\n".join(section.get("full_content") for section in sections.values())
+    development = os.path.dirname(os.path.abspath(file_path))
+    sections_lib.check_banners(
+        script, os.path.basename(file_path), development,
+        lsp.outline(binary, script, development),
+    )
 
 
 @changes_project

@@ -1,9 +1,10 @@
 # MSM section banners: one grammar, three parsers, checked
 
-Status: plan, 2026-11-26. Four PRs across msm_plugin, vscode-extension and
-lsp-server. PR A done 2026-12-01; B, C and D open. Two parts landed earlier
-with [lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131)
-and `docs/script-format.md` with the section ids, ranges and pairing rule
+Status: done. Four PRs across msm_plugin, vscode-extension and lsp-server
+(#156; vscode-extension #72, #74; lsp-server #63, #66; msm #159 for a
+lone `\r`; PR D below). Two parts landed earlier with
+[lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131) and
+`docs/script-format.md` with the section ids, ranges and pairing rule
 (item 2). Independent of
 [schema-catalog.md](schema-catalog.md), but PR A here should land before GA
 for the same reason: it changes what msm accepts, and that is cheap now.
@@ -194,6 +195,28 @@ overview skill's banner wording is left to the ai-plugins repo.
   `sections_t.cc`; `docs/outline-format.md` documents the member.
 
 ## PR D (msm_plugin): the tokenizer as the check
+
+**Done.** As built, differing from the text below in these points:
+- The check (`sections.check_banners`, the comparison
+  `script_format.banner_differences`) runs where msm already outlines the
+  development script: the snapshot (`modeling._build_schema_definition`,
+  after the unapplied-statement notes, which name a statement left open
+  better), so every release and every snapshot that is made again; and in
+  `set_section_sql_content` for a project's development script. Not on
+  every `_Project.load`: that would run the binary for every read.
+- No feature probe on the snapshot path: an outline without `sections` (an
+  older binary) checks nothing.
+- Lines, not offsets: since #159 msm counts `\r\n` and a lone `\r` as line
+  breaks, as Python's text mode and LSP do, so the outline's lines are
+  msm's.
+- The check found a real case: the templates' commented-out examples
+  rendered `${schema_name}` inside a `/* … */` block, and a name with
+  `/*<msm:…>*/` placeholders ended that block early, so the rest of the
+  example ran on as SQL over the next banners. The templates hold no
+  example SQL any more (an LLM or the VS Code extension fills the
+  sections); msm's removal of the examples (`without_template_examples`,
+  `drop_template_example`) and renaming's rewrite of them are gone, and
+  projects created with them keep them as comments.
 
 msm keeps the regex (it must read sections without a binary: the CLI
 `get`/`set` functions, release generation, deployment). With a binary at

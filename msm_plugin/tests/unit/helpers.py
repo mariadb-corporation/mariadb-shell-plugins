@@ -101,3 +101,14 @@ def set_schema_statements(schema_project_path, statements, base_hash=None, **kwa
     return statement_changes.change_statements(
         schema_project_path, schema_creates=statements, base_hash=base_hash, **kwargs
     )
+
+
+def write_section_unchecked(file_path, section_id, sql_content):
+    """Sets a section's body as management.set_section_sql_content does, but
+    without its check against mariadb-lsp's banners: for a test that needs a
+    script msm would refuse to write (a statement left open, a cut include)."""
+    from msm_plugin.lib import management
+
+    sections = management.get_file_sections(file_path)
+    management.set_sql_content(section=sections[section_id], sql_content=sql_content)
+    management.write_sections_to_file(file_path, sections, overwrite_existing=True)

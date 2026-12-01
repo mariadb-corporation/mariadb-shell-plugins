@@ -352,7 +352,8 @@ def _build_schema_definition(
     hash_value = _source_hash(project, hashed)
 
     binary = lsp.find_lsp(lsp_path) if outline else lsp.require_lsp(lsp_path)
-    if not outline:
+    ran_outline = not outline
+    if ran_outline:
         outline = lsp.outline(binary, script, project.development)
     files = [script_name] + [
         os.path.relpath(include["file"], project.development).replace(os.sep, "/")
@@ -370,6 +371,13 @@ def _build_schema_definition(
         raise ValueError(
             f"{len(unread)} statement(s) of `{script_name}` were not applied, so the "
             f"schema snapshot would miss what they define: {details}"
+        )
+    if ran_outline:
+        # After the notes, which name a statement left open better; before
+        # anything is written: a banner only one reader sees would split the
+        # release differently from what the snapshot describes.
+        sections_lib.check_banners(
+            script, script_name, project.development, outline, read=project.read
         )
 
     schema_name = management.get_effective_schema_name(project.settings)

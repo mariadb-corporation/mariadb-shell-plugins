@@ -40,7 +40,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
-from msm_plugin.lib import lsp, management, source
+from msm_plugin.lib import lsp, management, script_format, source
 from msm_plugin.lib import statements as statements_lib
 from msm_plugin.lib.project_changes import changes_project
 
@@ -101,6 +101,50 @@ def get_max_inline_section_size(project_settings: dict) -> int:
             f"characters, not `{value}`."
         )
     return value
+
+
+def check_banners(script: str, script_name: str, development: str, outline: dict, read=None) -> None:
+    """Refuses a script whose banners msm and mariadb-lsp read differently.
+
+    Args:
+        script: The script the outline was made of.
+        script_name: Its name, for the message.
+        development: The folder its relative include paths are taken from.
+        outline: The binary's outline of it. One without `sections` (a
+            binary older than that feature) checks nothing.
+        read: Reads an included file as source.read_include does.
+
+    Raises:
+        ValueError: Naming the first line one reader takes as a banner and
+            the other does not.
+    """
+    sections = outline.get("sections")
+    if sections is None:
+        return
+    read = read or source.read_include
+    texts, names = [script], [script_name]
+    for include in outline.get("includes", []):
+        try:
+            texts.append(read(include["file"])[1])
+        except (OSError, ValueError):
+            texts.append(None)
+        names.append(os.path.relpath(include["file"], development).replace(os.sep, "/"))
+    differences = script_format.banner_differences(texts, sections)
+    if not differences:
+        return
+    index, line, section_id, seen_by_msm = differences[0]
+    where = f"Line {line + 1} of `{names[index]}`"
+    if seen_by_msm:
+        raise ValueError(
+            f"{where} looks like the banner of MSM Section {section_id}, but the SQL "
+            "parser reads it as part of a statement (inside a string literal, a block "
+            "comment or a routine body, or after a statement that is not closed); move "
+            "it or change the text, so msm and the SQL parser split the script alike."
+        )
+    raise ValueError(
+        f"{where} is the banner of MSM Section {section_id} to the SQL parser but not "
+        "to msm; check it against docs/script-format.md \"Section banners\"."
+    )
 
 
 def breakout_header(project_settings: dict, section_id: str, title: str) -> str:
