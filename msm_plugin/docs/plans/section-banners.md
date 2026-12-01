@@ -1,7 +1,10 @@
 # MSM section banners: one grammar, three parsers, checked
 
 Status: plan, 2026-11-26. Four PRs across msm_plugin, vscode-extension and
-lsp-server. Nothing here is started. Independent of
+lsp-server. Not started, except two parts that landed with
+[lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131) and
+`docs/script-format.md` with the section ids, ranges and pairing rule
+(item 2); PR A adds the grammar to that document. Independent of
 [schema-catalog.md](schema-catalog.md), but PR A here should land before GA
 for the same reason: it changes what msm accepts, and that is cheap now.
 
@@ -96,6 +99,8 @@ last:     "-- " followed by one or more "#", at column 0
   link, don't copy).
 
 ### Format version
+
+**Done** with lock-in-cleanups item 3 (#131), as specified here.
 
 `msm.project.json` gets `"formatVersion": 1`. Readers take a missing one as
 1; a project with a higher version than the running msm knows is refused

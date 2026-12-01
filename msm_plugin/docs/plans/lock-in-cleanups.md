@@ -1,13 +1,14 @@
 # Before GA: the things that are cheap to change now and costly after
 
-Status: plan, 2026-11-26. Five items, each its own PR unless noted; all in
-msm_plugin except where said. Ranked by (cost after GA) / (cost now). The
+Status: done, 2026-12-01 (planned 2026-11-26), except the MRS metadata
+project's own changes, which go with its 5.1.0 (items 1 and 3). Five items,
+each its own PR unless noted; all in msm_plugin except where said. Ranked by (cost after GA) / (cost now). The
 two larger designs are separate plans: [schema-catalog.md](schema-catalog.md)
 and [section-banners.md](section-banners.md).
 
 ## 1. The collation in Section 110
 
-**Done on `wip/msm-collation`.** As built, differing from the text below in two points: the replacement is `utf8mb4_uca1400_nopad_ai_ci`, not `uca1400_ai_ci` (MySQL's 0900 collations are NO PAD; on 13.1.1 `0900_ai_ci`, `_as_ci`, `_as_cs` and `0900_bin` give the same weights as `uca1400_nopad_*` / `nopad_bin` for every BMP character, while `uca1400_ai_ci` pads), and the deployment template now takes Section 110 from the target version, since its own literal 110 overrode every project's schema options after the first release. The warning: `update_schema_definition` returns `warnings`, the interactive `prepareRelease` prints them.
+**Done** (#132). As built, differing from the text below in two points: the replacement is `utf8mb4_uca1400_nopad_ai_ci`, not `uca1400_ai_ci` (MySQL's 0900 collations are NO PAD; on 13.1.1 `0900_ai_ci`, `_as_ci`, `_as_cs` and `0900_bin` give the same weights as `uca1400_nopad_*` / `nopad_bin` for every BMP character, while `uca1400_ai_ci` pads), and the deployment template now takes Section 110 from the target version, since its own literal 110 overrode every project's schema options after the first release. The warning: `update_schema_definition` returns `warnings`, the interactive `prepareRelease` prints them.
 
 `templates/scripts/schema_next.sql:32`, `schema_a.b.c.sql:32`,
 `schema_deployment_a.b.c.sql:32`:
@@ -44,6 +45,16 @@ project freezes it into its first release.
 
 ## 2. The section numbering, one conscious pass
 
+**Done.** As built: [`docs/script-format.md`](../script-format.md) lists every
+id with its scripts, how it runs in a deployment and where it goes, the
+ranges, the pairing rule, the order and the retired 250;
+`tests/unit/test_script_format.py` reads that table and checks the templates
+against it (ids per kind, ranges, no duplicates, ascending outside the
+deployment, every deployment placeholder in the section the table names,
+which is its own or its paired one). No renumbering. It landed
+before section-banners PR A, which adds the banner grammar to the same
+document.
+
 The ids are the public API: the ai-plugins skills, the extension's REST and
 diagram code (`REST_SECTION = "180"`, 160), the docs and every user's
 script name them. 250 was removed already. One review, written down in
@@ -67,7 +78,7 @@ answering:
 
 ## 3. `msm.project.json`: drop the mirrors, add the version
 
-**Done on `wip/msm-project-format-version`.** As built: every writer goes
+**Done** (#131). As built: every writer goes
 through `management.project_settings_text` (`write_project_settings`, and
 `editing.online_alter_settings_text`, which `edit_schema` writes through its
 own all-or-nothing `write_texts`): `formatVersion` first, `copyrights`
@@ -115,16 +126,20 @@ after GA.
 
 ## 4. The small known issues
 
-Closed: 3, 5, 6, 7, 8, 9, 10 (msm's part), 11 and 13. What is left:
+**Done.** Closed: 3, 5, 6, 7, 8, 9, 10 (msm's part), 11 and 13; the
+mariadb-shell docs-ref pages (`docs-ref/content/community/mariadb-shell/
+schema-management/`) no longer describe issues 7 and 8 as they behaved.
 
-- The `mariadb-shell/docs-ref` MSM pages describe issues 7 and 8 as they
-  behaved (a `StopIteration` outside a project, `SET PERSIST`): update them.
 - Issue 10's other lines are the shell's, not msm's: `util.dump_schemas` with
   `showProgress: False` prints its stages and summary as status lines by design
   (`modules/util/dump/dumper.cc`, `print_status`), and the `Charset id '33'`
   warning is in mariadb-shell's product issues.
 
 ## 5. The mcp tool and parameter names, one sweep
+
+**Done** in #133, as decided below (the getter renamed, `diagram` on every
+diagram tool, no `lsp_path` on any mcp tool, the project tools on
+`schema_project_path`); #139 to #141 then merged the tools further.
 
 `mcp_plugin/README.md:290-330` lists 41 `msm.*` tools. They are the names
 agents learn from the skills and the extension calls from `msmApi.ts`; a
@@ -165,13 +180,3 @@ The PR: the decided renames swept through `mcp_plugin/lib/msm_functions.py`,
 its tests, the ai-plugins skills (`sync-skills.sh`) and
 `dev-plugin-tests/test_e2e_msm_claude.py`. Land it **before** the skills are
 re-synced for schema-catalog PR 1, so the skills change once.
-
-## Sequence
-
-```text
-1  collation            any time; smallest
-4  small issues         done but the docs-ref pages
-3  project file         before section-banners PR A, or as one PR with it
-5  mcp names            before schema-catalog PR 1's skill sync
-2  numbering document   with section-banners PR A (same document)
-```
