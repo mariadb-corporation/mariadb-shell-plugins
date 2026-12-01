@@ -2625,14 +2625,19 @@ def _update_steps_handler(session, script, schema_name, schema_version, settings
     return handle
 
 
-def _remove_backup(backup_directory: str, default_location: bool) -> None:
+def _backups_folder() -> str:
+    """msm's own folder for the backups deploy_schema takes."""
+    return os.path.join(lib.core.get_msm_plugin_data_path(), "backups")
+
+
+def _remove_backup(backup_directory: str) -> None:
     """Removes a backup no longer needed, and msm's backups folder with it
-    once it holds nothing else; a backup_directory the caller gave is
-    removed alone."""
-    shutil.rmtree(backup_directory)
-    if default_location:
+    once it holds nothing else; a backup elsewhere is removed alone."""
+    shutil.rmtree(backup_directory, ignore_errors=True)
+    parent = os.path.dirname(os.path.abspath(backup_directory))
+    if parent == _backups_folder():
         try:
-            os.rmdir(os.path.dirname(backup_directory))
+            os.rmdir(parent)
         except OSError:
             pass  # another backup is still in it
 
@@ -2840,11 +2845,9 @@ def deploy_schema(
                 f"{schema_version} in order to be roll back in case of an error.",
             )
 
-            default_backup_directory = backup_directory is None
-            if default_backup_directory:
+            if backup_directory is None:
                 backup_directory = os.path.join(
-                    lib.core.get_msm_plugin_data_path(),
-                    "backups",
+                    _backups_folder(),
                     f"{convert_string_to_valid_filename(schema_name)}_backup_"
                     f"{schema_version}",
                 )
@@ -2856,8 +2859,6 @@ def deploy_schema(
                     candidate = f"{backup_directory}_{i}"
                     i += 1
                 backup_directory = candidate
-
-            os.makedirs(backup_directory, exist_ok=True)
 
             # Ensure that the dump can be read back in case of a failure by setting
             # local_infile to 1
@@ -2889,18 +2890,28 @@ def deploy_schema(
             lib.core.write_to_msm_schema_update_log(
                 "INFO", f"Creating dump of `{schema_name}` version {schema_version} ..."
             )
-            # The dump runs on the given session, which is the shell's global
-            # session only for the call
-            lib.core.run_util(
-                session,
-                "dump_schemas",
-                [schema_name],
-                f"file://{backup_directory}",
-                options={
-                    "skipUpgradeChecks": True,
-                    "showProgress": False,
-                },
-            )
+            # Made only now, so a refusal above leaves no folder behind
+            os.makedirs(backup_directory, exist_ok=True)
+            try:
+                # The dump runs on the given session, which is the shell's
+                # global session only for the call
+                lib.core.run_util(
+                    session,
+                    "dump_schemas",
+                    [schema_name],
+                    f"file://{backup_directory}",
+                    options={
+                        "skipUpgradeChecks": True,
+                        "showProgress": False,
+                    },
+                )
+            except Exception:
+                # Nothing was changed yet: leave the server and the disk as
+                # they were
+                _remove_backup(backup_directory)
+                if not original_local_infile:
+                    lib.core.MsmDbExec("SET GLOBAL local_infile=0").exec(session)
+                raise
 
             backup_available = True
 
@@ -2949,7 +2960,7 @@ def deploy_schema(
             lib.core.write_to_msm_schema_update_log("INFO", info_msg)
 
             if backup_available:
-                _remove_backup(backup_directory, default_backup_directory)
+                _remove_backup(backup_directory)
 
             return info_msg
         except Exception as e:
@@ -2986,13 +2997,13 @@ def deploy_schema(
                             "INFO", "Restored local_infile option."
                         )
 
-                    _remove_backup(backup_directory, default_backup_directory)
+                    _remove_backup(backup_directory)
                 except Exception as e_dump_load:
                     err_str = (
                         "An error occurred while updating the database schema "
                         f"`{schema_name}` to version {version}. The schema could "
-                        f"not be restored back to version {schema_version}. {e} "
-                        f"{e_dump_load}"
+                        f"not be restored back to version {schema_version}; its "
+                        f"dump is kept in {backup_directory}. {e} {e_dump_load}"
                     )
                     lib.core.write_to_msm_schema_update_log("ERROR", err_str)
 
