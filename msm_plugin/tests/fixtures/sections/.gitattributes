@@ -1,0 +1,2 @@
+# The fixtures are byte-exact: the CRLF case must stay CRLF.
+*.sql -text

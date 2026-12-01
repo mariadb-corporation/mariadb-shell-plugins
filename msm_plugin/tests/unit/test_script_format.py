@@ -36,7 +36,7 @@ from typing import NamedTuple
 
 import pytest
 
-from msm_plugin.lib import management
+from msm_plugin.lib import management, script_format
 
 TEMPLATES_DIR = Path(management.DEVELOPMENT_SCRIPT_TEMPLATE).parent
 FORMAT_DOC = Path(management.__file__).parents[1] / "docs" / "script-format.md"
@@ -64,7 +64,7 @@ def template_text(kind: str) -> str:
 
 
 def banners(kind: str) -> list[re.Match]:
-    return list(re.finditer(management.MSM_SECTIONS_REGEX, template_text(kind), re.MULTILINE | re.DOTALL))
+    return script_format.find_banners(template_text(kind))
 
 
 def template_ids(kind: str) -> list[str]:

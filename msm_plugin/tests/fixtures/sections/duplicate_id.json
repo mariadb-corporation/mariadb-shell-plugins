@@ -1,0 +1,19 @@
+{
+  "sections": [
+    {
+      "id": "140",
+      "title": "Tables",
+      "banner_line": 3,
+      "body_start_line": 6,
+      "body_end_line": 8
+    },
+    {
+      "id": "140",
+      "title": "Tables Again",
+      "banner_line": 9,
+      "body_start_line": 12,
+      "body_end_line": 13
+    }
+  ],
+  "error": "duplicate-section"
+}
