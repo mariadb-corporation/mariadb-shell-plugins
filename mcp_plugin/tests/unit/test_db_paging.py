@@ -301,7 +301,7 @@ def test_a_listing_without_a_page_goes_out_unchanged():
 
 def test_a_page_wraps_the_listing_and_binds_limit_and_offset():
     sql, params = db_functions._paged_listing(
-        "SELECT 1 AS name", ["s"], "listing.name", 200, 400, "WHERE listing.name > 0"
+        "SELECT 1 AS name", ["s"], "listing.name", 200, 400, "listing.name > 0"
     )
     assert sql == (
         "SELECT * FROM (SELECT 1 AS name) AS listing WHERE listing.name > 0 "
@@ -317,3 +317,27 @@ def test_a_page_wraps_the_listing_and_binds_limit_and_offset():
 def test_a_bad_limit_or_offset_is_refused(limit, offset):
     with pytest.raises(ToolError):
         db_functions._paged_listing("SELECT 1 AS name", [], "listing.name", limit, offset)
+
+
+def test_an_empty_name_prefix_is_no_filter():
+    for prefix in (None, ""):
+        assert db_functions._paged_listing("SELECT 1 AS name", [], "listing.name", None, 0, name_prefix=prefix) == ("SELECT 1 AS name", [])
+
+
+def test_a_name_prefix_is_text_not_a_pattern():
+    """%, _ and the escape character match only themselves; the filter joins
+    the other condition, before the page."""
+    sql, params = db_functions._paged_listing(
+        "SELECT 1 AS name", ["s"], "listing.name", 10, 0, "listing.name > 0", name_prefix="a_b%c!d"
+    )
+    assert sql == (
+        "SELECT * FROM (SELECT 1 AS name) AS listing WHERE listing.name > 0 AND "
+        "LOWER(listing.name) LIKE LOWER(?) ESCAPE '!' "
+        "ORDER BY listing.name, CAST(listing.name AS BINARY) LIMIT ? OFFSET ?"
+    )
+    assert params == ["s", "a!_b!%c!!d%", 10, 0]
+
+
+def test_a_name_prefix_that_is_not_text_is_refused():
+    with pytest.raises(ToolError):
+        db_functions._paged_listing("SELECT 1 AS name", [], "listing.name", None, 0, name_prefix=5)

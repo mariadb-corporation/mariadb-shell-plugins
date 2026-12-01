@@ -298,6 +298,11 @@ handling are in [connections.md](connections.md).
     unchanged. Still a bare list: a page shorter than limit is the last. OFFSET, not a
     keyset cursor: I_S is materialized per query either way, and list_schemas sorts by a
     computed label first, so a cursor would be a pair.
+    `name_prefix` (both tools; None/"" = no filter): plain text, the server escapes it
+    (`_like_prefix`: `!`, `%`, `_` with `!`) and matches `LOWER(name) LIKE LOWER(?) ESCAPE
+    '!'`, so case is ignored whatever the collation and lower_case_table_names, before the
+    page and AND-ed with the system filter. The escape is `!`, not `\`: under
+    NO_BACKSLASH_ESCAPES the literal `'\\'` is two characters and the query fails.
   - `db.list_objects(connection_id, schema_name, object_type="table")` -> one query per
     type in the `_LIST_OBJECTS_SQL` dict (table, view, function, procedure, sequence,
     trigger, event), each taking the schema as its single `?`. Columns: `name`+`comment`

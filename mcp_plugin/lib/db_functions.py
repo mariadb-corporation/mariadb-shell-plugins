@@ -2709,13 +2709,27 @@ def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     return result_sets[0]["rows"] if result_sets else []
 
 
+# The LIKE escape character of a name prefix. Not a backslash: under the
+# NO_BACKSLASH_ESCAPES sql_mode the literal '\\' would be two characters.
+_PREFIX_ESCAPE = "!"
+
+
+def _like_prefix(text: str) -> str:
+    """A LIKE pattern matching names that start with the text as written:
+    its %, _ and escape characters taken literally."""
+    for character in (_PREFIX_ESCAPE, "%", "_"):
+        text = text.replace(character, _PREFIX_ESCAPE + character)
+    return text + "%"
+
+
 def _paged_listing(
     sql: str,
     params: list,
     sort_column: str,
     limit: Optional[int],
     offset: int,
-    where: str = "",
+    condition: str = "",
+    name_prefix: Optional[str] = None,
 ) -> tuple[str, list]:
     """A listing query, filtered and cut to one page when asked to.
 
@@ -2727,6 +2741,10 @@ def _paged_listing(
     overlap or skip a row. Without a limit and a filter the query goes out
     unchanged.
 
+    A name prefix is matched with LIKE on LOWER() of both sides, so it ignores
+    case whatever the column's collation and lower_case_table_names; its %
+    and _ are taken literally.
+
     Args:
         sql: The listing query.
         params: Its parameters.
@@ -2734,7 +2752,9 @@ def _paged_listing(
             derived table's columns (alias `listing`).
         limit: The page size, None for every row.
         offset: The rows to skip, 0 or more.
-        where: A WHERE clause on the derived table's columns, or "".
+        condition: A condition on the derived table's columns, or "".
+        name_prefix: Keep only names starting with this text; None or ""
+            for all.
 
     Returns:
         The query and its parameters.
@@ -2747,12 +2767,21 @@ def _paged_listing(
         raise tool_error(f"offset must be a whole number of 0 or more, not {offset!r}.")
     if limit is None and offset:
         raise tool_error("offset needs a limit.")
-    if limit is None and not where:
-        return sql, params
+    if name_prefix is not None and not isinstance(name_prefix, str):
+        raise tool_error(f"name_prefix must be text, not {name_prefix!r}.")
 
     name = sort_column.split(",")[-1].strip()
+    conditions = [condition] if condition else []
+    params = list(params)
+    if name_prefix:
+        conditions.append(f"LOWER({name}) LIKE LOWER(?) ESCAPE '{_PREFIX_ESCAPE}'")
+        params.append(_like_prefix(name_prefix))
+    if limit is None and not conditions:
+        return sql, params
+
+    where = f"WHERE {' AND '.join(conditions)} " if conditions else ""
     paged = (
-        f"SELECT * FROM ({sql}) AS listing {where} "
+        f"SELECT * FROM ({sql}) AS listing {where}"
         f"ORDER BY {sort_column}, CAST({name} AS BINARY)"
     )
     if limit is None:
@@ -3545,6 +3574,7 @@ def register_db_tools(server, function_groups=()) -> None:
         limit: Optional[int] = None,
         offset: int = 0,
         include_system_schemas: bool = True,
+        name_prefix: Optional[str] = None,
     ) -> list:
         """Lists the database schemas available on an open connection.
 
@@ -3558,6 +3588,10 @@ def register_db_tools(server, function_groups=()) -> None:
             include_system_schemas: False lists only the schemas classified
                 as User Schema, filtered before the limit applies. Defaults to
                 True.
+            name_prefix: List only the schemas whose name starts with this
+                text, ignoring case; % and _ are taken literally, not as
+                wildcards. Filtered before the limit applies. Leave it out, or
+                pass "", for all.
 
         Returns:
             A list with one dict per schema, holding its name (schema_name), its
@@ -3571,7 +3605,8 @@ def register_db_tools(server, function_groups=()) -> None:
             "listing.schema_type, listing.schema_name",
             limit,
             offset,
-            "" if include_system_schemas else "WHERE listing.schema_type = 'User Schema'",
+            "" if include_system_schemas else "listing.schema_type = 'User Schema'",
+            name_prefix,
         )
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
             return _query_rows(session, sql, params)
@@ -3584,6 +3619,7 @@ def register_db_tools(server, function_groups=()) -> None:
         object_type: str = "table",
         limit: Optional[int] = None,
         offset: int = 0,
+        name_prefix: Optional[str] = None,
     ) -> list:
         """Lists the objects of one type within a database schema.
 
@@ -3598,6 +3634,10 @@ def register_db_tools(server, function_groups=()) -> None:
             offset: Skip this many objects first (0 or more; needs limit).
                 The next page starts at offset + limit; a page shorter than
                 limit is the last one.
+            name_prefix: List only the objects whose name starts with this
+                text, ignoring case; % and _ are taken literally, not as
+                wildcards. Filtered before the limit applies. Leave it out, or
+                pass "", for all.
 
         Returns:
             A list with one dict per object, sorted by name, always holding
@@ -3613,6 +3653,7 @@ def register_db_tools(server, function_groups=()) -> None:
             "listing.name",
             limit,
             offset,
+            name_prefix=name_prefix,
         )
 
         with use_session(connection_id, general.get_client_identity(ctx)) as session:

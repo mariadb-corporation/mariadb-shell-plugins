@@ -636,6 +636,23 @@ async def _db_flow(uri, script_dir):
             payload = helpers.tool_payload(result) or []
             return payload if isinstance(payload, list) else [payload]
 
+        async def object_names(**arguments):
+            result = await call(
+                "db.list_objects",
+                {"connection_id": connection_id, "schema_name": schema, **arguments},
+            )
+            assert result.is_error is False, helpers.tool_payload(result)
+            payload = helpers.tool_payload(result) or []
+            payload = payload if isinstance(payload, list) else [payload]
+            return [row["name"] for row in payload]
+
+        # A name prefix: "pair_" does not take _ as a wildcard (no `pairs`),
+        # case is ignored, and it pages.
+        assert await object_names(name_prefix="pair_") == ["pair_refs"]
+        assert await object_names(name_prefix="PAI") == ["pairs", "pair_refs"]
+        assert await object_names(name_prefix="pai", limit=1, offset=1) == ["pair_refs"]
+        assert await object_names(name_prefix="") == [row["name"] for row in default_tables]
+
         first, second = await object_page(4, 0), await object_page(4, 4)
         assert [len(first), len(second)] == [4, 2]
         assert first + second == default_tables
@@ -985,8 +1002,10 @@ async def _list_schemas_in_pages(call, connection_id):
         return payload if isinstance(payload, list) else [payload]
 
     created = [f"paging_schema_{i}" for i in range(5)]
+    # Names a prefix with an unescaped % or _ would also match.
+    look_alikes = ["pref_x", "prefXx", "pref%x", "prefYx", "sales_eu"]
     try:
-        for name in created:
+        for name in created + look_alikes:
             await call("db.execute_sql", {"connection_id": connection_id, "sql": f"CREATE SCHEMA `{name}`"})
         everything = await schemas()
         user = [row for row in everything if row["schema_type"] == "User Schema"]
@@ -1005,8 +1024,25 @@ async def _list_schemas_in_pages(call, connection_id):
         first = await schemas(limit=2, include_system_schemas=False)
         assert first == user[:2]
         assert await schemas(include_system_schemas=False) == user
+
+        # A name prefix: plain text, case ignored, before the page and with
+        # the system filter; "" is no filter.
+        def names(rows):
+            return [row["schema_name"] for row in rows]
+
+        assert await schemas(name_prefix="") == everything
+        assert names(await schemas(name_prefix="paging_schema_")) == created
+        pages = [await schemas(name_prefix="PAGING_SCHEMA_", include_system_schemas=False, limit=2, offset=o) for o in (0, 2, 4)]
+        assert [names(page) for page in pages] == [created[:2], created[2:4], created[4:]]
+        assert names(await schemas(name_prefix="paging_schema!")) == []
+        assert names(await schemas(name_prefix="pagingXschema")) == []
+        assert names(await schemas(name_prefix="pref_")) == ["pref_x"]
+        assert names(await schemas(name_prefix="pref%")) == ["pref%x"]
+        assert names(await schemas(name_prefix="Sales")) == ["sales_eu"]
+        assert "mysql" in names(await schemas(name_prefix="MYS"))
+        assert "mysql" not in names(await schemas(name_prefix="MYS", include_system_schemas=False))
     finally:
-        for name in created:
+        for name in created + look_alikes:
             await call("db.execute_sql", {"connection_id": connection_id, "sql": f"DROP SCHEMA IF EXISTS `{name}`"})
 
     for arguments in ({"limit": 0}, {"offset": -1, "limit": 1}, {"offset": 1}):
