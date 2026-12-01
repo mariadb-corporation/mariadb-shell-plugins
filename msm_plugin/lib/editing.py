@@ -46,6 +46,7 @@ import re
 from typing import Callable, Optional
 
 from msm_plugin.lib import diagrams, lsp, management, modeling, online_alter, placement, source, statements
+from msm_plugin.lib import script_format
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib.project_changes import changes_project
 
@@ -216,7 +217,7 @@ def pending_update_path(schema_project_path: str, project_settings: dict) -> str
 
 def _pending_update_template(project_settings: dict) -> str:
     notices = management.render_copyright_notices(project_settings, prefix="-- ")
-    changes = sections_lib.banner(
+    changes = script_format.banner(
         CHANGES_SECTION_ID,
         "Non-idempotent Schema Object Changes and DROPs",
         (
@@ -227,7 +228,7 @@ def _pending_update_template(project_settings: dict) -> str:
             "stored procedure, so no DELIMITER.",
         ),
     )
-    removals = sections_lib.banner(
+    removals = script_format.banner(
         REMOVALS_SECTION_ID,
         "Removal of PROCEDUREs and FUNCTIONs",
         ("The DROPs of PROCEDUREs and FUNCTIONs, which cannot run inside Section 240.",),
@@ -242,7 +243,7 @@ def _section_body(section: Optional[dict]) -> str:
 def _pending_bodies(text: str) -> dict:
     """The section bodies of a pending update script's text, by section id;
     the routine DROPs of one written before Section 260 from its Section 290."""
-    sections = management.get_script_sections(text, ordered=True)
+    sections = management.get_script_sections(text)
     removals = sections.get(REMOVALS_SECTION_ID) or sections.get(_LEGACY_REMOVALS_SECTION_ID)
     return {
         CHANGES_SECTION_ID: _section_body(sections.get(CHANGES_SECTION_ID)),
@@ -270,7 +271,7 @@ def pending_update_text(old: Optional[str], project_settings: dict, statements: 
             the result is the empty script.
     """
     script = old if old is not None else _pending_update_template(project_settings)
-    sections = management.get_script_sections(script, ordered=True)
+    sections = management.get_script_sections(script)
     if REMOVALS_SECTION_ID not in sections:
         # Written before Section 260: made again, its statements kept
         statements = {
@@ -278,7 +279,7 @@ def pending_update_text(old: Optional[str], project_settings: dict, statements: 
             for section_id, body in _pending_bodies(script).items()
         }
         script = _pending_update_template(project_settings)
-        sections = management.get_script_sections(script, ordered=True)
+        sections = management.get_script_sections(script)
     for section_id, sql in statements.items():
         if not sql:
             continue

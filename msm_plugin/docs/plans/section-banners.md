@@ -113,17 +113,19 @@ touches the same file.)
 
 ## PR A (msm_plugin): the grammar in msm
 
-**Done.** As built, differing from the text below in these points: the old
-`MSM_SECTIONS_REGEX` is gone rather than aliased (no caller was left);
-`management.get_script_sections` imports `lib/sections.py` inside the
-function, as `sections` imports `management` at module level;
-`get_file_sections(path, ordered=None)` takes an unordered read for a file
-in a `deployment` folder, so the generic `msm.get/set` section functions
-work on deployment scripts too; the fixtures' `.json` is an object
-(`ordered`, `sections` with `banner_line` too, `error` as a kind:
-`duplicate-section` / `descending-section`, `tokenizer` where a tokenizing
-reader finds other sections), described in the folder's README; the
-`formatVersion` bullet below was already done by #131. The ai-plugins
+**Done.** As built, differing from the text below in these points: the
+grammar, `get_script_sections` and `banner` live in a leaf module,
+`lib/script_format.py` (management re-exports the reader; `sections`
+imports `management`, so neither could hold it without a cycle); the old
+`MSM_SECTIONS_REGEX` is gone rather than aliased; there is no `ordered`
+parameter: the order is checked in every script but one whose first
+section is `003` (a deployment script), so no caller can forget it; a title
+needs a blank after the colon (`140:T` is no banner, as lsp-server reads
+it); the fixtures' `.json` is `{sections, error?, tokenizer?}` with
+`banner_line` too and `error` a kind (`duplicate-section` /
+`descending-section`), described in the folder's README; the template case
+is rendered with fixed values, as a raw template is no SQL to a tokenizer;
+the `formatVersion` bullet below was already done by #131. The ai-plugins
 overview skill's banner wording is left to the ai-plugins repo.
 
 - `lib/sections.py` owns the banner: `SECTION_BANNER` (compiled, MULTILINE,

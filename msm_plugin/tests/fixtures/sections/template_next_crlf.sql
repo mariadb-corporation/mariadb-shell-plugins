@@ -1,11 +1,11 @@
 -- Copyright (c) 2025, Oracle and/or its affiliates.
 -- Copyright (c) 2026, MariaDB plc.
-${license}
+-- License text.
 -- #############################################################################
 -- MSM Section 000: Database Schema Development Script
 -- -----------------------------------------------------------------------------
 -- This script contains the current development version of the database schema
--- `${schema_name}`
+-- `sakila`
 -- #############################################################################
 
 
@@ -28,16 +28,16 @@ SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,'
 -- CREATE SCHEMA statement.
 -- #############################################################################
 
-CREATE SCHEMA IF NOT EXISTS ${schema_identifier}
+CREATE SCHEMA IF NOT EXISTS `sakila`
     DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_nopad_ai_ci;
 
-USE ${schema_identifier};
+USE `sakila`;
 
 
 -- #############################################################################
 -- MSM Section 120: Database Schema Version Creation Indication
 -- -----------------------------------------------------------------------------
--- Create the `${schema_name}`.`msm_schema_version` VIEW
+-- Create the `sakila`.`msm_schema_version` VIEW
 -- and initialize it with the version 0, 0, 0 which indicates the ongoing
 -- creation processes of the database schema.
 -- #############################################################################
@@ -79,7 +79,7 @@ DELIMITER ;
 -- ToDo: Add schema TABLEs create statements
 
 -- -----------------------------------------------------------------------------
--- TABLE `${schema_name}`.`my_table`
+-- TABLE `sakila`.`my_table`
 -- -----------------------------------------------------------------------------
 
 CREATE TABLE `my_table`(
@@ -112,7 +112,7 @@ DELIMITER %%
 -- ToDo: Add schema objects create statements
 
 -- -----------------------------------------------------------------------------
--- VIEW `${schema_name}`.`my_view`
+-- VIEW `sakila`.`my_view`
 -- -----------------------------------------------------------------------------
 
 CREATE OR REPLACE VIEW `my_view` AS
@@ -121,7 +121,7 @@ CREATE OR REPLACE VIEW `my_view` AS
     ORDER BY t.`name`%%
 
 -- -----------------------------------------------------------------------------
--- PROCEDURE `${schema_name}`.`my_proc`
+-- PROCEDURE `sakila`.`my_proc`
 -- -----------------------------------------------------------------------------
 
 DROP PROCEDURE IF EXISTS `my_proc`%%
@@ -183,11 +183,11 @@ DELIMITER ;
 -- Setting the correct database schema version.
 -- #############################################################################
 
-USE ${schema_identifier};
+USE `sakila`;
 
 CREATE OR REPLACE SQL SECURITY INVOKER
 VIEW `msm_schema_version` (`major`,`minor`,`patch`) AS
-SELECT ${version_comma_str};
+SELECT 0, 0, 1;
 
 
 -- #############################################################################

@@ -1,19 +1,25 @@
 {
-  "ordered": false,
   "sections": [
+    {
+      "id": "003",
+      "title": "Database Schema Deployment Script",
+      "banner_line": 1,
+      "body_start_line": 4,
+      "body_end_line": 4
+    },
     {
       "id": "150",
       "title": "Views",
-      "banner_line": 1,
-      "body_start_line": 4,
-      "body_end_line": 6
+      "banner_line": 5,
+      "body_start_line": 8,
+      "body_end_line": 10
     },
     {
       "id": "140",
       "title": "Tables",
-      "banner_line": 7,
-      "body_start_line": 10,
-      "body_end_line": 11
+      "banner_line": 11,
+      "body_start_line": 14,
+      "body_end_line": 15
     }
   ]
 }
