@@ -2890,9 +2890,12 @@ def deploy_schema(
             lib.core.write_to_msm_schema_update_log(
                 "INFO", f"Creating dump of `{schema_name}` version {schema_version} ..."
             )
-            # Made only now, so a refusal above leaves no folder behind
-            os.makedirs(backup_directory, exist_ok=True)
+            # A folder the caller gave that is already there is theirs: a failed
+            # dump (the dump refuses a folder that is not empty) leaves it alone
+            backup_folder_is_new = not os.path.exists(backup_directory)
             try:
+                # Made only now, so a refusal above leaves no folder behind
+                os.makedirs(backup_directory, exist_ok=True)
                 # The dump runs on the given session, which is the shell's
                 # global session only for the call
                 lib.core.run_util(
@@ -2905,12 +2908,25 @@ def deploy_schema(
                         "showProgress": False,
                     },
                 )
-            except Exception:
+            except Exception as e_dump:
                 # Nothing was changed yet: leave the server and the disk as
                 # they were
-                _remove_backup(backup_directory)
+                lib.core.write_to_msm_schema_update_log(
+                    "ERROR",
+                    f"Creating the dump of `{schema_name}` version "
+                    f"{schema_version} failed. No changes performed. {e_dump}",
+                )
+                if backup_folder_is_new:
+                    _remove_backup(backup_directory)
                 if not original_local_infile:
-                    lib.core.MsmDbExec("SET GLOBAL local_infile=0").exec(session)
+                    try:
+                        lib.core.MsmDbExec("SET GLOBAL local_infile=0").exec(session)
+                    except Exception as e_infile:
+                        # The dump's error is the one to report
+                        lib.core.write_to_msm_schema_update_log(
+                            "ERROR",
+                            f"Failed to restore the local_infile option. {e_infile}",
+                        )
                 raise
 
             backup_available = True
