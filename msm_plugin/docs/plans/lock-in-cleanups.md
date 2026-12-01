@@ -113,29 +113,16 @@ after GA.
 - Update the MRS project's `msm.project.json` by hand in mariadb-shell
   (it is checked in there), in the PR that bumps it to 5.1.0.
 
-## 4. The small known issues, closed in one PR
+## 4. The small known issues
 
-Known issue 3 (`check_mysql_identifier` inverted) is **already fixed**:
-`lib/management.py:392` takes `must_be_usable_when_unquoted`, the callers
-pass `not allow_special_chars`, and `test_management.py:252` covers it.
-Mark it fixed in `PROJECT_CONTEXT.md`. The rest, each verified against the
-code on 2026-11-26 before being touched:
+Closed: 3, 5, 6, 7, 8, 9, 10 (msm's part), 11 and 13. What is left:
 
-| # | issue | fix |
-| --- | --- | --- |
-| 5 | `prepare_release` non-interactive without `next_version` builds a `ValueError` and does not raise it | `raise`; test |
-| 6 | `generateDeploymentScript` prompts for `version` without the `get_interactive_default()` check | add the check; test with `useWizards=False` |
-| 7 | a `get` function outside a project dies with `StopIteration: User-defined function threw an exception` | one `ValueError("… is not an MSM project folder")` from the project locator; test |
-| 9 | `createNewProjectFolder` error for a missing `target_path` says both `schema_name` and `schema_project_path` are needed | name the missing argument |
-| 10 | an empty `plugin_data/msm_plugin/backups/` stays after a backup; `util.dump_schemas` prints progress despite `showProgress: False`; `Charset id '33'` warnings | remove the empty dir after the dump is deleted; the progress and charset lines are the shell's (`util.dump_schemas`), file them there and note it |
-| 11 | `lib/core.py` defines `MsmDbExec` twice (`:436`, `:654`); `get_db_schema_version_int` calls `get_db_schema_version` without `schema_name` | delete the first class; fix or delete the unused function |
-| 13 | `msm.get.deploymentScriptVersions` docstring says "Adds a new database schema release" (`management.py:665`, and `:411`); `package.json` has `"publisher": "Oracle"` and `run-pytest` carries an mrs test name | fix the three texts |
-| 8 | the `local_infile` error text said `SET PERSIST GLOBAL` (MySQL) | check `management.py` around `:2800`; if gone, mark fixed |
-
-Docs: the `mariadb-shell/docs-ref` MSM pages describe issues 7 and 8 as they
-behave; update them in the same change. Next step 5 of the context (add
-`NO_AUTO_CREATE_USER` to the MRS project's dev script) is done:
-`_next.sql:44` has it.
+- The `mariadb-shell/docs-ref` MSM pages describe issues 7 and 8 as they
+  behaved (a `StopIteration` outside a project, `SET PERSIST`): update them.
+- Issue 10's other lines are the shell's, not msm's: `util.dump_schemas` with
+  `showProgress: False` prints its stages and summary as status lines by design
+  (`modules/util/dump/dumper.cc`, `print_status`), and the `Charset id '33'`
+  warning is in mariadb-shell's product issues.
 
 ## 5. The mcp tool and parameter names, one sweep
 
@@ -183,7 +170,7 @@ re-synced for schema-catalog PR 1, so the skills change once.
 
 ```text
 1  collation            any time; smallest
-4  small issues         any time
+4  small issues         done but the docs-ref pages
 3  project file         before section-banners PR A, or as one PR with it
 5  mcp names            before schema-catalog PR 1's skill sync
 2  numbering document   with section-banners PR A (same document)

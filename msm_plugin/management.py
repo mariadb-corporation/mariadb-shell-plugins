@@ -666,7 +666,7 @@ def generate_deployment_script(**kwargs) -> str:
 
 @plugin_function("msm.get.deploymentScriptVersions", shell=True, cli=True, web=True)
 def get_deployment_script_versions(**kwargs) -> list[list[int, int, int]] | None:
-    """Adds a new database schema release
+    """Returns the versions that have a deployment script
 
     Args:
         **kwargs: Additional options.
@@ -675,7 +675,7 @@ def get_deployment_script_versions(**kwargs) -> list[list[int, int, int]] | None
         schema_project_path (str): The path to the schema project.
 
     Returns:
-        The list of deployed versions or None
+        The list of deployment script versions or None
     """
     schema_project_path = kwargs.get("schema_project_path", lib.core.get_working_dir())
 

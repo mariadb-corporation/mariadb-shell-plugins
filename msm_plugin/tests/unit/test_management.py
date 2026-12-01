@@ -1166,6 +1166,63 @@ def test_deployment_backup_restores_failed_update(
     assert not os.path.exists(backup_directory)
 
 
+def test_the_backups_folder_stays_while_it_holds_another_backup(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(lib.core, "get_msm_plugin_data_path", lambda: str(tmp_path))
+    backups = tmp_path / "backups"
+    (backups / "s_backup_1.0.0").mkdir(parents=True)
+    (backups / "s_backup_1.0.0_2").mkdir()
+
+    lib.management._remove_backup(str(backups / "s_backup_1.0.0_2"))
+    assert os.listdir(backups) == ["s_backup_1.0.0"]
+
+    lib.management._remove_backup(str(backups / "s_backup_1.0.0"))
+    assert not backups.exists()
+
+
+def test_a_failed_dump_leaves_the_disk_and_the_server_as_they_were(
+    sandbox_session, project_path, temp_dir, monkeypatch
+):
+    drop_schema(sandbox_session, SCHEMA_NAME)
+    first, second = (
+        "%d.%d.%d" % tuple(v)
+        for v in get_released_versions(schema_project_path=project_path)[:2]
+    )
+    deploy_schema(schema_project_path=project_path, version=first)
+    lib.core.MsmDbExec("SET GLOBAL local_infile=0").exec(sandbox_session)
+
+    def failing_dump(session, function, *args, options=None):
+        raise RuntimeError("dump refused")
+
+    monkeypatch.setattr(lib.core, "run_util", failing_dump)
+
+    # A folder of the caller's own, with a file in it, stays as it is
+    own = os.path.join(temp_dir, "own")
+    os.makedirs(own)
+    Path(own, "keep.txt").write_text("mine")
+    new = os.path.join(temp_dir, "new")
+    for folder in (own, new):
+        with pytest.raises(RuntimeError, match="dump refused"):
+            deploy_schema(
+                schema_project_path=project_path,
+                version=second,
+                backup_directory=folder,
+                backup=True,
+            )
+        assert helpers.query(sandbox_session, "SELECT @@local_infile AS v")[0]["v"] == 0
+
+    assert os.listdir(own) == ["keep.txt"]
+    assert not os.path.exists(new)
+
+
+def test_a_backup_elsewhere_is_removed_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(lib.core, "get_msm_plugin_data_path", lambda: str(tmp_path / "data"))
+    (tmp_path / "mine").mkdir()
+    lib.management._remove_backup(str(tmp_path / "mine"))
+    assert os.listdir(tmp_path) == []
+
+
 def test_deployment_takes_the_lock_before_it_looks_at_the_schema(
     sandbox_session, project_path, temp_dir
 ):
@@ -1212,11 +1269,16 @@ def test_deployment_takes_the_lock_before_it_looks_at_the_schema(
 
 
 def test_deployment_backup_keeps_the_global_session(
-    sandbox_session, project_path, temp_dir
+    sandbox_session, project_path, temp_dir, monkeypatch
 ):
     # The backup's dump and load run on the given session, which is the
-    # shell's global session only while they run
+    # shell's global session only while they run. The backup goes to msm's
+    # default place, whose backups folder is gone again afterwards.
     import mysqlsh
+
+    plugin_data = os.path.join(temp_dir, "plugin_data")
+    os.makedirs(plugin_data)
+    monkeypatch.setattr(lib.core, "get_msm_plugin_data_path", lambda: plugin_data)
     import msm_plugin.tests.unit.helpers as helpers
 
     drop_schema(sandbox_session, SCHEMA_NAME)
@@ -1237,10 +1299,10 @@ def test_deployment_backup_keeps_the_global_session(
         deploy_schema(
             schema_project_path=project_path,
             version="%d.%d.%d" % tuple(released_versions[1]),
-            backup_directory=os.path.join(temp_dir, "backup"),
             backup=True,
             session=other,
         )
+        assert "backups" not in os.listdir(plugin_data)  # the update log stays
 
         assert (
             mysqlsh.globals.shell.get_session().connection_id
