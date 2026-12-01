@@ -317,7 +317,10 @@ def expand_source_directives(
 
     The directive's line - its trailing comment and line break with it - is
     replaced by the selected part of the file, indented as the directive is.
-    One level only: a SOURCE line in an included file is not expanded.
+    Where the directive's line had a line break and the selected part does
+    not end with one, the line break stays, so the next line of the script
+    still starts a line (a section banner there is still one). One level
+    only: a SOURCE line in an included file is not expanded.
 
     Args:
         script: The script.
@@ -393,6 +396,9 @@ def expand_source_directives(
             begin - (content.rfind("\n", 0, begin) + 1),
             source_indention,
         )
+        if selected and not selected.endswith("\n") and script[match.end() - 1] == "\n":
+            # The directive line's own line break, kept: placed in the script.
+            add("\n", None, match.end() - 1)
         position = match.end()
 
     add(script[position:], None, position)
