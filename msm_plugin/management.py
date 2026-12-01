@@ -639,7 +639,7 @@ def generate_deployment_script(**kwargs) -> str:
                 f"The schema project {schema_project_path} has no release yet. "
                 "Please prepare a release with msm.prepareRelease first."
             )
-        version = "%d.%d.%d" % tuple(last_released_version)
+        version = lib.core.convert_version_list_to_str(last_released_version)
         if lib.core.get_interactive_default():
             answer = lib.core.prompt(
                 "Please enter the version to generate the deployment script for "
@@ -647,10 +647,7 @@ def generate_deployment_script(**kwargs) -> str:
             ).strip()
             if answer != "":
                 version = answer
-    if re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
-        raise ValueError(
-            "The version has to be provided in the following format: major.minor.patch"
-        )
+    lib.core.convert_version_str_to_list(version)  # refuses one not major.minor.patch
 
     deployment_script_path = lib.management.generate_deployment_script(
         schema_project_path=schema_project_path,

@@ -1285,14 +1285,8 @@ def get_project_settings(schema_project_path: str) -> dict:
     Returns:
         A dict with the project settings
     """
-    if schema_project_path is None:
-        raise ValueError("No schema_project_path given.")
-
+    require_project_folder(schema_project_path)
     project_settings_file = os.path.join(schema_project_path, "msm.project.json")
-    if not os.path.exists(project_settings_file):
-        raise ValueError(
-            f"The path {schema_project_path} does not contain a MSM project folder."
-        )
 
     with open(project_settings_file, "r") as f:
         try:
@@ -1316,7 +1310,7 @@ def require_project_folder(schema_project_path: str) -> None:
     """Refuses a path that is not a schema project folder."""
     if schema_project_path is None:
         raise ValueError("No schema_project_path given.")
-    if not os.path.isfile(os.path.join(schema_project_path, "msm.project.json")):
+    if not lib.projects.is_project_folder(schema_project_path):
         raise ValueError(
             f"The path {schema_project_path} does not contain a MSM project folder. "
             "Pass the schema_project_path of a project, or change msm's working "
@@ -1338,6 +1332,19 @@ def release_file_names(schema_project_path: str, folder: str) -> list[str]:
         return [entry.name for entry in entries if entry.is_file()]
 
 
+# A version or deployment script's name, as msm writes it
+_VERSION_FILE = re.compile(r".*?(\d+)\.(\d+)\.(\d+)\.sql")
+
+
+def _script_versions(schema_project_path: str, folder: str) -> list[list[int]]:
+    """The versions of the scripts in `releases/<folder>`, oldest first."""
+    return sorted(
+        [int(number) for number in match.groups()]
+        for name in release_file_names(schema_project_path, folder)
+        if (match := _VERSION_FILE.match(name))
+    )
+
+
 def get_released_versions(schema_project_path: str) -> list[list[int, int, int]]:
     """Returns the all released version of the database schema
 
@@ -1347,22 +1354,7 @@ def get_released_versions(schema_project_path: str) -> list[list[int, int, int]]
     Returns:
         The list of released database versions as list of list of 3 ints.
     """
-    files = release_file_names(schema_project_path, "versions")
-
-    versions = []
-    for file in files:
-        version_match = re.match(r".*?(\d+)\.(\d+)\.(\d+)\.sql", file)
-        if version_match is not None:
-            file_version = [
-                int(version_match.group(1)),
-                int(version_match.group(2)),
-                int(version_match.group(3)),
-            ]
-            versions.append(file_version)
-
-    versions.sort()
-
-    return versions
+    return _script_versions(schema_project_path, "versions")
 
 
 def get_updatable_versions(schema_project_path: str) -> list[list[int, int, int]]:
@@ -1462,22 +1454,7 @@ def get_deployment_script_versions(
     Returns:
         The list of deployed database versions as list of list of 3 ints.
     """
-    files = release_file_names(schema_project_path, "deployment")
-
-    versions = []
-    for file in files:
-        version_match = re.match(r".*?(\d+)\.(\d+)\.(\d+)\.sql", file)
-        if version_match is not None:
-            file_version = [
-                int(version_match.group(1)),
-                int(version_match.group(2)),
-                int(version_match.group(3)),
-            ]
-            versions.append(file_version)
-
-    versions.sort()
-
-    return versions
+    return _script_versions(schema_project_path, "deployment")
 
 
 def get_project_info(schema_project_path: str) -> dict:

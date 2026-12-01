@@ -881,10 +881,8 @@ def test_a_missing_release_is_named_plainly(tmp_path):
     project_path = create_new_project_folder(
         schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER
     )
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises(ValueError, match=r"does not exist\. Please"):
         generate_deployment_script(schema_project_path=project_path, version="2.0.0")
-    assert "does not exist." in str(refused.value)
-    assert "exists" not in str(refused.value)
 
 
 def test_prepare_release(sandbox_session, project_path):
