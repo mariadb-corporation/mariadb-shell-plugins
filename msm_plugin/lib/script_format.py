@@ -43,7 +43,7 @@ BANNER_WIDTH = 80
 # colon's blank (None for none: `-- MSM Section 140:Title` is no banner).
 SECTION_BANNER = re.compile(
     r"-- #+[ \t]*\n"
-    r"-- MSM Section (\d{3}):([ \t][^\n]*)?\n"
+    r"-- MSM Section ([0-9]{3}):([ \t][^\n]*)?\n"
     r"(?:--(?:[ \t][^\n]*)?\n)*?"
     r"-- #+(?=[ \t]*$)",
     re.MULTILINE,
@@ -75,9 +75,13 @@ def parse_banner(match: re.Match) -> tuple:
 
 def banner(section_id: str, title: str, description_lines: tuple = ()) -> str:
     """An MSM section banner, ending with a line break. An empty
-    description line is written as `--`."""
-    if not re.fullmatch(r"\d{3}", str(section_id)) or "\n" in title or "\r" in title:
+    description line is written as `--`. A description line must hold no
+    line break and not be `#` only, which would close the banner."""
+    if not re.fullmatch(r"[0-9]{3}", str(section_id)) or "\n" in title or "\r" in title:
         raise ValueError(f"`{section_id}: {title}` cannot be an MSM section banner.")
+    for line in description_lines:
+        if "\n" in line or "\r" in line or re.fullmatch(r"#+[ \t]*", line):
+            raise ValueError(f"`{line}` cannot be a description line of an MSM section banner.")
     lines = [rule("#"), f"-- MSM Section {section_id}: {title.strip()}".rstrip()]
     if description_lines:
         lines.append(rule("-"))

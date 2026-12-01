@@ -152,6 +152,12 @@ def test_banner_refuses_what_is_no_banner(section_id, title):
         script_format.banner(section_id, title)
 
 
+@pytest.mark.parametrize("line", ["###", "## ", "a\nb"])
+def test_banner_refuses_a_description_line_that_ends_it(line):
+    with pytest.raises(ValueError):
+        script_format.banner("240", "x", (line,))
+
+
 def test_the_pending_update_template_is_written_with_banner():
     template = editing._pending_update_template({"copyrights": []})
     read = script_format.get_script_sections(template)
