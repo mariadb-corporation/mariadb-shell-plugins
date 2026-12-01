@@ -289,3 +289,31 @@ def test_a_bad_limit_is_refused_before_anything_runs(tools):
         tools.script("SELECT n FROM t;", limit=-1)
 
     assert tools.opened[0].statements == []
+
+
+# --- db.list_schemas / db.list_objects pages ----------------------------------
+
+
+def test_a_listing_without_a_page_goes_out_unchanged():
+    for sql in [db_functions._LIST_SCHEMAS_SQL, *db_functions._LIST_OBJECTS_SQL.values()]:
+        assert db_functions._paged_listing(sql, ["s"], "listing.name", None, 0) == (sql, ["s"])
+
+
+def test_a_page_wraps_the_listing_and_binds_limit_and_offset():
+    sql, params = db_functions._paged_listing(
+        "SELECT 1 AS name", ["s"], "listing.name", 200, 400, "WHERE listing.name > 0"
+    )
+    assert sql == (
+        "SELECT * FROM (SELECT 1 AS name) AS listing WHERE listing.name > 0 "
+        "ORDER BY listing.name, CAST(listing.name AS BINARY) LIMIT ? OFFSET ?"
+    )
+    assert params == ["s", 200, 400]
+
+
+@pytest.mark.parametrize(
+    "limit, offset",
+    [(0, 0), (-1, 0), (True, 0), (2.5, 0), (10, -1), (10, False), (None, 5)],
+)
+def test_a_bad_limit_or_offset_is_refused(limit, offset):
+    with pytest.raises(ToolError):
+        db_functions._paged_listing("SELECT 1 AS name", [], "listing.name", limit, offset)

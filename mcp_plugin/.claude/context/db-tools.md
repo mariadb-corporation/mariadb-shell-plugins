@@ -287,6 +287,17 @@ handling are in [connections.md](connections.md).
     letter or `_`, postfix with `_`, and the schema has the `msm_schema_version` view;
     look-alike user schemas stay User Schema. `performance_schema`/`sys` are still
     labelled User Schema (Next steps 7).
+  - **Paging** (asked for by the extension's Connections view, 2026-12-01): both list tools
+    take `limit` (None = all, else >= 1) and `offset` (>= 0, needs a limit), list_schemas
+    also `include_system_schemas` (False keeps `User Schema` rows). `_paged_listing` keeps
+    the user's query verbatim and wraps it (`SELECT * FROM (<query>) AS listing [WHERE]
+    ORDER BY <the query's sort columns>, CAST(<name> AS BINARY) LIMIT ? OFFSET ?`): the
+    filter runs before the LIMIT, a derived table's ORDER BY is dropped so the wrapper sorts
+    again, and the binary tiebreak keeps names equal under the collation (case only) from
+    overlapping or skipping between pages. Without limit and filter the query goes out
+    unchanged. Still a bare list: a page shorter than limit is the last. OFFSET, not a
+    keyset cursor: I_S is materialized per query either way, and list_schemas sorts by a
+    computed label first, so a cursor would be a pair.
   - `db.list_objects(connection_id, schema_name, object_type="table")` -> one query per
     type in the `_LIST_OBJECTS_SQL` dict (table, view, function, procedure, sequence,
     trigger, event), each taking the schema as its single `?`. Columns: `name`+`comment`

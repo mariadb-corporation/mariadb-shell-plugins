@@ -505,6 +505,8 @@ async def _db_flow(uri, script_dir):
                     },
                 )
 
+        await _list_schemas_in_pages(call, connection_id)
+
         # One object of every type db.list_objects knows about. All are single
         # statements without embedded semicolons, so split_script handles them
         # without a DELIMITER dance. The trigger sits on `noted` rather than on
@@ -621,6 +623,29 @@ async def _db_flow(uri, script_dir):
         )
         assert missing_schema.is_error is False
         assert (helpers.tool_payload(missing_schema) or []) == []
+
+        # Paged: two pages of 4 and 2 make up the listing; a short page is the
+        # last one, and offset needs a limit.
+        async def object_page(limit, offset):
+            result = await call(
+                "db.list_objects",
+                {"connection_id": connection_id, "schema_name": schema,
+                 "limit": limit, "offset": offset},
+            )
+            assert result.is_error is False, helpers.tool_payload(result)
+            payload = helpers.tool_payload(result) or []
+            return payload if isinstance(payload, list) else [payload]
+
+        first, second = await object_page(4, 0), await object_page(4, 4)
+        assert [len(first), len(second)] == [4, 2]
+        assert first + second == default_tables
+        assert await object_page(4, 8) == []
+        for arguments in ({"limit": 0}, {"limit": -1}, {"limit": 2, "offset": -1}, {"offset": 2}):
+            refused = await call(
+                "db.list_objects",
+                {"connection_id": connection_id, "schema_name": schema, **arguments},
+            )
+            assert refused.is_error is True, arguments
 
         async def get_details(object_name, object_type=None):
             """Calls db.get_object_details, omitting object_type if not given."""
@@ -946,6 +971,48 @@ async def _db_flow(uri, script_dir):
 
 
 _TRANSACTION_KEYS = {"transaction_rolled_back", "transaction_open", "rollback_error"}
+
+
+async def _list_schemas_in_pages(call, connection_id):
+    """db.list_schemas page by page: the pages make up the whole listing with
+    no row twice or missing, and the user-schema filter applies before the
+    limit, so a page is full of user schemas although system ones sort first."""
+
+    async def schemas(**arguments):
+        result = await call("db.list_schemas", {"connection_id": connection_id, **arguments})
+        assert result.is_error is False, helpers.tool_payload(result)
+        payload = helpers.tool_payload(result) or []
+        return payload if isinstance(payload, list) else [payload]
+
+    created = [f"paging_schema_{i}" for i in range(5)]
+    try:
+        for name in created:
+            await call("db.execute_sql", {"connection_id": connection_id, "sql": f"CREATE SCHEMA `{name}`"})
+        everything = await schemas()
+        user = [row for row in everything if row["schema_type"] == "User Schema"]
+        assert len(user) >= 5 and len(everything) > len(user)
+
+        for include_system, expected in ((True, everything), (False, user)):
+            pages, offset = [], 0
+            while True:
+                page = await schemas(limit=3, offset=offset, include_system_schemas=include_system)
+                pages += page
+                if len(page) < 3:
+                    break
+                offset += 3
+            assert pages == expected
+
+        first = await schemas(limit=2, include_system_schemas=False)
+        assert first == user[:2]
+        assert await schemas(include_system_schemas=False) == user
+    finally:
+        for name in created:
+            await call("db.execute_sql", {"connection_id": connection_id, "sql": f"DROP SCHEMA IF EXISTS `{name}`"})
+
+    for arguments in ({"limit": 0}, {"offset": -1, "limit": 1}, {"offset": 1}):
+        refused = await call("db.list_schemas", {"connection_id": connection_id, **arguments})
+        assert refused.is_error is True, arguments
+        assert "limit" in helpers.tool_payload(refused) or "offset" in helpers.tool_payload(refused)
 
 
 async def _transaction_flow(call, connection_id, schema):

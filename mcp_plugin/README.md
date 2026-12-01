@@ -284,8 +284,8 @@ with `db.connect` are cached in-process and identified by the returned UUID:
 | --- | --- |
 | `db.list_connections` | Lists the configured connection URIs. |
 | `db.connect` | Opens a configured connection (`shell.open_session()`) and returns a connection UUID. The URI need not be spelled exactly as listed (see [Which URI names which connection](#which-uri-names-which-connection)). |
-| `db.list_schemas` | Lists the schemas available on a connection UUID, with their type (system or user) and comment. |
-| `db.list_objects` | Lists the objects of one type (`table`, `view`, `function`, `procedure`, `sequence`, `trigger`, `event`; defaults to `table`) in a schema. |
+| `db.list_schemas` | Lists the schemas available on a connection UUID, with their type (system or user) and comment. Optional `limit`/`offset` pages, and `include_system_schemas=false` lists only user schemas. |
+| `db.list_objects` | Lists the objects of one type (`table`, `view`, `function`, `procedure`, `sequence`, `trigger`, `event`; defaults to `table`) in a schema. Optional `limit`/`offset` pages. |
 | `db.get_object_details` | Describes one object in detail: columns, constraints, foreign keys in both directions, parameters, or type-specific properties. |
 | `db.execute_sql` | Runs a single SQL statement (with optional parameters) on a connection UUID. |
 | `db.execute_sql_script` | Runs a multi-statement SQL script on a connection UUID, inline (`sql_script`) or from a file (`file_path`). Expands MSM `SOURCE '<path>'[<start>:<end>];` directives first, as schema management does, so a project's development script runs with its section files: relative paths are taken from the file's folder, or from `source_dir` for an inline script, and every included file must be within the allowed paths. A directive that cannot be expanded fails the call before any statement runs. |

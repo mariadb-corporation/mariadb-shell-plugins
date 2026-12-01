@@ -2709,6 +2709,57 @@ def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     return result_sets[0]["rows"] if result_sets else []
 
 
+def _paged_listing(
+    sql: str,
+    params: list,
+    sort_column: str,
+    limit: Optional[int],
+    offset: int,
+    where: str = "",
+) -> tuple[str, list]:
+    """A listing query, filtered and cut to one page when asked to.
+
+    The listing's own query is kept as it is and wrapped in a derived table,
+    so a filter on one of its computed columns applies before the LIMIT. A
+    derived table's ORDER BY is not kept, so the wrapper sorts again, by the
+    listing's sort columns and then by the name's bytes: names that differ
+    only in case compare equal in the server's collation, and pages must not
+    overlap or skip a row. Without a limit and a filter the query goes out
+    unchanged.
+
+    Args:
+        sql: The listing query.
+        params: Its parameters.
+        sort_column: The listing's ORDER BY columns, the name last, as the
+            derived table's columns (alias `listing`).
+        limit: The page size, None for every row.
+        offset: The rows to skip, 0 or more.
+        where: A WHERE clause on the derived table's columns, or "".
+
+    Returns:
+        The query and its parameters.
+    """
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+    ):
+        raise tool_error(f"limit must be a whole number of 1 or more, not {limit!r}.")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise tool_error(f"offset must be a whole number of 0 or more, not {offset!r}.")
+    if limit is None and offset:
+        raise tool_error("offset needs a limit.")
+    if limit is None and not where:
+        return sql, params
+
+    name = sort_column.split(",")[-1].strip()
+    paged = (
+        f"SELECT * FROM ({sql}) AS listing {where} "
+        f"ORDER BY {sort_column}, CAST({name} AS BINARY)"
+    )
+    if limit is None:
+        return paged, params
+    return paged + " LIMIT ? OFFSET ?", params + [limit, offset]
+
+
 def _normalize_object_type(object_type: str) -> str:
     """Validates a database object type and normalizes it to lower case.
 
@@ -3488,20 +3539,42 @@ def register_db_tools(server, function_groups=()) -> None:
         return connection_id
 
     @tool(name="db.list_schemas", read_only=True)
-    def list_schemas(ctx: Context, connection_id: str) -> list:
+    def list_schemas(
+        ctx: Context,
+        connection_id: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        include_system_schemas: bool = True,
+    ) -> list:
         """Lists the database schemas available on an open connection.
 
         Args:
             connection_id: The UUID returned by db.connect.
+            limit: Return at most this many schemas (1 or more), for listing a
+                server with many schemas page by page. Leave it out for all.
+            offset: Skip this many schemas first (0 or more; needs limit).
+                The next page starts at offset + limit; a page shorter than
+                limit is the last one.
+            include_system_schemas: False lists only the schemas classified
+                as User Schema, filtered before the limit applies. Defaults to
+                True.
 
         Returns:
             A list with one dict per schema, holding its name (schema_name), its
             classification as a system or user schema (schema_type) and its
-            comment (schema_comment). Only the schemas the connection's account
-            has access to are listed.
+            comment (schema_comment), sorted by schema_type, then schema_name.
+            Only the schemas the connection's account has access to are listed.
         """
+        sql, params = _paged_listing(
+            _LIST_SCHEMAS_SQL,
+            [],
+            "listing.schema_type, listing.schema_name",
+            limit,
+            offset,
+            "" if include_system_schemas else "WHERE listing.schema_type = 'User Schema'",
+        )
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            return _query_rows(session, _LIST_SCHEMAS_SQL)
+            return _query_rows(session, sql, params)
 
     @tool(name="db.list_objects", read_only=True)
     def list_objects(
@@ -3509,6 +3582,8 @@ def register_db_tools(server, function_groups=()) -> None:
         connection_id: str,
         schema_name: str,
         object_type: str = "table",
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list:
         """Lists the objects of one type within a database schema.
 
@@ -3518,18 +3593,30 @@ def register_db_tools(server, function_groups=()) -> None:
                 db.list_schemas.
             object_type: The type of object to list: table, view, function,
                 procedure, sequence, trigger or event. Defaults to table.
+            limit: Return at most this many objects (1 or more), for listing a
+                schema with many objects page by page. Leave it out for all.
+            offset: Skip this many objects first (0 or more; needs limit).
+                The next page starts at offset + limit; a page shorter than
+                limit is the last one.
 
         Returns:
-            A list with one dict per object, always holding its name (name).
+            A list with one dict per object, sorted by name, always holding
+            its name (name).
             Tables and views additionally carry their comment (comment) and
             sequences their value data type (datatype). Only the objects the
             connection's account has access to are listed; an unknown schema
             yields an empty list.
         """
-        sql = _LIST_OBJECTS_SQL[_normalize_object_type(object_type)]
+        sql, params = _paged_listing(
+            _LIST_OBJECTS_SQL[_normalize_object_type(object_type)],
+            [schema_name],
+            "listing.name",
+            limit,
+            offset,
+        )
 
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            return _query_rows(session, sql, [schema_name])
+            return _query_rows(session, sql, params)
 
     @tool(name="db.get_object_details", read_only=True)
     def get_object_details(
