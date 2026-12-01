@@ -205,10 +205,11 @@ _LIST_SCHEMAS_SQL = """
         END AS schema_type,
         s.SCHEMA_COMMENT as schema_comment
     FROM INFORMATION_SCHEMA.SCHEMATA s
-    ORDER BY schema_type, schema_name
+    ORDER BY schema_type, schema_name, CAST(schema_name AS BINARY)
 """
 # Its ORDER BY columns, the name last: a page sorts by them again
-# (_paged_listing).
+# (_paged_listing). Every listing breaks a tie by the name's bytes, as names
+# that differ only in case compare equal in the column's collation.
 _LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 
 # Lists the objects of one type within a schema. Each query takes the schema
@@ -226,43 +227,43 @@ _LIST_OBJECTS_SQL = {
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ?
             AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
-        ORDER BY TABLE_NAME
+        ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
     """,
     "view": """
         SELECT TABLE_NAME as name, TABLE_COMMENT as comment
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'
-        ORDER BY TABLE_NAME
+        ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
     """,
     "function": """
         SELECT ROUTINE_NAME as name
         FROM INFORMATION_SCHEMA.ROUTINES
         WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'
-        ORDER BY ROUTINE_NAME
+        ORDER BY ROUTINE_NAME, CAST(ROUTINE_NAME AS BINARY)
     """,
     "procedure": """
         SELECT ROUTINE_NAME as name
         FROM INFORMATION_SCHEMA.ROUTINES
         WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'
-        ORDER BY ROUTINE_NAME
+        ORDER BY ROUTINE_NAME, CAST(ROUTINE_NAME AS BINARY)
     """,
     "sequence": """
         SELECT SEQUENCE_NAME as name, DATA_TYPE as datatype
         FROM INFORMATION_SCHEMA.SEQUENCES
         WHERE SEQUENCE_SCHEMA = ?
-        ORDER BY SEQUENCE_NAME
+        ORDER BY SEQUENCE_NAME, CAST(SEQUENCE_NAME AS BINARY)
     """,
     "trigger": """
         SELECT TRIGGER_NAME as name
         FROM INFORMATION_SCHEMA.TRIGGERS
         WHERE TRIGGER_SCHEMA = ?
-        ORDER BY TRIGGER_NAME
+        ORDER BY TRIGGER_NAME, CAST(TRIGGER_NAME AS BINARY)
     """,
     "event": """
         SELECT EVENT_NAME as name
         FROM INFORMATION_SCHEMA.EVENTS
         WHERE EVENT_SCHEMA = ?
-        ORDER BY EVENT_NAME
+        ORDER BY EVENT_NAME, CAST(EVENT_NAME AS BINARY)
     """,
 }
 
@@ -3593,8 +3594,9 @@ def register_db_tools(server, function_groups=()) -> None:
                 as User Schema, filtered before the limit applies. Defaults to
                 True.
             name_prefix: List only the schemas whose name starts with this
-                text, ignoring case; % and _ are taken literally, not as
-                wildcards. Filtered before the limit applies. Leave it out, or
+                text, ignoring case and accents (as the server's collation
+                compares them: "cafe" also finds café); % and _ are taken
+                literally, not as wildcards. Filtered before the limit applies. Leave it out, or
                 pass "", for all.
 
         Returns:
@@ -3639,8 +3641,9 @@ def register_db_tools(server, function_groups=()) -> None:
                 The next page starts at offset + limit; a page shorter than
                 limit is the last one.
             name_prefix: List only the objects whose name starts with this
-                text, ignoring case; % and _ are taken literally, not as
-                wildcards. Filtered before the limit applies. Leave it out, or
+                text, ignoring case and accents (as the server's collation
+                compares them: "cafe" also finds café); % and _ are taken
+                literally, not as wildcards. Filtered before the limit applies. Leave it out, or
                 pass "", for all.
 
         Returns:

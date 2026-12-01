@@ -495,6 +495,38 @@ async def _db_flow(uri, script_dir):
             types = {entry["schema_name"]: entry["schema_type"] for entry in listed}
             for name, (_, expected) in metadata_like.items():
                 assert types[name] == expected, name
+
+            # The same under NO_BACKSLASH_ESCAPES, where a backslash in a
+            # string literal is a plain character, a name prefix included.
+            await call(
+                "db.execute_sql",
+                {"connection_id": connection_id,
+                 "sql": "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"},
+            )
+            try:
+                mode = helpers.tool_rows(
+                    await call("db.execute_sql", {"connection_id": connection_id, "sql": "SELECT @@sql_mode AS m"})
+                )
+                assert "NO_BACKSLASH_ESCAPES" in mode[0]["m"]
+                listed = helpers.tool_list(
+                    await call("db.list_schemas", {"connection_id": connection_id})
+                )
+                types = {entry["schema_name"]: entry["schema_type"] for entry in listed}
+                for name, (_, expected) in metadata_like.items():
+                    assert types[name] == expected, f"{name} under NO_BACKSLASH_ESCAPES"
+                prefixed = helpers.tool_list(
+                    await call(
+                        "db.list_schemas",
+                        {"connection_id": connection_id, "name_prefix": "my_mariadb_rest", "limit": 5},
+                    )
+                )
+                assert [entry["schema_name"] for entry in prefixed] == ["my_mariadb_rest_service_notes"]
+            finally:
+                await call(
+                    "db.execute_sql",
+                    {"connection_id": connection_id,
+                     "sql": "SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '')"},
+                )
         finally:
             for name in metadata_like:
                 await call(
@@ -993,7 +1025,7 @@ async def _list_schemas_in_pages(call, connection_id):
 
     created = [f"paging_schema_{i}" for i in range(5)]
     # Names a prefix with an unescaped % or _ would also match.
-    look_alikes = ["pref_x", "prefXx", "pref%x", "prefYx", "sales_eu"]
+    look_alikes = ["mcpp_pref_x", "mcpp_prefXx", "mcpp_pref%x", "mcpp_prefYx", "mcpp_sales_eu"]
     try:
         await script("CREATE SCHEMA")
         everything = await schemas()
@@ -1025,9 +1057,9 @@ async def _list_schemas_in_pages(call, connection_id):
         assert [names(page) for page in pages] == [created[:2], created[2:4], created[4:]]
         assert names(await schemas(name_prefix="paging_schema!")) == []
         assert names(await schemas(name_prefix="pagingXschema")) == []
-        assert names(await schemas(name_prefix="pref_")) == ["pref_x"]
-        assert names(await schemas(name_prefix="pref%")) == ["pref%x"]
-        assert names(await schemas(name_prefix="Sales")) == ["sales_eu"]
+        assert names(await schemas(name_prefix="mcpp_pref_")) == ["mcpp_pref_x"]
+        assert names(await schemas(name_prefix="mcpp_pref%")) == ["mcpp_pref%x"]
+        assert names(await schemas(name_prefix="MCPP_Sales")) == ["mcpp_sales_eu"]
         assert "mysql" in names(await schemas(name_prefix="MYS"))
         assert "mysql" not in names(await schemas(name_prefix="MYS", include_system_schemas=False))
     finally:

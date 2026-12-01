@@ -295,7 +295,11 @@ handling are in [connections.md](connections.md).
     filter runs before the LIMIT, a derived table's ORDER BY is dropped so the wrapper sorts
     again, and the binary tiebreak keeps names equal under the collation (case only) from
     overlapping or skipping between pages. Without limit and filter the query goes out
-    unchanged. The sort keys are data next to the queries (`_LIST_SCHEMAS_SORT`,
+    unchanged. Every listing query ends its ORDER BY with `CAST(<name> AS BINARY)` (user's
+    decision 2026-12-01, the one change to the verbatim queries), so unpaged and paged
+    lists agree for case-only twins; the LIKE in `_LIST_SCHEMAS_SQL` keeps its `\_` (checked:
+    MariaDB keeps `\` as LIKE's escape under NO_BACKSLASH_ESCAPES, test_db_sql guards it).
+    The sort keys are data next to the queries (`_LIST_SCHEMAS_SORT`,
     `_LIST_OBJECTS_SORT`; keep them in step with the queries' ORDER BY). limit/offset go
     through `_check_paging` like db.execute_sql's (same messages; an offset of 0 counts as
     none), plus limit >= 1. Still a bare list: a page shorter than limit is the last. OFFSET, not a
@@ -303,7 +307,8 @@ handling are in [connections.md](connections.md).
     computed label first, so a cursor would be a pair.
     `name_prefix` (both tools; None/"" = no filter): plain text, the server escapes it
     (`_like_prefix`: `!`, `%`, `_` with `!`) and matches `LOWER(name) LIKE LOWER(?) ESCAPE
-    '!'`, so case is ignored whatever the collation and lower_case_table_names, before the
+    '!'`, so case is ignored whatever the collation and lower_case_table_names (accents too,
+    as the I_S general_ci collation compares them: user's decision 2026-12-01), before the
     page and AND-ed with the system filter. The escape is `!`, not `\`: under
     NO_BACKSLASH_ESCAPES the literal `'\\'` is two characters and the query fails.
   - `db.list_objects(connection_id, schema_name, object_type="table")` -> one query per
