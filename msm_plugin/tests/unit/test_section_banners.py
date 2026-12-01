@@ -190,20 +190,19 @@ def _outline_sections(entries: list) -> list:
     ]
 
 
-@pytest.mark.parametrize("name", CASES)
-def test_banner_differences_follow_the_fixtures(name):
-    expected = expectation(name)
-    outline = _outline_sections(expected.get("tokenizer", expected)["sections"])
-    differences = script_format.banner_differences([read_fixture(name)], outline)
-    if "tokenizer" in expected:
-        assert differences == [(0, 6, "150", True)]
-    else:
-        assert differences == []
+def test_banner_difference_names_the_first_banner_only_one_reader_sees():
+    script = read_fixture("banner_in_string_literal")
+    tokenizer = _outline_sections(expectation("banner_in_string_literal")["tokenizer"]["sections"])
+    assert script_format.banner_difference([script], tokenizer) == (0, 6, "150", True)
+    # A banner only the parser sees, and none where both agree
+    assert script_format.banner_difference(["SELECT 1;\n"], tokenizer) == (0, 0, "140", False)
+    msm = _outline_sections(expectation("banner_in_string_literal")["sections"])
+    assert script_format.banner_difference([script], msm) is None
 
 
 def test_without_the_sections_feature_msm_s_reading_is_taken():
     # An outline from a binary older than the feature has no `sections`.
-    sections_lib.check_banners(read_fixture("banner_in_string_literal"), "x.sql", str(FIXTURES), {})
+    sections_lib.check_banners(read_fixture("banner_in_string_literal"), ["x.sql"], {})
 
 
 SECTIONS_LSP = helpers.find_test_lsp(lambda binary: "sections" in lsp.outline_features(binary))
@@ -219,9 +218,9 @@ def test_the_binary_agrees_with_msm_except_in_a_string_literal(name):
     outline = lsp.outline(SECTIONS_LSP, script, str(FIXTURES))
     if "tokenizer" in expectation(name):
         with pytest.raises(ValueError, match=r"Line 7 of `x.sql` looks like the banner of MSM Section 150"):
-            sections_lib.check_banners(script, "x.sql", str(FIXTURES), outline)
+            sections_lib.check_banners(script, ["x.sql"], outline)
     else:
-        sections_lib.check_banners(script, "x.sql", str(FIXTURES), outline)
+        sections_lib.check_banners(script, ["x.sql"], outline)
 
 
 @needs_sections_lsp

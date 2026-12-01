@@ -39,6 +39,7 @@ from msm_plugin.lib import online_alter as online_alter_lib
 from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
 from msm_plugin.lib.project_changes import changes_project, project_lock
+from msm_plugin.lib import script_format
 from msm_plugin.lib.script_format import find_banners, get_script_sections  # noqa: F401 (re-exported)
 
 # Regex to match the MSM LOOP UPDATABLE-VERSIONS
@@ -287,24 +288,25 @@ def set_section_sql_content(
 
 def _check_development_banners(file_path: str, sections: dict) -> None:
     """Refuses new text for a project's development script whose banners
-    mariadb-lsp reads differently from msm (lib.sections.check_banners),
-    where a binary with the outline's `sections` is at hand; without one
-    msm's own reading is taken."""
-    from msm_plugin.lib import lsp, sections as sections_lib
+    mariadb-lsp reads differently from msm (modeling.check_banners), where
+    the binary is at hand; without one msm's own reading is taken."""
+    from msm_plugin.lib import lsp, modeling
 
-    project = find_schema_project_path(file_path)
-    if project is None or os.path.realpath(file_path) != os.path.realpath(
-        get_schema_development_file_path(project)
+    project_path = find_schema_project_path(file_path)
+    if project_path is None or os.path.realpath(file_path) != os.path.realpath(
+        get_schema_development_file_path(project_path)
     ):
         return
     binary = lsp.find_lsp()
-    if binary is None or "sections" not in lsp.outline_features(binary):
+    if binary is None:
         return
-    script = "\n".join(section.get("full_content") for section in sections.values())
-    development = os.path.dirname(os.path.abspath(file_path))
-    sections_lib.check_banners(
-        script, os.path.basename(file_path), development,
-        lsp.outline(binary, script, development),
+    script = script_format.join_sections(sections)
+    modeling.check_banners(
+        modeling._Project(
+            project_path, get_project_settings(project_path), file_path, script,
+            get_script_sections(script),
+        ),
+        binary,
     )
 
 
@@ -327,10 +329,7 @@ def write_sections_to_file(
             f"The file {file_path} already exists. Please explicitly allow to replace existing files."
         )
 
-    lib.sections.write_text(
-        file_path,
-        "\n".join(sections[section_id].get("full_content") for section_id in sections),
-    )
+    lib.sections.write_text(file_path, script_format.join_sections(sections))
 
 
 def convert_string_to_valid_filename(name: str) -> str:

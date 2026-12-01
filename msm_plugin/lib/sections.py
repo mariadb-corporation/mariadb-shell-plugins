@@ -103,13 +103,13 @@ def get_max_inline_section_size(project_settings: dict) -> int:
     return value
 
 
-def check_banners(script: str, script_name: str, development: str, outline: dict, read=None) -> None:
+def check_banners(script: str, files: list, outline: dict, read=source.read_include) -> None:
     """Refuses a script whose banners msm and mariadb-lsp read differently.
 
     Args:
         script: The script the outline was made of.
-        script_name: Its name, for the message.
-        development: The folder its relative include paths are taken from.
+        files: The names of the script and of each of the outline's
+            `includes`, in that order, for the message.
         outline: The binary's outline of it. One without `sections` (a
             binary older than that feature) checks nothing.
         read: Reads an included file as source.read_include does.
@@ -118,22 +118,19 @@ def check_banners(script: str, script_name: str, development: str, outline: dict
         ValueError: Naming the first line one reader takes as a banner and
             the other does not.
     """
-    sections = outline.get("sections")
-    if sections is None:
+    if outline.get("sections") is None:
         return
-    read = read or source.read_include
-    texts, names = [script], [script_name]
+    texts = [script]
     for include in outline.get("includes", []):
         try:
             texts.append(read(include["file"])[1])
         except (OSError, ValueError):
             texts.append(None)
-        names.append(os.path.relpath(include["file"], development).replace(os.sep, "/"))
-    differences = script_format.banner_differences(texts, sections)
-    if not differences:
+    difference = script_format.banner_difference(texts, outline["sections"])
+    if difference is None:
         return
-    index, line, section_id, seen_by_msm = differences[0]
-    where = f"Line {line + 1} of `{names[index]}`"
+    index, line, section_id, seen_by_msm = difference
+    where = f"Line {line + 1} of `{files[index]}`"
     if seen_by_msm:
         raise ValueError(
             f"{where} looks like the banner of MSM Section {section_id}, but the SQL "
@@ -420,7 +417,7 @@ def complete_script(
         schema_project_path, management.get_script_sections(script), project_settings
     )
     if added:
-        script = "\n".join(section["full_content"] for section in sections.values())
+        script = script_format.join_sections(sections)
         sections = management.get_script_sections(script)
     return script, sections, added
 
