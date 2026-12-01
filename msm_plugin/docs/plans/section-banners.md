@@ -1,10 +1,10 @@
 # MSM section banners: one grammar, three parsers, checked
 
 Status: plan, 2026-11-26. Four PRs across msm_plugin, vscode-extension and
-lsp-server. Not started, except two parts that landed with
-[lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131) and
-`docs/script-format.md` with the section ids, ranges and pairing rule
-(item 2); PR A adds the grammar to that document. Independent of
+lsp-server. PR A done 2026-12-01; B, C and D open. Two parts landed earlier
+with [lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131)
+and `docs/script-format.md` with the section ids, ranges and pairing rule
+(item 2). Independent of
 [schema-catalog.md](schema-catalog.md), but PR A here should land before GA
 for the same reason: it changes what msm accepts, and that is cheap now.
 
@@ -113,6 +113,21 @@ touches the same file.)
 
 ## PR A (msm_plugin): the grammar in msm
 
+**Done.** As built, differing from the text below in these points: the
+grammar, `get_script_sections` and `banner` live in a leaf module,
+`lib/script_format.py` (management re-exports the reader; `sections`
+imports `management`, so neither could hold it without a cycle); the old
+`MSM_SECTIONS_REGEX` is gone rather than aliased; there is no `ordered`
+parameter: the order is checked in every script but one whose first
+section is `003` (a deployment script), so no caller can forget it; a title
+needs a blank after the colon (`140:T` is no banner, as lsp-server reads
+it); the fixtures' `.json` is `{sections, error?, tokenizer?}` with
+`banner_line` too and `error` a kind (`duplicate-section` /
+`descending-section`), described in the folder's README; the template case
+is rendered with fixed values, as a raw template is no SQL to a tokenizer;
+the `formatVersion` bullet below was already done by #131. The ai-plugins
+overview skill's banner wording is left to the ai-plugins repo.
+
 - `lib/sections.py` owns the banner: `SECTION_BANNER` (compiled, MULTILINE,
   line-anchored as the grammar says, `\r?` before every `\n`),
   `banner(section_id, title, description_lines) -> str` (the one writer),
@@ -194,6 +209,16 @@ hand it verifies the regex against the tokenizer, once per load:
   binary is there, before writing.
 - The string-literal fixture's expectation flips to the error. One test
   without a binary shows the regex result is still taken.
+- Compare by offset, not by line number: the outline's `range`/`body_range`
+  are LSP positions, and LSP counts a lone `\r` as a line break, where msm
+  counts `\n` only (lsp-server's `docs/outline-format.md` says so). Turn
+  the positions into offsets with the LSP line rule (`\r`, `\n`, `\r\n`
+  each end a line) before comparing.
+- Known gap, shared by both readers: an included file whose selected text
+  does not end with a line break is glued to the next script line by the
+  SOURCE expansion, so a banner right after its directive is no banner to
+  either. Adding a line break or a warning is a change to the SOURCE rules
+  (lsp-server `docs/plans/source-includes.md`), decided separately.
 
 ## Sequence
 

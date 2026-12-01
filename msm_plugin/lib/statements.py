@@ -39,6 +39,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from msm_plugin.lib import script_format
+
 _CREATE = re.compile(
     r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:ALGORITHM\s*=\s*\w+\s+)?"
     r"(?:DEFINER\s*=\s*\S+\s+)?(?:SQL\s+SECURITY\s+\w+\s+)?"
@@ -610,8 +612,8 @@ class Imported:
 
 def banner(kind: str, name: str) -> str:
     """The banner comment an imported statement is written under."""
-    rule = "-- " + "-" * 77
-    return f"{rule}\n-- {kind} `{name}`\n{rule}\n"
+    line = script_format.rule("-")
+    return f"{line}\n-- {kind} `{name}`\n{line}\n"
 
 
 def idempotent_create(kind: str, name: str, sql: str) -> str:

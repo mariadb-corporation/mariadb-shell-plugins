@@ -39,9 +39,7 @@ from msm_plugin.lib import online_alter as online_alter_lib
 from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
 from msm_plugin.lib.project_changes import changes_project, project_lock
-
-# Regex to match MSM sections, excluding the license and the last section
-MSM_SECTIONS_REGEX = r"--\s+#+\s+--\s+MSM\s+Section\s+(\d+):\s*(.*?)$\s+.*?--\s+#+"
+from msm_plugin.lib.script_format import find_banners, get_script_sections  # noqa: F401 (re-exported)
 
 # Regex to match the MSM LOOP UPDATABLE-VERSIONS
 MSM_LOOP_UPDATABLE_VERSIONS_REGEX = (
@@ -213,80 +211,14 @@ def set_sql_content(section: dict, sql_content: str) -> None:
     section["sql_end"] = len(section["full_content"])
 
 
-def get_script_sections(script: str) -> dict[str, dict]:
-    """Returns the MSM sections of a script
-
-    Args:
-        script (str): The script as string
-
-    Returns:
-        A list of script dicts.
-    """
-
-    # Search for MSM sections
-    matches = re.finditer(MSM_SECTIONS_REGEX, script, re.MULTILINE | re.DOTALL)
-
-    # for match_id, match in enumerate(matches, start=1):
-    #     print("Match {match_id} was found at {start}-{end}: {match}".format(
-    #         match_id=match_id, start=match.start(), end=match.end(), match=match.group()))
-    #     for group_id in range(0, len(match.groups())):
-    #         group_id = group_id + 1
-    #         print("Group {group_id} found at {start}-{end}: {group}".format(group_id=group_id,
-    #               start=match.start(group_id), end=match.end(group_id), group=match.group(group_id)))
-
-    section_headers = []
-    for match_id, match in enumerate(matches, start=1):
-        # Add license section if available
-        if match_id == 1 and match.start() > 0:
-            section_headers.append(
-                {
-                    "section_id": "license",
-                    "start_position": 0,
-                    "header_length": 0,
-                }
-            )
-
-        section_headers.append(
-            {
-                "section_id": match.group(1),
-                "start_position": match.start(),
-                "header_length": match.end() - match.start(),
-            }
-        )
-
-    sections = {}
-
-    for idx, header in enumerate(section_headers):
-        # Lookup the end of the section by checking the start of the next section,
-        # while the last section ends at the end of the script.
-        if idx + 1 < len(section_headers):
-            section_end = section_headers[idx + 1]["start_position"] - 1
-        else:
-            section_end = len(script)
-
-        sections[header["section_id"]] = {
-            "full_content": script[header["start_position"] : section_end],
-            "sql_content": script[
-                header["start_position"] + header["header_length"] : section_end
-            ],
-            "sql_start": header["header_length"],
-            "sql_end": section_end,
-            "start_position": header["start_position"],
-            "end_position": section_end,
-        }
-
-    return sections
-
-
-def get_file_sections(file_path: str) -> str:
-    """Returns the MSM sections of a given file
+def get_file_sections(file_path: str) -> dict[str, dict]:
+    """Returns the MSM sections of a given file (see get_script_sections)
 
     Args:
         file_path (str): The path of the SQL file.
-        section_id (str): The id of the section.
 
     Returns:
-        The SQL content as string
+        The sections by id.
     """
     if not os.path.exists(file_path):
         raise ValueError(f"The file `{file_path}` could not be found.")
@@ -2206,12 +2138,12 @@ def _with_license_section(script: str, project_settings: dict) -> str:
         ValueError: For a script without sections, which has no license
             block to tell from its SQL.
     """
-    first = re.search(MSM_SECTIONS_REGEX, script, re.MULTILINE | re.DOTALL)
+    first = next(iter(find_banners(script)), None)
     if first is None:
         raise ValueError("The development script has no MSM sections; its license block cannot be found.")
     with open(DEVELOPMENT_SCRIPT_TEMPLATE) as f:
         template = strip_template_copyright_header(f.readlines())
-    template_first = re.search(MSM_SECTIONS_REGEX, template, re.MULTILINE | re.DOTALL)
+    template_first = find_banners(template)[0]
     preamble = Template(template[: template_first.start()]).substitute(
         license=get_license_text(project_settings=project_settings)
     )

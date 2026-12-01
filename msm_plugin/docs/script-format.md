@@ -18,8 +18,7 @@ A section begins with a comment banner and runs to the next one:
 ```
 
 Text before the first banner is the pseudo-section `license`. The exact
-banner grammar, and the checks msm runs on it, are planned in
-[plans/section-banners.md](plans/section-banners.md).
+grammar is in [Section banners](#section-banners) below.
 
 ## Script kinds
 
@@ -108,3 +107,61 @@ where none is.
   sections around it are hand-written: it runs after the objects it
   describes exist, and moving it would change an id every project and
   client knows.
+
+## Section banners
+
+A **banner** is, every line at column 0:
+
+```text
+line 1:   "-- " followed by one or more "#", nothing else but trailing blanks
+line 2:   "-- MSM Section " <id> ":" then a blank and <title>, or the line's end
+          <id>    = exactly three digits
+          <title> = the rest of the line, trimmed; may be empty
+                    ("-- MSM Section 140:Tables" is no banner)
+lines 3+: zero or more description lines, each "--" followed by a blank or
+          the end of the line (the "-- ---…" rule line is one of them)
+last:     "-- " followed by one or more "#", nothing else but trailing blanks
+```
+
+- A banner starts a section that runs to the character before the next
+  banner's first line, or to the end of the script. Text before the first
+  banner is the pseudo-section `license`.
+- The closing line holds `#` only: a description line such as
+  `-- # note` does not end the banner.
+- An indented banner, one with a two- or four-digit id, or one with a line
+  that fits none of the rules above (`--x`, a blank line) is no banner; its
+  lines are text of the section around it. Trailing blanks are allowed on
+  every line.
+- **Ids are unique** within a script: msm refuses a script that has one
+  twice ("MSM Section 140 appears twice, at lines 61 and 212."), as writing
+  it back would lose one of the two bodies.
+- **Ids ascend** in every script but a deployment script; msm refuses one
+  that does not ("MSM Section 150 comes before 140"). A deployment script
+  is told by its first section, its kind `003`, and has the template's
+  order. An included file holds no banners (a breakout file's header is
+  none, see below).
+- **Line breaks**: `\n` or `\r\n`. msm reads either and **writes `\n`**,
+  so a CRLF script becomes LF on its first write by msm.
+- **Inside a string literal or a routine body** a banner-shaped comment is a
+  banner to msm and the VS Code extension, which read lines, and none to
+  lsp-server, which tokenizes the SQL. Don't write one there.
+- The header of a breakout file (`development/sections/*.sql`, a `-- ---…`
+  line, then `-- MSM Section <id>: <title>`) is **not a banner**: it has no
+  `-- ###` lines. lsp-server takes it as a marker line, so it never becomes
+  a statement's leading comment; msm's section reader ignores it.
+- msm writes banners with one function and reads them with one reader,
+  both in `lib/script_format.py` (`banner`, `get_script_sections`). The cases above are
+  fixtures in [`tests/fixtures/sections/`](../tests/fixtures/sections/),
+  which the VS Code extension and lsp-server copy and run too.
+
+### Other markers
+
+- `-- ### MSM-LOOP-START:UPDATABLE-VERSIONS[(indent=N)]` / `-- ### MSM-LOOP-END:UPDATABLE-VERSIONS`:
+  the deployment template only; the lines between are repeated once per
+  update script on the way.
+- `-- ### MSM-UPDATE-STEP-START <from> <to>` / `-- ### MSM-UPDATE-STEP-END <from> <to>`:
+  in generated deployment scripts, around each `msm_update_*` body (these
+  two may be indented).
+- `/*<msm:name>*/`: a substitution placeholder, replaced on deployment.
+- `SOURCE '<path>'[a:b];`: an include, specified in lsp-server's
+  `docs/plans/source-includes.md`.
