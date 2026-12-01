@@ -638,7 +638,7 @@ def unquote_ident(s):
 
 
 def convert_version_str_to_list(version: str) -> list[int]:
-    version_match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    version_match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
     if version_match is None:
         raise ValueError(
             "The version needs to be specified using the following format: major.minor.patch"

@@ -832,6 +832,59 @@ def test_project_information_lists_the_versions(tmp_path):
     assert info["missingDeploymentScripts"] == ["0.0.2", "0.0.10"]
 
 
+@pytest.mark.parametrize(
+    "get_versions",
+    [
+        get_released_versions,
+        get_last_released_version,
+        get_last_deployment_version,
+        get_deployment_script_versions,
+    ],
+)
+def test_version_lists_refuse_a_folder_that_is_no_project(tmp_path, get_versions):
+    """Not a StopIteration from the missing releases folder (issue 7)."""
+    with pytest.raises(ValueError, match="does not contain a MSM project folder"):
+        get_versions(schema_project_path=str(tmp_path))
+
+
+def test_a_project_without_release_folders_has_no_versions(tmp_path):
+    project_path = create_new_project_folder(
+        schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER
+    )
+    shutil.rmtree(os.path.join(project_path, "releases"))
+    assert get_released_versions(schema_project_path=project_path) == []
+    assert get_last_released_version(schema_project_path=project_path) is None
+    assert lib.management.get_updatable_versions(project_path) == []
+
+
+def test_deployment_script_without_a_version(tmp_path, monkeypatch):
+    """Not interactive: no prompt, the last release, or a clear error (issue 6)."""
+    def no_prompt(*args, **kwargs):
+        raise AssertionError("prompted while not interactive")
+
+    monkeypatch.setattr(lib.core, "prompt", no_prompt)
+    project_path = create_new_project_folder(
+        schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER
+    )
+    with pytest.raises(ValueError, match="has no release yet"):
+        generate_deployment_script(schema_project_path=project_path)
+
+    prepare_release(schema_project_path=project_path, version="1.0.0", next_version="1.0.1")
+    script = generate_deployment_script(schema_project_path=project_path)
+    assert os.path.basename(script) == "my_schema_deployment_1.0.0.sql"
+
+    with pytest.raises(ValueError, match="major.minor.patch"):
+        generate_deployment_script(schema_project_path=project_path, version="1.0")
+
+
+def test_a_missing_release_is_named_plainly(tmp_path):
+    project_path = create_new_project_folder(
+        schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER
+    )
+    with pytest.raises(ValueError, match=r"does not exist\. Please"):
+        generate_deployment_script(schema_project_path=project_path, version="2.0.0")
+
+
 def test_prepare_release(sandbox_session, project_path):
     # Since the project has just been created, there is no deployment script yet
     with pytest.raises(Exception):

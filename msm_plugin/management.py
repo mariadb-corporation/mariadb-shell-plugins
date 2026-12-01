@@ -311,7 +311,7 @@ def set_development_version(**kwargs) -> None:
         )
         if version == "":
             version = current_dev_version
-        elif re.match(r"\d+\.\d+\.\d+", version) is None:
+        elif re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise ValueError(
                 "The version has to be provided in the following format: major.minor.patch"
             )
@@ -448,7 +448,7 @@ def prepare_release(**kwargs) -> list[str]:
         )
         if version == "":
             version = current_dev_version
-        elif re.match(r"\d+\.\d+\.\d+", version) is None:
+        elif re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise ValueError(
                 "The version has to be provided in the following format: major.minor.patch"
             )
@@ -614,7 +614,8 @@ def generate_deployment_script(**kwargs) -> str:
 
     Keyword Args:
         schema_project_path (str): The path to the schema project.
-        version (str): The new version to create the deployment script for.
+        version (str): The released version to create the deployment script for. Defaults to
+            the last release, which an interactive session is asked to confirm.
         overwrite_existing (bool): Whether existing files should be overwritten. Defaults to False.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin. It is needed where an update script
@@ -622,31 +623,31 @@ def generate_deployment_script(**kwargs) -> str:
             removal of what the version defines again is commented out, so it keeps its id.
 
     Returns:
-        The file name of the development script
+        The file path of the deployment script
     """
     schema_project_path = kwargs.get("schema_project_path", lib.core.get_working_dir())
     overwrite_existing = kwargs.get("overwrite_existing", False)
 
     version = kwargs.get("version", None)
     if version is None:
+        # The last release by default; asked only when interactive
         last_released_version = lib.management.get_last_released_version(
             schema_project_path
         )
-        last_released_version = (
-            "%d.%d.%d" % tuple(last_released_version)
-            if last_released_version is not None
-            else None
-        )
-        version = lib.core.prompt(
-            "Please enter the version to generate the deployment script for "
-            f"({last_released_version}): "
-        )
-        if version == "":
-            version = last_released_version
-        elif re.match(r"\d+\.\d+\.\d+", version) is None:
+        if last_released_version is None:
             raise ValueError(
-                "The version has to be provided in the following format: major.minor.patch"
+                f"The schema project {schema_project_path} has no release yet. "
+                "Please prepare a release with msm.prepareRelease first."
             )
+        version = lib.core.convert_version_list_to_str(last_released_version)
+        if lib.core.get_interactive_default():
+            answer = lib.core.prompt(
+                "Please enter the version to generate the deployment script for "
+                f"({version}): "
+            ).strip()
+            if answer != "":
+                version = answer
+    lib.core.convert_version_str_to_list(version)  # refuses one not major.minor.patch
 
     deployment_script_path = lib.management.generate_deployment_script(
         schema_project_path=schema_project_path,
