@@ -39,5 +39,8 @@ finds in it:
 with fixed values (`TEMPLATE_VALUES` in the test; one line each, so the
 lines are the template's), since a raw template is no SQL; a test fails when
 the template changes and the copy does not.
+`lone_cr_in_title.sql` has a title line ending in `\r\r\n` (a file
+converted to CRLF twice): a line break is `\n` or `\r\n`, so the first
+`\r` is text of the line, and trimming the title removes it.
 `template_next_crlf.sql` is its CRLF copy, kept byte-exact by
 `.gitattributes`.

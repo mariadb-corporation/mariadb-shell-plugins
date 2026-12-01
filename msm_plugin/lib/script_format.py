@@ -61,11 +61,21 @@ def rule(char: str) -> str:
 
 def find_banners(script: str) -> list:
     """The SECTION_BANNER matches in a script with `\\n` line breaks that
-    start a line."""
-    return [
-        match for match in SECTION_BANNER.finditer(script)
-        if match.start() == 0 or script[match.start() - 1] == "\n"
-    ]
+    start a line.
+
+    A match that does not start a line is no banner, and the search goes on
+    at the next line, not after the match: the lines it covered may hold a
+    banner of their own.
+    """
+    found, position = [], 0
+    while (match := SECTION_BANNER.search(script, position)) is not None:
+        start = match.start()
+        if start == 0 or script[start - 1] == "\n":
+            found.append(match)
+            position = match.end()
+        else:
+            position = script.find("\n", start) + 1 or len(script)
+    return found
 
 
 def parse_banner(match: re.Match) -> tuple:

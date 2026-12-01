@@ -95,8 +95,6 @@ def test_get_script_sections_reads_a_fixture(name):
         assert found == [(s["id"], s["title"]) for s in expected["sections"]]
         return
     assert found_sections(read_fixture(name)) == expected["sections"]
-    for section in script_format.get_script_sections(read_fixture(name)).values():
-        assert "\r" not in section["full_content"]
 
 
 def test_the_refusals_name_the_lines():
