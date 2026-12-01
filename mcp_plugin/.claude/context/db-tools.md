@@ -295,7 +295,10 @@ handling are in [connections.md](connections.md).
     filter runs before the LIMIT, a derived table's ORDER BY is dropped so the wrapper sorts
     again, and the binary tiebreak keeps names equal under the collation (case only) from
     overlapping or skipping between pages. Without limit and filter the query goes out
-    unchanged. Still a bare list: a page shorter than limit is the last. OFFSET, not a
+    unchanged. The sort keys are data next to the queries (`_LIST_SCHEMAS_SORT`,
+    `_LIST_OBJECTS_SORT`; keep them in step with the queries' ORDER BY). limit/offset go
+    through `_check_paging` like db.execute_sql's (same messages; an offset of 0 counts as
+    none), plus limit >= 1. Still a bare list: a page shorter than limit is the last. OFFSET, not a
     keyset cursor: I_S is materialized per query either way, and list_schemas sorts by a
     computed label first, so a cursor would be a pair.
     `name_prefix` (both tools; None/"" = no filter): plain text, the server escapes it
