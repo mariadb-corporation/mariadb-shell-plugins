@@ -481,20 +481,6 @@ def _diagrams_breakout_path(project) -> str:
     return source.resolve_include_path(modeling.BREAKOUT_FILE, project.development)
 
 
-def _edited_sections(project, starts: list, includes: set) -> set:
-    """The ids of the development script's sections the binary's edits
-    write into: at the starts (indexes into the script), or into one of
-    the includes (resolved paths of the files a SOURCE line names)."""
-    return {
-        section_id for section_id, section in project.sections.items()
-        if any(section["start_position"] <= start <= section["end_position"] for start in starts)
-        or any(
-            source.resolve_include_path(path, project.development) in includes
-            for _, path in source.directives(section["sql_content"])
-        )
-    }
-
-
 def check_base_hash(project, base_hash: str) -> list:
     """Refuses a change made against another snapshot than the project's.
 
@@ -765,9 +751,6 @@ class EditPlan:
         # {path: (old text, spans)}, the development script under its own
         # path, its old text the completed script
         self.spans = {}
-        # Where the edits go in the development script, and the includes
-        # they go into, for the template's examples
-        self.starts, self.includes = [], set()
         # {path: (old, new)} of the files only the edits write (the pending
         # update script, msm.project.json)
         self.other_texts = {}
@@ -784,17 +767,7 @@ class EditPlan:
         """
         project = self.project
         texts = dict(texts)
-        # A section the edits gave its first statement loses the template's
-        # example; the binary's outline then has the lines before it, so the
-        # snapshot is made from a new one.
         outline = self.answer.get("outline") if outline_holds else None
-        old, new = texts.get(project.dev_file, (project.script, project.script))
-        cleaned = sections_lib.without_template_examples(
-            new, _edited_sections(project, self.starts, self.includes)
-        )
-        if cleaned != new:
-            texts[project.dev_file] = (old, cleaned)
-            outline = None
         texts.update(self.other_texts)
         return texts, outline
 
@@ -851,12 +824,9 @@ def plan_edit(
             path, old = project.dev_file, project.script
         else:
             resolved = source.resolve_include_path(name, project.development)
-            plan.includes.add(resolved)
             path = source.checked_include_path(resolved)
             old = project.read(path)[1]
         spans = edit_spans(old, changed.get("edits", []))
-        if path == project.dev_file:
-            plan.starts += [start for start, _, _ in spans]
         if path == project.dev_file and section is not None:
             # The VIEW is msm's to write: an edit there would be lost.
             start = section["start_position"] + section["sql_start"]

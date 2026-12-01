@@ -147,6 +147,10 @@ last:     "-- " followed by one or more "#", nothing else but trailing blanks
 - **Inside a string literal or a routine body** a banner-shaped comment is a
   banner to msm and the VS Code extension, which read lines, and none to
   lsp-server, which tokenizes the SQL. Don't write one there.
+- **The templates hold no example SQL**: a commented-out example in a
+  `/* … */` block, with the schema name rendered into it, was ended early by
+  a name with `/*<msm:…>*/` placeholders. Projects created with such
+  examples keep them as comments.
 - The header of a breakout file (`development/sections/*.sql`, a `-- ---…`
   line, then `-- MSM Section <id>: <title>`) is **not a banner**: it has no
   `-- ###` lines. lsp-server takes it as a marker line, so it never becomes

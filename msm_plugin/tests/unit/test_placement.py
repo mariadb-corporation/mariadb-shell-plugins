@@ -209,7 +209,7 @@ def test_an_empty_section_takes_the_object_at_its_end(tmp_path, requests):
     ((at, form),) = placements(requests)
     assert at["file"] == "" and "line" in at and form == "or_replace"
     objects = section(path, "150")
-    assert "CREATE OR REPLACE EVENT `e_new`" in objects and "ToDo" not in objects
+    assert "CREATE OR REPLACE EVENT `e_new`" in objects
 
 
 @needs_placement

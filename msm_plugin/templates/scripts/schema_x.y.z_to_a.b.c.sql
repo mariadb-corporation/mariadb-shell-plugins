@@ -73,19 +73,6 @@ DELIMITER ;
 -- TABLE changes and DROP statements
 -- #############################################################################
 
-/*
--- ToDo: Add ALTER TABLE statements or new CREATE TABLE statements. Include
--- DROP TRIGGER/EVENT/... statements of objects the new version removes.
--- Perform DML statements if needed.
-
--- -----------------------------------------------------------------------------
--- ALTER TABLE `${schema_name}`.`my_table`
--- -----------------------------------------------------------------------------
-
-ALTER TABLE `my_table`
-    ADD COLUMN birthday DATE;
-*/
-
 
 -- #############################################################################
 -- MSM Section 260: Removal of PROCEDUREs and FUNCTIONs

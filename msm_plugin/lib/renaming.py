@@ -21,8 +21,8 @@
 
 The schema name is a project's identity: msm.project.json's schemaName and
 schemaFileName, the development script's file names, the USE, CREATE SCHEMA
-and every qualifier in its SQL, the banners and markdown files the templates
-filled with it, the schema snapshot and, where it still has msm's name, the
+and every qualifier in its SQL, the markdown files the templates filled
+with it, the schema snapshot and, where it still has msm's name, the
 project folder. A rename changes them all, or none:
 
 - the work is done in a copy of the project folder next to it, and the copy
@@ -336,21 +336,6 @@ def _rename_markdown(project_path: str, old_name: str, new_name: str) -> list:
     return written
 
 
-def _rename_template_examples(dev_file: str, old_name: str, new_name: str) -> bool:
-    """Renames the schema in the banners of the template's commented-out
-    examples (Sections 140 and 150) that still read as the template wrote
-    them; returns whether the file was written. The binary leaves block
-    comments alone, and the examples are one."""
-    text = sections_lib.read_if_exists(dev_file)
-    if text is None:
-        return False
-    replaced = _template_lines(management.DEVELOPMENT_SCRIPT_TEMPLATE, old_name, new_name)
-    new = sections_lib._TEMPLATE_EXAMPLE.sub(
-        lambda match: _replace_lines(match.group(0), replaced), text
-    )
-    return sections_lib.write_if_changed(dev_file, new, text)
-
-
 def _rename_in(
     path: str, old_name: str, new_name: str, binary: str, move_years: bool
 ) -> tuple:
@@ -381,9 +366,6 @@ def _rename_in(
         path, warnings,
     )
     notes = _notes(result, files)
-    if (_rename_template_examples(project.dev_file, old_name, new_name)
-            and project.dev_file not in written):
-        written.append(project.dev_file)
 
     # The pending update script, where there is one
     pending = editing.pending_update_path(path, settings)

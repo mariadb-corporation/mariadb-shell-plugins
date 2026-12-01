@@ -75,24 +75,6 @@ DELIMITER ;
 -- CREATE TABLE statements and standard INSERTs.
 -- #############################################################################
 
-/*
--- ToDo: Add schema TABLEs create statements
-
--- -----------------------------------------------------------------------------
--- TABLE `sakila`.`my_table`
--- -----------------------------------------------------------------------------
-
-CREATE TABLE `my_table`(
-    `id` INT AUTO_INCREMENT PRIMARY KEY,
-    `name` VARCHAR(255),
-    `options` JSON,
-    INDEX `name_index`(`name`(45))
-);
-
-INSERT INTO `my_table`(`name`, `options`)
-    VALUES ('Standard User', '{"privileges": ["default"]}');
-*/
-
 
 -- #############################################################################
 -- MSM Section 150: Idempotent Schema Objects
@@ -105,33 +87,6 @@ INSERT INTO `my_table`(`name`, `options`)
 -- All other schema object definitions (VIEWS, PROCEDUREs, FUNCTIONs, TRIGGERs,
 -- EVENTS, ...).
 -- #############################################################################
-
-DELIMITER %%
-
-/*
--- ToDo: Add schema objects create statements
-
--- -----------------------------------------------------------------------------
--- VIEW `sakila`.`my_view`
--- -----------------------------------------------------------------------------
-
-CREATE OR REPLACE VIEW `my_view` AS
-    SELECT t.`id`, t.`name`
-    FROM `my_table` AS t
-    ORDER BY t.`name`%%
-
--- -----------------------------------------------------------------------------
--- PROCEDURE `sakila`.`my_proc`
--- -----------------------------------------------------------------------------
-
-DROP PROCEDURE IF EXISTS `my_proc`%%
-CREATE PROCEDURE `my_proc`(INOUT value INT)
-BEGIN
-    SET value = value + 1;
-END%%
-*/
-
-DELIMITER ;
 
 
 -- #############################################################################

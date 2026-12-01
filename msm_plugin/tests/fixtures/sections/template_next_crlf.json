@@ -40,56 +40,56 @@
       "title": "Non-idempotent Schema Objects",
       "banner_line": 66,
       "body_start_line": 77,
-      "body_end_line": 96
+      "body_end_line": 78
     },
     {
       "id": "150",
       "title": "Idempotent Schema Objects",
-      "banner_line": 97,
-      "body_start_line": 108,
-      "body_end_line": 136
+      "banner_line": 79,
+      "body_start_line": 90,
+      "body_end_line": 91
     },
     {
       "id": "160",
       "title": "Schema Diagrams",
-      "banner_line": 137,
-      "body_start_line": 149,
-      "body_end_line": 150
+      "banner_line": 92,
+      "body_start_line": 104,
+      "body_end_line": 105
     },
     {
       "id": "170",
       "title": "Authorization",
-      "banner_line": 151,
-      "body_start_line": 156,
-      "body_end_line": 159
+      "banner_line": 106,
+      "body_start_line": 111,
+      "body_end_line": 114
     },
     {
       "id": "180",
       "title": "REST Service Definition",
-      "banner_line": 160,
-      "body_start_line": 165,
-      "body_end_line": 168
+      "banner_line": 115,
+      "body_start_line": 120,
+      "body_end_line": 123
     },
     {
       "id": "190",
       "title": "Removal of Helpers",
-      "banner_line": 169,
-      "body_start_line": 176,
-      "body_end_line": 179
+      "banner_line": 124,
+      "body_start_line": 131,
+      "body_end_line": 134
     },
     {
       "id": "910",
       "title": "Database Schema Version",
-      "banner_line": 180,
-      "body_start_line": 185,
-      "body_end_line": 192
+      "banner_line": 135,
+      "body_start_line": 140,
+      "body_end_line": 147
     },
     {
       "id": "920",
       "title": "Server Variable Restoration",
-      "banner_line": 193,
-      "body_start_line": 198,
-      "body_end_line": 201
+      "banner_line": 148,
+      "body_start_line": 153,
+      "body_end_line": 156
     }
   ]
 }
