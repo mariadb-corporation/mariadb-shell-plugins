@@ -1,0 +1,96 @@
+{
+  "ordered": true,
+  "sections": [
+    {
+      "id": "000",
+      "title": "Database Schema Development Script",
+      "banner_line": 4,
+      "body_start_line": 10,
+      "body_end_line": 11
+    },
+    {
+      "id": "010",
+      "title": "Server Variable Settings",
+      "banner_line": 12,
+      "body_start_line": 17,
+      "body_end_line": 24
+    },
+    {
+      "id": "110",
+      "title": "Database Schema Creation",
+      "banner_line": 25,
+      "body_start_line": 30,
+      "body_end_line": 36
+    },
+    {
+      "id": "120",
+      "title": "Database Schema Version Creation Indication",
+      "banner_line": 37,
+      "body_start_line": 44,
+      "body_end_line": 50
+    },
+    {
+      "id": "130",
+      "title": "Creation of Helpers",
+      "banner_line": 51,
+      "body_start_line": 58,
+      "body_end_line": 65
+    },
+    {
+      "id": "140",
+      "title": "Non-idempotent Schema Objects",
+      "banner_line": 66,
+      "body_start_line": 77,
+      "body_end_line": 96
+    },
+    {
+      "id": "150",
+      "title": "Idempotent Schema Objects",
+      "banner_line": 97,
+      "body_start_line": 108,
+      "body_end_line": 136
+    },
+    {
+      "id": "160",
+      "title": "Schema Diagrams",
+      "banner_line": 137,
+      "body_start_line": 149,
+      "body_end_line": 150
+    },
+    {
+      "id": "170",
+      "title": "Authorization",
+      "banner_line": 151,
+      "body_start_line": 156,
+      "body_end_line": 159
+    },
+    {
+      "id": "180",
+      "title": "REST Service Definition",
+      "banner_line": 160,
+      "body_start_line": 165,
+      "body_end_line": 168
+    },
+    {
+      "id": "190",
+      "title": "Removal of Helpers",
+      "banner_line": 169,
+      "body_start_line": 176,
+      "body_end_line": 179
+    },
+    {
+      "id": "910",
+      "title": "Database Schema Version",
+      "banner_line": 180,
+      "body_start_line": 185,
+      "body_end_line": 192
+    },
+    {
+      "id": "920",
+      "title": "Server Variable Restoration",
+      "banner_line": 193,
+      "body_start_line": 198,
+      "body_end_line": 201
+    }
+  ]
+}

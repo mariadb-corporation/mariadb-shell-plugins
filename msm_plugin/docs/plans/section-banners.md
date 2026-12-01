@@ -1,10 +1,10 @@
 # MSM section banners: one grammar, three parsers, checked
 
 Status: plan, 2026-11-26. Four PRs across msm_plugin, vscode-extension and
-lsp-server. Not started, except two parts that landed with
-[lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131) and
-`docs/script-format.md` with the section ids, ranges and pairing rule
-(item 2); PR A adds the grammar to that document. Independent of
+lsp-server. PR A done 2026-12-01; B, C and D open. Two parts landed earlier
+with [lock-in-cleanups.md](lock-in-cleanups.md): the format version (#131)
+and `docs/script-format.md` with the section ids, ranges and pairing rule
+(item 2). Independent of
 [schema-catalog.md](schema-catalog.md), but PR A here should land before GA
 for the same reason: it changes what msm accepts, and that is cheap now.
 
@@ -112,6 +112,19 @@ changes. The field exists so a later grammar change can be told apart.
 touches the same file.)
 
 ## PR A (msm_plugin): the grammar in msm
+
+**Done.** As built, differing from the text below in these points: the old
+`MSM_SECTIONS_REGEX` is gone rather than aliased (no caller was left);
+`management.get_script_sections` imports `lib/sections.py` inside the
+function, as `sections` imports `management` at module level;
+`get_file_sections(path, ordered=None)` takes an unordered read for a file
+in a `deployment` folder, so the generic `msm.get/set` section functions
+work on deployment scripts too; the fixtures' `.json` is an object
+(`ordered`, `sections` with `banner_line` too, `error` as a kind:
+`duplicate-section` / `descending-section`, `tokenizer` where a tokenizing
+reader finds other sections), described in the folder's README; the
+`formatVersion` bullet below was already done by #131. The ai-plugins
+overview skill's banner wording is left to the ai-plugins repo.
 
 - `lib/sections.py` owns the banner: `SECTION_BANNER` (compiled, MULTILINE,
   line-anchored as the grammar says, `\r?` before every `\n`),

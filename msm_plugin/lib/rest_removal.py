@@ -363,7 +363,7 @@ def release_removals_of_project(
     section = REST_DEFINITION_SECTION_ID
     return release_removals(
         management.get_file_sections(previous_file).get(section, {}).get("sql_content"),
-        management.get_script_sections(script).get(section, {}).get("sql_content"),
+        management.get_script_sections(script, ordered=True).get(section, {}).get("sql_content"),
         previous_version,
         lsp_path=lsp_path,
     )

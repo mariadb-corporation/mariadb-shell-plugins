@@ -278,7 +278,7 @@ def _write(project: _Project, rows: list) -> list:
     if script != project.script:
         management.write_sections_to_file(project.dev_file, sections, overwrite_existing=True)
         written.insert(0, project.dev_file)
-        project.script, project.sections = script, management.get_script_sections(script)
+        project.script, project.sections = script, management.get_script_sections(script, ordered=True)
     return written
 
 

@@ -40,9 +40,6 @@ from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
 from msm_plugin.lib.project_changes import changes_project, project_lock
 
-# Regex to match MSM sections, excluding the license and the last section
-MSM_SECTIONS_REGEX = r"--\s+#+\s+--\s+MSM\s+Section\s+(\d+):\s*(.*?)$\s+.*?--\s+#+"
-
 # Regex to match the MSM LOOP UPDATABLE-VERSIONS
 MSM_LOOP_UPDATABLE_VERSIONS_REGEX = (
     r"--\s+###\s+MSM-LOOP-START:UPDATABLE-VERSIONS(\(indent=(\d+)\))?.*?\n(.*?)"
@@ -213,30 +210,50 @@ def set_sql_content(section: dict, sql_content: str) -> None:
     section["sql_end"] = len(section["full_content"])
 
 
-def get_script_sections(script: str) -> dict[str, dict]:
+def get_script_sections(script: str, ordered: bool = False) -> dict[str, dict]:
     """Returns the MSM sections of a script
+
+    The banners are read as docs/script-format.md "Section banners" defines
+    them (lib.sections.SECTION_BANNER). Text before the first banner is the
+    pseudo-section `license`. A script with `\\r\\n` line breaks is read as
+    if it had `\\n`: the contents and positions are those of the script with
+    every `\\r\\n` replaced, which is what msm writes back.
 
     Args:
         script (str): The script as string
+        ordered (bool): Whether the ids must ascend, as in a development
+            script, a version file and an update script (a deployment
+            script has the template's order).
 
     Returns:
-        A list of script dicts.
+        The sections by id, in the order of the script.
+
+    Raises:
+        ValueError: An id appears twice, or with `ordered`, an id is lower
+            than one before it.
     """
+    from msm_plugin.lib import sections as sections_lib
 
-    # Search for MSM sections
-    matches = re.finditer(MSM_SECTIONS_REGEX, script, re.MULTILINE | re.DOTALL)
+    script = script.replace("\r\n", "\n")
+    matches = list(sections_lib.SECTION_BANNER.finditer(script))
 
-    # for match_id, match in enumerate(matches, start=1):
-    #     print("Match {match_id} was found at {start}-{end}: {match}".format(
-    #         match_id=match_id, start=match.start(), end=match.end(), match=match.group()))
-    #     for group_id in range(0, len(match.groups())):
-    #         group_id = group_id + 1
-    #         print("Group {group_id} found at {start}-{end}: {group}".format(group_id=group_id,
-    #               start=match.start(group_id), end=match.end(group_id), group=match.group(group_id)))
+    seen = {}
+    for match in matches:
+        section_id, line = match.group(1), script.count("\n", 0, match.start()) + 2
+        if section_id in seen:
+            raise ValueError(
+                f"MSM Section {section_id} appears twice, at lines {seen[section_id]} and {line}."
+            )
+        if ordered and seen and int(section_id) < int(max(seen, key=int)):
+            raise ValueError(
+                f"MSM Section {max(seen, key=int)} comes before {section_id} (line {line}); "
+                "the sections of this script have to be in ascending order."
+            )
+        seen[section_id] = line
 
     section_headers = []
     for match_id, match in enumerate(matches, start=1):
-        # Add license section if available
+        # Add the license section if there is text before the first banner
         if match_id == 1 and match.start() > 0:
             section_headers.append(
                 {
@@ -278,15 +295,18 @@ def get_script_sections(script: str) -> dict[str, dict]:
     return sections
 
 
-def get_file_sections(file_path: str) -> str:
+def get_file_sections(file_path: str, ordered: bool = None) -> dict[str, dict]:
     """Returns the MSM sections of a given file
 
     Args:
         file_path (str): The path of the SQL file.
-        section_id (str): The id of the section.
+        ordered (bool): Whether the ids must ascend (see
+            get_script_sections). None: unless the file is in a folder
+            named `deployment` (releases/deployment/), whose scripts have
+            the deployment template's order.
 
     Returns:
-        The SQL content as string
+        The sections by id.
     """
     if not os.path.exists(file_path):
         raise ValueError(f"The file `{file_path}` could not be found.")
@@ -294,7 +314,9 @@ def get_file_sections(file_path: str) -> str:
     with open(file_path, "r") as f:
         script = f.read()
 
-    return get_script_sections(script)
+    if ordered is None:
+        ordered = os.path.basename(os.path.dirname(os.path.abspath(file_path))) != "deployment"
+    return get_script_sections(script, ordered=ordered)
 
 
 def get_file_section(file_path: str, section_id: str) -> str:
@@ -1149,7 +1171,7 @@ def get_schema_development_sections(schema_project_path: str = None) -> dict[str
     with open(schema_dev_file_path, "r") as f:
         script = f.read()
 
-    return get_script_sections(script)
+    return get_script_sections(script, ordered=True)
 
 
 def write_schema_development_file(
@@ -1680,7 +1702,7 @@ def prepare_release(
     schema_dev_script = substitute_source_statements_with_content(
         schema_dev_script, os.path.dirname(schema_dev_file_path)
     )
-    schema_dev_expanded_sections = get_script_sections(schema_dev_script)
+    schema_dev_expanded_sections = get_script_sections(schema_dev_script, ordered=True)
 
     # Prepare the schema version template file
     template_folder = os.path.join(Path(__file__).parent.parent, "templates")
@@ -1704,7 +1726,7 @@ def prepare_release(
             "version_comma_str": ", ".join(str(number) for number in version_as_ints),
         }
     )
-    schema_version_sections = get_script_sections(schema_version_script)
+    schema_version_sections = get_script_sections(schema_version_script, ordered=True)
 
     # The development file has to have a version section, set to next_version below
     if "910" not in schema_dev_expanded_sections:
@@ -2206,12 +2228,12 @@ def _with_license_section(script: str, project_settings: dict) -> str:
         ValueError: For a script without sections, which has no license
             block to tell from its SQL.
     """
-    first = re.search(MSM_SECTIONS_REGEX, script, re.MULTILINE | re.DOTALL)
+    first = lib.sections.SECTION_BANNER.search(script)
     if first is None:
         raise ValueError("The development script has no MSM sections; its license block cannot be found.")
     with open(DEVELOPMENT_SCRIPT_TEMPLATE) as f:
         template = strip_template_copyright_header(f.readlines())
-    template_first = re.search(MSM_SECTIONS_REGEX, template, re.MULTILINE | re.DOTALL)
+    template_first = lib.sections.SECTION_BANNER.search(template)
     preamble = Template(template[: template_first.start()]).substitute(
         license=get_license_text(project_settings=project_settings)
     )

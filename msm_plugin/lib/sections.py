@@ -48,6 +48,43 @@ from msm_plugin.lib.project_changes import changes_project
 # project's msm.project.json sets maxInlineSectionSize.
 DEFAULT_MAX_INLINE_SECTION_SIZE = 16 * 1024
 
+# An MSM section banner, as docs/script-format.md "Section banners" defines
+# it: every line at column 0; a `-- ###` line; `-- MSM Section <3 digits>:
+# <title>`; description lines, each `--` followed by a blank or the line's
+# end; a closing line of `#` only. A `-- # note` line is a description line,
+# not the closing one. The match ends after the closing line's `#`s, so a
+# section's body starts with that line's break. Group 1 is the id, group 2
+# the title as written (see parse_banner).
+SECTION_BANNER = re.compile(
+    r"^-- #+[ \t]*\r?\n"
+    r"-- MSM Section (\d{3}):([^\r\n]*)\r?\n"
+    r"(?:--(?:[ \t][^\r\n]*)?\r?\n)*?"
+    r"-- #+(?=[ \t]*\r?$)",
+    re.MULTILINE,
+)
+
+_BANNER_WIDTH = 80
+
+
+def parse_banner(match: re.Match) -> tuple:
+    """The id and the trimmed title of a SECTION_BANNER match."""
+    return match.group(1), match.group(2).strip()
+
+
+def banner(section_id: str, title: str, description_lines: tuple = ()) -> str:
+    """An MSM section banner, ending with a line break: the one writer of
+    the grammar SECTION_BANNER reads. An empty description line is written
+    as `--`."""
+    if not re.fullmatch(r"\d{3}", str(section_id)) or "\n" in title or "\r" in title:
+        raise ValueError(f"`{section_id}: {title}` cannot be an MSM section banner.")
+    rule = "-- " + "#" * (_BANNER_WIDTH - 3)
+    lines = [rule, f"-- MSM Section {section_id}: {title.strip()}".rstrip()]
+    if description_lines:
+        lines.append("-- " + "-" * (_BANNER_WIDTH - 3))
+        lines += [f"-- {line}".rstrip() for line in description_lines]
+    lines.append(rule)
+    return "\n".join(lines) + "\n"
+
 BREAKOUT_FOLDER = "sections"
 
 @dataclass(frozen=True)
@@ -302,7 +339,7 @@ def _template_section_ids() -> tuple:
     """The numbered sections of the development script template."""
     with open(management.DEVELOPMENT_SCRIPT_TEMPLATE, "r") as f:
         return tuple(
-            section_id for section_id in management.get_script_sections(f.read())
+            section_id for section_id in management.get_script_sections(f.read(), ordered=True)
             if section_id.isdigit()
         )
 
@@ -394,7 +431,7 @@ def without_template_examples(script: str, section_ids=None) -> str:
     """
     if _TEMPLATE_EXAMPLE_MARK not in script:
         return script
-    sections = management.get_script_sections(script)
+    sections = management.get_script_sections(script, ordered=True)
     changed = False
     for section_id, section in sections.items():
         if section_ids is None or section_id in section_ids:
@@ -428,11 +465,11 @@ def complete_script(
         when none is missing.
     """
     sections, added = complete_sections(
-        schema_project_path, management.get_script_sections(script), project_settings
+        schema_project_path, management.get_script_sections(script, ordered=True), project_settings
     )
     if added:
         script = "\n".join(section["full_content"] for section in sections.values())
-        sections = management.get_script_sections(script)
+        sections = management.get_script_sections(script, ordered=True)
     return script, sections, added
 
 

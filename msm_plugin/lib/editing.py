@@ -216,25 +216,23 @@ def pending_update_path(schema_project_path: str, project_settings: dict) -> str
 
 def _pending_update_template(project_settings: dict) -> str:
     notices = management.render_copyright_notices(project_settings, prefix="-- ")
-    return (
-        f"{notices}\n"
-        "-- #############################################################################\n"
-        f"-- MSM Section {CHANGES_SECTION_ID}: Non-idempotent Schema Object Changes and DROPs\n"
-        "-- -----------------------------------------------------------------------------\n"
-        "-- The changes made to the TABLEs of the development script since the last\n"
-        "-- release, written by msm.editSchema in the order they were made.\n"
-        "-- msm.prepareRelease moves them into this section of the update script of\n"
-        "-- the next release and empties it. Statements end with ; and run inside a\n"
-        "-- stored procedure, so no DELIMITER.\n"
-        "-- #############################################################################\n"
-        "\n\n"
-        "-- #############################################################################\n"
-        f"-- MSM Section {REMOVALS_SECTION_ID}: Removal of PROCEDUREs and FUNCTIONs\n"
-        "-- -----------------------------------------------------------------------------\n"
-        "-- The DROPs of PROCEDUREs and FUNCTIONs, which cannot run inside Section 240.\n"
-        "-- #############################################################################\n"
-        "\n"
+    changes = sections_lib.banner(
+        CHANGES_SECTION_ID,
+        "Non-idempotent Schema Object Changes and DROPs",
+        (
+            "The changes made to the TABLEs of the development script since the last",
+            "release, written by msm.editSchema in the order they were made.",
+            "msm.prepareRelease moves them into this section of the update script of",
+            "the next release and empties it. Statements end with ; and run inside a",
+            "stored procedure, so no DELIMITER.",
+        ),
     )
+    removals = sections_lib.banner(
+        REMOVALS_SECTION_ID,
+        "Removal of PROCEDUREs and FUNCTIONs",
+        ("The DROPs of PROCEDUREs and FUNCTIONs, which cannot run inside Section 240.",),
+    )
+    return f"{notices}\n{changes}\n\n{removals}\n"
 
 
 def _section_body(section: Optional[dict]) -> str:
@@ -244,7 +242,7 @@ def _section_body(section: Optional[dict]) -> str:
 def _pending_bodies(text: str) -> dict:
     """The section bodies of a pending update script's text, by section id;
     the routine DROPs of one written before Section 260 from its Section 290."""
-    sections = management.get_script_sections(text)
+    sections = management.get_script_sections(text, ordered=True)
     removals = sections.get(REMOVALS_SECTION_ID) or sections.get(_LEGACY_REMOVALS_SECTION_ID)
     return {
         CHANGES_SECTION_ID: _section_body(sections.get(CHANGES_SECTION_ID)),
@@ -272,7 +270,7 @@ def pending_update_text(old: Optional[str], project_settings: dict, statements: 
             the result is the empty script.
     """
     script = old if old is not None else _pending_update_template(project_settings)
-    sections = management.get_script_sections(script)
+    sections = management.get_script_sections(script, ordered=True)
     if REMOVALS_SECTION_ID not in sections:
         # Written before Section 260: made again, its statements kept
         statements = {
@@ -280,7 +278,7 @@ def pending_update_text(old: Optional[str], project_settings: dict, statements: 
             for section_id, body in _pending_bodies(script).items()
         }
         script = _pending_update_template(project_settings)
-        sections = management.get_script_sections(script)
+        sections = management.get_script_sections(script, ordered=True)
     for section_id, sql in statements.items():
         if not sql:
             continue
