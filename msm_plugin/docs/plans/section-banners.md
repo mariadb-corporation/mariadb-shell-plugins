@@ -214,11 +214,12 @@ hand it verifies the regex against the tokenizer, once per load:
   counts `\n` only (lsp-server's `docs/outline-format.md` says so). Turn
   the positions into offsets with the LSP line rule (`\r`, `\n`, `\r\n`
   each end a line) before comparing.
-- Known gap, shared by both readers: an included file whose selected text
-  does not end with a line break is glued to the next script line by the
-  SOURCE expansion, so a banner right after its directive is no banner to
-  either. Adding a line break or a warning is a change to the SOURCE rules
-  (lsp-server `docs/plans/source-includes.md`), decided separately.
+- Settled by #157 (and lsp-server's matching change): an included part
+  that does not end with a line break used to be glued to the next script
+  line by the SOURCE expansion, so a banner right after its directive was
+  no banner to either reader. The expansion now keeps the directive's own
+  line break there (msm `\n`, lsp-server the file's `\n` or `\r\n`), so
+  PR D needs no special case for it.
 
 ## Sequence
 
