@@ -877,6 +877,34 @@ def test_deployment_script_without_a_version(tmp_path, monkeypatch):
         generate_deployment_script(schema_project_path=project_path, version="1.0")
 
 
+def test_a_loop_block_with_two_placeholders_fills_both(tmp_path, monkeypatch):
+    """Every placeholder of an UPDATABLE-VERSIONS block gets its section, not
+    only the last one (docs/script-format.md lets a new section join 240's)."""
+    template = Path(lib.management.DEPLOYMENT_SCRIPT_TEMPLATE).read_text()
+    placeholder = "${section_240_non_idempotent_schema_object_changes_and_all_drops}\n"
+    assert template.count(placeholder) == 1
+    patched = tmp_path / "schema_deployment_a.b.c.sql"
+    patched.write_text(
+        template.replace(placeholder, placeholder + "${section_230_creation_of_update_helpers}\n")
+    )
+    monkeypatch.setattr(lib.management, "DEPLOYMENT_SCRIPT_TEMPLATE", str(patched))
+
+    project_path = create_new_project_folder(
+        schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER
+    )
+    prepare_release(schema_project_path=project_path, version="1.0.0", next_version="1.0.1")
+    prepare_release(schema_project_path=project_path, version="1.0.1", next_version="1.0.2")
+    update_file = os.path.join(project_path, "releases", "updates", "my_schema_1.0.0_to_1.0.1.sql")
+    lib.management.set_section_sql_content("240", "\nSELECT 'from 240';\n", update_file)
+    lib.management.set_section_sql_content("230", "\nSELECT 'from 230';\n", update_file)
+
+    with open(generate_deployment_script(schema_project_path=project_path)) as f:
+        script = f.read()
+    assert "SELECT 'from 240';" in script
+    assert script.count("SELECT 'from 230';") == 2  # 330 and the patched 340
+    assert "${section_" not in script
+
+
 def test_a_missing_release_is_named_plainly(tmp_path):
     project_path = create_new_project_folder(
         schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER

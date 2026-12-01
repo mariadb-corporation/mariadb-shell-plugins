@@ -930,6 +930,9 @@ def render_template_file(source_file_path: str, substitutions: dict) -> str:
 DEVELOPMENT_SCRIPT_TEMPLATE = os.path.join(
     Path(__file__).parent.parent, "templates", "scripts", "schema_next.sql"
 )
+DEPLOYMENT_SCRIPT_TEMPLATE = os.path.join(
+    Path(__file__).parent.parent, "templates", "scripts", "schema_deployment_a.b.c.sql"
+)
 
 
 def development_script_substitutions(project_settings: dict, version: str) -> dict:
@@ -1892,10 +1895,7 @@ def generate_deployment_script(
     )
 
     # Prepare the schema version template file
-    template_folder = os.path.join(Path(__file__).parent.parent, "templates")
-    schema_deployment_template_file_path = os.path.join(
-        template_folder, "scripts", "schema_deployment_a.b.c.sql"
-    )
+    schema_deployment_template_file_path = DEPLOYMENT_SCRIPT_TEMPLATE
     if not os.path.exists(schema_deployment_template_file_path):
         raise ValueError(
             f"The schema release version template file `{schema_deployment_template_file_path}` does not exist."
@@ -1976,10 +1976,12 @@ def generate_deployment_script(
                 if sql_content_has_no_statement(sql_content_indent):
                     sql_content_indent = ""
 
+                # Placeholders are replaced last to first, so the earlier
+                # ones' offsets still hold in the content replaced so far.
                 loop_version_content = (
-                    loop_content_template[: s.start()]
+                    loop_version_content[: s.start()]
                     + sql_content_indent
-                    + loop_content_template[s.end() :]
+                    + loop_version_content[s.end() :]
                 )
 
             loop_content += Template(loop_version_content).safe_substitute(
