@@ -1813,12 +1813,22 @@ def test_source_statements(temp_dir):
     assert substitute("  SOURCE './sections/part.sql'[ln2:ln3];", temp_dir) == (
         "  SELECT 1;\n  SELECT 2;\n"
     )
-    # Only "\n" ends a line, and a last line without one counts
+    # Only "\n" ends a line, and a last line without one counts; the
+    # directive's own line break stays, so the next line is not glued on
     with open(os.path.join(sections, "form_feed.sql"), "w") as f:
         f.write("SELECT 1;\f-- page\nSELECT 2;")
     assert expand("SOURCE './sections/form_feed.sql'[ln2:];") == (
-        "USE s;\nSELECT 2;SELECT 3;\n"
+        "USE s;\nSELECT 2;\nSELECT 3;\n"
     )
+    # A slice ending inside a line gets the line break too, a directive
+    # without one (the script's last line) adds none
+    assert expand("SOURCE './sections/part.sql'[10:18];") == "USE s;\nSELECT 1\nSELECT 3;\n"
+    assert substitute("SOURCE './sections/form_feed.sql'[ln2:];", temp_dir) == "SELECT 2;"
+    # So a section banner right after the directive is still one
+    banner = "-- ####\n-- MSM Section 150: Views\n-- ####\n"
+    expanded = substitute(f"SOURCE './sections/form_feed.sql'[ln2:];\n{banner}", temp_dir)
+    assert expanded.endswith(f"SELECT 2;\n{banner}")
+    assert "150" in lib.management.get_script_sections(expanded)
     assert expand("SOURCE './sections/form_feed.sql'[:ln-2];") == (
         "USE s;\nSELECT 1;\f-- page\nSELECT 3;\n"
     )
