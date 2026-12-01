@@ -109,11 +109,9 @@ def refused(project_path: str, reason: str, message: str) -> dict:
 def _check_not_released(project_path: str) -> None:
     # Not listed_last_released_version: a releases folder that cannot be
     # read must not pass for one without a release
-    if not os.path.isdir(os.path.join(project_path, "releases", "versions")):
-        return
     try:
         last = management.get_last_released_version(project_path)
-    except StopIteration:
+    except OSError:
         raise ValueError(
             f"The releases of the project {project_path} could not be read."
         ) from None

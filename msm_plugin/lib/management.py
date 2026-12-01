@@ -1312,6 +1312,32 @@ def get_project_settings(schema_project_path: str) -> dict:
     return project_settings
 
 
+def require_project_folder(schema_project_path: str) -> None:
+    """Refuses a path that is not a schema project folder."""
+    if schema_project_path is None:
+        raise ValueError("No schema_project_path given.")
+    if not os.path.isfile(os.path.join(schema_project_path, "msm.project.json")):
+        raise ValueError(
+            f"The path {schema_project_path} does not contain a MSM project folder. "
+            "Pass the schema_project_path of a project, or change msm's working "
+            "directory to one with msm.cd."
+        )
+
+
+def release_file_names(schema_project_path: str, folder: str) -> list[str]:
+    """The names of the files in the project's `releases/<folder>`.
+
+    A project without the folder has none of its files yet. A folder that
+    cannot be read raises OSError, so a caller never takes it for an empty one.
+    """
+    require_project_folder(schema_project_path)
+    directory = os.path.join(schema_project_path, "releases", folder)
+    if not os.path.isdir(directory):
+        return []
+    with os.scandir(directory) as entries:
+        return [entry.name for entry in entries if entry.is_file()]
+
+
 def get_released_versions(schema_project_path: str) -> list[list[int, int, int]]:
     """Returns the all released version of the database schema
 
@@ -1321,15 +1347,7 @@ def get_released_versions(schema_project_path: str) -> list[list[int, int, int]]
     Returns:
         The list of released database versions as list of list of 3 ints.
     """
-    if schema_project_path is None:
-        raise ValueError("No schema_project_path given.")
-
-    # Look at all files and get the highest version
-    files = []
-    for file in next(
-        os.walk(os.path.join(schema_project_path, "releases", "versions"))
-    )[2]:
-        files.append(file)
+    files = release_file_names(schema_project_path, "versions")
 
     versions = []
     for file in files:
@@ -1356,15 +1374,7 @@ def get_updatable_versions(schema_project_path: str) -> list[list[int, int, int]
     Returns:
         The list of updatable database versions as list of list of 3 ints.
     """
-    if schema_project_path is None:
-        raise ValueError("No schema_project_path given.")
-
-    # Look at all files and get the highest version
-    files = []
-    for file in next(os.walk(os.path.join(schema_project_path, "releases", "updates")))[
-        2
-    ]:
-        files.append(file)
+    files = release_file_names(schema_project_path, "updates")
 
     versions = []
     versions_to = []
@@ -1419,7 +1429,7 @@ def listed_last_released_version(schema_project_path: str) -> str | None:
     none, and for a folder that cannot be read, as the list still shows it."""
     try:
         last = get_last_released_version(schema_project_path)
-    except (OSError, ValueError, StopIteration):
+    except (OSError, ValueError):
         return None
     return lib.core.convert_version_list_to_str(last) if last is not None else None
 
@@ -1452,17 +1462,7 @@ def get_deployment_script_versions(
     Returns:
         The list of deployed database versions as list of list of 3 ints.
     """
-    if schema_project_path is None:
-        raise ValueError("No schema_project_path given.")
-
-    # Look at all files and get the highest version; a project without
-    # the folder has no deployment script yet
-    deployment_dir = os.path.join(schema_project_path, "releases", "deployment")
-    if not os.path.isdir(deployment_dir):
-        return []
-    files = []
-    for file in next(os.walk(deployment_dir))[2]:
-        files.append(file)
+    files = release_file_names(schema_project_path, "deployment")
 
     versions = []
     for file in files:
@@ -1850,7 +1850,7 @@ def generate_deployment_script(
 
     if not os.path.exists(version_file_path):
         raise ValueError(
-            f"The file {version_file_path} does not exist exists. Please make "
+            f"The file {version_file_path} does not exist. Please make "
             f"sure to prepare the release {version} first."
         )
 
