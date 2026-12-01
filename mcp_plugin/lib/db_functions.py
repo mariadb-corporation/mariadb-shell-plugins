@@ -205,8 +205,12 @@ _LIST_SCHEMAS_SQL = """
         END AS schema_type,
         s.SCHEMA_COMMENT as schema_comment
     FROM INFORMATION_SCHEMA.SCHEMATA s
-    ORDER BY schema_type, schema_name
+    ORDER BY schema_type, schema_name, CAST(schema_name AS BINARY)
 """
+# Its ORDER BY columns, the name last: a page sorts by them again
+# (_paged_listing). Every listing breaks a tie by the name's bytes, as names
+# that differ only in case compare equal in the column's collation.
+_LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 
 # Lists the objects of one type within a schema. Each query takes the schema
 # name as its single ? parameter. The columns returned depend on the object
@@ -223,45 +227,48 @@ _LIST_OBJECTS_SQL = {
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ?
             AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
-        ORDER BY TABLE_NAME
+        ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
     """,
     "view": """
         SELECT TABLE_NAME as name, TABLE_COMMENT as comment
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'
-        ORDER BY TABLE_NAME
+        ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
     """,
     "function": """
         SELECT ROUTINE_NAME as name
         FROM INFORMATION_SCHEMA.ROUTINES
         WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'
-        ORDER BY ROUTINE_NAME
+        ORDER BY ROUTINE_NAME, CAST(ROUTINE_NAME AS BINARY)
     """,
     "procedure": """
         SELECT ROUTINE_NAME as name
         FROM INFORMATION_SCHEMA.ROUTINES
         WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'
-        ORDER BY ROUTINE_NAME
+        ORDER BY ROUTINE_NAME, CAST(ROUTINE_NAME AS BINARY)
     """,
     "sequence": """
         SELECT SEQUENCE_NAME as name, DATA_TYPE as datatype
         FROM INFORMATION_SCHEMA.SEQUENCES
         WHERE SEQUENCE_SCHEMA = ?
-        ORDER BY SEQUENCE_NAME
+        ORDER BY SEQUENCE_NAME, CAST(SEQUENCE_NAME AS BINARY)
     """,
     "trigger": """
         SELECT TRIGGER_NAME as name
         FROM INFORMATION_SCHEMA.TRIGGERS
         WHERE TRIGGER_SCHEMA = ?
-        ORDER BY TRIGGER_NAME
+        ORDER BY TRIGGER_NAME, CAST(TRIGGER_NAME AS BINARY)
     """,
     "event": """
         SELECT EVENT_NAME as name
         FROM INFORMATION_SCHEMA.EVENTS
         WHERE EVENT_SCHEMA = ?
-        ORDER BY EVENT_NAME
+        ORDER BY EVENT_NAME, CAST(EVENT_NAME AS BINARY)
     """,
 }
+
+# The ORDER BY of every _LIST_OBJECTS_SQL query, for its pages.
+_LIST_OBJECTS_SORT = ("name",)
 
 # Looks a single object up by schema and name, one query per object type. Takes
 # the schema and object name as its two ? parameters and yields the object's
@@ -2709,6 +2716,84 @@ def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     return result_sets[0]["rows"] if result_sets else []
 
 
+# The LIKE escape character of a name prefix. Not a backslash: under the
+# NO_BACKSLASH_ESCAPES sql_mode the literal '\\' would be two characters.
+_PREFIX_ESCAPE = "!"
+
+
+def _like_prefix(text: str) -> str:
+    """A LIKE pattern matching names that start with the text as written:
+    its %, _ and escape characters taken literally."""
+    for character in (_PREFIX_ESCAPE, "%", "_"):
+        text = text.replace(character, _PREFIX_ESCAPE + character)
+    return text + "%"
+
+
+def _paged_listing(
+    sql: str,
+    params: list,
+    sort_columns: tuple[str, ...],
+    limit: Optional[int],
+    offset: int,
+    condition: str = "",
+    name_prefix: Optional[str] = None,
+) -> tuple[str, list]:
+    """A listing query, filtered and cut to one page when asked to.
+
+    The listing's own query is kept as it is and wrapped in a derived table,
+    so a filter on one of its computed columns applies before the LIMIT. A
+    derived table's ORDER BY is not kept, so the wrapper sorts again, by the
+    listing's sort columns and then by the name's bytes: names that differ
+    only in case compare equal in the server's collation, and pages must not
+    overlap or skip a row. Without a limit and a filter the query goes out
+    unchanged.
+
+    A name prefix is matched with LIKE on LOWER() of both sides, so it ignores
+    case whatever the column's collation and lower_case_table_names; its %
+    and _ are taken literally.
+
+    Args:
+        sql: The listing query.
+        params: Its parameters.
+        sort_columns: The listing's ORDER BY columns, the name last.
+        limit: The page size, None for every row.
+        offset: The rows to skip, 0 or more.
+        condition: A condition on the derived table's columns (alias
+            `listing`), or "".
+        name_prefix: Keep only names starting with this text; None or ""
+            for all.
+
+    Returns:
+        The query and its parameters.
+    """
+    # An offset of 0 is the default, not an offset asked for.
+    _check_paging(limit, offset or None)
+    if limit == 0:
+        # A page of none never ends a "short page is the last" loop.
+        raise tool_error("'limit' must be at least 1, not 0.")
+    if name_prefix is not None and not isinstance(name_prefix, str):
+        raise tool_error(f"'name_prefix' must be text, not {name_prefix!r}.")
+
+    columns = [f"listing.{column}" for column in sort_columns]
+    name = columns[-1]
+    conditions = [condition] if condition else []
+    params = list(params)
+    if name_prefix:
+        conditions.append(f"LOWER({name}) LIKE LOWER(?) ESCAPE '{_PREFIX_ESCAPE}'")
+        params.append(_like_prefix(name_prefix))
+    if limit is None and not conditions:
+        return sql, params
+
+    where = f"WHERE {' AND '.join(conditions)} " if conditions else ""
+    paged = (
+        f"SELECT * FROM ({sql}) AS listing {where}"
+        f"ORDER BY {', '.join(columns)}, CAST({name} AS BINARY)"
+    )
+    if limit is None:
+        return paged, params
+    return paged + " LIMIT ? OFFSET ?", params + [limit, offset]
+
+
 def _normalize_object_type(object_type: str) -> str:
     """Validates a database object type and normalizes it to lower case.
 
@@ -3488,20 +3573,49 @@ def register_db_tools(server, function_groups=()) -> None:
         return connection_id
 
     @tool(name="db.list_schemas", read_only=True)
-    def list_schemas(ctx: Context, connection_id: str) -> list:
+    def list_schemas(
+        ctx: Context,
+        connection_id: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        include_system_schemas: bool = True,
+        name_prefix: Optional[str] = None,
+    ) -> list:
         """Lists the database schemas available on an open connection.
 
         Args:
             connection_id: The UUID returned by db.connect.
+            limit: Return at most this many schemas (1 or more), for listing a
+                server with many schemas page by page. Leave it out for all.
+            offset: Skip this many schemas first (0 or more; needs limit).
+                The next page starts at offset + limit; a page shorter than
+                limit is the last one.
+            include_system_schemas: False lists only the schemas classified
+                as User Schema, filtered before the limit applies. Defaults to
+                True.
+            name_prefix: List only the schemas whose name starts with this
+                text, ignoring case and accents (as the server's collation
+                compares them: "cafe" also finds café); % and _ are taken
+                literally, not as wildcards. Filtered before the limit applies. Leave it out, or
+                pass "", for all.
 
         Returns:
             A list with one dict per schema, holding its name (schema_name), its
             classification as a system or user schema (schema_type) and its
-            comment (schema_comment). Only the schemas the connection's account
-            has access to are listed.
+            comment (schema_comment), sorted by schema_type, then schema_name.
+            Only the schemas the connection's account has access to are listed.
         """
+        sql, params = _paged_listing(
+            _LIST_SCHEMAS_SQL,
+            [],
+            _LIST_SCHEMAS_SORT,
+            limit,
+            offset,
+            "" if include_system_schemas else "listing.schema_type = 'User Schema'",
+            name_prefix,
+        )
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            return _query_rows(session, _LIST_SCHEMAS_SQL)
+            return _query_rows(session, sql, params)
 
     @tool(name="db.list_objects", read_only=True)
     def list_objects(
@@ -3509,6 +3623,9 @@ def register_db_tools(server, function_groups=()) -> None:
         connection_id: str,
         schema_name: str,
         object_type: str = "table",
+        limit: Optional[int] = None,
+        offset: int = 0,
+        name_prefix: Optional[str] = None,
     ) -> list:
         """Lists the objects of one type within a database schema.
 
@@ -3518,18 +3635,36 @@ def register_db_tools(server, function_groups=()) -> None:
                 db.list_schemas.
             object_type: The type of object to list: table, view, function,
                 procedure, sequence, trigger or event. Defaults to table.
+            limit: Return at most this many objects (1 or more), for listing a
+                schema with many objects page by page. Leave it out for all.
+            offset: Skip this many objects first (0 or more; needs limit).
+                The next page starts at offset + limit; a page shorter than
+                limit is the last one.
+            name_prefix: List only the objects whose name starts with this
+                text, ignoring case and accents (as the server's collation
+                compares them: "cafe" also finds café); % and _ are taken
+                literally, not as wildcards. Filtered before the limit applies. Leave it out, or
+                pass "", for all.
 
         Returns:
-            A list with one dict per object, always holding its name (name).
+            A list with one dict per object, sorted by name, always holding
+            its name (name).
             Tables and views additionally carry their comment (comment) and
             sequences their value data type (datatype). Only the objects the
             connection's account has access to are listed; an unknown schema
             yields an empty list.
         """
-        sql = _LIST_OBJECTS_SQL[_normalize_object_type(object_type)]
+        sql, params = _paged_listing(
+            _LIST_OBJECTS_SQL[_normalize_object_type(object_type)],
+            [schema_name],
+            _LIST_OBJECTS_SORT,
+            limit,
+            offset,
+            name_prefix=name_prefix,
+        )
 
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            return _query_rows(session, sql, [schema_name])
+            return _query_rows(session, sql, params)
 
     @tool(name="db.get_object_details", read_only=True)
     def get_object_details(

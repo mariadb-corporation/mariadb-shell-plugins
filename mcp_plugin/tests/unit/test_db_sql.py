@@ -495,6 +495,38 @@ async def _db_flow(uri, script_dir):
             types = {entry["schema_name"]: entry["schema_type"] for entry in listed}
             for name, (_, expected) in metadata_like.items():
                 assert types[name] == expected, name
+
+            # The same under NO_BACKSLASH_ESCAPES, where a backslash in a
+            # string literal is a plain character, a name prefix included.
+            await call(
+                "db.execute_sql",
+                {"connection_id": connection_id,
+                 "sql": "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"},
+            )
+            try:
+                mode = helpers.tool_rows(
+                    await call("db.execute_sql", {"connection_id": connection_id, "sql": "SELECT @@sql_mode AS m"})
+                )
+                assert "NO_BACKSLASH_ESCAPES" in mode[0]["m"]
+                listed = helpers.tool_list(
+                    await call("db.list_schemas", {"connection_id": connection_id})
+                )
+                types = {entry["schema_name"]: entry["schema_type"] for entry in listed}
+                for name, (_, expected) in metadata_like.items():
+                    assert types[name] == expected, f"{name} under NO_BACKSLASH_ESCAPES"
+                prefixed = helpers.tool_list(
+                    await call(
+                        "db.list_schemas",
+                        {"connection_id": connection_id, "name_prefix": "my_mariadb_rest", "limit": 5},
+                    )
+                )
+                assert [entry["schema_name"] for entry in prefixed] == ["my_mariadb_rest_service_notes"]
+            finally:
+                await call(
+                    "db.execute_sql",
+                    {"connection_id": connection_id,
+                     "sql": "SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '')"},
+                )
         finally:
             for name in metadata_like:
                 await call(
@@ -504,6 +536,8 @@ async def _db_flow(uri, script_dir):
                         "sql": f"DROP SCHEMA IF EXISTS `{name}`",
                     },
                 )
+
+        await _list_schemas_in_pages(call, connection_id)
 
         # One object of every type db.list_objects knows about. All are single
         # statements without embedded semicolons, so split_script handles them
@@ -544,21 +578,16 @@ async def _db_flow(uri, script_dir):
         assert objects_result.is_error is False
         assert len(helpers.tool_payload(objects_result)) == 11
 
-        async def list_objects(object_type=None):
-            """Calls db.list_objects, omitting object_type when not given.
-
-            Normalizes the payload back into a list: tool_payload yields None
-            for an empty list and the bare entry for a single-entry one.
-            """
-            arguments = {"connection_id": connection_id, "schema_name": schema}
+        async def list_objects(object_type=None, **arguments):
+            """Calls db.list_objects, omitting object_type when not given."""
             if object_type is not None:
                 arguments["object_type"] = object_type
-            result = await call("db.list_objects", arguments)
-            assert result.is_error is False
-            payload = helpers.tool_payload(result)
-            if payload is None:
-                return []
-            return payload if isinstance(payload, list) else [payload]
+            result = await call(
+                "db.list_objects",
+                {"connection_id": connection_id, "schema_name": schema, **arguments},
+            )
+            assert result.is_error is False, helpers.tool_payload(result)
+            return helpers.tool_list(result)
 
         # object_type defaults to table: base tables and the system-versioned
         # table, but neither the view nor the sequence.
@@ -621,6 +650,32 @@ async def _db_flow(uri, script_dir):
         )
         assert missing_schema.is_error is False
         assert (helpers.tool_payload(missing_schema) or []) == []
+
+        # Paged: two pages of 4 and 2 make up the listing; a short page is the
+        # last one.
+        first, second = await list_objects(limit=4), await list_objects(limit=4, offset=4)
+        assert [len(first), len(second)] == [4, 2]
+        assert first + second == default_tables
+        assert await list_objects(limit=4, offset=8) == []
+
+        # A name prefix: "pair_" does not take _ as a wildcard (no `pairs`),
+        # case is ignored, and it pages.
+        async def object_names(**arguments):
+            return [row["name"] for row in await list_objects(**arguments)]
+
+        assert await object_names(name_prefix="pair_") == ["pair_refs"]
+        assert await object_names(name_prefix="PAI") == ["pairs", "pair_refs"]
+        assert await object_names(name_prefix="pai", limit=1, offset=1) == ["pair_refs"]
+        assert await object_names(name_prefix="") == [row["name"] for row in default_tables]
+
+        # A bad page is refused in the tool's own words (the cases are in
+        # test_db_paging.py).
+        refused = await call(
+            "db.list_objects",
+            {"connection_id": connection_id, "schema_name": schema, "limit": 0},
+        )
+        assert refused.is_error is True
+        assert "'limit' must be at least 1" in helpers.tool_payload(refused)
 
         async def get_details(object_name, object_type=None):
             """Calls db.get_object_details, omitting object_type if not given."""
@@ -946,6 +1001,73 @@ async def _db_flow(uri, script_dir):
 
 
 _TRANSACTION_KEYS = {"transaction_rolled_back", "transaction_open", "rollback_error"}
+
+
+async def _list_schemas_in_pages(call, connection_id):
+    """db.list_schemas page by page: the pages make up the whole listing with
+    no row twice or missing, and the user-schema filter applies before the
+    limit, so a page is full of user schemas although system ones sort first."""
+
+    async def schemas(**arguments):
+        result = await call("db.list_schemas", {"connection_id": connection_id, **arguments})
+        assert result.is_error is False, helpers.tool_payload(result)
+        return helpers.tool_list(result)
+
+    async def script(statement):
+        result = await call(
+            "db.execute_sql_script",
+            {
+                "connection_id": connection_id,
+                "sql_script": "".join(f"{statement} `{name}`;\n" for name in created + look_alikes),
+            },
+        )
+        assert result.is_error is False, helpers.tool_payload(result)
+
+    created = [f"paging_schema_{i}" for i in range(5)]
+    # Names a prefix with an unescaped % or _ would also match.
+    look_alikes = ["mcpp_pref_x", "mcpp_prefXx", "mcpp_pref%x", "mcpp_prefYx", "mcpp_sales_eu"]
+    try:
+        await script("CREATE SCHEMA")
+        everything = await schemas()
+        user = [row for row in everything if row["schema_type"] == "User Schema"]
+        assert len(user) >= 5 and len(everything) > len(user)
+
+        for include_system, expected in ((True, everything), (False, user)):
+            pages, offset = [], 0
+            while True:
+                page = await schemas(limit=3, offset=offset, include_system_schemas=include_system)
+                pages += page
+                if len(page) < 3:
+                    break
+                offset += 3
+            assert pages == expected
+
+        first = await schemas(limit=2, include_system_schemas=False)
+        assert first == user[:2]
+        assert await schemas(include_system_schemas=False) == user
+
+        # A name prefix: plain text, case ignored, before the page and with
+        # the system filter; "" is no filter.
+        def names(rows):
+            return [row["schema_name"] for row in rows]
+
+        assert await schemas(name_prefix="") == everything
+        assert names(await schemas(name_prefix="paging_schema_")) == created
+        pages = [await schemas(name_prefix="PAGING_SCHEMA_", include_system_schemas=False, limit=2, offset=o) for o in (0, 2, 4)]
+        assert [names(page) for page in pages] == [created[:2], created[2:4], created[4:]]
+        assert names(await schemas(name_prefix="paging_schema!")) == []
+        assert names(await schemas(name_prefix="pagingXschema")) == []
+        assert names(await schemas(name_prefix="mcpp_pref_")) == ["mcpp_pref_x"]
+        assert names(await schemas(name_prefix="mcpp_pref%")) == ["mcpp_pref%x"]
+        assert names(await schemas(name_prefix="MCPP_Sales")) == ["mcpp_sales_eu"]
+        assert "mysql" in names(await schemas(name_prefix="MYS"))
+        assert "mysql" not in names(await schemas(name_prefix="MYS", include_system_schemas=False))
+    finally:
+        await script("DROP SCHEMA IF EXISTS")
+
+    refused = await call("db.list_schemas", {"connection_id": connection_id, "offset": 1})
+    assert refused.is_error is True
+    assert "needs a 'limit'" in helpers.tool_payload(refused)
 
 
 async def _transaction_flow(call, connection_id, schema):

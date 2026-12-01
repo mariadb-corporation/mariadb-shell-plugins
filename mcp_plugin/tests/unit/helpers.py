@@ -549,6 +549,15 @@ def tool_payload(result):
     return values
 
 
+def tool_list(result):
+    """The payload of a tool that answers a list, as a list: tool_payload
+    yields None for an empty list and the bare entry for a one-entry one."""
+    payload = tool_payload(result)
+    if payload is None:
+        return []
+    return payload if isinstance(payload, list) else [payload]
+
+
 def result_set(entry, index=0):
     """One result set of a statement's result: the first by default."""
     return entry["result_sets"][index]
