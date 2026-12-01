@@ -49,6 +49,16 @@ SECTION_BANNER = re.compile(
     re.MULTILINE,
 )
 
+# A line break: `\n`, `\r\n` or a lone `\r`, as Python's text mode (every
+# msm file read) and LSP count them.
+_LINE_BREAK = re.compile(r"\r\n?")
+
+
+def normalize_line_breaks(text: str) -> str:
+    """The text with every line break as `\\n`, as msm reads files."""
+    return _LINE_BREAK.sub("\n", text) if "\r" in text else text
+
+
 # The kind section of a deployment script, which has the deployment
 # template's order; every other script's ids ascend.
 DEPLOYMENT_KIND_ID = "003"
@@ -125,10 +135,10 @@ def _check_ids(script: str, matches: list) -> None:
 def get_script_sections(script: str) -> dict:
     """The MSM sections of a script, by id in the order of the script.
 
-    Text before the first banner is the pseudo-section `license`. A script
-    with `\\r\\n` line breaks is read as if it had `\\n`: contents and
-    positions are those of the script with every `\\r\\n` replaced, which is
-    what msm writes back.
+    Text before the first banner is the pseudo-section `license`. A
+    `\\r\\n` or a lone `\\r` is a line break, as when msm reads a file:
+    contents and positions are those of normalize_line_breaks(script),
+    which is what msm writes back.
 
     Each section: `full_content` (banner included), `sql_content` (after the
     banner), `title` (the banner's, "" for `license`), `sql_start` (where
@@ -140,7 +150,7 @@ def get_script_sections(script: str) -> dict:
         ValueError: An id appears twice, or one is lower than one before it
             in a script other than a deployment script.
     """
-    script = script.replace("\r\n", "\n")
+    script = normalize_line_breaks(script)
     matches = find_banners(script)
     _check_ids(script, matches)
 
