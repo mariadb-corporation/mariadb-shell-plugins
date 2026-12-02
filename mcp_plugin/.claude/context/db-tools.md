@@ -322,7 +322,12 @@ handling are in [connections.md](connections.md).
     `returns`; sequence/trigger/event -> a single-row `details` dict.
   - Shared plumbing: `_query_rows` (run + return rows), `_normalize_object_type`
     (case-insensitive validation against the `_LIST_OBJECTS_SQL` keys, used by BOTH
-    list_objects and get_object_details), `_parse_json_fields`.
+    list_objects and get_object_details), `_union_rows` (equality-filtered lookups as
+    one UNION ALL round trip), `_name_key` (casefolded I_S name equality).
+  - A table's `constraints`/`references` come from `_table_relations`: single-table
+    I_S lookups (no joins: a join, NOT IN or a collation-changing COLLATE makes the
+    server open every table) assembled in Python by `_assemble_constraints` and
+    `_assemble_references`, with output identical to the old joined SQL.
 
 - **Introspection SQL gotchas that are baked in on purpose**:
   - `table` listing uses `TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')` — system
@@ -342,6 +347,8 @@ handling are in [connections.md](connections.md).
 
 - **Deliberate changes to the user's supplied SQL** (each flagged to and left standing by the
   user):
+  - (The two bullets below and T9 describe the old joined constraints/references SQL;
+    `_assemble_constraints`/`_assemble_references` keep the same rules.)
   - constraints query needed `AND tc.TABLE_NAME = kcu.TABLE_NAME` — constraint names are
     unique per TABLE, not per schema, so joining on schema alone makes every table's
     `PRIMARY` match every other table's PK columns. Test pins this (two PK tables in the
@@ -350,7 +357,7 @@ handling are in [connections.md](connections.md).
     selected from it and it can duplicate a column that sits in two FKs. Restore with
     DISTINCT if fields from it are ever needed.
   - also added `ORDER BY tc.CONSTRAINT_NAME, kcu.ORDINAL_POSITION` for determinism.
-  - **T9: the four aggregates in `_OBJECT_REFERENCES_SQL` are ordered by
+  - **T9: a reference's columns (formerly the four aggregates in `_OBJECT_REFERENCES_SQL`) are ordered by
     `k.ORDINAL_POSITION`** — the column's place in the FOREIGN KEY. The user asked for
     `c.ORDINAL_POSITION` (its place in the TABLE); that was flagged as the wrong ordinal, with
     the measurement below, and the user said commit. Do not switch it back.

@@ -135,7 +135,6 @@ the log is the only place the attempt can be seen at all.
 import asyncio
 import bisect
 import datetime
-import json
 import os
 import re
 import threading
@@ -398,131 +397,75 @@ _OBJECT_COLUMNS_SQL = """
     ORDER BY c.ORDINAL_POSITION
 """
 
-# The constraints of a table, one row per constrained column. Takes the schema
-# and table name as its two ? parameters.
-#
-# The join has to match on TABLE_NAME as well: constraint names are unique per
-# table, not per schema, so joining on the schema alone makes every table's
-# PRIMARY constraint match every other table's primary key columns.
-_OBJECT_CONSTRAINTS_SQL = """
-    SELECT tc.CONSTRAINT_NAME as constraint_name,
-        tc.CONSTRAINT_TYPE as constraint_type, kcu.COLUMN_NAME AS column_name
-    FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS AS tc
-    LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS kcu
-        ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-        AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
-        AND tc.TABLE_NAME = kcu.TABLE_NAME
-    WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ?
-    ORDER BY tc.CONSTRAINT_NAME, kcu.ORDINAL_POSITION
+# The lookups db.get_object_details builds a table's constraints and its foreign
+# key relationships from. Each reads ONE information_schema table and names the
+# schema (and the table) by plain equality, which is what lets the server open
+# just those tables: a join between two information_schema tables, a NOT IN, or
+# a COLLATE that changes the column's collation makes it open every table on the
+# server instead, which costs 100 ms and more on a server with a few hundred
+# tables. (A COLLATE utf8mb3_general_ci, the column's own, does no harm.) The
+# rows are joined and grouped in Python by _table_relations().
+
+# The schemas that can hold foreign keys pointing at a table: every schema but
+# the ones the server's own tables live in, which have none. A list of schemas
+# not worth searching, not the system schemas _LIST_SCHEMAS_SQL reports.
+_USER_SCHEMAS_SQL = """
+    SELECT SCHEMA_NAME AS name
+    FROM INFORMATION_SCHEMA.SCHEMATA
+    WHERE SCHEMA_NAME NOT IN
+        ('information_schema', 'performance_schema', 'mysql', 'sys')
 """
 
-# The foreign key relationships of a table, in both directions. Takes the
-# schema and table name TWICE as its four ? parameters, once for each half of
-# the UNION: the first half are the references pointing from this table to
-# other tables (n:1), the second half those pointing from other tables to this
-# one (1:1 or 1:n, depending on whether the primary keys line up).
-#
-# The aggregates that build ref_column_names and column_mapping are ordered by
-# k.ORDINAL_POSITION - the column's place in the FOREIGN KEY, not in the table.
-# Without an ORDER BY the sequence of a composite key's columns is whatever the
-# plan produces, and the key's order is the one that means something: for
-# FOREIGN KEY (b, a) REFERENCES parent (x, y), the table's order reports
-# "a, b" with the mapping a->y, b->x, so a reader reconstructing the key from
-# that sequence gets it back inside out. Each pair is correct either way, being
-# one row.
-#
-# The two JSON_ARRAYAGGs in the PK subqueries below are deliberately left
-# unordered: they are only ever compared with JSON_CONTAINS, which ignores array
-# order (verified), so ordering them would buy nothing.
-_OBJECT_REFERENCES_SQL = """
-    SELECT MAX(c.ORDINAL_POSITION) + 100 AS position,
-        MAX(k.REFERENCED_TABLE_NAME) AS name,
-        GROUP_CONCAT(c.COLUMN_NAME ORDER BY k.ORDINAL_POSITION
-            SEPARATOR ', ') AS ref_column_names,
-        JSON_MERGE_PRESERVE(
-            JSON_OBJECT('kind', 'n:1'),
-            JSON_OBJECT('constraint',
-                CONCAT(MAX(k.CONSTRAINT_SCHEMA), '.', MAX(k.CONSTRAINT_NAME))),
-            JSON_OBJECT('to_many', FALSE),
-            JSON_OBJECT('referenced_schema', MAX(k.REFERENCED_TABLE_SCHEMA)),
-            JSON_OBJECT('referenced_table', MAX(k.REFERENCED_TABLE_NAME)),
-            JSON_OBJECT('column_mapping',
-                JSON_ARRAYAGG(JSON_OBJECT(
-                    'base', c.COLUMN_NAME,
-                    'ref', k.REFERENCED_COLUMN_NAME)
-                    ORDER BY k.ORDINAL_POSITION))
-        ) AS reference_mapping,
-        MAX(c.TABLE_SCHEMA) AS table_schema, MAX(c.TABLE_NAME) AS table_name
+# The KEY_COLUMN_USAGE columns every key lookup below returns, one row per
+# column of a PRIMARY, UNIQUE or FOREIGN KEY. Its `side` tells the caller which
+# lookup a row came from.
+_KEY_COLUMNS = """
+        k.CONSTRAINT_SCHEMA AS constraint_schema,
+        k.CONSTRAINT_NAME AS constraint_name,
+        k.TABLE_SCHEMA AS table_schema, k.TABLE_NAME AS table_name,
+        k.COLUMN_NAME AS column_name, k.ORDINAL_POSITION AS position,
+        k.REFERENCED_TABLE_SCHEMA AS referenced_schema,
+        k.REFERENCED_TABLE_NAME AS referenced_table,
+        k.REFERENCED_COLUMN_NAME AS referenced_column
+"""
+
+# The key columns of one table. Takes the schema and table name as its two ?
+# parameters.
+_TABLE_KEY_COLUMNS_SQL = f"""
+    SELECT 'own' AS side, {_KEY_COLUMNS}
     FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
-        JOIN INFORMATION_SCHEMA.COLUMNS AS c
-            ON c.TABLE_SCHEMA = k.TABLE_SCHEMA AND c.TABLE_NAME = k.TABLE_NAME
-                AND c.COLUMN_NAME=k.COLUMN_NAME
-                AND c.TABLE_SCHEMA COLLATE utf8mb3_general_ci = ?
-                AND c.TABLE_NAME COLLATE utf8mb3_general_ci = ?
-    WHERE NOT ISNULL(k.REFERENCED_TABLE_NAME)
-    GROUP BY k.CONSTRAINT_NAME, k.table_schema, k.table_name
-    UNION
-    -- Union with the references that point from other tables to the table
-    -- (1:1 and 1:n)
-    SELECT MAX(c.ORDINAL_POSITION) + 1000 AS position,
-        MAX(c.TABLE_NAME) AS name,
-        GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION
-            SEPARATOR ', ') AS ref_column_names,
-        JSON_MERGE_PRESERVE(
-            -- If the PKs of the table and the referred table are exactly the
-            -- same, this is a 1:1 relationship, otherwise an 1:n
-            JSON_OBJECT('kind', IF(JSON_CONTAINS(MAX(PK_TABLE.PK), MAX(PK_REF.PK)) = 1,
-                '1:1', '1:n')),
-            JSON_OBJECT('constraint',
-                CONCAT(MAX(k.CONSTRAINT_SCHEMA), '.', MAX(k.CONSTRAINT_NAME))),
-            JSON_OBJECT('to_many', JSON_CONTAINS(MAX(PK_TABLE.PK), MAX(PK_REF.PK)) = 0),
-            JSON_OBJECT('referenced_schema', MAX(c.TABLE_SCHEMA)),
-            JSON_OBJECT('referenced_table', MAX(c.TABLE_NAME)),
-            JSON_OBJECT('column_mapping',
-                JSON_ARRAYAGG(JSON_OBJECT(
-                    'base', k.REFERENCED_COLUMN_NAME,
-                    'ref', c.COLUMN_NAME)
-                    ORDER BY k.ORDINAL_POSITION))
-        ) AS reference_mapping,
-        MAX(k.REFERENCED_TABLE_SCHEMA) AS table_schema,
-        MAX(k.REFERENCED_TABLE_NAME) AS table_name
+    WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ?
+"""
+
+# The foreign key columns of one schema that point at a table. Takes the schema
+# searched, then the referenced table's schema and name, as its three ?
+# parameters. Run once per schema: only equality on TABLE_SCHEMA keeps the
+# server from opening the tables of every schema.
+_INCOMING_KEY_COLUMNS_SQL = f"""
+    SELECT 'incoming' AS side, {_KEY_COLUMNS}
     FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
-        JOIN INFORMATION_SCHEMA.COLUMNS AS c
-            ON c.TABLE_SCHEMA = k.TABLE_SCHEMA AND c.TABLE_NAME = k.TABLE_NAME
-                AND c.COLUMN_NAME=k.COLUMN_NAME
-        -- The PK columns of the table, e.g. ['test_fk.product.id']
-        JOIN (SELECT JSON_ARRAYAGG(CONCAT(c2.TABLE_SCHEMA, '.',
-                    c2.TABLE_NAME, '.', c2.COLUMN_NAME)) AS PK,
-                c2.TABLE_SCHEMA, c2.TABLE_NAME
-                FROM INFORMATION_SCHEMA.COLUMNS AS c2
-                WHERE c2.COLUMN_KEY = 'PRI'
-                GROUP BY c2.COLUMN_KEY, c2.TABLE_SCHEMA, c2.TABLE_NAME) AS PK_TABLE
-            ON PK_TABLE.TABLE_SCHEMA = k.REFERENCED_TABLE_SCHEMA
-                AND PK_TABLE.TABLE_NAME = k.REFERENCED_TABLE_NAME
-        -- The PK columns of the referenced table,
-        -- e.g. ['test_fk.product_part.id', 'test_fk.product.id']
-        JOIN (SELECT JSON_ARRAYAGG(PK2.PK_COL) AS PK, PK2.TABLE_SCHEMA, PK2.TABLE_NAME
-            FROM (SELECT IFNULL(
-                CONCAT(MAX(k1.REFERENCED_TABLE_SCHEMA), '.',
-                    MAX(k1.REFERENCED_TABLE_NAME), '.',
-                    MAX(k1.REFERENCED_COLUMN_NAME)),
-                CONCAT(c1.TABLE_SCHEMA, '.', c1.TABLE_NAME, '.',
-                    c1.COLUMN_NAME)) AS PK_COL,
-                c1.TABLE_SCHEMA AS TABLE_SCHEMA, c1.TABLE_NAME AS TABLE_NAME
-                FROM INFORMATION_SCHEMA.COLUMNS AS c1
-                    JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k1
-                        ON k1.TABLE_SCHEMA = c1.TABLE_SCHEMA
-                            AND k1.TABLE_NAME = c1.TABLE_NAME
-                            AND k1.COLUMN_NAME = c1.COLUMN_NAME
-                WHERE c1.COLUMN_KEY = 'PRI'
-                GROUP BY c1.COLUMN_NAME, c1.TABLE_SCHEMA, c1.TABLE_NAME) AS PK2
-                GROUP BY PK2.TABLE_SCHEMA, PK2.TABLE_NAME) AS PK_REF
-            ON PK_REF.TABLE_SCHEMA = k.TABLE_SCHEMA
-                AND PK_REF.TABLE_NAME = k.TABLE_NAME
-    WHERE k.REFERENCED_TABLE_SCHEMA COLLATE utf8mb3_general_ci = ?
-        AND k.REFERENCED_TABLE_NAME COLLATE utf8mb3_general_ci = ?
-    GROUP BY k.CONSTRAINT_NAME, c.TABLE_SCHEMA, c.TABLE_NAME
-    ORDER BY position
+    WHERE k.TABLE_SCHEMA = ? AND k.REFERENCED_TABLE_SCHEMA = ?
+        AND k.REFERENCED_TABLE_NAME = ?
+"""
+
+# The columns of one table with their place in it and whether they belong to
+# its primary key. Takes the schema and table name as its two ? parameters.
+_TABLE_COLUMN_KEYS_SQL = """
+    SELECT c.TABLE_SCHEMA AS table_schema, c.TABLE_NAME AS table_name,
+        c.COLUMN_NAME AS column_name, c.ORDINAL_POSITION AS position,
+        c.COLUMN_KEY = 'PRI' AS is_primary
+    FROM INFORMATION_SCHEMA.COLUMNS AS c
+    WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?
+"""
+
+# The constraints of one table, by name. Takes the schema and table name as its
+# two ? parameters.
+_TABLE_CONSTRAINTS_SQL = """
+    SELECT tc.CONSTRAINT_NAME AS constraint_name,
+        tc.CONSTRAINT_TYPE AS constraint_type
+    FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS AS tc
+    WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ?
+    ORDER BY tc.CONSTRAINT_NAME
 """
 
 
@@ -2716,6 +2659,331 @@ def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     return result_sets[0]["rows"] if result_sets else []
 
 
+def _union_rows(session, lookups: list) -> list:
+    """Runs lookups that return the same columns as one UNION ALL query.
+
+    One round trip instead of one per lookup. Each lookup keeps its own WHERE,
+    so each still names its tables by equality.
+
+    Args:
+        session: The open shell session to run the query on.
+        lookups: (sql, params) pairs, the sql without an ORDER BY.
+
+    Returns:
+        The rows of all lookups, empty when there are none.
+    """
+    if not lookups:
+        return []
+
+    return _query_rows(
+        session,
+        " UNION ALL ".join(sql for sql, _ in lookups),
+        [param for _, params in lookups for param in params],
+    )
+
+
+def _name_key(*names: str) -> tuple:
+    """The key two information_schema names are equal under.
+
+    The information_schema compares names with utf8mb3_general_ci, so the joins
+    done in Python ignore case as the joins in SQL did.
+    """
+    return tuple(name.casefold() for name in names)
+
+
+def _name_max(names) -> Optional[str]:
+    """MAX() over names as the information_schema orders them; NULLs ignored."""
+    names = [name for name in names if name is not None]
+
+    return max(names, key=str.casefold) if names else None
+
+
+def _table_relations(session, schema_name: str, table_name: str) -> tuple:
+    """Looks up a table's constraints and its foreign key relationships.
+
+    Every query names its tables by equality (see _USER_SCHEMAS_SQL above), so
+    the server opens this table and the tables whose foreign keys point at it,
+    plus, to find those, every table of the user schemas once: one key lookup
+    per schema, never one per row as a join would.
+
+    Args:
+        session: The open shell session to run the queries on.
+        schema_name: The table's schema.
+        table_name: The table's name.
+
+    Returns:
+        The constraints and the references, as _assemble_constraints() and
+        _assemble_references() build them.
+    """
+    schemas = [row["name"] for row in _query_rows(session, _USER_SCHEMAS_SQL)]
+    # A table in a schema the list leaves out, mysql say, may still reference
+    # itself or be referenced from its own schema.
+    if _name_key(schema_name) not in {_name_key(schema) for schema in schemas}:
+        schemas.append(schema_name)
+    key_rows = _union_rows(
+        session,
+        [(_TABLE_KEY_COLUMNS_SQL, [schema_name, table_name])]
+        + [
+            (_INCOMING_KEY_COLUMNS_SQL, [schema, schema_name, table_name])
+            for schema in schemas
+        ],
+    )
+    own = [row for row in key_rows if row["side"] == "own"]
+    incoming = [row for row in key_rows if row["side"] == "incoming"]
+
+    # The other tables whose foreign keys point at this one: a self-reference
+    # is in own already.
+    referencing = {_name_key(schema_name, table_name): None}
+    for row in incoming:
+        referencing.setdefault(
+            _name_key(row["table_schema"], row["table_name"]),
+            [row["table_schema"], row["table_name"]],
+        )
+    others = [names for names in referencing.values() if names is not None]
+    column_rows = _union_rows(
+        session,
+        [(_TABLE_COLUMN_KEYS_SQL, names) for names in [[schema_name, table_name]] + others],
+    )
+    referencing_keys = own + _union_rows(
+        session, [(_TABLE_KEY_COLUMNS_SQL, names) for names in others]
+    )
+    constraint_rows = _query_rows(
+        session, _TABLE_CONSTRAINTS_SQL, [schema_name, table_name]
+    )
+
+    return (
+        _assemble_constraints(constraint_rows, own),
+        _assemble_references(own, incoming, column_rows, referencing_keys),
+    )
+
+
+def _assemble_constraints(constraint_rows: list, key_rows: list) -> list:
+    """A table's constraints, one entry per constrained column.
+
+    A constraint without key columns, a CHECK, gets one entry with no column.
+    The entries are in constraint name order, each constraint's columns in key
+    order.
+
+    Args:
+        constraint_rows: _TABLE_CONSTRAINTS_SQL's rows for the table.
+        key_rows: _TABLE_KEY_COLUMNS_SQL's rows for the same table.
+
+    Returns:
+        Dicts with constraint_name, constraint_type and column_name.
+    """
+    columns = {
+        _name_key(group[0]["constraint_name"]): group
+        for group in _group_rows(key_rows, lambda row: _name_key(row["constraint_name"]))
+    }
+    entries = []
+    for constraint in constraint_rows:
+        name = constraint["constraint_name"]
+        for row in columns.get(_name_key(name)) or [{"column_name": None}]:
+            entries.append(
+                {
+                    "constraint_name": name,
+                    "constraint_type": constraint["constraint_type"],
+                    "column_name": row["column_name"],
+                }
+            )
+
+    return entries
+
+
+def _group_rows(rows: list, key) -> list:
+    """Groups rows by key, keeping first-seen order, each group in key order."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(key(row), []).append(row)
+
+    return [
+        sorted(group, key=lambda row: row["position"]) for group in groups.values()
+    ]
+
+
+def _assemble_references(
+    own: list, incoming: list, column_rows: list, referencing_keys: list
+) -> list:
+    """A table's foreign key relationships, in both directions.
+
+    The references pointing from the table to other tables are n:1. Those
+    pointing from other tables to it are 1:1 when the referencing table's
+    primary key, with each column that is itself a foreign key column read as
+    the column it references, lies within this table's primary key, and 1:n
+    otherwise. An incoming reference is left out when either table has no
+    primary key.
+
+    A reference's columns are in the order the FOREIGN KEY lists them, not the
+    order of the table: for FOREIGN KEY (b, a) REFERENCES parent (x, y) the
+    table's order would read "a, b" and map a->y, b->x, which gives the key
+    back inside out.
+
+    Args:
+        own: _TABLE_KEY_COLUMNS_SQL's rows for the table.
+        incoming: _INCOMING_KEY_COLUMNS_SQL's rows for the table, from every
+            schema.
+        column_rows: _TABLE_COLUMN_KEYS_SQL's rows for the table and for every
+            table in incoming.
+        referencing_keys: _TABLE_KEY_COLUMNS_SQL's rows for every table in
+            incoming, this one included.
+
+    Returns:
+        One dict per foreign key, ordered by position: position (the place of
+        its last column in the table, plus 100 for an outgoing and 1000 for an
+        incoming one), name (the table at the other end), ref_column_names,
+        reference_mapping, and the table_schema and table_name of the table
+        referenced.
+    """
+    tables = {}
+    for row in column_rows:
+        table = tables.setdefault(
+            _name_key(row["table_schema"], row["table_name"]),
+            {
+                "schema": row["table_schema"],
+                "table": row["table_name"],
+                "positions": {},
+                "primary": [],
+            },
+        )
+        if row["is_primary"]:
+            table["primary"].append(row["column_name"])
+        table["positions"][_name_key(row["column_name"])] = row["position"]
+
+    def in_table(group: list) -> tuple:
+        """The table a group's rows belong to, and the rows of its columns.
+
+        Only the columns COLUMNS shows count, as with the inner join to COLUMNS
+        the old query made: a user may see a key column there without seeing
+        the column itself.
+        """
+        table = tables.get(
+            _name_key(group[0]["table_schema"], group[0]["table_name"])
+        )
+        if table is None:
+            return None, []
+
+        return table, [
+            row
+            for row in group
+            if _name_key(row["column_name"]) in table["positions"]
+        ]
+
+    def position(table: dict, rows: list) -> int:
+        return max(table["positions"][_name_key(row["column_name"])] for row in rows)
+
+    # The rows of one foreign key share its name and the table it references.
+    def constraint(row: dict) -> str:
+        return f"{row['constraint_schema']}.{row['constraint_name']}"
+
+    references = []
+    for group in _group_rows(
+        [row for row in own if row["referenced_table"] is not None],
+        lambda row: _name_key(row["constraint_name"]),
+    ):
+        table, rows = in_table(group)
+        if not rows:
+            continue
+        referenced_table = rows[0]["referenced_table"]
+        references.append(
+            {
+                "position": position(table, rows) + 100,
+                "name": referenced_table,
+                "ref_column_names": ", ".join(row["column_name"] for row in rows),
+                "reference_mapping": {
+                    "kind": "n:1",
+                    "constraint": constraint(rows[0]),
+                    "to_many": False,
+                    "referenced_schema": rows[0]["referenced_schema"],
+                    "referenced_table": referenced_table,
+                    "column_mapping": [
+                        {"base": row["column_name"], "ref": row["referenced_column"]}
+                        for row in rows
+                    ],
+                },
+                "table_schema": table["schema"],
+                "table_name": table["table"],
+            }
+        )
+
+    # Each primary key column of a referencing table, as the column it points
+    # at when it is a foreign key column itself.
+    key_columns = {}
+    for row in referencing_keys:
+        key_columns.setdefault(
+            _name_key(row["table_schema"], row["table_name"], row["column_name"]),
+            [],
+        ).append(row)
+
+    def primary_key(table: dict) -> list:
+        entries = []
+        for column in table["primary"]:
+            rows = key_columns.get(
+                _name_key(table["schema"], table["table"], column), []
+            )
+            if not rows:
+                continue
+            referenced = [
+                _name_max(row[field] for row in rows)
+                for field in (
+                    "referenced_schema",
+                    "referenced_table",
+                    "referenced_column",
+                )
+            ]
+            entries.append(
+                ".".join(referenced)
+                if None not in referenced
+                else f"{table['schema']}.{table['table']}.{column}"
+            )
+
+        return entries
+
+    # Every incoming row points at this table; none counts if it has no
+    # primary key.
+    target = incoming and tables.get(
+        _name_key(incoming[0]["referenced_schema"], incoming[0]["referenced_table"])
+    )
+    target_key = {
+        f"{target['schema']}.{target['table']}.{column}"
+        for column in (target["primary"] if target else [])
+    }
+    for group in _group_rows(
+        incoming if target_key else [],
+        lambda row: _name_key(
+            row["constraint_name"], row["table_schema"], row["table_name"]
+        ),
+    ):
+        source, rows = in_table(group)
+        if not rows:
+            continue
+        source_key = primary_key(source)
+        if not source_key:
+            continue
+        one_to_one = set(source_key) <= target_key
+        references.append(
+            {
+                "position": position(source, rows) + 1000,
+                "name": source["table"],
+                "ref_column_names": ", ".join(row["column_name"] for row in rows),
+                "reference_mapping": {
+                    "kind": "1:1" if one_to_one else "1:n",
+                    "constraint": constraint(rows[0]),
+                    "to_many": not one_to_one,
+                    "referenced_schema": source["schema"],
+                    "referenced_table": source["table"],
+                    "column_mapping": [
+                        {"base": row["referenced_column"], "ref": row["column_name"]}
+                        for row in rows
+                    ],
+                },
+                "table_schema": rows[0]["referenced_schema"],
+                "table_name": rows[0]["referenced_table"],
+            }
+        )
+
+    return sorted(references, key=lambda reference: reference["position"])
+
+
 # The LIKE escape character of a name prefix. Not a backslash: under the
 # NO_BACKSLASH_ESCAPES sql_mode the literal '\\' would be two characters.
 _PREFIX_ESCAPE = "!"
@@ -2811,31 +3079,6 @@ def _normalize_object_type(object_type: str) -> str:
         )
 
     return normalized
-
-
-def _parse_json_fields(rows: list, field: str) -> list:
-    """Expands a JSON column returned as text into real Python values.
-
-    Leaves the value untouched if it is not a JSON string, so the rows are
-    usable whether the server hands the column back as text or the shell has
-    already converted it.
-
-    Args:
-        rows (list): The rows to patch up, modified in place.
-        field (str): The name of the JSON column.
-
-    Returns:
-        The same list of rows.
-    """
-    for row in rows:
-        value = row.get(field)
-        if isinstance(value, str):
-            try:
-                row[field] = json.loads(value)
-            except ValueError:
-                pass
-
-    return rows
 
 
 def _drop_connections_on(uri: str, kind: str, mcp_user_id=None) -> int:
@@ -3729,16 +3972,8 @@ def register_db_tools(server, function_groups=()) -> None:
                 )
 
             if normalized == "table":
-                details["constraints"] = _query_rows(
-                    session, _OBJECT_CONSTRAINTS_SQL, object_id
-                )
-                # The reference mapping is assembled as JSON by the server, so
-                # it arrives as a string that has to be expanded to stay usable.
-                details["references"] = _parse_json_fields(
-                    _query_rows(
-                        session, _OBJECT_REFERENCES_SQL, object_id + object_id
-                    ),
-                    "reference_mapping",
+                details["constraints"], details["references"] = _table_relations(
+                    session, schema_name, object_name
                 )
             elif normalized in ("function", "procedure"):
                 rows = _query_rows(
