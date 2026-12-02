@@ -211,6 +211,22 @@ def test_no_tools_are_registered_without_an_install(tmp_path, monkeypatch, capsy
     assert "not registered" in capsys.readouterr().err
 
 
+def test_an_older_release_is_named_when_the_tools_are_not_registered(
+    tmp_path, monkeypatch, capsys
+):
+    """After a pin bump the log says what is installed and how to move on."""
+    monkeypatch.setattr(general, "get_data_home", lambda: str(tmp_path))
+    os.makedirs(general.get_migrator_path("v0.0.1"))
+    server = _FakeServer()
+
+    migrator_functions.register_migrator_tools(server)
+
+    assert server.registered == []
+    err = capsys.readouterr().err
+    assert "installed: v0.0.1" in err
+    assert "carries their configuration over" in err
+
+
 def test_all_four_tools_are_registered_with_an_install(fake_install):
     """With the tooling installed, the four migrator tools are registered."""
     server = _FakeServer()
@@ -565,6 +581,67 @@ def test_accepting_load_failures_sends_the_gate_variable_as_zero(
     )
 
     assert recorded_run[-1][1]["env"]["MIGRATOR_BLOCK_ON_LOAD_FAILURES"] == "0"
+
+
+def test_findings_without_a_detail_line_run_to_the_end_of_the_output(
+    fake_install, configured_connections, monkeypatch
+):
+    """The Detail line ends the block when it is there; it need not be."""
+    stdout = (
+        "LOAD FAILURES: 1 object(s) the target will reject.\n"
+        "  VIEW               shop.v1  (view, error 1064)\n"
+        f"{migrator_functions._GATE_STOP_MARKER} and the source has load failures.\n"
+    )
+    monkeypatch.setattr(
+        migrator_functions.subprocess, "run",
+        lambda command, **kw: subprocess.CompletedProcess(command, 1, stdout=stdout, stderr=""),
+    )
+    _write_valid_config()
+
+    decision = migrator_functions._invoke("run", "one_step", None, 60, True)["load_failures"]
+
+    assert decision["findings"][0] == "VIEW               shop.v1  (view, error 1064)"
+    assert decision["detail"] is None
+
+
+def test_the_detail_file_is_returned_with_the_findings(
+    fake_install, configured_connections, gate_stopped_run
+):
+    _write_valid_config()
+
+    decision = migrator_functions._invoke("run", "one_step", None, 60, True)["load_failures"]
+
+    assert decision["detail"] == "/x/precheck/load_failures.tsv"
+
+
+def test_a_gate_stop_is_recognised_from_the_report_alone(
+    fake_install, configured_connections, monkeypatch
+):
+    """A reworded Stopping line still comes back as the decision.
+
+    The gate records its own message in report.json, which the plugin reads
+    whatever the printed wording; the findings file is then named instead.
+    """
+    out_dir = os.path.join("artifacts", "gated")
+
+    def fake_run(command, **kwargs):
+        report_dir = os.path.join(fake_install, out_dir)
+        os.makedirs(report_dir)
+        with open(os.path.join(report_dir, "report.json"), "w") as handle:
+            json.dump({"success": False, "message": "Stopped at the load-failure gate."}, handle)
+        return subprocess.CompletedProcess(command, 1, stdout="Halting.\n", stderr="")
+
+    monkeypatch.setattr(migrator_functions.subprocess, "run", fake_run)
+    _write_valid_config()
+
+    outcome = migrator_functions._invoke("run", "one_step", out_dir, 60, True)
+
+    decision = outcome["load_failures"]
+    assert decision["decision_required"] is True
+    assert decision["findings"] == []
+    assert decision["detail"] == os.path.join(
+        fake_install, out_dir, "precheck", "load_fail_objects.tsv"
+    )
 
 
 def test_other_failures_carry_no_load_failure_decision(

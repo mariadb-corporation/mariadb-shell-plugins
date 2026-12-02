@@ -71,7 +71,7 @@ from mcp_plugin.lib import config, general, setup_migrator
 
 # The tooling's configuration and the template it follows, both relative to the
 # install directory. The example is the tooling's own and is never written to.
-MIGRATION_CONFIG = os.path.join("config", "migration.yaml")
+MIGRATION_CONFIG = setup_migrator.MIGRATOR_CONFIG
 MIGRATION_CONFIG_EXAMPLE = os.path.join("config", "migration.yaml.example")
 
 # The orchestrator, run as a module out of the install directory.
@@ -89,8 +89,15 @@ DEFAULT_COMMAND_TIMEOUT = 3600
 # over the YAML env block, so a value in the configuration cannot undo it.
 BLOCK_ON_LOAD_FAILURES_ENV = "MIGRATOR_BLOCK_ON_LOAD_FAILURES"
 
-# What the orchestrator prints when that gate stops a run (exit code 1).
+# What the orchestrator prints when that gate stops a run (exit code 1), and
+# the message it records in the run's report.json. Either one is taken as the
+# gate: the report survives a rewording of the printed line, the printed line a
+# run that could not write its report.
 _GATE_STOP_MARKER = f"Stopping: {BLOCK_ON_LOAD_FAILURES_ENV}=1"
+_GATE_REPORT_MESSAGE = "Stopped at the load-failure gate."
+
+# Where the gate's findings are written, relative to the artifacts directory.
+_GATE_FINDINGS_FILE = os.path.join("precheck", "load_fail_objects.tsv")
 
 # How much of the orchestrator's output to hand back. Enough to see what it did
 # and why it stopped, bounded so a chatty run cannot flood a client's context.
@@ -496,12 +503,12 @@ def _run_orchestrator(
         "stderr": _tail(result.stderr),
     }
     if result.returncode != 0 and _GATE_STOP_MARKER in (result.stdout or ""):
-        outcome["load_failures"] = _load_failure_decision(command, result.stdout)
+        outcome["load_failures"] = _load_failure_decision(result.stdout)
 
     return outcome
 
 
-def _load_failure_decision(command: str, stdout: str) -> dict:
+def _load_failure_decision(stdout: str, detail: Optional[str] = None) -> dict:
     """Describes a run stopped by the load-failure gate as a decision.
 
     The stop is a precheck result, not a tool error: nothing was wrong with the
@@ -509,21 +516,27 @@ def _load_failure_decision(command: str, stdout: str) -> dict:
     waiting to be told whether to go on. ``resume`` can stop here too, because
     the gate fires again on a resumed precheck.
 
+    The findings are the lines of the orchestrator's ``LOAD FAILURES:``
+    block. A stop recognised from the report alone may come with none, and
+    then ``detail`` - the file the gate read them from - is where they are.
+
     Args:
-        command (str): The subcommand that was stopped.
-        stdout (str): Its standard output.
+        stdout (str): The stopped run's standard output.
+        detail (str): The findings file, for when the output does not name it.
 
     Returns:
-        A dict with the findings and how to re-run accepting them.
+        A dict with the findings, the file holding them and how to re-run
+        accepting them.
     """
     findings = []
     in_block = False
-    for line in stdout.splitlines():
+    for line in (stdout or "").splitlines():
         if line.startswith("LOAD FAILURES:"):
             in_block = True
             continue
         if in_block:
             if line.strip().startswith("Detail:"):
+                detail = line.strip()[len("Detail:"):].strip()
                 break
             if line.strip():
                 findings.append(line.strip())
@@ -537,6 +550,7 @@ def _load_failure_decision(command: str, stdout: str) -> dict:
             "the source or proceed anyway."
         ),
         "findings": findings,
+        "detail": detail,
         "if_user_accepts": (
             "Re-run with accept_load_failures=true. Use migrator.resume with "
             "the same 'out' to keep the steps already done (the gate fires "
@@ -642,10 +656,17 @@ def register_migrator_tools(server, function_groups=()) -> None:
         None
     """
     if not setup_migrator.is_installed():
+        older = setup_migrator.older_releases()
         general.log_event(
             "migration tools not registered: the MySQL-to-MariaDB migration "
             f"tooling ({general.MIGRATOR_VERSION}) is not installed in "
             f"'{general.get_migrator_root()}'"
+            + (
+                f" (installed: {', '.join(older)}; download "
+                f"{general.MIGRATOR_VERSION} with 'mariadb-shell -- mcp setup', "
+                "which carries their configuration over)"
+                if older else ""
+            )
         )
         return
 
@@ -842,5 +863,14 @@ def _invoke(
     outcome["mode"] = mode
     outcome["out_dir"] = out_dir
     outcome["report"] = _read_report(outcome["install_dir"], out_dir)
+    report = outcome["report"] if isinstance(outcome["report"], dict) else {}
+    if (
+        not outcome["succeeded"]
+        and "load_failures" not in outcome
+        and report.get("message") == _GATE_REPORT_MESSAGE
+    ):
+        outcome["load_failures"] = _load_failure_decision(
+            "", os.path.join(outcome["install_dir"], out_dir, _GATE_FINDINGS_FILE)
+        )
 
     return outcome

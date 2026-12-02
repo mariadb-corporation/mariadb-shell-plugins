@@ -334,22 +334,24 @@ def test_the_setup_option_follows_what_is_installed(migrator_data_path, monkeypa
     # Declined, so it is still installed.
     assert os.path.isfile(os.path.join(target_dir, "mariadb-migrator"))
 
-    # Another release being configured does NOT turn the option into an update:
-    # a different release is removed and downloaded again.
+    # A pin bump offers the new release, installed beside the old one rather
+    # than after deleting it.
+    pinned = general.MIGRATOR_VERSION
     monkeypatch.setattr(general, "MIGRATOR_VERSION", "v9.9.9")
-    assert setup_migrator.menu_label() == "Remove the MySQL-to-MariaDB migration tooling"
-    answers.append(True)
-    setup_migrator.manage()
-    assert "Remove" in asked[-1][0]
-    # Removing leaves the data home as it was before any of this.
-    assert not os.path.exists(target_dir)
-    assert os.listdir(migrator_data_path) == []
-
-    # And with it gone, the configured release is what a download installs.
+    assert "Download" in setup_migrator.menu_label()
     answers.append(True)
     setup_migrator.manage()
     assert "v9.9.9" in asked[-1][0]
-    assert setup_migrator.installed_versions() == ["v9.9.9"]
+    assert setup_migrator.installed_versions() == sorted([pinned, "v9.9.9"])
+
+    # With the configured release there, removing takes every release, and
+    # leaves the data home as it was before any of this.
+    assert setup_migrator.menu_label() == "Remove the MySQL-to-MariaDB migration tooling"
+    answers.append(True)
+    setup_migrator.manage()
+    assert "all 2 installed releases" in asked[-1][0]
+    assert not os.path.exists(target_dir)
+    assert os.listdir(migrator_data_path) == []
 
 
 def test_removing_the_tooling_takes_every_release_and_any_leftovers(
@@ -432,10 +434,9 @@ def test_a_release_the_pin_moved_past_is_named_and_still_removable(
     assert "not downloaded yet" in output
     assert "Other releases installed: v1.3.0-beta" in output
 
-    # ... but something IS installed, so the step on offer is removing it: with
-    # removal being all-or-nothing, offering a download would leave the old
-    # release with no way of ever being removed.
-    assert "Remove" in setup_migrator.menu_label()
+    # ... so the step on offer is downloading it, beside the older release,
+    # whose configuration it then carries over.
+    assert "Download" in setup_migrator.menu_label()
 
 
 def test_an_archive_cannot_write_outside_the_target_directory(
@@ -534,9 +535,8 @@ def test_releases_install_side_by_side(migrator_data_path, monkeypatch):
     """Downloading a second release leaves the first one where it is.
 
     This is what the release-in-the-path buys: bumping the pin does not extract
-    a new release over the top of an old one. The menu will not get here - with
-    something installed it offers removal (see menu_label) - but download() is
-    the function that has to be right about it either way.
+    a new release over the top of an old one, which is what a pin bump's
+    download does (see menu_label).
     """
     _stub_download(monkeypatch, _SOURCE_ARCHIVE)
     pinned = general.MIGRATOR_VERSION
@@ -553,6 +553,91 @@ def test_releases_install_side_by_side(migrator_data_path, monkeypatch):
 
     # No working directories left behind by either download.
     assert sorted(os.listdir(general.get_migrator_root())) == both
+
+
+def _release_with_config(version, contents="mode: one_step\n", runs=False):
+    """Makes an installed release, with a configuration and maybe a run."""
+    release = general.get_migrator_path(version)
+    os.makedirs(os.path.join(release, "config"))
+    with open(os.path.join(release, setup_migrator.MIGRATOR_CONFIG), "w") as handle:
+        handle.write(contents)
+    if runs:
+        os.makedirs(os.path.join(release, "artifacts", "run_one_step_1"))
+    return release
+
+
+def test_a_pin_bump_carries_the_newest_configuration_over(
+    migrator_data_path, monkeypatch, capsys
+):
+    """The configuration a user wrote survives the pin moving on.
+
+    Newest by release number, not by name: v1.10.0 sorts before v1.9.0 as text.
+    """
+    _stub_download(monkeypatch, _SOURCE_ARCHIVE)
+    _release_with_config("v1.9.0", "mode: staged\n")
+    _release_with_config("v1.10.0", "mode: one_step\n", runs=True)
+    # A release without a configuration is passed over.
+    os.makedirs(general.get_migrator_path("v1.11.0"))
+    monkeypatch.setattr(general, "MIGRATOR_VERSION", "v2.0.0")
+    assert setup_migrator.older_releases() == ["v1.11.0", "v1.10.0", "v1.9.0"]
+
+    target_dir = setup_migrator.download()
+    setup_migrator.report_carry_over(target_dir)
+
+    copied = os.path.join(target_dir, setup_migrator.MIGRATOR_CONFIG)
+    with open(copied) as handle:
+        assert handle.read() == "mode: one_step\n"
+    assert stat.S_IMODE(os.stat(copied).st_mode) == 0o600
+    output = capsys.readouterr().out
+    assert "Configuration copied from v1.10.0" in output
+    # The old runs are named, not moved: only the configured release is driven.
+    assert os.path.join(general.get_migrator_path("v1.10.0"), "artifacts") in output
+    assert "cannot be resumed with v2.0.0" in output
+    assert "v1.9.0" not in output
+
+
+def test_a_configuration_already_there_is_never_replaced(migrator_data_path, monkeypatch):
+    _release_with_config("v1.0.0", "mode: staged\n")
+    target_dir = _release_with_config(general.MIGRATOR_VERSION, "mode: binlog\n")
+
+    assert setup_migrator.carry_over_config(target_dir) is None
+    with open(os.path.join(target_dir, setup_migrator.MIGRATOR_CONFIG)) as handle:
+        assert handle.read() == "mode: binlog\n"
+
+
+def test_the_menu_download_carries_the_configuration_over(
+    migrator_data_path, migrator_bin_home, monkeypatch, capsys
+):
+    _stub_download(monkeypatch, _SOURCE_ARCHIVE)
+    monkeypatch.setattr(setup_prompts, "yes_no", lambda message, default=True: True)
+    monkeypatch.setattr(setup_migrator, "provision", lambda target_dir: "the-venv")
+    _release_with_config("v0.0.1")
+
+    setup_migrator.manage()
+
+    assert os.path.isfile(
+        os.path.join(general.get_migrator_path(), setup_migrator.MIGRATOR_CONFIG)
+    )
+    assert "Configuration copied from v0.0.1" in capsys.readouterr().out
+
+
+def test_a_failed_carry_over_does_not_stop_the_install(
+    migrator_data_path, migrator_bin_home, monkeypatch, capsys
+):
+    _stub_download(monkeypatch, _SOURCE_ARCHIVE)
+    monkeypatch.setattr(setup_prompts, "yes_no", lambda message, default=True: True)
+    monkeypatch.setattr(setup_migrator, "provision", lambda target_dir: "the-venv")
+
+    def failing_carry_over(target_dir):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(setup_migrator, "carry_over_config", failing_carry_over)
+
+    setup_migrator.manage()
+
+    output = capsys.readouterr().out
+    assert "Could not copy the configuration of an older release: disk full" in output
+    assert "wrapper installed as" in output
 
 
 # --- The venv, the dependencies and the wrapper ----------------------------
