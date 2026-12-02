@@ -7,7 +7,7 @@
   },
   "scripts": {
     "lint": "eslint .",
-    "test": "vitest --run --typecheck && vitest --run"
+    "test": "vitest --run --typecheck"
   },
   "keywords": [
     "MRS",

@@ -99,13 +99,9 @@ export interface IMrsTriggerProperties extends IMrsMethodProperties {
     priority?: number;
 }
 
-// A mixin base class needs a constructor that takes `...args: any[]`.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Constructor<T = object> = new (...args: any[]) => T;
-
 export class Mrs {
     public static schema(properties?: IMrsSchemaProperties) {
-        return <Class extends Constructor>(
+        return <Class extends abstract new (...args: never) => object>(
             baseClass: Class,
             context: ClassDecoratorContext<Class>,
         ) => {
@@ -143,20 +139,11 @@ export class Mrs {
                 // print(`    ### All mrsTriggers: ${JSON.stringify(mrsTriggers, undefined, 4)}`);
             }
             // print("################################")
-
-            return class extends baseClass {};
         };
     };
 
     public static module(properties?: IMrsSchemaProperties) {
-        // Set property defaults
-        properties ??= {};
-        properties = {
-            ...properties,
-            type: properties.type ?? "SCRIPT_MODULE",
-        };
-
-        return Mrs.schema(properties);
+        return Mrs.schema({ ...properties, type: properties?.type ?? "SCRIPT_MODULE" });
     }
 
     public static script(properties?: IMrsScriptProperties) {

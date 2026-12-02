@@ -33,11 +33,7 @@ export class MockRow implements IMrsRow {
     }
 
     public getField = (name: string) => {
-        if (this.#data[name] !== undefined) {
-            return this.#data[name];
-        }
-
-        return undefined;
+        return this.#data[name];
     };
 }
 

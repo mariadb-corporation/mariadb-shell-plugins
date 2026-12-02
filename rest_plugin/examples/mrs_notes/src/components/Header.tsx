@@ -45,12 +45,10 @@ export default class Header extends Component<IHeaderProps> {
                 <Icon name="sakilaIcon" styleClass={styles.sakilaIconStyle}></Icon>
                 <h1 onClick={() => {
                     showPage("notes");
-                }}
-                onKeyPress={() => { /** */ }} tabIndex={-1}>MRS <span>Notes</span></h1>
+                }}>MRS <span>Notes</span></h1>
                 <p onClick={() => {
                     showPage("user");
-                }}
-                onKeyPress={() => { /** */ }} role="button" tabIndex={-2}>{userNick ?? ""}</p>
+                }} role="button">{userNick ?? ""}</p>
                 <Icon name="userIcon" styleClass={styles.userIconStyle} onClick={() => {
                     showPage("user");
                 }} />

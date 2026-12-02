@@ -26,7 +26,7 @@
 import { SqlError, describe, it } from "../mrs/mrs.js";
 import { MrsScriptModule } from "../src/MrsScriptModule.js";
 
-void describe("MRS Script tests", async () => {
+await describe("MRS Script tests", async () => {
 
     await it("helloWorld", async () => {
         const greeting = await MrsScriptModule.helloWorld();

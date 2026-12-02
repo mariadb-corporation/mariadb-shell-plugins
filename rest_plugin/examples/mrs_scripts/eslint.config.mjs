@@ -23,19 +23,21 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-// Self-contained: these rules were inherited from the MySQL Shell GUI frontend's eslint.config.mjs, which is not
-// part of this repository.
+// Self-contained, so the project lints on its own: these rules were inherited from the MySQL Shell GUI frontend's
+// eslint.config.mjs, which is not part of this repository. rest_plugin/sdk/typescript and the examples in
+// rest_plugin/examples keep copies of the same rules; change them together.
 
 import eslint from "@eslint/js";
-import tslint from "typescript-eslint";
+import { defineConfig } from "eslint/config";
+import tseslint from "typescript-eslint";
 import stylistic from "@stylistic/eslint-plugin";
 import jsdoc from "eslint-plugin-jsdoc";
 import preferArrow from "eslint-plugin-prefer-arrow";
 
-export default tslint.config(
+export default defineConfig(
     eslint.configs.recommended,
-    ...tslint.configs.strictTypeChecked,
-    ...tslint.configs.stylisticTypeChecked,
+    tseslint.configs.strictTypeChecked,
+    tseslint.configs.stylisticTypeChecked,
     jsdoc.configs["flat/recommended"],
     {
         ignores: [
@@ -49,31 +51,18 @@ export default tslint.config(
     {
         plugins: {
             "@stylistic": stylistic,
-            jsdoc,
             "prefer-arrow": preferArrow,
         },
         languageOptions: {
-            ecmaVersion: "latest",
-            parser: tslint.parser,
             parserOptions: {
-                projectService: {
-                    defaultProject: "tsconfig.json",
-                },
+                projectService: true,
                 tsconfigRootDir: import.meta.dirname,
-                sourceType: "module",
                 ecmaFeatures: {
                     jsx: true,
                 },
             },
         },
         rules: {
-            // Some base rules must be disabled as they return wrong results.
-            // There are specialized rules instead in the typescript eslint rule section.
-            "no-explicit-any": "off",
-            "no-use-before-define": "off",
-            "no-shadow": "off",
-            "lines-between-class-members": "off",
-            "camelcase": "off",
             "no-fallthrough": [
                 "warn",
                 {
@@ -152,9 +141,6 @@ export default tslint.config(
             "no-useless-concat": [
                 "warn",
             ],
-            "no-useless-constructor": [
-                "off",
-            ],
             "no-useless-escape": [
                 "warn",
             ],
@@ -167,15 +153,8 @@ export default tslint.config(
                 },
             ],
             "no-constant-condition": "off",
-            "max-len": [
-                "error",
-                {
-                    ignoreRegExpLiterals: false,
-                    ignoreStrings: false,
-                    code: 120,
-                },
-            ],
-            "brace-style": ["error", "1tbs", { allowSingleLine: false }],
+            "@stylistic/max-len": ["error", { code: 120 }],
+            "@stylistic/brace-style": "error",
             "curly": ["error", "all"],
             "arrow-body-style": ["error", "always"],
             "prefer-arrow/prefer-arrow-functions": [
@@ -186,7 +165,7 @@ export default tslint.config(
                     classPropertiesAllowed: false,
                 },
             ],
-            "keyword-spacing": ["error", { after: true }],
+            "@stylistic/keyword-spacing": "error",
             "no-restricted-syntax": [
                 "error",
                 {
@@ -252,7 +231,6 @@ export default tslint.config(
                     beforeBlockComment: false,
                 },
             ],
-            "@stylistic/prefer-regexp-exec": "off",
             "@stylistic/lines-between-class-members": [
                 "error",
                 {
@@ -337,13 +315,9 @@ export default tslint.config(
                     },
                 },
             ],
-            "@typescript-eslint/adjacent-overload-signatures": "error",
-            "@typescript-eslint/no-explicit-any": "error",
             "@typescript-eslint/no-namespace": "off",
             "@typescript-eslint/no-non-null-assertion": "off",
             "@typescript-eslint/no-unnecessary-type-parameters": "off",
-            "@typescript-eslint/interface-name-prefix": "off",
-            "@typescript-eslint/member-delimiter-style": "off",
             "@typescript-eslint/member-ordering": [
                 "error",
                 {
@@ -399,7 +373,6 @@ export default tslint.config(
                 },
             ],
             "@typescript-eslint/restrict-template-expressions": "off",
-            "@typescript-eslint/restrict-plus-operands": "error",
             "@typescript-eslint/no-unnecessary-condition": ["error", { allowConstantLoopConditions: true }],
             "@typescript-eslint/no-extraneous-class": "off",
             "@typescript-eslint/array-type": ["error", { default: "array-simple" }],
@@ -409,8 +382,6 @@ export default tslint.config(
             "@typescript-eslint/no-empty-object-type": "off",
             "@typescript-eslint/no-generated-empty-object-type": "off",
             "@typescript-eslint/explicit-member-accessibility": "error",
-            "@typescript-eslint/prefer-for-of": "error",
-            "@typescript-eslint/prefer-function-type": "error",
             "@typescript-eslint/no-deprecated": "off",
             "@typescript-eslint/no-base-to-string": "off",
             "@typescript-eslint/prefer-regexp-exec": "off",
@@ -421,15 +392,9 @@ export default tslint.config(
             "@typescript-eslint/require-await": "off",
 
             "jsdoc/check-alignment": "error",
-            "jsdoc/check-indentation": "off",
             "jsdoc/require-param-type": "off",
             "jsdoc/require-returns-type": "off",
-            "jsdoc/no-undefined-types": [
-                "off", // Requires a comment syntax incompatible with VS Code.
-                {
-                    markVariablesAsUsed: false,
-                },
-            ],
+            "jsdoc/no-undefined-types": "off", // Requires a comment syntax incompatible with VS Code.
             "jsdoc/tag-lines": [
                 "error",
                 "any",
