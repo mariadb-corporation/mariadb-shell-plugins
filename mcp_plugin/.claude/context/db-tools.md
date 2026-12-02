@@ -320,6 +320,21 @@ handling are in [connections.md](connections.md).
     table -> `columns`+`constraints`+`references`; view -> `columns` only;
     function/procedure -> `parameters` (name, mode, datatype, parameter_default) +
     `returns`; sequence/trigger/event -> a single-row `details` dict.
+  - `db.get_schema_columns(connection_id, schema_name, object_names=None, limit=None,
+    offset=0)` -> `{schema, objects: [{name, type (table|view), comment, columns,
+    keys, foreign_keys}], has_more_pages (with limit only)}`. For the language server's
+    catalog: one call per schema instead of one get_object_details per table. Three
+    `_SCHEMA_*_SQL` queries, each over ONE information_schema table filtered by equality
+    only: a join between information_schema tables, a NOT IN or a collation-changing
+    COLLATE makes the server open every table on the server. Key types come from the
+    name (`PRIMARY` is the primary key), not from TABLE_CONSTRAINTS. Paging and
+    `object_names` pick the objects in Python; for a subset of at most
+    `_TABLE_LOOKUPS_MAX` objects `_schema_lookup()` adds `AND TABLE_NAME = ?` per table
+    (one UNION ALL through `_union_rows`), so only those tables are opened; otherwise the whole schema is read
+    (TABLE_NAME IN (...) would not narrow it). Matched up in `_schema_columns()`.
+    Columns share `_COLUMN_FIELDS` with get_object_details; key columns share `_KEY_COLUMNS`, `_name_key` and `_group_rows` with its relations; `_TABLE_TYPES` is the one list of a table's TABLE_TYPEs. Incoming foreign keys from
+    other schemas are deliberately left out (would need a lookup per schema);
+    `include_incoming` is the agreed later extension.
   - Shared plumbing: `_query_rows` (run + return rows), `_normalize_object_type`
     (case-insensitive validation against the `_LIST_OBJECTS_SQL` keys, used by BOTH
     list_objects and get_object_details), `_union_rows` (equality-filtered lookups as

@@ -246,7 +246,7 @@ def test_the_read_only_hint_survives_the_renaming(tenant_config):
 # Every tool that changes nothing, by group; the others may not carry the hint
 _READS = {
     "db.list_connections", "db.list_schemas", "db.list_objects",
-    "db.get_object_details",
+    "db.get_object_details", "db.get_schema_columns",
     "dba.list_vendors", "dba.list_vendor_object_support", "dba.get_vendor_object_info",
     "dba.get_vendor_object_settings_info", "dba.validate_vendor_object_settings",
     "dba.list_vendor_objects", "dba.get_vendor_object_status",

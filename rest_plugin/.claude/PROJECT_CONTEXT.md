@@ -335,3 +335,26 @@ packages with msm_plugin and mcp_plugin.
   `session` option was dropped on 2026-10-12, when #73 was closed.)
 - `run_tests.py -k "a or b"` is quoted with `shlex.quote` now; a pattern that misses the
   sandbox-deploying fixture still works because `init_mrs` is session-scoped.
+- **TypeScript SDK and examples** (`sdk/typescript`, `examples/mrs_notes`,
+  `examples/mrs_scripts`): `npm test` in the SDK is `vitest --run --typecheck` (runtime tests
+  plus the `*.test-d.ts` type tests). The three `eslint.config.mjs` are flat configs
+  (`defineConfig` from `eslint/config`, `typescript-eslint`, `@stylistic/*` rules,
+  `projectService: true`) kept in step by hand; a comment in each says so. `npm run build`
+  in the SDK leaves a `tsconfig.tsbuildinfo` that is not gitignored: never commit it.
+- **mrs_scripts bundles run as a classic script in GraalJS** (the REST Daemon's script
+  runtime): no top-level `await`, so the test entry calls `void describe(...)`. The example
+  uses the MariaDB names (`mariadb_rest_service`, `msm_schema_version`, `?` placeholders).
+  Its content set is served under the module's own request path (`/testScripts/...`), not
+  the content set's (`/mrsScripts`).
+- **REST Daemon caches a REST user's roles from the first sign-in.** It invalidates the user
+  cache only on `mrs_user` audit rows, so `GRANT REST ROLE` to a user who has already signed
+  in has no effect (403) until the daemon restarts. In tests, grant before the first sign-in
+  or restart the daemon. (The metadata does audit `mrs_user_has_role`; the fix belongs in
+  the daemon's `query_changes_auth_user.cc`.)
+- **REST user setup that works:** `CREATE REST USER "u"@"MRS" IDENTIFIED BY ...` (no `ON
+  SERVICE`), then `GRANT REST ROLE "Full Access" ON ANY SERVICE TO "u"@"MRS"` (`Full Access`
+  is a global role; without `ON ANY SERVICE` it is not found).
+- **Signing in to an MRS auth app from a script is SCRAM, not a JSON password.** POST
+  `{authApp, user, nonce, sessionType: "bearer"}` to `<service>/authentication/login`, then
+  `{clientProof, nonce, state: "response"}` with the proof from PBKDF2-SHA256 + HMAC over the
+  server's salt, iterations and nonce; the second answer carries the bearer token.

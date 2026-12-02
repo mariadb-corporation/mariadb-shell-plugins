@@ -219,13 +219,14 @@ _LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 # Sequences and views have their own TABLE_TYPE in INFORMATION_SCHEMA.TABLES,
 # so they do not show up in the table listing; system-versioned tables do have
 # to be included there explicitly, as they are typed SYSTEM VERSIONED rather
-# than BASE TABLE.
+# than BASE TABLE. _TABLE_TYPES lists the TABLE_TYPEs of a table.
+_TABLE_TYPES = "'BASE TABLE', 'SYSTEM VERSIONED'"
 _LIST_OBJECTS_SQL = {
-    "table": """
+    "table": f"""
         SELECT TABLE_NAME as name, TABLE_COMMENT as comment
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ?
-            AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+            AND TABLE_TYPE IN ({_TABLE_TYPES})
         ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
     """,
     "view": """
@@ -274,11 +275,11 @@ _LIST_OBJECTS_SORT = ("name",)
 # comment, so it doubles as the existence check for db.get_object_details. Only
 # triggers have no comment of their own in the INFORMATION_SCHEMA.
 _OBJECT_BASIC_SQL = {
-    "table": """
+    "table": f"""
         SELECT TABLE_COMMENT as comment
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-            AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+            AND TABLE_TYPE IN ({_TABLE_TYPES})
     """,
     "view": """
         SELECT TABLE_COMMENT as comment
@@ -371,12 +372,9 @@ _ROUTINE_PARAMETERS_SQL = """
     ORDER BY ORDINAL_POSITION
 """
 
-# The columns of a table or view, in ordinal position order. Takes the schema
-# and object name as its two ? parameters. The INFORMATION_SCHEMA columns are
-# collated explicitly so comparing them against the parameters cannot fail with
-# an illegal mix of collations.
-_OBJECT_COLUMNS_SQL = """
-    SELECT
+# The fields db.get_object_details and db.get_schema_columns report for a
+# column, read from INFORMATION_SCHEMA.COLUMNS AS c.
+_COLUMN_FIELDS = """
         c.COLUMN_NAME AS name,
         c.COLUMN_TYPE AS datatype,
         c.IS_NULLABLE = 'NO' AS not_null,
@@ -391,11 +389,52 @@ _OBJECT_COLUMNS_SQL = """
         c.COLUMN_DEFAULT AS column_default,
         c.CHARACTER_SET_NAME AS charset,
         c.COLLATION_NAME collation
-    FROM INFORMATION_SCHEMA.COLUMNS AS c
+"""
+
+# The columns of a table or view, in ordinal position order. Takes the schema
+# and object name as its two ? parameters. The INFORMATION_SCHEMA columns are
+# collated explicitly so comparing them against the parameters cannot fail with
+# an illegal mix of collations.
+_OBJECT_COLUMNS_SQL = f"""
+    SELECT
+{_COLUMN_FIELDS}    FROM INFORMATION_SCHEMA.COLUMNS AS c
     WHERE c.TABLE_SCHEMA COLLATE utf8mb3_general_ci = ?
         AND c.TABLE_NAME COLLATE utf8mb3_general_ci = ?
     ORDER BY c.ORDINAL_POSITION
 """
+
+# The lookups of db.get_schema_columns. Each reads one information_schema
+# table and names the schema by plain equality, so the server opens the tables
+# of that schema only: a join between two information_schema tables, a NOT IN,
+# or a COLLATE that changes the column's collation makes it open every table on
+# the server. Each takes the schema as its one ? parameter; _schema_lookup()
+# adds the table's name, which narrows what is opened to that table.
+
+# The tables and views of a schema, in db.list_objects' order.
+_SCHEMA_OBJECTS_SQL = f"""
+    SELECT TABLE_NAME AS name,
+        IF(TABLE_TYPE = 'VIEW', 'view', 'table') AS type,
+        TABLE_COMMENT AS comment
+    FROM INFORMATION_SCHEMA.TABLES
+    WHERE TABLE_SCHEMA = ?
+        AND TABLE_TYPE IN ({_TABLE_TYPES}, 'VIEW')
+    ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
+"""
+
+# The columns of the tables and views of a schema. Sorted by
+# _SCHEMA_COLUMNS_ORDER, each table's columns in ordinal position order.
+_SCHEMA_COLUMNS_SQL = f"""
+    SELECT c.TABLE_NAME AS table_name, c.ORDINAL_POSITION AS position,
+{_COLUMN_FIELDS}    FROM INFORMATION_SCHEMA.COLUMNS AS c
+    WHERE c.TABLE_SCHEMA = ?"""
+_SCHEMA_COLUMNS_ORDER = "table_name, position"
+
+# The key columns of a schema's tables, _SCHEMA_KEY_COLUMNS_SQL, follow
+# _KEY_COLUMNS below.
+
+# The most tables db.get_schema_columns looks up one by one, as one UNION ALL
+# query; more, or all of the schema, and it reads the whole schema instead.
+_TABLE_LOOKUPS_MAX = 100
 
 # The lookups db.get_object_details builds a table's constraints and its foreign
 # key relationships from. Each reads ONE information_schema table and names the
@@ -428,6 +467,17 @@ _KEY_COLUMNS = """
         k.REFERENCED_TABLE_NAME AS referenced_table,
         k.REFERENCED_COLUMN_NAME AS referenced_column
 """
+
+# The key columns of a schema's tables - primary, unique and foreign - for
+# db.get_schema_columns. A primary key is always named PRIMARY, which no other
+# key may be, so the names tell the keys apart without a lookup in
+# TABLE_CONSTRAINTS. Sorted by _SCHEMA_KEY_COLUMNS_ORDER, each key's columns in
+# the order it lists them.
+_SCHEMA_KEY_COLUMNS_SQL = f"""
+    SELECT {_KEY_COLUMNS}
+    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
+    WHERE k.TABLE_SCHEMA = ?"""
+_SCHEMA_KEY_COLUMNS_ORDER = "table_name, constraint_name, position"
 
 # The key columns of one table. Takes the schema and table name as its two ?
 # parameters.
@@ -2641,6 +2691,16 @@ def _check_paging(limit: Optional[int], offset: Optional[int] = None) -> None:
         raise tool_error("An 'offset' needs a 'limit' to go with it.")
 
 
+def _check_page_limit(limit: Optional[int], offset: int) -> None:
+    """Refuses paging a listing can not go by: see _check_paging(), and a
+    limit of 0, as a page of none never ends a "short page is the last"
+    loop."""
+    # An offset of 0 is the default, not an offset asked for.
+    _check_paging(limit, offset or None)
+    if limit == 0:
+        raise tool_error("'limit' must be at least 1, not 0.")
+
+
 def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     """Runs a query and returns just its rows.
 
@@ -2659,7 +2719,7 @@ def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     return result_sets[0]["rows"] if result_sets else []
 
 
-def _union_rows(session, lookups: list) -> list:
+def _union_rows(session, lookups: list, order: str = "") -> list:
     """Runs lookups that return the same columns as one UNION ALL query.
 
     One round trip instead of one per lookup. Each lookup keeps its own WHERE,
@@ -2668,6 +2728,8 @@ def _union_rows(session, lookups: list) -> list:
     Args:
         session: The open shell session to run the query on.
         lookups: (sql, params) pairs, the sql without an ORDER BY.
+        order: The ORDER BY columns of the whole result, by their aliases;
+            "" for none.
 
     Returns:
         The rows of all lookups, empty when there are none.
@@ -2677,7 +2739,8 @@ def _union_rows(session, lookups: list) -> list:
 
     return _query_rows(
         session,
-        " UNION ALL ".join(sql for sql, _ in lookups),
+        " UNION ALL ".join(sql for sql, _ in lookups)
+        + (f" ORDER BY {order}" if order else ""),
         [param for _, params in lookups for param in params],
     )
 
@@ -2984,6 +3047,158 @@ def _assemble_references(
     return sorted(references, key=lambda reference: reference["position"])
 
 
+def _schema_lookup(
+    session, sql: str, order: str, schema_name: str, table_names: Optional[list]
+) -> list:
+    """Runs one of the _SCHEMA_*_SQL lookups, sorted by its order.
+
+    Args:
+        session: The open shell session to run the query on.
+        sql: The lookup.
+        order: Its ORDER BY columns.
+        schema_name: The schema to look in.
+        table_names: Look up just these tables, one UNION ALL branch each so
+            the server opens only them; None for every table of the schema.
+
+    Returns:
+        The rows found.
+    """
+    if table_names is None:
+        return _union_rows(session, [(sql, [schema_name])], order)
+
+    return _union_rows(
+        session,
+        [(f"{sql} AND TABLE_NAME = ?", [schema_name, name]) for name in table_names],
+        order,
+    )
+
+
+def _schema_columns(
+    session,
+    schema_name: str,
+    object_names: Optional[list],
+    limit: Optional[int],
+    offset: int,
+) -> dict:
+    """Describes the tables and views of a schema, as db.get_schema_columns.
+
+    Three queries, each naming the schema by equality (see _SCHEMA_OBJECTS_SQL
+    above). For a few of its objects, a page or the ones named, the columns
+    and keys are looked up table by table, so the server opens just those
+    tables; for most or all of them, schema by schema. The rows are matched up
+    in Python, ignoring case as the information_schema compares names.
+
+    Args:
+        session: The open shell session to run the queries on.
+        schema_name: The schema to describe.
+        object_names: Only these tables and views, or None for all of them.
+        limit: The most objects to describe, None for all.
+        offset: The objects to skip first.
+
+    Returns:
+        The schema's name (schema) and its objects (objects), plus
+        has_more_pages when a limit was given.
+    """
+    every_object = _query_rows(session, _SCHEMA_OBJECTS_SQL, [schema_name])
+    objects = every_object
+    if object_names is not None:
+        wanted = {_name_key(name) for name in object_names}
+        objects = [entry for entry in objects if _name_key(entry["name"]) in wanted]
+
+    result = {"schema": schema_name}
+    if limit is not None:
+        result["has_more_pages"] = len(objects) > offset + limit
+        objects = objects[offset : offset + limit]
+    if not objects:
+        # Nothing to look up.
+        return {**result, "objects": []}
+
+    table_names = (
+        [entry["name"] for entry in objects]
+        if len(objects) < len(every_object) and len(objects) <= _TABLE_LOOKUPS_MAX
+        else None
+    )
+
+    # The objects by their exact name, and by their name ignoring case where
+    # that is unambiguous: a server with case-sensitive table names may hold
+    # both `T` and `t` in one schema, which must stay two objects.
+    described = {}
+    folded = {}
+    for entry in objects:
+        entry = dict(entry)
+        entry["columns"] = []
+        if entry["type"] == "table":
+            entry["keys"] = []
+            entry["foreign_keys"] = []
+        described[entry["name"]] = entry
+        name = _name_key(entry["name"])
+        folded[name] = None if name in folded else entry
+
+    def described_as(table_name: str) -> Optional[dict]:
+        entry = described.get(table_name)
+
+        return entry if entry is not None else folded.get(_name_key(table_name))
+
+    for row in _schema_lookup(
+        session, _SCHEMA_COLUMNS_SQL, _SCHEMA_COLUMNS_ORDER, schema_name, table_names
+    ):
+        entry = described_as(row.pop("table_name"))
+        if entry is not None:
+            del row["position"]
+            entry["columns"].append(row)
+
+    # One group per key, in the order the rows come: by table, then by name.
+    # The rows of one key carry its table's and its own name exactly alike.
+    for rows in _group_rows(
+        _schema_lookup(
+            session,
+            _SCHEMA_KEY_COLUMNS_SQL,
+            _SCHEMA_KEY_COLUMNS_ORDER,
+            schema_name,
+            table_names,
+        ),
+        lambda row: (
+            row["table_name"],
+            row["constraint_name"],
+            row["referenced_table"] is None,
+        ),
+    ):
+        key = rows[0]
+        entry = described_as(key["table_name"])
+        if entry is None or entry["type"] != "table":
+            continue
+        columns = [row["column_name"] for row in rows]
+        if key["referenced_table"] is None:
+            entry["keys"].append(
+                {
+                    "name": key["constraint_name"],
+                    "type": "PRIMARY KEY"
+                    if key["constraint_name"] == "PRIMARY"
+                    else "UNIQUE",
+                    "columns": columns,
+                }
+            )
+        else:
+            entry["foreign_keys"].append(
+                {
+                    "name": key["constraint_name"],
+                    "columns": columns,
+                    "referenced_schema": key["referenced_schema"],
+                    "referenced_table": key["referenced_table"],
+                    "referenced_columns": [row["referenced_column"] for row in rows],
+                }
+            )
+
+    for entry in described.values():
+        if entry["type"] == "table":
+            # The primary key first, the unique keys after it by name.
+            entry["keys"].sort(key=lambda key: key["type"] != "PRIMARY KEY")
+
+    result["objects"] = list(described.values())
+
+    return result
+
+
 # The LIKE escape character of a name prefix. Not a backslash: under the
 # NO_BACKSLASH_ESCAPES sql_mode the literal '\\' would be two characters.
 _PREFIX_ESCAPE = "!"
@@ -3034,11 +3249,7 @@ def _paged_listing(
     Returns:
         The query and its parameters.
     """
-    # An offset of 0 is the default, not an offset asked for.
-    _check_paging(limit, offset or None)
-    if limit == 0:
-        # A page of none never ends a "short page is the last" loop.
-        raise tool_error("'limit' must be at least 1, not 0.")
+    _check_page_limit(limit, offset)
     if name_prefix is not None and not isinstance(name_prefix, str):
         raise tool_error(f"'name_prefix' must be text, not {name_prefix!r}.")
 
@@ -4005,6 +4216,61 @@ def register_db_tools(server, function_groups=()) -> None:
                 details["details"] = rows[0] if rows else {}
 
             return details
+
+    @tool(name="db.get_schema_columns", read_only=True)
+    def get_schema_columns(
+        ctx: Context,
+        connection_id: str,
+        schema_name: str,
+        object_names: Optional[list[str]] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> dict:
+        """Describes the tables and views of a schema in one call.
+
+        For reading a whole schema's columns and keys at once, as code
+        completion needs them, rather than one db.get_object_details call per
+        table. Its cost follows the size of the schema, not of the server:
+        for a page or a few named objects only the tables described have
+        their columns and keys read, though the schema's list of tables and
+        views is always read in full.
+
+        Args:
+            connection_id: The UUID returned by db.connect.
+            schema_name: The schema to describe, as returned by
+                db.list_schemas.
+            object_names: Describe only these tables and views, ignoring case,
+                for refreshing a few after a change. Names the schema does not
+                hold are left out. Leave it out for all of them.
+            limit: Describe at most this many objects (1 or more), for a schema
+                with many objects page by page. Leave it out for all.
+            offset: Skip this many objects first (0 or more; needs limit).
+                The next page starts at offset + limit.
+
+        Returns:
+            A dict with the schema's name (schema) and its tables and views
+            (objects), sorted by name as db.list_objects sorts them. Each object
+            holds its name, type (table or view), comment and its columns in
+            ordinal position order, as db.get_object_details reports them. A
+            table also holds:
+
+            - keys: its primary key first, then its unique keys by name, each
+              with its name, type (PRIMARY KEY or UNIQUE) and columns in key
+              order
+            - foreign_keys: the foreign keys it holds, by name, each with its
+              name, columns, referenced_schema, referenced_table and
+              referenced_columns, both column lists in key order
+
+            Foreign keys of other tables that point at a table are not listed;
+            those within the schema are in the foreign_keys of the tables that
+            hold them. With a limit, has_more_pages says whether objects follow
+            the page. Only the objects the connection's account has access to
+            are described; an unknown schema yields no objects.
+        """
+        _check_page_limit(limit, offset)
+
+        with use_session(connection_id, general.get_client_identity(ctx)) as session:
+            return _schema_columns(session, schema_name, object_names, limit, offset)
 
     @tool(name="db.execute_sql")
     def execute_sql(
