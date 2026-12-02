@@ -23,8 +23,4 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-export class SqlError extends Error {
-    constructor(msg: string) {
-        super(msg);
-    }
-};
+export class SqlError extends Error {}

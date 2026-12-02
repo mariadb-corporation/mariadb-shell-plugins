@@ -24,11 +24,11 @@
  */
 
 import { MockResultSet } from "./MockResultSet.js";
-import { Session } from "./Session.js"
+import { Session } from "./Session.js";
 import { SqlError } from "./SqlError.js";
 
 export class MockSession extends Session {
-    static #instance: MockSession;
+    static #instance: MockSession | undefined;
     #runSqlTestBuffer: IDictionary[][] = [];
 
     public constructor() {
@@ -42,11 +42,10 @@ export class MockSession extends Session {
     }
 
     public pushRunSqlResults(...res: IDictionary[][]): void {
-        for (let r of res) {
+        for (const r of res) {
             this.#runSqlTestBuffer.push(r);
         }
     };
-
 
     public get runSqlTestBuffer() {
         return this.#runSqlTestBuffer;
@@ -64,6 +63,12 @@ export class MockSession extends Session {
     };
 }
 
-export function getSession(readOnly?: boolean): MockSession {
+/**
+ * Returns the mock session, which stands in for the MRS session in tests.
+ *
+ * @param readOnly Ignored by the mock.
+ * @returns The singleton mock session.
+ */
+export const getSession = (readOnly?: boolean): MockSession => {
     return new MockSession();
 };

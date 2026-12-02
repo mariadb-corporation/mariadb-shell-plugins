@@ -26,18 +26,15 @@
 import { MockSession } from "./MockSession.js";
 
 export class MockRow implements IMrsRow {
-    #data: IDictionary
+    #data: IDictionary;
 
     public constructor(data: IDictionary) {
         this.#data = data;
     }
 
     public getField = (name: string) => {
-        if (this.#data[name] !== undefined) {
-            return this.#data[name];
-        }
-        return undefined;
-    }
+        return this.#data[name];
+    };
 }
 
 export class MockResultSet implements IMrsResultSet {
@@ -49,7 +46,9 @@ export class MockResultSet implements IMrsResultSet {
         this.#nextResult = this.#session.runSqlTestBuffer.shift();
     }
 
-    public fetchOneObject = (): IDictionary | null => { return this.#nextResult?.shift() ?? null; }
+    public fetchOneObject = (): IDictionary | null => {
+        return this.#nextResult?.shift() ?? null;
+    };
 
     public fetchOne = (): IMrsRow | null => {
         const row = this.fetchOneObject();
@@ -58,10 +57,10 @@ export class MockResultSet implements IMrsResultSet {
         }
 
         return null;
-    }
+    };
 
     public fetchAll = (): IMrsRow[] => {
-        let rows: IMrsRow[] = [];
+        const rows: IMrsRow[] = [];
 
         let row = this.fetchOne();
         while (row !== null) {
@@ -70,10 +69,11 @@ export class MockResultSet implements IMrsResultSet {
         }
 
         return rows;
-    }
+    };
 
     public nextResult = (): boolean => {
         this.#nextResult = this.#session.runSqlTestBuffer.shift();
+
         return this.#session.runSqlTestBuffer.length > 0;
-    }
+    };
 }
