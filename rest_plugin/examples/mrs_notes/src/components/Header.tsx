@@ -46,7 +46,7 @@ export default class Header extends Component<IHeaderProps> {
                 <h1 onClick={() => {
                     showPage("notes");
                 }}
-                onKeyPress={() => { /** */ }} role="button" tabIndex={-1}>MRS <span>Notes</span></h1>
+                onKeyPress={() => { /** */ }} tabIndex={-1}>MRS <span>Notes</span></h1>
                 <p onClick={() => {
                     showPage("user");
                 }}

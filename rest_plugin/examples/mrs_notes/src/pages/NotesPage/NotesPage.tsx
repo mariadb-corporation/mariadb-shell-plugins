@@ -54,7 +54,7 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
     private noteContentChangeTimer: ReturnType<typeof setTimeout> | null = null;
     private checkPendingInvitationTimer: ReturnType<typeof setTimeout> | null = null;
     private infoMessageResetTimer: ReturnType<typeof setTimeout> | null = null;
-    private readonly noteInputRef = createRef();
+    private readonly noteInputRef = createRef<HTMLTextAreaElement>();
     private addingNote = false;
     private addingNoteTextBuffer: string | null = null;
 
@@ -183,7 +183,7 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
                 }
             }
         } catch (e) {
-            showError(e as Error);
+            showError(e);
         }
     };
 
@@ -307,7 +307,7 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
             // of the active note so the user can overwrite the default text easily
             await this.refreshNotes(newNote.id, selectText);
         } catch (e) {
-            showError(e as Error);
+            showError(e);
         } finally {
             this.addingNote = false;
         }
@@ -406,10 +406,10 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
      * @param selectAll If set to true, the whole note text is selected
      */
     private readonly setTextAreaFocus = (selectAll?: boolean): void => {
-        (this.noteInputRef.current as HTMLInputElement).focus();
+        this.noteInputRef.current?.focus();
 
         if (selectAll !== undefined && selectAll) {
-            (this.noteInputRef.current as HTMLInputElement).select();
+            this.noteInputRef.current?.select();
         }
     };
 
@@ -495,7 +495,7 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
                 try {
                     void this.updateNote(activeNote);
                 } catch (e) {
-                    showError(e as Error);
+                    showError(e);
                 }
             }, 500);
         } else if (!this.addingNote) {
@@ -506,7 +506,7 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
                 try {
                     void this.addNote(content, false);
                 } catch (e) {
-                    showError(e as Error);
+                    showError(e);
                 }
             }, 500);
         } else {
@@ -530,7 +530,7 @@ export default class Notes extends Component<INotesPageProps, INotesPageState> {
 
             this.setState({ pendingInvitation: typeof pendingInvitation === "undefined" ? false : true });
         } catch (e) {
-            showError(e as Error);
+            showError(e);
         }
 
         // Start a 10s timer to check if new invitations have been created

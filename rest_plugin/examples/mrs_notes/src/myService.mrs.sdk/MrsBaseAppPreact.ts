@@ -97,7 +97,9 @@ export abstract class MrsBaseApp<Service extends MrsBaseService, Props, State ex
         globalThis.localStorage.removeItem(`${this.appName}AuthApp`);
         globalThis.localStorage.removeItem(`${this.appName}BuiltInAuth`);
         globalThis.history.pushState({}, document.title, globalThis.location.pathname);
-        this.setState({ authenticating: false, error: undefined }, void this.afterLogout);
+        this.setState({ authenticating: false, error: undefined }, () => {
+            void this.afterLogout();
+        });
     };
 
     /**
