@@ -267,7 +267,8 @@ and to do the same for anything else a tool covers: a client run from a shell
 needs the password on its command line or in its environment, where it lands
 in the process list, in logs and in the transcript the model provider sees.
 What no tool covers is left to the clients. They also tell the agent never to
-ask for a password and to deploy sandboxes with a random password. For a
+ask for a password, and to deploy sandboxes without passing a password so that
+`sandbox.deploy` sets a random one of its own. For a
 missing server, a server that does not authenticate has the agent ask the user
 to add it with `mariadb-shell -- mcp setup`; a multi-tenant or OAuth server,
 whose connections come from a sign-in or from its administrator, has the agent
@@ -500,11 +501,13 @@ shell's `sandbox` global object. Sandbox instances are only meant for local test
 | `sandbox.version` | `sandbox.version` |
 
 `sandbox.deploy` registers the instance as a connection, `mariadb://root@127.0.0.1:<port>`,
-that `db.connect` opens, with the root password in the secret store. Its description asks an agent for a random
-password, which it then never needs again. The shell refuses a deploy without a
-password. An empty string is accepted and gives root no password - which, with the
-default `allow_root_from` of `%`, opens root to any host that can reach the port - so
-the description tells the agent to pass one only when the user asks for it. `sandbox.stop` uses the stored password where the
+that `db.connect` opens, with the root password in the secret store. Its description tells an agent to
+leave `password` out: `sandbox.deploy` then generates a random root password (24 letters
+and digits), stores it with the connection and never returns it, so it appears in no tool
+call, reply or log. A password is passed only when the user asks for a particular one. An
+empty string is accepted and gives root no password - which, with the default
+`allow_root_from` of `%`, opens root to any host that can reach the port - so the
+description tells the agent to pass one only when the user asks for it. `sandbox.stop` uses the stored password where the
 shutdown needs it (on Windows), so it does not have to be passed again.
 
 A sandbox can have a MariaDB REST Daemon (see [REST Daemon tools](#rest-daemon-tools-rest)).

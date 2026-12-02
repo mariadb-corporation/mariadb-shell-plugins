@@ -55,9 +55,11 @@ def test_the_instructions_rule_out_the_command_line_clients():
         "Never ask the user for a database password",
         "mcp setup",
         "fine for what no tool here covers",
-        "freshly generated random password",
+        "leave its password out",
+        "only when the user explicitly asks",
     ):
         assert marker in instructions
+    assert "freshly generated" not in instructions
 
 
 def test_the_instructions_mention_only_the_groups_served():
@@ -110,7 +112,7 @@ def test_a_sandbox_without_db_promises_no_connection():
     )
 
     assert "sandbox.deploy" in sandbox_only
-    assert "never need it again" not in sandbox_only
+    assert "never need it" not in sandbox_only
     assert "db." not in sandbox_only
     assert "db.connect opens like any other" in with_db
 
