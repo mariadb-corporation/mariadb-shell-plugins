@@ -43,6 +43,8 @@ this machine does not have yet.
 
 import contextlib
 import os
+import secrets
+import string
 from typing import Optional
 
 from mcp_plugin.lib import config, general, restd, sandbox_servers
@@ -57,6 +59,21 @@ _SERVER_SOURCE_DESCRIPTIONS = {
     sandbox_servers.SOURCE_INSTALLED: "already downloaded",
     sandbox_servers.SOURCE_DOWNLOADED: "downloaded now",
 }
+
+
+# Letters and digits only: the password must survive a connection URI, an
+# option file and a shell command line unquoted, and 24 of them carry about
+# 140 bits.
+_GENERATED_PASSWORD_ALPHABET = string.ascii_letters + string.digits
+_GENERATED_PASSWORD_LENGTH = 24
+
+
+def _generate_password() -> str:
+    """A random root password for a sandbox whose caller passed none."""
+    return "".join(
+        secrets.choice(_GENERATED_PASSWORD_ALPHABET)
+        for _ in range(_GENERATED_PASSWORD_LENGTH)
+    )
 
 
 def _is_listening(port: int) -> bool:
@@ -201,21 +218,22 @@ def register_sandbox_tools(server, function_groups=()) -> None:
         """Deploys a new MariaDB sandbox instance on localhost.
 
         A plain standalone instance of the server on the PATH, at
-        mariadbd_path or of the requested server_version is started with its
-        root password set and left running. It is registered as a connection
-        that db.connect opens, its root password kept in the secret store:
-        work with it through the db.* tools, never by running the mariadb
-        client or mariadb-shell from a shell.
+        mariadbd_path or of the requested server_version is started with a
+        random root password and left running. It is registered as a
+        connection that db.connect opens, its root password kept in the
+        secret store: work with it through the db.* tools, never by running
+        the mariadb client or mariadb-shell from a shell.
 
         Args:
             port: The port the new instance will listen on.
-            password: The root password. Required. Pass a freshly generated
-                random one (16 or more letters and digits) unless the user
-                asks for a particular password; it is stored with the
-                connection, so never repeat it in a command, a file or a
-                reply. Never pass an empty string unless the user explicitly
-                asks: root then has no password, and with the default
-                allow_root_from anyone who can reach the port logs in.
+            password: Leave this out: a random root password is generated,
+                stored with the connection and never shown, and db.connect
+                opens the instance without it. Pass one only when the user
+                explicitly asks for a particular root password, and never
+                repeat it in a command, a file or a reply. Never pass an
+                empty string unless the user explicitly asks: root then has
+                no password, and with the default allow_root_from anyone who
+                can reach the port logs in.
             sandbox_dir: Path to deploy in. Leave empty for the default
                 sandbox path.
             allow_root_from: Host pattern for a remote root account to create.
@@ -262,6 +280,12 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             # Only run when certificates are generated.
             await general.require_allowed_executable(ctx, openssl_path)
 
+        # Generated here, not by the agent: a password the agent made up sits
+        # in its tool call, and so in the transcript and the client's logs.
+        # "" is kept: it is the explicit request for a root without one.
+        if password is None:
+            password = _generate_password()
+
         resolved = None
         if server_version is not None:
             resolved = sandbox_servers.resolve(server_version)
@@ -284,7 +308,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
 
         # Register the instance as a configured connection so it shows up in
         # db.list_connections and can be opened with db.connect. The root
-        # password provided to deploy is stored with it. It is filed in the
+        # password deploy set, given or generated, is stored with it. It is filed in the
         # Sandboxes folder, which only the VS Code extension shows; to an agent
         # the folder is invisible.
         #

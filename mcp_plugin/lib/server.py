@@ -219,14 +219,16 @@ def server_instructions(
             stored = (
                 " It is stored with the connection deploy registers, which "
                 f"{name('db', 'connect')} opens like any other, so you never "
-                "need it again."
+                "need it."
             )
         else:
             stored = ""
         rules.append(
             f"- For a local test server use {name('sandbox', 'deploy')} "
-            f"with a freshly generated random password.{stored} Clean up "
-            f"with {name('sandbox', 'stop')} and {name('sandbox', 'delete')}."
+            "and leave its password out: it sets a random root password "
+            f"of its own.{stored} Pass a password only when the user "
+            "explicitly asks for a particular one. Clean up with "
+            f"{name('sandbox', 'stop')} and {name('sandbox', 'delete')}."
         )
     if general.FUNCTION_GROUP_UTIL in groups:
         rules.append(
