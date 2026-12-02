@@ -26,7 +26,8 @@
 import { SqlError, describe, it } from "../mrs/mrs.js";
 import { MrsScriptModule } from "../src/MrsScriptModule.js";
 
-await describe("MRS Script tests", async () => {
+// Not awaited: the bundle runs as a classic script, where a top-level await is a syntax error.
+void describe("MRS Script tests", async () => {
 
     await it("helloWorld", async () => {
         const greeting = await MrsScriptModule.helloWorld();
@@ -72,12 +73,17 @@ await describe("MRS Script tests", async () => {
 
         // Omit the result for the user schema version to check if an SqlError is thrown
         getSession().pushRunSqlResults([{ "major": 3, "minor": 0, "patch": 0 }]);
+        let sqlErrorThrown = false;
         try {
             await MrsScriptModule.getMrsVersions();
         } catch (error) {
             if (!(error instanceof SqlError)) {
                 throw new Error("No SqlError thrown.", { cause: error });
             }
+            sqlErrorThrown = true;
+        }
+        if (!sqlErrorThrown) {
+            throw new Error("No SqlError thrown.");
         }
     });
 
