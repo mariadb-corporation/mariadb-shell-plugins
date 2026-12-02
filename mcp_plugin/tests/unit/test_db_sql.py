@@ -1302,6 +1302,7 @@ async def _relations_flow(uri):
         connection_id = helpers.tool_payload(connect_result)
         schema = "mcp_rel_" + uuid.uuid4().hex
         other = "mcp_rel_other_" + uuid.uuid4().hex
+        in_mysql = "mcp_rel_" + uuid.uuid4().hex
 
         async def get_details(object_name, schema_name=schema):
             result = await call(
@@ -1404,7 +1405,34 @@ async def _relations_flow(uri):
                 (entry["constraint_name"], entry["constraint_type"], entry["column_name"])
                 for entry in (await get_details("checked"))["constraints"]
             } == {("PRIMARY", "PRIMARY KEY", "id"), ("positive_n", "CHECK", None)}
+
+            # A table in a schema the incoming search skips still sees the
+            # foreign keys of its own schema, here its own.
+            created = await call(
+                "db.execute_sql",
+                {
+                    "connection_id": connection_id,
+                    "sql": (
+                        f"CREATE TABLE mysql.`{in_mysql}` (id INT PRIMARY KEY, "
+                        f"parent_id INT, FOREIGN KEY (parent_id) "
+                        f"REFERENCES mysql.`{in_mysql}` (id))"
+                    ),
+                },
+            )
+            assert created.is_error is False, helpers.tool_payload(created)
+            assert [
+                entry["position"]
+                for entry in (await get_details(in_mysql, "mysql"))["references"]
+            ] == [102, 1002]
         finally:
+            dropped = await call(
+                "db.execute_sql",
+                {
+                    "connection_id": connection_id,
+                    "sql": f"DROP TABLE IF EXISTS mysql.`{in_mysql}`",
+                },
+            )
+            assert dropped.is_error is False
             for name in (other, schema):
                 dropped = await call(
                     "db.execute_sql",

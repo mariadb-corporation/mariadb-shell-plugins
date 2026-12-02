@@ -2716,6 +2716,10 @@ def _table_relations(session, schema_name: str, table_name: str) -> tuple:
         _assemble_references() build them.
     """
     schemas = [row["name"] for row in _query_rows(session, _USER_SCHEMAS_SQL)]
+    # A table in a schema the list leaves out, mysql say, may still reference
+    # itself or be referenced from its own schema.
+    if _name_key(schema_name) not in {_name_key(schema) for schema in schemas}:
+        schemas.append(schema_name)
     key_rows = _union_rows(
         session,
         [(_TABLE_KEY_COLUMNS_SQL, [schema_name, table_name])]
