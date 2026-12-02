@@ -32,12 +32,12 @@ The MRS Scripts Example project implements a set of simple MRS scripts, includin
 
 ### MRS Scripts Example Quick Guide
 
-To quickly get the MRS Notes Examples working, please feel free to follow this guide. If you want to learn more about the examples, please continue reading the chapters below.
+To quickly get the MRS Scripts Example working, please feel free to follow this guide. If you want to learn more about the examples, please continue reading the chapters below.
 
 The following steps need to be taken to setup, build and deploy the MRS Scripts Example project on the MariaDB REST Service.
 
-1. Save the MRS Notes Example project to disk and open it with VS Code `VSCodeProject:examples/mrs_scripts`
-2. [Configure](#configuring-mysql-rest-service) the MariaDB REST Service.
+1. Save the MRS Scripts Example project to disk and open it with VS Code `VSCodeProject:examples/mrs_scripts`
+2. [Configure](../mrs_notes/README.md#mrs-setup-and-configuration-for-the-mrs-notes-examples) the MariaDB REST Service.
 3. Create a new MRS service (e.g. `/myService`).
 4. Ensure a bootstrapped MariaDB REST Daemon instance is running (if not, start it).
 5. Build and deploy the MRS Scripts by following the steps below.
@@ -58,5 +58,5 @@ The MRS Script Examples are written in TypeScript and need to be built before th
 Apart from using the MariaDB Shell for VS Code extension it is also possible to use the MariaDB Shell to upload the MRS Scripts to MRS.
 
 ```bash
-mariadb-shell dba@localhost --sql -e 'CREATE OR REPLACE REST CONTENT SET /mrsScriptsContent ON SERVICE /myService FROM "~/path_to_project_folder/mrs_scripts" LOAD SCRIPTS'
+mariadb-shell dba@localhost -- rest load content-set ~/path_to_project_folder/mrs_scripts /mrsScriptsContent --servicePath=/myService --replace=true
 ```

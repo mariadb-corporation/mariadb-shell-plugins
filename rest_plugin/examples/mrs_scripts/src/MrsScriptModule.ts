@@ -101,7 +101,7 @@ class MrsScriptModule {
         requestPath: "/helloUser",
         comments: "A simple test script that returns a personalized greeting and a timestamp.",
         rowOwnershipParameter: "userId",
-        grants: { privileges: "SELECT", schema: "mysql_rest_service_metadata", object: "mrs_user" },
+        grants: { privileges: "SELECT", schema: "mariadb_rest_service", object: "mrs_user" },
     })
     public static async helloUser(): Promise<IMrsTimedGreeting> {
         const now = new Date();
@@ -110,7 +110,7 @@ class MrsScriptModule {
 
         if (userId != undefined) {
             const userName = (await getSession().runSql(
-                "SELECT name FROM mysql_rest_service_metadata.mrs_user WHERE id = UNHEX(?)", [userId])
+                "SELECT name FROM mariadb_rest_service.mrs_user WHERE id = ?", [userId])
             ).fetchOneObject()?.name as string | undefined;
 
             if (userName === undefined) {
@@ -133,16 +133,16 @@ class MrsScriptModule {
         requestPath: "/getMrsVersions",
         comments: "Returns the current version of both, the MRS metadata schema and the MRS user schema.",
         grants: [
-            { privileges: "SELECT", schema: "mysql_rest_service_metadata", object: "msm_schema_version" },
-            { privileges: "SELECT", schema: "mysql_rest_service_metadata", object: "mrs_user_schema_version" },
+            { privileges: "SELECT", schema: "mariadb_rest_service", object: "msm_schema_version" },
+            { privileges: "SELECT", schema: "mariadb_rest_service", object: "mrs_user_schema_version" },
         ],
     })
     public static async getMrsVersions(): Promise<IMrsSchemaVersions> {
         const versions: IMrsVersion[] = [];
 
-        for (const view of ["schema_version", "mrs_user_schema_version"]) {
+        for (const view of ["msm_schema_version", "mrs_user_schema_version"]) {
             const row = (await getSession().runSql(
-                `SELECT major, minor, patch FROM mysql_rest_service_metadata.${view}`)).fetchOneObject();
+                `SELECT major, minor, patch FROM mariadb_rest_service.${view}`)).fetchOneObject();
             if (row !== null) {
                 versions.push({
                     major: row.major as number,
