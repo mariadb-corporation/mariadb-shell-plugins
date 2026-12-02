@@ -97,7 +97,9 @@ export abstract class MrsBaseApp<Service extends MrsBaseService, Props, State ex
         globalThis.localStorage.removeItem(`${this.appName}AuthApp`);
         globalThis.localStorage.removeItem(`${this.appName}BuiltInAuth`);
         globalThis.history.pushState({}, document.title, globalThis.location.pathname);
-        this.setState({ authenticating: false, error: undefined }, void this.afterLogout);
+        this.setState({ authenticating: false, error: undefined }, () => {
+            void this.afterLogout();
+        });
     };
 
     /**
@@ -134,13 +136,8 @@ export abstract class MrsBaseApp<Service extends MrsBaseService, Props, State ex
             globalThis.history.replaceState(undefined, "", MrsBaseApp.getUrlWithNewSearchString());
         }
 
-        // Store/restore authApp from globalThis.localStorage as well
-        if (authApp === undefined) {
-            const storedMrsNotesAuthApp = globalThis.localStorage.getItem(`${this.appName}AuthApp`);
-            authApp = storedMrsNotesAuthApp ?? undefined;
-            const storedMrsBuiltInAuth = globalThis.localStorage.getItem(`${this.appName}BuiltInAuth`);
-            mrsBuiltInAuth = storedMrsBuiltInAuth !== null ? (storedMrsBuiltInAuth === "true") : false;
-        } else {
+        // Store authApp in globalThis.localStorage as well
+        if (authApp !== undefined) {
             globalThis.localStorage.setItem(`${this.appName}AuthApp`, authApp);
             globalThis.localStorage.setItem(`${this.appName}BuiltInAuth`, String(mrsBuiltInAuth));
         }

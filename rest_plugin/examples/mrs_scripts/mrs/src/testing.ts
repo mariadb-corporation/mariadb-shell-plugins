@@ -23,18 +23,22 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-import { getSession } from "./MockSession.js"
+import { getSession } from "./MockSession.js";
 
 export const describe = async (name: string, tests: () => Promise<void>): Promise<void> => {
     // Initialize global session with a mock session
     globalThis.getSession = getSession;
-    globalThis.getCurrentMrsUserId = () => { return ""; };
-    globalThis.getContentSetPath = (className) => { return ""; };
+    globalThis.getCurrentMrsUserId = () => {
+        return "";
+    };
+    globalThis.getContentSetPath = (className) => {
+        return "";
+    };
 
     const title = `Starting tests for ${name}`;
     print(`${title}\n${"=".repeat(title.length)}`);
 
-    tests();
+    await tests();
 };
 
 export const it = async (name: string, test: () => Promise<void>): Promise<void> => {

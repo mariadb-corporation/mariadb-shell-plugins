@@ -99,18 +99,16 @@ export interface IMrsTriggerProperties extends IMrsMethodProperties {
     priority?: number;
 }
 
-type Constructor<T = {}> = new (...args: any[]) => T;
-
 export class Mrs {
     public static schema(properties?: IMrsSchemaProperties) {
-        return function registerSchema<Class extends Constructor>(
-            Value: Class,
-            context: ClassDecoratorContext<Class>
-        ) {
+        return <Class extends abstract new (...args: never) => object>(
+            baseClass: Class,
+            context: ClassDecoratorContext<Class>,
+        ) => {
             const className = String(context.name);
 
             // Set property defaults
-            if (!properties) { properties = {}; }
+            properties ??= {};
             properties = {
                 ...properties,
                 className,
@@ -119,13 +117,13 @@ export class Mrs {
                 internal: properties.internal ?? false,
                 requiresAuth: properties.requiresAuth ?? false,
                 type: properties.type ?? "DATABASE_SCHEMA",
-            }
+            };
 
             // print(`### MRS Schema Class ${context.name}`);
             // print(`  Properties: ${JSON.stringify(properties, undefined, 4)}`);
 
             if ("mrsScripts" in context.metadata) {
-                const mrsScripts = context.metadata["mrsScripts"] as IMrsScriptProperties[];
+                const mrsScripts = context.metadata.mrsScripts as IMrsScriptProperties[];
                 mrsScripts.forEach((script) => {
                     script.className = className;
                 });
@@ -133,7 +131,7 @@ export class Mrs {
                 // print(`    ### mrsScripts: ${JSON.stringify(mrsScripts, undefined, 4)}`);
             }
             if ("mrsTriggers" in context.metadata) {
-                const mrsTriggers = context.metadata["mrsTriggers"] as IMrsTriggerProperties[];
+                const mrsTriggers = context.metadata.mrsTriggers as IMrsTriggerProperties[];
                 mrsTriggers.forEach((trigger) => {
                     trigger.className = className;
                 });
@@ -141,39 +139,26 @@ export class Mrs {
                 // print(`    ### All mrsTriggers: ${JSON.stringify(mrsTriggers, undefined, 4)}`);
             }
             // print("################################")
-
-            return class extends Value {
-                constructor(...args: any[]) {
-                    super(...args);
-                }
-            };
         };
     };
 
     public static module(properties?: IMrsSchemaProperties) {
-        // Set property defaults
-        if (!properties) { properties = {}; }
-        properties = {
-            ...properties,
-            type: properties.type ?? "SCRIPT_MODULE",
-        }
-
-        return Mrs.schema(properties);
+        return Mrs.schema({ ...properties, type: properties?.type ?? "SCRIPT_MODULE" });
     }
 
     public static script(properties?: IMrsScriptProperties) {
-        return function registerScript<This, Args extends any[], Return>(
+        return <This, Args extends unknown[], Return>(
             target: (this: This, ...args: Args) => Return,
-            context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Return>
-        ) {
+            context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Return>,
+        ) => {
             const methodName = String(context.name);
-            if (!context.static || context.kind !== "method") {
+            if (!context.static) {
                 throw Error(`${methodName} is not defined as a static class method. ` +
                     "Only static class methods may be decorated with Mrs.script.");
             }
 
             // Set property defaults
-            if (!properties) { properties = {}; }
+            properties ??= {};
             properties = {
                 ...properties,
                 methodName,
@@ -182,11 +167,11 @@ export class Mrs {
                 internal: properties.internal ?? true,
                 requestPath: properties.requestPath ?? `/${methodName}`,
                 requiresAuth: properties.requiresAuth ?? true,
-            }
+            };
 
-            const metadata: any = context.metadata;
-            if (!metadata["mrsScripts"]) metadata["mrsScripts"] = [];
-            metadata["mrsScripts"].push(properties);
+            const metadata = context.metadata as { mrsScripts?: IMrsScriptProperties[] };
+            metadata.mrsScripts ??= [];
+            metadata.mrsScripts.push(properties);
 
             /*function replacementMethod(this: This, ...args: Args): Return {
                 print(`LOG: Entering method '${methodName}'.`)
@@ -197,16 +182,16 @@ export class Mrs {
 
             return replacementMethod;*/
             return target;
-        }
+        };
     }
 
     public static trigger(properties: IMrsTriggerProperties) {
-        return function registerTrigger<This, Args extends any[], Return>(
+        return <This, Args extends unknown[], Return>(
             target: (this: This, ...args: Args) => Return,
-            context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Return>
-        ) {
+            context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Return>,
+        ) => {
             const methodName = String(context.name);
-            if (!context.static || context.kind !== "method") {
+            if (!context.static) {
                 throw Error(`${methodName} is not defined as a static class method. ` +
                     "Only static class methods may be decorated with Mrs.trigger.");
             }
@@ -217,11 +202,11 @@ export class Mrs {
                 methodName,
                 name: properties.name ?? methodName,
                 enabled: properties.enabled ?? true,
-            }
+            };
 
-            const metadata: any = context.metadata;
-            if (!metadata["mrsTriggers"]) metadata["mrsTriggers"] = [];
-            metadata["mrsTriggers"].push(properties);
+            const metadata = context.metadata as { mrsTriggers?: IMrsTriggerProperties[] };
+            metadata.mrsTriggers ??= [];
+            metadata.mrsTriggers.push(properties);
 
             /*function replacementMethod(this: This, ...args: Args): Return {
                 print(`LOG: Entering method '${methodName}'.`)
@@ -232,6 +217,6 @@ export class Mrs {
 
             return replacementMethod;*/
             return target;
-        }
+        };
     }
 }
