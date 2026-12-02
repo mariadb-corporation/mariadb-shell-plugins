@@ -400,13 +400,15 @@ _OBJECT_COLUMNS_SQL = """
 # The lookups db.get_object_details builds a table's constraints and its foreign
 # key relationships from. Each reads ONE information_schema table and names the
 # schema (and the table) by plain equality, which is what lets the server open
-# just those tables: a join between two information_schema tables, a COLLATE on
-# the column or a NOT IN makes it open every table on the server instead, which
-# costs about a second on a server with a few hundred tables. The rows are
-# joined and grouped in Python by _table_relations().
+# just those tables: a join between two information_schema tables, a NOT IN, or
+# a COLLATE that changes the column's collation makes it open every table on the
+# server instead, which costs 100 ms and more on a server with a few hundred
+# tables. (A COLLATE utf8mb3_general_ci, the column's own, does no harm.) The
+# rows are joined and grouped in Python by _table_relations().
 
 # The schemas that can hold foreign keys pointing at a table: every schema but
-# the system ones, which have none.
+# the ones the server's own tables live in, which have none. A list of schemas
+# not worth searching, not the system schemas _LIST_SCHEMAS_SQL reports.
 _USER_SCHEMAS_SQL = """
     SELECT SCHEMA_NAME AS name
     FROM INFORMATION_SCHEMA.SCHEMATA
@@ -2700,9 +2702,9 @@ def _table_relations(session, schema_name: str, table_name: str) -> tuple:
     """Looks up a table's constraints and its foreign key relationships.
 
     Every query names its tables by equality (see _USER_SCHEMAS_SQL above), so
-    the cost follows the tables involved rather than the size of the server:
-    this table, the tables whose foreign keys point at it, and one key lookup
-    per schema to find those.
+    the server opens this table and the tables whose foreign keys point at it,
+    plus, to find those, every table of the user schemas once: one key lookup
+    per schema, never one per row as a join would.
 
     Args:
         session: The open shell session to run the queries on.
@@ -2725,20 +2727,21 @@ def _table_relations(session, schema_name: str, table_name: str) -> tuple:
     own = [row for row in key_rows if row["side"] == "own"]
     incoming = [row for row in key_rows if row["side"] == "incoming"]
 
-    referencing = {}
+    # The other tables whose foreign keys point at this one: a self-reference
+    # is in own already.
+    referencing = {_name_key(schema_name, table_name): None}
     for row in incoming:
         referencing.setdefault(
             _name_key(row["table_schema"], row["table_name"]),
             [row["table_schema"], row["table_name"]],
         )
+    others = [names for names in referencing.values() if names is not None]
     column_rows = _union_rows(
         session,
-        [(_TABLE_COLUMN_KEYS_SQL, [schema_name, table_name])]
-        + [(_TABLE_COLUMN_KEYS_SQL, names) for names in referencing.values()],
+        [(_TABLE_COLUMN_KEYS_SQL, names) for names in [[schema_name, table_name]] + others],
     )
-    referencing_keys = _union_rows(
-        session,
-        [(_TABLE_KEY_COLUMNS_SQL, names) for names in referencing.values()],
+    referencing_keys = own + _union_rows(
+        session, [(_TABLE_KEY_COLUMNS_SQL, names) for names in others]
     )
     constraint_rows = _query_rows(
         session, _TABLE_CONSTRAINTS_SQL, [schema_name, table_name]
@@ -2764,18 +2767,14 @@ def _assemble_constraints(constraint_rows: list, key_rows: list) -> list:
     Returns:
         Dicts with constraint_name, constraint_type and column_name.
     """
+    columns = {
+        _name_key(group[0]["constraint_name"]): group
+        for group in _group_rows(key_rows, lambda row: _name_key(row["constraint_name"]))
+    }
     entries = []
     for constraint in constraint_rows:
         name = constraint["constraint_name"]
-        columns = sorted(
-            (
-                row
-                for row in key_rows
-                if _name_key(row["constraint_name"]) == _name_key(name)
-            ),
-            key=lambda row: row["position"],
-        )
-        for row in columns or [{"column_name": None}]:
+        for row in columns.get(_name_key(name)) or [{"column_name": None}]:
             entries.append(
                 {
                     "constraint_name": name,
@@ -2822,7 +2821,7 @@ def _assemble_references(
         column_rows: _TABLE_COLUMN_KEYS_SQL's rows for the table and for every
             table in incoming.
         referencing_keys: _TABLE_KEY_COLUMNS_SQL's rows for every table in
-            incoming.
+            incoming, this one included.
 
     Returns:
         One dict per foreign key, ordered by position: position (the place of
@@ -2842,13 +2841,17 @@ def _assemble_references(
                 "primary": [],
             },
         )
-        column_key = _name_key(row["column_name"])
-        if column_key not in table["positions"] and row["is_primary"]:
+        if row["is_primary"]:
             table["primary"].append(row["column_name"])
-        table["positions"][column_key] = row["position"]
+        table["positions"][_name_key(row["column_name"])] = row["position"]
 
     def in_table(group: list) -> tuple:
-        """The table a group's rows belong to, and the rows of its columns."""
+        """The table a group's rows belong to, and the rows of its columns.
+
+        Only the columns COLUMNS shows count, as with the inner join to COLUMNS
+        the old query made: a user may see a key column there without seeing
+        the column itself.
+        """
         table = tables.get(
             _name_key(group[0]["table_schema"], group[0]["table_name"])
         )
@@ -2864,11 +2867,9 @@ def _assemble_references(
     def position(table: dict, rows: list) -> int:
         return max(table["positions"][_name_key(row["column_name"])] for row in rows)
 
-    def constraint(rows: list) -> str:
-        return (
-            f"{_name_max(row['constraint_schema'] for row in rows)}."
-            f"{_name_max(row['constraint_name'] for row in rows)}"
-        )
+    # The rows of one foreign key share its name and the table it references.
+    def constraint(row: dict) -> str:
+        return f"{row['constraint_schema']}.{row['constraint_name']}"
 
     references = []
     for group in _group_rows(
@@ -2878,7 +2879,7 @@ def _assemble_references(
         table, rows = in_table(group)
         if not rows:
             continue
-        referenced_table = _name_max(row["referenced_table"] for row in rows)
+        referenced_table = rows[0]["referenced_table"]
         references.append(
             {
                 "position": position(table, rows) + 100,
@@ -2886,11 +2887,9 @@ def _assemble_references(
                 "ref_column_names": ", ".join(row["column_name"] for row in rows),
                 "reference_mapping": {
                     "kind": "n:1",
-                    "constraint": constraint(rows),
+                    "constraint": constraint(rows[0]),
                     "to_many": False,
-                    "referenced_schema": _name_max(
-                        row["referenced_schema"] for row in rows
-                    ),
+                    "referenced_schema": rows[0]["referenced_schema"],
                     "referenced_table": referenced_table,
                     "column_mapping": [
                         {"base": row["column_name"], "ref": row["referenced_column"]}
@@ -2935,25 +2934,27 @@ def _assemble_references(
 
         return entries
 
+    # Every incoming row points at this table; none counts if it has no
+    # primary key.
+    target = incoming and tables.get(
+        _name_key(incoming[0]["referenced_schema"], incoming[0]["referenced_table"])
+    )
+    target_key = {
+        f"{target['schema']}.{target['table']}.{column}"
+        for column in (target["primary"] if target else [])
+    }
     for group in _group_rows(
-        incoming,
+        incoming if target_key else [],
         lambda row: _name_key(
             row["constraint_name"], row["table_schema"], row["table_name"]
         ),
     ):
         source, rows = in_table(group)
-        target = tables.get(
-            _name_key(group[0]["referenced_schema"], group[0]["referenced_table"])
-        )
-        if not rows or target is None or not target["primary"]:
+        if not rows:
             continue
         source_key = primary_key(source)
         if not source_key:
             continue
-        target_key = {
-            f"{target['schema']}.{target['table']}.{column}"
-            for column in target["primary"]
-        }
         one_to_one = set(source_key) <= target_key
         references.append(
             {
@@ -2962,7 +2963,7 @@ def _assemble_references(
                 "ref_column_names": ", ".join(row["column_name"] for row in rows),
                 "reference_mapping": {
                     "kind": "1:1" if one_to_one else "1:n",
-                    "constraint": constraint(rows),
+                    "constraint": constraint(rows[0]),
                     "to_many": not one_to_one,
                     "referenced_schema": source["schema"],
                     "referenced_table": source["table"],
@@ -2971,8 +2972,8 @@ def _assemble_references(
                         for row in rows
                     ],
                 },
-                "table_schema": _name_max(row["referenced_schema"] for row in rows),
-                "table_name": _name_max(row["referenced_table"] for row in rows),
+                "table_schema": rows[0]["referenced_schema"],
+                "table_name": rows[0]["referenced_table"],
             }
         )
 
