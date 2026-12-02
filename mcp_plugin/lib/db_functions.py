@@ -219,13 +219,14 @@ _LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 # Sequences and views have their own TABLE_TYPE in INFORMATION_SCHEMA.TABLES,
 # so they do not show up in the table listing; system-versioned tables do have
 # to be included there explicitly, as they are typed SYSTEM VERSIONED rather
-# than BASE TABLE.
+# than BASE TABLE. _TABLE_TYPES lists the TABLE_TYPEs of a table.
+_TABLE_TYPES = "'BASE TABLE', 'SYSTEM VERSIONED'"
 _LIST_OBJECTS_SQL = {
-    "table": """
+    "table": f"""
         SELECT TABLE_NAME as name, TABLE_COMMENT as comment
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ?
-            AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+            AND TABLE_TYPE IN ({_TABLE_TYPES})
         ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
     """,
     "view": """
@@ -274,11 +275,11 @@ _LIST_OBJECTS_SORT = ("name",)
 # comment, so it doubles as the existence check for db.get_object_details. Only
 # triggers have no comment of their own in the INFORMATION_SCHEMA.
 _OBJECT_BASIC_SQL = {
-    "table": """
+    "table": f"""
         SELECT TABLE_COMMENT as comment
         FROM INFORMATION_SCHEMA.TABLES
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-            AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+            AND TABLE_TYPE IN ({_TABLE_TYPES})
     """,
     "view": """
         SELECT TABLE_COMMENT as comment
@@ -410,13 +411,13 @@ _OBJECT_COLUMNS_SQL = f"""
 # adds the table's name, which narrows what is opened to that table.
 
 # The tables and views of a schema, in db.list_objects' order.
-_SCHEMA_OBJECTS_SQL = """
+_SCHEMA_OBJECTS_SQL = f"""
     SELECT TABLE_NAME AS name,
         IF(TABLE_TYPE = 'VIEW', 'view', 'table') AS type,
         TABLE_COMMENT AS comment
     FROM INFORMATION_SCHEMA.TABLES
     WHERE TABLE_SCHEMA = ?
-        AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')
+        AND TABLE_TYPE IN ({_TABLE_TYPES}, 'VIEW')
     ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
 """
 
@@ -428,19 +429,8 @@ _SCHEMA_COLUMNS_SQL = f"""
     WHERE c.TABLE_SCHEMA = ?"""
 _SCHEMA_COLUMNS_ORDER = "table_name, position"
 
-# The columns of the keys of a schema's tables - primary, unique and foreign.
-# A primary key is always named PRIMARY, which no other key may be, so the
-# names tell the keys apart without a lookup in TABLE_CONSTRAINTS. Sorted by
-# _SCHEMA_KEY_COLUMNS_ORDER, each key's columns in the order it lists them.
-_SCHEMA_KEY_COLUMNS_SQL = """
-    SELECT k.TABLE_NAME AS table_name, k.CONSTRAINT_NAME AS name,
-        k.ORDINAL_POSITION AS position, k.COLUMN_NAME AS column_name,
-        k.REFERENCED_TABLE_SCHEMA AS referenced_schema,
-        k.REFERENCED_TABLE_NAME AS referenced_table,
-        k.REFERENCED_COLUMN_NAME AS referenced_column
-    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
-    WHERE k.TABLE_SCHEMA = ?"""
-_SCHEMA_KEY_COLUMNS_ORDER = "table_name, name, position"
+# The key columns of a schema's tables, _SCHEMA_KEY_COLUMNS_SQL, follow
+# _KEY_COLUMNS below.
 
 # The most tables db.get_schema_columns looks up one by one, as one UNION ALL
 # query; more, or all of the schema, and it reads the whole schema instead.
@@ -477,6 +467,17 @@ _KEY_COLUMNS = """
         k.REFERENCED_TABLE_NAME AS referenced_table,
         k.REFERENCED_COLUMN_NAME AS referenced_column
 """
+
+# The key columns of a schema's tables - primary, unique and foreign - for
+# db.get_schema_columns. A primary key is always named PRIMARY, which no other
+# key may be, so the names tell the keys apart without a lookup in
+# TABLE_CONSTRAINTS. Sorted by _SCHEMA_KEY_COLUMNS_ORDER, each key's columns in
+# the order it lists them.
+_SCHEMA_KEY_COLUMNS_SQL = f"""
+    SELECT {_KEY_COLUMNS}
+    FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS k
+    WHERE k.TABLE_SCHEMA = ?"""
+_SCHEMA_KEY_COLUMNS_ORDER = "table_name, constraint_name, position"
 
 # The key columns of one table. Takes the schema and table name as its two ?
 # parameters.
@@ -2718,7 +2719,7 @@ def _query_rows(session, sql: str, params: Optional[list] = None) -> list:
     return result_sets[0]["rows"] if result_sets else []
 
 
-def _union_rows(session, lookups: list) -> list:
+def _union_rows(session, lookups: list, order: str = "") -> list:
     """Runs lookups that return the same columns as one UNION ALL query.
 
     One round trip instead of one per lookup. Each lookup keeps its own WHERE,
@@ -2727,6 +2728,8 @@ def _union_rows(session, lookups: list) -> list:
     Args:
         session: The open shell session to run the query on.
         lookups: (sql, params) pairs, the sql without an ORDER BY.
+        order: The ORDER BY columns of the whole result, by their aliases;
+            "" for none.
 
     Returns:
         The rows of all lookups, empty when there are none.
@@ -2736,7 +2739,8 @@ def _union_rows(session, lookups: list) -> list:
 
     return _query_rows(
         session,
-        " UNION ALL ".join(sql for sql, _ in lookups),
+        " UNION ALL ".join(sql for sql, _ in lookups)
+        + (f" ORDER BY {order}" if order else ""),
         [param for _, params in lookups for param in params],
     )
 
@@ -3060,13 +3064,12 @@ def _schema_lookup(
         The rows found.
     """
     if table_names is None:
-        return _query_rows(session, f"{sql} ORDER BY {order}", [schema_name])
+        return _union_rows(session, [(sql, [schema_name])], order)
 
-    return _query_rows(
+    return _union_rows(
         session,
-        " UNION ALL ".join(f"{sql} AND TABLE_NAME = ?" for _ in table_names)
-        + f" ORDER BY {order}",
-        [param for name in table_names for param in (schema_name, name)],
+        [(f"{sql} AND TABLE_NAME = ?", [schema_name, name]) for name in table_names],
+        order,
     )
 
 
@@ -3099,8 +3102,8 @@ def _schema_columns(
     every_object = _query_rows(session, _SCHEMA_OBJECTS_SQL, [schema_name])
     objects = every_object
     if object_names is not None:
-        wanted = {name.casefold() for name in object_names}
-        objects = [entry for entry in objects if entry["name"].casefold() in wanted]
+        wanted = {_name_key(name) for name in object_names}
+        objects = [entry for entry in objects if _name_key(entry["name"]) in wanted]
 
     result = {"schema": schema_name}
     if limit is not None:
@@ -3128,13 +3131,13 @@ def _schema_columns(
             entry["keys"] = []
             entry["foreign_keys"] = []
         described[entry["name"]] = entry
-        name = entry["name"].casefold()
+        name = _name_key(entry["name"])
         folded[name] = None if name in folded else entry
 
     def described_as(table_name: str) -> Optional[dict]:
         entry = described.get(table_name)
 
-        return entry if entry is not None else folded.get(table_name.casefold())
+        return entry if entry is not None else folded.get(_name_key(table_name))
 
     for row in _schema_lookup(
         session, _SCHEMA_COLUMNS_SQL, _SCHEMA_COLUMNS_ORDER, schema_name, table_names
@@ -3144,42 +3147,47 @@ def _schema_columns(
             del row["position"]
             entry["columns"].append(row)
 
-    # Each table's keys and foreign keys by name, as the rows come. A unique
-    # key and a foreign key may share a name, so whether it is foreign is part
-    # of the dict key.
-    keys = {}
-    for row in _schema_lookup(
-        session,
-        _SCHEMA_KEY_COLUMNS_SQL,
-        _SCHEMA_KEY_COLUMNS_ORDER,
-        schema_name,
-        table_names,
+    # One group per key, in the order the rows come: by table, then by name.
+    # The rows of one key carry its table's and its own name exactly alike.
+    for rows in _group_rows(
+        _schema_lookup(
+            session,
+            _SCHEMA_KEY_COLUMNS_SQL,
+            _SCHEMA_KEY_COLUMNS_ORDER,
+            schema_name,
+            table_names,
+        ),
+        lambda row: (
+            row["table_name"],
+            row["constraint_name"],
+            row["referenced_table"] is None,
+        ),
     ):
-        entry = described_as(row["table_name"])
+        key = rows[0]
+        entry = described_as(key["table_name"])
         if entry is None or entry["type"] != "table":
             continue
-        foreign = row["referenced_table"] is not None
-        name = (entry["name"], row["name"].casefold(), foreign)
-        key = keys.get(name)
-        if key is None and not foreign:
-            key = keys[name] = {
-                "name": row["name"],
-                "type": "PRIMARY KEY" if row["name"] == "PRIMARY" else "UNIQUE",
-                "columns": [],
-            }
-            entry["keys"].append(key)
-        elif key is None:
-            key = keys[name] = {
-                "name": row["name"],
-                "columns": [],
-                "referenced_schema": row["referenced_schema"],
-                "referenced_table": row["referenced_table"],
-                "referenced_columns": [],
-            }
-            entry["foreign_keys"].append(key)
-        key["columns"].append(row["column_name"])
-        if foreign:
-            key["referenced_columns"].append(row["referenced_column"])
+        columns = [row["column_name"] for row in rows]
+        if key["referenced_table"] is None:
+            entry["keys"].append(
+                {
+                    "name": key["constraint_name"],
+                    "type": "PRIMARY KEY"
+                    if key["constraint_name"] == "PRIMARY"
+                    else "UNIQUE",
+                    "columns": columns,
+                }
+            )
+        else:
+            entry["foreign_keys"].append(
+                {
+                    "name": key["constraint_name"],
+                    "columns": columns,
+                    "referenced_schema": key["referenced_schema"],
+                    "referenced_table": key["referenced_table"],
+                    "referenced_columns": [row["referenced_column"] for row in rows],
+                }
+            )
 
     for entry in described.values():
         if entry["type"] == "table":

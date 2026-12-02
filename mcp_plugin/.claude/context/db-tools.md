@@ -330,9 +330,9 @@ handling are in [connections.md](connections.md).
     name (`PRIMARY` is the primary key), not from TABLE_CONSTRAINTS. Paging and
     `object_names` pick the objects in Python; for a subset of at most
     `_TABLE_LOOKUPS_MAX` objects `_schema_lookup()` adds `AND TABLE_NAME = ?` per table
-    (one UNION ALL), so only those tables are opened; otherwise the whole schema is read
+    (one UNION ALL through `_union_rows`), so only those tables are opened; otherwise the whole schema is read
     (TABLE_NAME IN (...) would not narrow it). Matched up in `_schema_columns()`.
-    Columns share `_COLUMN_FIELDS` with get_object_details. Incoming foreign keys from
+    Columns share `_COLUMN_FIELDS` with get_object_details; key columns share `_KEY_COLUMNS`, `_name_key` and `_group_rows` with its relations; `_TABLE_TYPES` is the one list of a table's TABLE_TYPEs. Incoming foreign keys from
     other schemas are deliberately left out (would need a lookup per schema);
     `include_incoming` is the agreed later extension.
   - Shared plumbing: `_query_rows` (run + return rows), `_normalize_object_type`
