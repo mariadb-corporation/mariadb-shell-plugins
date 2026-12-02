@@ -24,7 +24,4 @@
  */
 
 export class SqlError extends Error {
-    constructor(msg: string) {
-        super(msg);
-    }
 };

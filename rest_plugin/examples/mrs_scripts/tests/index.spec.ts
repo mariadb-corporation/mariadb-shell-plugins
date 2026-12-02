@@ -26,7 +26,7 @@
 import { SqlError, describe, it } from "../mrs/mrs.js";
 import { MrsScriptModule } from "../src/MrsScriptModule.js";
 
-describe("MRS Script tests", async () => {
+void describe("MRS Script tests", async () => {
 
     await it("helloWorld", async () => {
         const greeting = await MrsScriptModule.helloWorld();
@@ -76,7 +76,7 @@ describe("MRS Script tests", async () => {
             await MrsScriptModule.getMrsVersions();
         } catch (error) {
             if (!(error instanceof SqlError)) {
-                throw new Error("No SqlError thrown.");
+                throw new Error("No SqlError thrown.", { cause: error });
             }
         }
     });

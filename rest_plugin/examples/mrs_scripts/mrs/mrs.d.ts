@@ -23,9 +23,7 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-declare interface IDictionary {
-    [key: string]: unknown;
-}
+type IDictionary = Record<string, unknown>;
 
 declare function print(out: string): void;
 
@@ -33,7 +31,7 @@ declare class SqlError extends Error {
 }
 
 declare interface IMrsRow {
-    getField: (name: string) => unknown | null;
+    getField: (name: string) => unknown;
 }
 
 declare interface IMrsResultSet {

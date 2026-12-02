@@ -26,7 +26,7 @@
 /// <reference types="../mrs/mrs.d.ts" />
 
 // Required to enable support for decorators
-(Symbol.metadata as any) ??= Symbol("Symbol.metadata");
+(Symbol as { metadata?: symbol }).metadata ??= Symbol("Symbol.metadata");
 
 import { Mrs, SqlError } from "../mrs/mrs.js";
 import { renderTestPage } from "./pages/preactTestPage.js";
@@ -82,9 +82,7 @@ class MrsScriptModule {
         info?: string[]): Promise<IMrsTestPerson[]> {
         const now = new Date();
 
-        if (!age) {
-            age = Math.floor(Math.random() * (90 - 18 + 1) + 18);
-        }
+        age ??= Math.floor((Math.random() * (90 - 18 + 1)) + 18);
 
         return [{
             name,
@@ -108,22 +106,22 @@ class MrsScriptModule {
     public static async helloUser(): Promise<IMrsTimedGreeting> {
         const now = new Date();
 
-        const userId: string | undefined = (await getCurrentMrsUserId());
+        const userId: string | undefined = getCurrentMrsUserId();
 
         if (userId != undefined) {
-            const userName: string = (await getSession().runSql(
+            const userName = (await getSession().runSql(
                 "SELECT name FROM mysql_rest_service_metadata.mrs_user WHERE id = UNHEX(?)", [userId])
-            ).fetchOneObject()?.["name"] as string;
+            ).fetchOneObject()?.name as string | undefined;
 
             if (userName === undefined) {
-                throw new SqlError("Unable to find the given user.")
+                throw new SqlError("Unable to find the given user.");
             }
+
             return {
                 greeting: `Hello ${userName}!`,
                 timeStamp: now.toISOString().replace("T", " ").substring(0, 19),
             };
         }
-
 
         return {
             greeting: `Hello anonymous user!`,
@@ -140,19 +138,19 @@ class MrsScriptModule {
         ],
     })
     public static async getMrsVersions(): Promise<IMrsSchemaVersions> {
-        let versions: IMrsVersion[] = [];
+        const versions: IMrsVersion[] = [];
 
         for (const view of ["schema_version", "mrs_user_schema_version"]) {
             const row = (await getSession().runSql(
                 `SELECT major, minor, patch FROM mysql_rest_service_metadata.${view}`)).fetchOneObject();
             if (row !== null) {
                 versions.push({
-                    major: row["major"] as number,
-                    minor: row["minor"] as number,
-                    patch: row["patch"] as number,
+                    major: row.major as number,
+                    minor: row.minor as number,
+                    patch: row.patch as number,
                 });
             } else {
-                throw new SqlError(`Unable to get the MRS version from ${view}.`)
+                throw new SqlError(`Unable to get the MRS version from ${view}.`);
             }
         }
 
@@ -160,7 +158,7 @@ class MrsScriptModule {
             metadata: versions[0],
             userSchema: versions[1],
             supportedVersions: [versions[0]],
-        }
+        };
     };
 
     @Mrs.script({
@@ -180,7 +178,7 @@ class MrsScriptModule {
         }
 
         return '<!DOCTYPE html><html lang="en">\n<head><meta charset="utf-8"><title>Test Page</title>' +
-            `<link rel="stylesheet" href="${getContentSetPath('MrsScriptModule')}/static/testPage.css"></head>\n` +
+            `<link rel="stylesheet" href="${getContentSetPath("MrsScriptModule")}/static/testPage.css"></head>\n` +
             `<body><div class="appListing">\n${app}</div></body></html>`;
     }
 
@@ -194,7 +192,7 @@ class MrsScriptModule {
         const app = renderTestPage("MRS Script User");
 
         return '<!DOCTYPE html><html lang="en">\n<head><meta charset="utf-8"><title>Test Page</title>' +
-            `<link rel="stylesheet" href="${getContentSetPath('MrsScriptModule')}/static/testPage.css"></head>\n` +
+            `<link rel="stylesheet" href="${getContentSetPath("MrsScriptModule")}/static/testPage.css"></head>\n` +
             `<body><div id="root">\n${app}</div></body></html>`;
     }
 }

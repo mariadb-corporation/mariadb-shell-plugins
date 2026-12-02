@@ -23,9 +23,7 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-export interface IDictionary {
-    [key: string]: unknown;
-}
+export type IDictionary = Record<string, unknown>;
 
 /**
  * A JSON object contains keys which are strings and values in a specific range of primitives.
