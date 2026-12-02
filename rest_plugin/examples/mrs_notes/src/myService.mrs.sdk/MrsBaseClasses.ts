@@ -168,16 +168,16 @@ export class MrsBaseSession {
             if (e instanceof Error) {
                 if (e.name === "TimeoutError" && signal.aborted) {
                     throw new Error(`${errorMsg}\n\nRequest to endpoint ` +
-                        `${this.serviceUrl}${input} timed out.`);
+                        `${this.serviceUrl}${input} timed out.`, { cause: e });
                 }
                 if (e.name === "TypeError" && e.message.includes("Failed to fetch")) {
                     throw new Error(`${errorMsg}\n\nNetwork error during request to endpoint ` +
                         `${this.serviceUrl}${input}.\nPlease check if the MariaDB REST Daemon is running and its SSL ` +
-                        `certificates are valid.\n\n${e.message}`);
+                        `certificates are valid.\n\n${e.message}`, { cause: e });
                 }
             }
             throw new Error(`${errorMsg}\n\nError during request to endpoint ` +
-                `${this.serviceUrl}${input}.\n\n${(e instanceof Error) ? e.message : String(e)}`);
+                `${this.serviceUrl}${input}.\n\n${(e instanceof Error) ? e.message : String(e)}`, { cause: e });
         }
 
         if (!response.ok && autoResponseCheck) {

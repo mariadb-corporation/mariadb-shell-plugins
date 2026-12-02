@@ -136,13 +136,8 @@ export abstract class MrsBaseApp<Service extends MrsBaseService, Props, State ex
             globalThis.history.replaceState(undefined, "", MrsBaseApp.getUrlWithNewSearchString());
         }
 
-        // Store/restore authApp from globalThis.localStorage as well
-        if (authApp === undefined) {
-            const storedMrsNotesAuthApp = globalThis.localStorage.getItem(`${this.appName}AuthApp`);
-            authApp = storedMrsNotesAuthApp ?? undefined;
-            const storedMrsBuiltInAuth = globalThis.localStorage.getItem(`${this.appName}BuiltInAuth`);
-            mrsBuiltInAuth = storedMrsBuiltInAuth !== null ? (storedMrsBuiltInAuth === "true") : false;
-        } else {
+        // Store authApp in globalThis.localStorage as well
+        if (authApp !== undefined) {
             globalThis.localStorage.setItem(`${this.appName}AuthApp`, authApp);
             globalThis.localStorage.setItem(`${this.appName}BuiltInAuth`, String(mrsBuiltInAuth));
         }

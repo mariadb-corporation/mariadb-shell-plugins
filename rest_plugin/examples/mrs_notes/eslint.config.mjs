@@ -31,7 +31,6 @@ import tslint from "typescript-eslint";
 import stylistic from "@stylistic/eslint-plugin";
 import jsdoc from "eslint-plugin-jsdoc";
 import preferArrow from "eslint-plugin-prefer-arrow";
-import importPlugin from "eslint-plugin-import";
 
 export default tslint.config(
     eslint.configs.recommended,
@@ -54,7 +53,6 @@ export default tslint.config(
             "@stylistic": stylistic,
             jsdoc,
             "prefer-arrow": preferArrow,
-            "import": importPlugin,
         },
         languageOptions: {
             ecmaVersion: "latest",
