@@ -1179,8 +1179,16 @@ this server on your behalf, and will be sent back to
             and str(connection_data.get("ssl-mode", "")).upper()
             not in ("REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY")
         ):
-            # The password crosses the network: never in clear.
-            connection_data["ssl-mode"] = "REQUIRED"
+            # The password crosses the network: never in clear. A mysql://
+            # connection otherwise falls back to plaintext, so it gets TLS
+            # without the certificate check, as MySQL Shell's REQUIRED. A
+            # mariadb:// one, and one without a scheme, gets its default:
+            # TLS required and the certificate verified, which REQUIRED
+            # would switch off.
+            if str(connection_data.get("scheme", "")).lower() == "mysql":
+                connection_data["ssl-mode"] = "REQUIRED"
+            else:
+                connection_data.pop("ssl-mode", None)
         uri = config.normalize_connection_uri(config._shell().unparse_uri(connection_data))
 
         connection_data["password"] = password

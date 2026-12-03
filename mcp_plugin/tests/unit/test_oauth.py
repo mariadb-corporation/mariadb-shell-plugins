@@ -634,7 +634,36 @@ def test_a_sign_in_issues_tokens_for_the_accounts_user(tenant_config):
     assert access.scopes == ["mcp:db", "mcp:msm"]
     grant = access.claims[general.GRANT_CLAIM]
     uri, password = provider.live_credentials(user, grant)
-    assert password == "pw" and "ada@db.example.com" in uri and "ssl-mode=REQUIRED" in uri
+    assert password == "pw" and "ada@db.example.com" in uri and "ssl-mode" not in uri
+
+
+@pytest.mark.parametrize("server, opened_mode", [
+    # mariadb://, and no scheme: the default verifies the certificate
+    ("mariadb://db.example.com:3306", None),
+    ("db.example.com:3306", None),
+    ("mariadb://db.example.com:3306?ssl-mode=DISABLED", None),
+    ("mariadb://db.example.com:3306?ssl-mode=PREFERRED", None),
+    # mysql://: TLS without the check instead of the plaintext fallback
+    ("mysql://db.example.com:3306", "REQUIRED"),
+    ("mysql://db.example.com:3306?ssl-mode=DISABLED", "REQUIRED"),
+    # asked for explicitly: kept
+    ("mariadb://db.example.com:3306?ssl-mode=REQUIRED", "REQUIRED"),
+    ("mariadb://db.example.com:3306?ssl-mode=VERIFY_IDENTITY", "VERIFY_IDENTITY"),
+    ("mysql://db.example.com:3306?ssl-mode=VERIFY_CA", "VERIFY_CA"),
+    # nothing crosses the network
+    ("mysql://127.0.0.1:3306?ssl-mode=DISABLED", "DISABLED"),
+])
+def test_a_sign_in_never_sends_the_password_in_clear(tenant_config, server, opened_mode):
+    opened = []
+    provider = _provider(open_session=lambda data: opened.append(dict(data)) or _Account())
+
+    _, _, _, uri = provider._check_account(server, "ada", "pw")
+
+    assert len(opened) == 1
+    mode = opened[0].get("ssl-mode")
+    assert (mode.upper() if mode else None) == opened_mode
+    # the stored connection is the one that was checked
+    assert ("ssl-mode" in uri) == (opened_mode is not None)
 
 
 def test_a_wrong_password_reads_the_same_and_is_rate_limited(tenant_config):
