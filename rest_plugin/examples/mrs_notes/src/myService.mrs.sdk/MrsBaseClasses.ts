@@ -254,7 +254,8 @@ export class MrsBaseSession {
                         authApp,
                         errorCode: 401,
                         errorMessage:
-                            "Authentication failed. The authentication app is of a different vendor.",
+                            "Authentication failed. The authentication app doesn't accept the password in one " +
+                            "step; for an MRS app, the MariaDB REST Daemon may be too old.",
                     };
                 }
 
@@ -796,6 +797,15 @@ interface IMrsRoutineMetadata<BigIntParameterNames extends string[] = never,
 // authenticate() API
 
 /**
+ * How the password is checked when signing in.
+ *
+ * - "scram": the SCRAM-SHA-256 exchange, which never sends the password. Only MRS authentication apps support it.
+ * - "password": the password is sent once over HTTPS and checked by the server. MariaDB Internal apps support only
+ *   this; MRS apps support it from the MariaDB REST Daemon version that accepts the password in one step.
+ */
+export type MrsAuthenticationMechanism = "scram" | "password";
+
+/**
  * Options available to authenticate in a REST service.
  */
 export interface IAuthenticateOptions {
@@ -803,6 +813,11 @@ export interface IAuthenticateOptions {
     password?: string;
     username: string;
     vendor?: string;
+    /**
+     * How the password is checked. By default "scram" for MRS apps and "password" for all other apps. With
+     * "password", the app's vendor isn't looked up.
+     */
+    mechanism?: MrsAuthenticationMechanism;
 }
 
 // create*() API
@@ -1575,17 +1590,25 @@ export class MrsAuthenticate {
         private readonly authApp: string,
         private readonly username: string,
         private readonly password = "",
-        private vendorId?: string) {
+        private vendorId?: string,
+        private readonly mechanism?: MrsAuthenticationMechanism) {
     }
 
     public submit = async (): Promise<IMrsLoginResult> => {
-        this.vendorId ??= await this.lookupVendorId();
+        // the password in one step doesn't depend on the app's vendor: no lookup is needed for it
+        if (this.mechanism !== "password") {
+            this.vendorId ??= await this.lookupVendorId();
 
-        if (this.vendorId === MrsAuthenticate.mrsVendorId) {
-            return this.authenticateUsingMrsNative();
+            if (this.vendorId === MrsAuthenticate.mrsVendorId) {
+                return this.authenticateUsingMrsNative();
+            }
+
+            if (this.mechanism === "scram") {
+                throw new Error("Authentication failed. Only MRS authentication apps support SCRAM.");
+            }
         }
 
-        return this.authenticateUsingMariadbInternal();
+        return this.authenticateUsingPassword();
     };
 
     private lookupVendorId = async (): Promise<string> => {
@@ -1609,7 +1632,7 @@ export class MrsAuthenticate {
         return authenticationResponse;
     };
 
-    private authenticateUsingMariadbInternal = async (): Promise<IMrsLoginResult> => {
+    private authenticateUsingPassword = async (): Promise<IMrsLoginResult> => {
         const authenticationResponse = await this.service.session.verifyCredentials({
             username: this.username,
             password: this.password,
@@ -1666,8 +1689,8 @@ export class MrsBaseService {
     }
 
     public async authenticate(options: IAuthenticateOptions): Promise<IMrsLoginResult> {
-        const { app, username, password, vendor } = options;
-        const request = new MrsAuthenticate(this, app, username, password, vendor);
+        const { app, username, password, vendor, mechanism } = options;
+        const request = new MrsAuthenticate(this, app, username, password, vendor, mechanism);
         const response = await request.submit();
 
         return response;

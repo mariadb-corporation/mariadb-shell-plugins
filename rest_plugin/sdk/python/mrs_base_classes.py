@@ -807,11 +807,25 @@ class MrsProcedureResultSet(
             self.__dict__.update({key: data.get(key)})
 
 
+AuthenticationMechanism: TypeAlias = Literal["scram", "password"]
+"""How the password is checked when signing in.
+
+- "scram": the SCRAM-SHA-256 exchange, which never sends the password. Only
+  MRS authentication apps support it.
+- "password": the password is sent once over HTTPS and checked by the server.
+  MariaDB Internal apps support only this; MRS apps support it from the
+  MariaDB REST Daemon version that accepts the password in one step.
+"""
+
+
 class AuthenticateOptions(TypedDict):
     app: str
     username: str
     password: NotRequired[str]
     vendor_id: NotRequired[Optional[str]]
+    mechanism: NotRequired[AuthenticationMechanism]
+    """By default "scram" for MRS apps and "password" for all other apps.
+    With "password", the app's vendor isn't looked up."""
 
 
 class MrsBaseSession(TypedDict, total=False):
@@ -2093,8 +2107,10 @@ class MrsAuthenticate:
         username: str,
         password: str = "",
         vendor_id: Optional[str] = None,
+        mechanism: Optional[AuthenticationMechanism] = None,
     ) -> None:
         self._service: Authenticating = service
+        self._mechanism: Optional[AuthenticationMechanism] = mechanism
         self._request_path: str = request_path
         self._vendor_id: Optional[str] = vendor_id
         self._app: str = app
@@ -2220,13 +2236,12 @@ class MrsAuthenticate:
             json.loads(response.read(), object_hook=MrsJSONDataDecoder.convert_keys),
         )
 
-    async def _submit_mariadb_internal(self) -> IMrsTokenBasedAuthenticationResponse:
-        """Implements the MariaDB Internal Authentication Mechanism.
+    async def _submit_password(self) -> IMrsTokenBasedAuthenticationResponse:
+        """Sends the password in one step.
 
-        The MariaDB REST Daemon supports authentication using a MariaDB Server
-        account via the HTTP Bearer authentication scheme. The bearer
-        token is provided in response to valid credentials sent by the
-        client on the JSON request body.
+        The MariaDB REST Daemon returns a bearer token for valid credentials
+        sent on the JSON request body. MariaDB Internal apps sign in only this
+        way; MRS apps can, as an alternative to SCRAM.
         """
         data_auth = {
             "username": self._username,
@@ -2262,7 +2277,8 @@ class MrsAuthenticate:
 
         if auth_response.get("access_token") is None:
             raise AuthenticationError(
-                msg="Authentication app does not match the given vendor id."
+                msg="Authentication app doesn't accept the password in one step; "
+                "for an MRS app, the MariaDB REST Daemon may be too old."
             )
 
         return auth_response
@@ -2278,24 +2294,34 @@ class MrsAuthenticate:
             AuthenticationError: If something goes wrong during the authentication workflow.
         """
         try:
-            if self._vendor_id is None:
-                # vendor lookup
-                for auth_app in await self._service.get_auth_apps():
-                    if auth_app["name"] == self._app:
-                        self._vendor_id = auth_app["vendor_id"]
-                        break
-                if self._vendor_id is None:
-                    raise AuthenticationError(msg="Authentication app does not exist.")
+            if self._mechanism not in (None, "scram", "password"):
+                raise AuthenticationError(
+                    msg=f'Unknown authentication mechanism "{self._mechanism}".'
+                )
 
-            # choose auth workflow based on the vendor ID
-            if self._vendor_id == "0x30000000000000000000000000000000":
-                self._service._session["access_token"] = (
-                    await self._submit_mrs_native()
-                )["access_token"]
-            else:
-                self._service._session["access_token"] = (
-                    await self._submit_mariadb_internal()
-                )["access_token"]
+            submit = self._submit_password
+            # the password in one step doesn't depend on the app's vendor: no lookup is needed for it
+            if self._mechanism != "password":
+                if self._vendor_id is None:
+                    # vendor lookup
+                    for auth_app in await self._service.get_auth_apps():
+                        if auth_app["name"] == self._app:
+                            self._vendor_id = auth_app["vendor_id"]
+                            break
+                    if self._vendor_id is None:
+                        raise AuthenticationError(
+                            msg="Authentication app does not exist."
+                        )
+
+                # choose auth workflow based on the vendor ID
+                if self._vendor_id == "0x30000000000000000000000000000000":
+                    submit = self._submit_mrs_native
+                elif self._mechanism == "scram":
+                    raise AuthenticationError(
+                        msg="Only MRS authentication apps support SCRAM."
+                    )
+
+            self._service._session["access_token"] = (await submit())["access_token"]
         except HTTPError as err:
             raise AuthenticationError(msg=str(err))
 
