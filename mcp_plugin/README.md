@@ -746,7 +746,7 @@ cookies, a login session included, and it could pose as the site's login page.
    script unpacked into `~/.local/share/mariadb-restd/<version>`
    (`%LOCALAPPDATA%\Programs\mariadb-restd\<version>` on Windows), passing over one
    older than the lowest version wanted: `restd_version` (the VS Code extension always
-   passes the version it needs), else `MARIADB_RESTD_VERSION`, else 26.11.0 (raised to the
+   passes the version it needs), else `MARIADB_RESTD_VERSION`, else 26.12.0 (raised to the
    newest rest-daemon release with each plugin release; the MariaDB AI plugins set
    `MARIADB_RESTD_VERSION` for agents, beside `MARIADB_SHELL_VERSION`). When there
    is none new enough, it runs the install script from the rest-daemon repository -
