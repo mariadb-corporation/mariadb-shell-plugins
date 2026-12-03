@@ -271,7 +271,19 @@ packages with msm_plugin and mcp_plugin.
     `load_service_script`): a path like `x; DROP REST SERVICE /other;@/svc` adds statements.
     Fix: quote each developer name (backticks or quotes unless `[A-Za-z0-9_]+`), or validate
     the list.
-12. **`store_project` replaces the caller's schemas** (medium; upstream code).
+12. **SDK sign-in follow-ups** (from the reviews of #174, not done):
+    - TypeScript `doFetch` adds the session's bearer token to every request, the sign-in's
+      own requests too: user B's login goes out with user A's token. Send the auth-path
+      requests without `Authorization`.
+    - Python `submit` wraps the whole sign-in in `_SIGN_IN_ERRORS`, so a bug in the SDK's
+      own code (`_compute_client_proof`, request building) is reported as a bad answer.
+      Wrap only the answers' parsing, in `_submit_password` / `_submit_mrs_native`.
+    - Small: TypeScript `password: null` for SCRAM is not caught before the first request
+      (only `""` is) and signs the user out; Python `_sign_in_error_message` raises
+      IndexError for a bare `KeyError()`; Python `_submit_password` checks `is None`, so an
+      empty token gets the generic message without the SCRAM hint; two overlapping sign-ins
+      on one session: a later failing one clears the token the other just stored.
+13. **`store_project` replaces the caller's schemas** (medium; upstream code).
     `if len(services) == 1 and not schemas == 0:` is always true (a list never equals 0), so
     with one service the explicit `schemas` (validated just before) are replaced by the
     auto-detected ones. Fix: `if len(services) == 1 and not schemas:`.
@@ -366,11 +378,13 @@ packages with msm_plugin and mcp_plugin.
   app without an access token, which the SDKs report. Both SDKs sign in in two phases
   (`MrsAuthenticate.submit`): choosing how (unknown mechanism, app that does not exist,
   SCRAM for a non-MRS app, TypeScript: SCRAM without a password) fails with the session as
-  it was; any failure of the sign-in
-  itself (refused, no answer, an answer without a token, cancelled) clears the session's
-  access token (TypeScript: and `session.authApp`; a successful sign-in sets it, for the
-  one step too; `logout()` clears both), so no request goes on as the user signed in before.
-  A null or empty token is no token; Python wraps every transport or answer error in `AuthenticationError`.
+  it was; any failure of the sign-in itself (refused, no answer, an answer without a
+  token, cancelled) clears the session's access token (TypeScript: and `session.authApp`;
+  a successful sign-in sets it, for the one step too; `logout()` clears both), so no
+  request goes on as the user signed in before. A null or empty token is no token. Python
+  raises only `AuthenticationError`: `_SIGN_IN_ERRORS` (OSError, HTTPException,
+  ValueError, KeyError, TypeError, AttributeError) are wrapped, a missing answer member is
+  named (`_sign_in_error_message`).
 - **Every sign-in needs HTTPS on the daemon itself.** The REST Daemon disables every auth
   app (MRS: SCRAM and the one step; MariaDB Internal; OAuth) unless its own http_server
   has `ssl` configured, checked once when it creates the app (`authorize_manager.cc`
