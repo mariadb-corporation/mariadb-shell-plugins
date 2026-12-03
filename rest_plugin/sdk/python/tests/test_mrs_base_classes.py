@@ -21,6 +21,7 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 from __future__ import annotations
+import asyncio
 import datetime
 import decimal
 import json
@@ -41,6 +42,7 @@ from typing import (
 )
 import typing
 from unittest.mock import MagicMock
+from urllib.error import URLError
 
 import pytest  # type: ignore[import-not-found]
 
@@ -1410,6 +1412,74 @@ async def test_a_failed_sign_in_forgets_the_earlier_token(
             app="MRS", username="furbo", password="s3cr3t", mechanism="password"
         )
     assert my_service._session["access_token"] is None
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(URLError("The network is down."), id="no answer"),
+        pytest.param({}, id="SCRAM answer without a token"),
+        pytest.param(asyncio.CancelledError(), id="cancelled"),
+    ],
+)
+async def test_a_sign_in_that_fails_on_the_way_forgets_the_earlier_token(
+    mocker, schema: MrsBaseSchema, failure
+):
+    """Whatever stops a sign-in, no later request goes on with the token of
+    the user signed in before; a failure is an AuthenticationError."""
+    my_service = cast(Authenticating, schema._service)
+    my_service._session["access_token"] = "token-of-the-user-before"
+    scram = mocker.patch("python.mrs_base_classes.MrsAuthenticate._submit_mrs_native")
+    if isinstance(failure, BaseException):
+        scram.side_effect = failure
+    else:
+        scram.return_value = failure
+
+    expected = (
+        asyncio.CancelledError
+        if isinstance(failure, asyncio.CancelledError)
+        else AuthenticationError
+    )
+    with pytest.raises(expected):
+        await my_service.authenticate(
+            app="MRS",
+            username="furbo",
+            password="s3cr3t",
+            vendor_id="0x30000000000000000000000000000000",
+        )
+    assert my_service._session["access_token"] is None
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        pytest.param(
+            {"mechanism": "Password"}, "Unknown authentication mechanism", id="mechanism"
+        ),
+        pytest.param({"app": "mrs"}, "Authentication app does not exist", id="app"),
+        pytest.param(
+            {"vendor_id": "0x31000000000000000000000000000000", "mechanism": "scram"},
+            "Only MRS authentication apps support SCRAM",
+            id="SCRAM for another vendor",
+        ),
+    ],
+)
+async def test_a_caller_mistake_keeps_the_session(
+    mock_get_auth_apps: MagicMock, schema: MrsBaseSchema, options, message
+):
+    """Choosing how to sign in fails before the sign-in: the user signed in
+    stays signed in."""
+    my_service = cast(Authenticating, schema._service)
+    my_service._session["access_token"] = "token-of-the-user-before"
+    mock_get_auth_apps.return_value = [
+        {"name": "MRS", "vendor_id": "0x30000000000000000000000000000000"}
+    ]
+
+    with pytest.raises(AuthenticationError, match=message):
+        await my_service.authenticate(
+            **{"app": "MRS", "username": "furbo", "password": "s3cr3t", **options}
+        )
+    assert my_service._session["access_token"] == "token-of-the-user-before"
 
 
 async def test_authenticate_scram_mechanism_needs_mrs_app(

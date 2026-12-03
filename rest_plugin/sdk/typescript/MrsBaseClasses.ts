@@ -341,7 +341,18 @@ export class MrsBaseSession {
                 } else {
                     const result = await response.json() as IMrsAuthSuccessResponse;
 
-                    this.accessToken = String(result.accessToken);
+                    if (result.accessToken === undefined) {
+                        this.accessToken = undefined;
+
+                        return {
+                            authApp: this.authApp,
+                            errorCode: 401,
+                            errorMessage: "Authentication failed. The authentication app answered without an access " +
+                                "token.",
+                        };
+                    }
+
+                    this.accessToken = result.accessToken;
 
                     return {
                         authApp: this.authApp,
@@ -1598,9 +1609,32 @@ export class MrsAuthenticate {
         private readonly mechanism?: MrsAuthenticationMechanism) {
     }
 
+    /**
+     * Signs the user in. Choosing how (the mechanism, the app's vendor) leaves the session as it is where it fails:
+     * an unknown mechanism, an app that does not exist, SCRAM for an app that is no MRS app. A sign-in that fails
+     * after that leaves the session without an access token, so no later request goes on as the user signed in
+     * before.
+     *
+     * @returns The sign-in's result: the access token, or the error.
+     */
     public submit = async (): Promise<IMrsLoginResult> => {
-        // the type doesn't hold for callers in plain JavaScript
-        if (this.mechanism !== undefined && !(["scram", "password"] as string[]).includes(this.mechanism)) {
+        const signIn = await this.chooseSignIn();
+        let result: IMrsLoginResult | undefined;
+
+        try {
+            result = await signIn();
+
+            return result;
+        } finally {
+            if (result?.jwt === undefined) {
+                this.service.session.accessToken = undefined;
+            }
+        }
+    };
+
+    private chooseSignIn = async (): Promise<() => Promise<IMrsLoginResult>> => {
+        // the type doesn't hold for callers in plain JavaScript, who may pass null for "not given"
+        if (this.mechanism != null && !(["scram", "password"] as string[]).includes(this.mechanism)) {
             throw new Error(`Authentication failed. Unknown authentication mechanism "${this.mechanism}".`);
         }
 
@@ -1609,7 +1643,7 @@ export class MrsAuthenticate {
             this.vendorId ??= await this.lookupVendorId();
 
             if (this.vendorId === MrsAuthenticate.mrsVendorId) {
-                return this.authenticateUsingMrsNative();
+                return this.authenticateUsingMrsNative;
             }
 
             if (this.mechanism === "scram") {
@@ -1617,7 +1651,7 @@ export class MrsAuthenticate {
             }
         }
 
-        return this.authenticateUsingPassword();
+        return this.authenticateUsingPassword;
     };
 
     private lookupVendorId = async (): Promise<string> => {

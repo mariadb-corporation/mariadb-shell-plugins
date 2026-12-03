@@ -225,6 +225,66 @@ describe("MRS SDK API", () => {
                     .toThrowError('Authentication failed. Unknown authentication mechanism "Password".');
                 expect(fetch).not.toHaveBeenCalled();
             });
+
+            it("takes null for none, as a JavaScript caller may pass it", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, password, vendorId,
+                    null as unknown as MrsAuthenticationMechanism);
+
+                await query.submit();
+                expect(fetch).toHaveBeenCalledOnce();
+                expect(fetch).toHaveBeenNthCalledWith(1, "/foo/authentication/login", expect.anything());
+            });
+        });
+
+        describe("and the sign-in failing", () => {
+            const earlierToken = "token-of-the-user-before";
+            const mrsVendorId = "0x30000000000000000000000000000000";
+
+            beforeEach(() => {
+                service.session.accessToken = earlierToken;
+            });
+
+            afterEach(() => {
+                delete service.session.accessToken;
+            });
+
+            it("forgets the earlier user's token when SCRAM fails on the way", async () => {
+                vi.spyOn(service.session, "sendClientFirst").mockRejectedValue(new Error("The network is down."));
+                const query = new MrsAuthenticate(service, authApp, username, password, mrsVendorId);
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects.toThrowError("The network is down.");
+                expect(service.session.accessToken).toBeUndefined();
+            });
+
+            it("reports a SCRAM answer without an access token and forgets the earlier one", async () => {
+                FetchMock.clear();
+                // the answers are taken last pushed first: the challenge, then the final answer without a token
+                FetchMock
+                    .push({ matchUrl: "/foo/authentication/login", response: "{}" })
+                    .push({
+                        matchUrl: "/foo/authentication/login",
+                        response: JSON.stringify({ nonce: "abc", salt: [1, 2, 3], iterations: 1 }),
+                    });
+                const query = new MrsAuthenticate(service, authApp, username, password, mrsVendorId);
+
+                const result = await query.submit();
+                expect(result.jwt).toBeUndefined();
+                expect(result.errorCode).toBe(401);
+                expect(result.errorMessage).toMatch(/answered without an access token/);
+                expect(service.session.accessToken).toBeUndefined();
+            });
+
+            it("keeps the session where the app does not exist", async () => {
+                const query = new MrsAuthenticate(service, "<nonexisting>", username, password);
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects
+                    .toThrowError("Authentication failed. The authentication app does not exist.");
+                expect(service.session.accessToken).toBe(earlierToken);
+            });
         });
     });
 

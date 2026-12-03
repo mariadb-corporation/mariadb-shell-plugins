@@ -363,8 +363,11 @@ packages with msm_plugin and mcp_plugin.
   apps do. The SDKs keep SCRAM as the default for MRS apps; `mechanism: "password"`
   (TypeScript `IAuthenticateOptions`, Python `AuthenticateOptions`) sends the password in
   one step and skips the vendor lookup. An older daemon answers the one step for an MRS
-  app without an access token, which the SDKs report. A failed sign-in clears the
-  session's access token in both SDKs.
+  app without an access token, which the SDKs report. Both SDKs sign in in two phases
+  (`MrsAuthenticate.submit`): choosing how (unknown mechanism, app that does not exist,
+  SCRAM for a non-MRS app) fails with the session as it was; any failure of the sign-in
+  itself (refused, no answer, an answer without a token, cancelled) clears the session's
+  access token, so no request goes on as the user signed in before.
 - **Every sign-in needs HTTPS on the daemon itself.** The REST Daemon disables every auth
   app (MRS: SCRAM and the one step; MariaDB Internal; OAuth) unless its own http_server
   has `ssl` configured, checked once when it creates the app (`authorize_manager.cc`

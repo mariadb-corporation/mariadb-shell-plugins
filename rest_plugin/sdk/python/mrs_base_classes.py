@@ -44,6 +44,7 @@ import decimal
 from typing import (
     TYPE_CHECKING,
     Any,
+    Awaitable,
     Callable,
     Generic,
     Literal,
@@ -66,6 +67,7 @@ from typing import (
     get_origin,
 )
 from types import GenericAlias, NoneType, UnionType
+from urllib.error import URLError
 from urllib.parse import urlencode, quote
 from urllib.request import HTTPError, Request, urlopen
 
@@ -2294,47 +2296,64 @@ class MrsAuthenticate:
         requested authentication option) service session variables are
         updated in-place.
 
-        A failed sign-in leaves the session without an access token, so no
+        Choosing how to sign in (the mechanism, the app's vendor) leaves the
+        session as it is where it fails: an unknown mechanism, an app that
+        does not exist, SCRAM for an app that is no MRS app. A sign-in that
+        fails after that leaves the session without an access token, so no
         later request goes on as the user signed in before.
 
         Raises:
             AuthenticationError: If something goes wrong during the authentication workflow.
         """
-        # A caller's mistake, refused before any request: the session stays as it is
+        try:
+            submit = await self._choose_submit()
+        except URLError as err:
+            raise AuthenticationError(msg=str(err)) from err
+
+        signed_in = False
+        try:
+            access_token = (await submit()).get("access_token")
+            if not access_token:
+                raise AuthenticationError(
+                    msg="The authentication app answered without an access token."
+                )
+            self._service._session["access_token"] = access_token
+            signed_in = True
+        except URLError as err:
+            # an HTTPError (a refused sign-in) or no answer at all
+            raise AuthenticationError(msg=str(err)) from err
+        finally:
+            # cancelled, too
+            if not signed_in:
+                self._service._session["access_token"] = None
+
+    async def _choose_submit(
+        self,
+    ) -> Callable[[], Awaitable[IMrsTokenBasedAuthenticationResponse]]:
+        """The sign-in the mechanism and the app's vendor call for."""
         if self._mechanism not in (None, "scram", "password"):
             raise AuthenticationError(
                 msg=f'Unknown authentication mechanism "{self._mechanism}".'
             )
+        # the password in one step doesn't depend on the app's vendor: no lookup is needed for it
+        if self._mechanism == "password":
+            return self._submit_password
 
-        try:
-            submit = self._submit_password
-            # the password in one step doesn't depend on the app's vendor: no lookup is needed for it
-            if self._mechanism != "password":
-                if self._vendor_id is None:
-                    # vendor lookup
-                    for auth_app in await self._service.get_auth_apps():
-                        if auth_app["name"] == self._app:
-                            self._vendor_id = auth_app["vendor_id"]
-                            break
-                    if self._vendor_id is None:
-                        raise AuthenticationError(
-                            msg="Authentication app does not exist."
-                        )
+        if self._vendor_id is None:
+            # vendor lookup
+            for auth_app in await self._service.get_auth_apps():
+                if auth_app["name"] == self._app:
+                    self._vendor_id = auth_app["vendor_id"]
+                    break
+            if self._vendor_id is None:
+                raise AuthenticationError(msg="Authentication app does not exist.")
 
-                # choose auth workflow based on the vendor ID
-                if self._vendor_id == "0x30000000000000000000000000000000":
-                    submit = self._submit_mrs_native
-                elif self._mechanism == "scram":
-                    raise AuthenticationError(
-                        msg="Only MRS authentication apps support SCRAM."
-                    )
-
-            self._service._session["access_token"] = (await submit())["access_token"]
-        except Exception as err:
-            self._service._session["access_token"] = None
-            if isinstance(err, HTTPError):
-                raise AuthenticationError(msg=str(err)) from err
-            raise
+        # choose auth workflow based on the vendor ID
+        if self._vendor_id == "0x30000000000000000000000000000000":
+            return self._submit_mrs_native
+        if self._mechanism == "scram":
+            raise AuthenticationError(msg="Only MRS authentication apps support SCRAM.")
+        return self._submit_password
 
 
 class MrsDeauthenticate:
