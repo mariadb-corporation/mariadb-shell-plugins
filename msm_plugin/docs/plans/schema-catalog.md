@@ -1,7 +1,8 @@
 # Schema snapshot out of the SQL, catalog on the server, drift in the diagrams
 
-Status: plan, 2026-11-26. Three PRs, plus a small preparatory one in the
-VS Code extension. Nothing here is started.
+Status: PR 0 and PR 1 in review (vscode-extension #82; PR 1 in msm, see
+"As built" there), 2026-12-03. PR 2 and PR 3 not started. Planned
+2026-11-26.
 
 ## Why
 
@@ -65,10 +66,13 @@ side is `SHOW CREATE` per object run through `mariadb-lsp outline`, which
 - Catalog row: name `schema_definition` (unchanged, `workbench.py` reserves
   it), format `msm-catalog/1`, first row of the VIEW as today. Members:
   `format`, `schema`, `source_hash` (so a client can tell which snapshot a
-  deployment came from), `options`, and the six object lists with
-  `range` / `selection_range` / `source` removed at every depth. `files`,
-  `notes`, `rest`, `rest_outline`, `outline_format` are dropped. Routine,
-  trigger and event bodies stay.
+  deployment came from), `options`, the six object lists, and `rest` with
+  `rest_outline` (decided 2026-12-03: `rest` stays, so a server-side
+  diagram or drift check can tell a gone endpoint), with
+  `range` / `selection_range` / `source` removed at every depth and the REST
+  items' `statements` (where each REST statement is written) dropped.
+  `files`, `notes`, `outline_format` are dropped. Routine, trigger and
+  event bodies stay.
 - The mcp / shell answers of `get_schema_diagrams`, `edit_schema`,
   `set_schema_statements` and friends keep returning
   the rows **with the `msm-schema/1` snapshot first**, built from the file.
@@ -84,12 +88,11 @@ side is `SHOW CREATE` per object run through `mariadb-lsp outline`, which
   Section 160 of a version file is still copied from the development script
   and still runs after 150 in the deployment script.
 
-Open decisions, to settle before PR 1 starts:
+Settled 2026-12-03:
 
-- Whether `rest` should stay in the catalog so a server-side diagram can
-  tell a REST object figure of a dropped endpoint (today
-  `reconcile_diagram` runs only in the project; the live viewer draws
-  `RestObjectFigure` from its own members). Plan: drop it.
+- `rest` stays in the catalog (see above).
+- `compare_live_schema(against="deployed")` refuses a server whose VIEW has
+  only the old `msm-schema/1` row (PR 2), as written below.
 - Whether a fresh clone without `development/schema_definition.json` and
   without the binary should still be able to **read** diagrams: yes, since
   the rows are in the SQL; edits refuse with the existing "no snapshot yet"
@@ -113,6 +116,29 @@ msm shows "The msm_schema_diagrams view has no schema snapshot".
 - Doc: `.claude/context/modeler.md` (theirs) notes the two formats.
 
 ## PR 1 (msm_plugin + mcp_plugin): snapshot file, catalog row
+
+**As built**, differing from the text below:
+
+- No `project.snapshot` member. In memory the project's rows stay one list
+  as the VIEW held them before, the snapshot's row (`msm-schema/1`) first:
+  `modeling._rows` reads the diagram rows from the VIEW and the snapshot from
+  the file (or, without the file, the VIEW's old snapshot row), and
+  `_write` puts the snapshot into the file and `[catalog_row] + diagrams`
+  into the VIEW. Every caller (`editing`, `statement_changes`, which the
+  plan did not list, `rest_editing`, the answers) keeps working on rows
+  unchanged; only `editing.write_texts` also puts the snapshot file back on
+  failure.
+- `keeping_snapshot_current` writes the catalog's new `source_hash` into the
+  VIEW too, so the VIEW's catalog and the file never disagree; the
+  development script is rewritten for the copyright years anyway.
+- `dump_document`'s fixed-width positions (`_POSITION_NUMBER_WIDTH`) are
+  removed in this PR, not in a follow-up: no VIEW msm writes holds
+  positions any more (an old snapshot row is only read, and replaced by the
+  next write), and diagram and catalog documents have none, so their layout
+  is unchanged. `_plan_write` runs once.
+- The Section 160 description of the three templates (same line count, so
+  the `template_next` banner fixtures' `.json` is unchanged; their `.sql`
+  copies follow).
 
 ### `lib/diagrams.py` (format only, no I/O)
 

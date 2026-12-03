@@ -26,12 +26,19 @@
 MSM Section 160 creates the VIEW `msm_schema_diagrams` (`name`, `format`,
 `document`). Each row is a JSON document:
 
-- one row in format ``msm-schema/1``, named ``schema_definition``: the
-  snapshot of the schema objects the development script's CREATE statements
-  define, as the MariaDB SQL language server outlines them. The SQL is the
-  source of truth; the snapshot is regenerated from it and never edited.
+- one row in format ``msm-catalog/1``, named ``schema_definition``, first:
+  the catalog, the schema objects the development script's CREATE
+  statements define, as the MariaDB SQL language server outlines them,
+  without where they are written (catalog_document). It is what a server
+  needs to draw the diagrams.
 - one row per EER diagram in format ``msm-diagram/1``: its layers, figures
-  and connections, which name tables and foreign keys of the snapshot.
+  and connections, which name tables and foreign keys of the catalog.
+
+The development snapshot (``msm-schema/1``), the catalog with every object's
+position, the files and the outline's notes, is a project file of its own
+(development/schema_definition.json, see dump_snapshot); a VIEW written
+before it moved there holds it in place of the catalog. The SQL is the
+source of truth; both are made from it and never edited.
 
 This module holds the format alone, with no file and no shell access: the
 VIEW's SQL written and read back, the documents' layout, and the snapshot
@@ -49,6 +56,7 @@ from msm_plugin.lib import rest_paths
 
 DIAGRAMS_VIEW = "msm_schema_diagrams"
 SCHEMA_FORMAT = "msm-schema/1"
+CATALOG_FORMAT = "msm-catalog/1"
 DIAGRAM_FORMAT = "msm-diagram/1"
 SCHEMA_ROW_NAME = "schema_definition"
 
@@ -58,14 +66,20 @@ OUTLINE_FORMAT = 1
 # The members of an outline schema a snapshot keeps.
 SCHEMA_OBJECT_KINDS = ("tables", "views", "routines", "triggers", "events", "sequences")
 
+# The members that say where an object is written, at every depth of a
+# snapshot; the catalog leaves them out.
+POSITION_MEMBERS = ("range", "selection_range", "source")
+# The members of a snapshot about the files it was made from; the catalog
+# leaves them out.
+CATALOG_DROPPED = ("files", "notes", "outline_format")
+# The member of a REST item listing its statements in the files (lsp's
+# `rest_statements`); the catalog leaves it out.
+REST_STATEMENTS_MEMBER = "statements"
+# The snapshot's REST part: the outline's `rest`.
+REST_MEMBER = "rest"
+
 # A JSON value goes on one line of its own when it is at most this long.
 _ONE_LINE_WIDTH = 160
-# The width a number of a position ({line, character}) counts as when
-# dump_document decides whether a value fits on a line, whatever its digits:
-# the layout, and so the line count, of a snapshot then does not depend on
-# its positions, which msm moves after writing Section 160 (see
-# modeling._write).
-_POSITION_NUMBER_WIDTH = 7
 
 
 # -----------------------------------------------------------------------------
@@ -86,9 +100,7 @@ def dump_document(document) -> str:
 
     A value that fits on a line stays on one; otherwise its members go on
     lines of their own, so a table, column, figure or connection is one line
-    where it is short enough and a change touches the lines it changes. The
-    numbers of a position count as _POSITION_NUMBER_WIDTH wide, so moving
-    positions never changes the layout.
+    where it is short enough and a change touches the lines it changes.
 
     Args:
         document: The JSON value.
@@ -106,12 +118,9 @@ def dump_document(document) -> str:
             return text, len(text)
         inner = indent + "  "
         if isinstance(value, dict):
-            position = is_position(value)
             parts = []
             for key, item in value.items():
                 text, width = dump(item, inner)
-                if position:
-                    width = _POSITION_NUMBER_WIDTH
                 key_text = f"{json.dumps(key, ensure_ascii=False)}: "
                 parts.append((key_text + text, len(key_text) + width))
             opening, closing = "{", "}"
@@ -129,6 +138,73 @@ def dump_document(document) -> str:
         )
 
     return dump(document, "")[0]
+
+
+def dump_snapshot(document: dict) -> str:
+    """Writes the development snapshot as its project file has it: JSON, a
+    member or item a line, in the outline's order, with a trailing line
+    break. A readable diff matters more here than a byte."""
+    return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
+
+
+def load_snapshot(text: str, path: str) -> dict:
+    """Reads the development snapshot's project file.
+
+    Raises:
+        ValueError: For a file that is no msm-schema/1 document: it is
+            msm's own, so it is never taken for none.
+    """
+    try:
+        document = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"The schema snapshot `{path}` is not valid JSON: {e}") from e
+    if not isinstance(document, dict) or document.get("format") != SCHEMA_FORMAT:
+        raise ValueError(
+            f"The schema snapshot `{path}` is not a {SCHEMA_FORMAT} document. It is "
+            "made from the development script: delete it and make it again "
+            "(msm.updateSchemaDefinition)."
+        )
+    return document
+
+
+def catalog_document(snapshot: dict) -> dict:
+    """The catalog (msm-catalog/1) of a development snapshot: its objects
+    and REST part without where they are written.
+
+    Every POSITION_MEMBERS member goes at every depth, the REST items'
+    statements with them, and the snapshot's CATALOG_DROPPED members;
+    routine, trigger and event bodies stay.
+
+    Args:
+        snapshot: The msm-schema/1 document; not changed.
+
+    Returns:
+        A new document.
+    """
+
+    def strip(value, in_rest: bool):
+        if isinstance(value, dict):
+            return {
+                key: strip(member, in_rest or key == REST_MEMBER)
+                for key, member in value.items()
+                if key not in POSITION_MEMBERS
+                and not (in_rest and key == REST_STATEMENTS_MEMBER)
+            }
+        if isinstance(value, list):
+            return [strip(member, in_rest) for member in value]
+        return value
+
+    document = strip(
+        {key: value for key, value in snapshot.items() if key not in CATALOG_DROPPED}, False
+    )
+    document["format"] = CATALOG_FORMAT
+    return document
+
+
+def catalog_row(snapshot: dict) -> dict:
+    """The VIEW's row of a snapshot's catalog."""
+    return {"name": SCHEMA_ROW_NAME, "format": CATALOG_FORMAT,
+            "document": catalog_document(snapshot)}
 
 
 # -----------------------------------------------------------------------------
@@ -484,7 +560,7 @@ def schema_document_from_outline(
         name_foreign_keys(table)
         _add_relationship_members(table)
 
-    document["rest"] = outline.get("rest", {})
+    document[REST_MEMBER] = outline.get("rest", {})
     document["notes"] = outline.get("notes", [])
     return document
 

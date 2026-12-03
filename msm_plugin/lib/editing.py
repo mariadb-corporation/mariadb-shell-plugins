@@ -560,6 +560,7 @@ def write_texts(
     originals[_diagrams_breakout_path(project)] = sections_lib.read_if_exists(
         _diagrams_breakout_path(project)
     )
+    originals[project.snapshot_file] = project.snapshot_text
     for path in project.files:
         originals.setdefault(path, sections_lib.read_if_exists(path))
 
@@ -576,7 +577,8 @@ def write_texts(
         if follow_rows is not None:
             follow_rows(rows)
         _, rows, _ = modeling._replace_snapshot(project, rows, lsp_path, outline)
-        # _write may write the script and the VIEW's breakout file.
+        # _write may write the script, the VIEW's breakout file and the
+        # snapshot's file.
         touched += [path for path in originals if path not in touched]
         written += [path for path in modeling._write(project, rows) if path not in written]
     except BaseException:

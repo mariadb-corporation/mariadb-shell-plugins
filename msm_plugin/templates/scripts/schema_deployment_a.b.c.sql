@@ -251,10 +251,10 @@ ${section_150_idempotent_schema_objects}
 -- MSM Section 160: Schema Diagrams
 -- -----------------------------------------------------------------------------
 -- The `msm_schema_diagrams` VIEW, written by msm: one row `schema_definition`
--- (format msm-schema/1) holds a snapshot of the schema objects the CREATE
+-- (format msm-catalog/1) holds the catalog of the schema objects the CREATE
 -- statements of this script define, as the MariaDB SQL language server reads
 -- them, and one row per EER diagram (format msm-diagram/1) their layout.
--- The CREATE statements are the source of truth: the snapshot is made from
+-- The CREATE statements are the source of truth: the catalog is made from
 -- them by msm.update_schema_definition and by every msm.prepare_release.
 -- The VIEW is replaced on every deployment.
 -- #############################################################################

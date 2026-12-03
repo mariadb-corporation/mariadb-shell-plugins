@@ -362,11 +362,14 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.edit_schema_diagram` | `edit_schema_diagram` (`msm_plugin/modeling.py`), by `action`: `lib.modeling`'s `create_diagram`, `layout_diagram`, `set_diagram`, `edit_diagram`, `rename_diagram`, `remove_diagram` |
 | `msm.import_workbench_model` | `import_workbench_model` (`msm_plugin/modeling.py`) |
 
-The diagram tools work on MSM Section 160 of the development script, the
-`msm_schema_diagrams` VIEW: a schema snapshot in format `msm-schema/1`, made from
-the script's CREATE statements by the MariaDB SQL language server's binary
-`mariadb-lsp` (the one the `sql` tools use), and one `msm-diagram/1` row per EER
-diagram. `msm.update_schema_definition` and `msm.prepare_release` run the binary;
+The diagram tools work on a project's schema snapshot in format `msm-schema/1`,
+made from the script's CREATE statements by the MariaDB SQL language server's
+binary `mariadb-lsp` (the one the `sql` tools use) and kept in
+`development/schema_definition.json`, and on MSM Section 160 of the development
+script, the `msm_schema_diagrams` VIEW: one `msm-diagram/1` row per EER diagram,
+after the snapshot's catalog (`msm-catalog/1`, the objects without their
+positions, files and notes), which is what a deployed server holds. The tools
+answer with the snapshot's row first, as before. `msm.update_schema_definition` and `msm.prepare_release` run the binary;
 a release fails without it, or when a statement of the script cannot be read. Every
 file a SOURCE directive of the script includes must be within the allowed paths.
 `msm.edit_schema_diagram`'s `create` and `layout` actions lay tables out in layers,

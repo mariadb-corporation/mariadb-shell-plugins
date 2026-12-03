@@ -68,8 +68,10 @@ def list_schema_diagrams(**kwargs) -> dict:
     """Lists the schema diagrams of a schema project
 
     The diagrams are kept in MSM Section 160 of the development script, the
-    `msm_schema_diagrams` VIEW: a snapshot of the schema objects the CREATE
-    statements define, and one row per EER diagram.
+    `msm_schema_diagrams` VIEW, one row per EER diagram after the catalog of
+    the schema objects the CREATE statements define. The schema snapshot,
+    those objects with where each is written, is the project's file
+    development/schema_definition.json.
 
     Args:
         **kwargs: Additional options.
@@ -141,8 +143,9 @@ def update_schema_definition(**kwargs) -> dict:
     """Makes the schema snapshot of a project's diagrams again
 
     The snapshot is made from the CREATE statements of the development script, with the files
-    its SOURCE directives include, by the MariaDB SQL language server's binary mariadb-lsp.
-    Diagrams lose the figures and connections of objects the schema no longer has.
+    its SOURCE directives include, by the MariaDB SQL language server's binary mariadb-lsp. It is
+    written to development/schema_definition.json, its catalog (the objects without their
+    positions) into the diagrams VIEW of MSM Section 160. Diagrams lose the figures and connections of objects the schema no longer has.
     msm.prepareRelease does this too.
 
     Args:

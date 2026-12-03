@@ -16,5 +16,9 @@ The database schema development file consists of 3 components.
 
 Note that the current development version is not part of the filename. The version information is only added when a release is prepared.
 
+## Schema Snapshot
+
+`schema_definition.json` is msm's snapshot of the schema objects the development script defines, with where each one is written. msm makes it from the CREATE statements and checks schema edits against it; do not edit it by hand. Keep it under version control with the script. If it is deleted, `msm.updateSchemaDefinition` makes it again.
+
 Copyright (c) 2025, Oracle and/or its affiliates.
 Copyright (c) 2026, MariaDB plc.

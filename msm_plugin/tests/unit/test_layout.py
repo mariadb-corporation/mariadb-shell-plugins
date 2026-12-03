@@ -24,6 +24,8 @@
 """Tests for the schema diagram layout: lib/layout.py, and lib/modeling.py's
 createSchemaDiagram / layoutSchemaDiagram."""
 
+import os
+
 import pytest
 
 from msm_plugin.lib import diagrams, layout, management, modeling
@@ -341,9 +343,9 @@ def test_a_snapshot_with_unnamed_foreign_keys_is_laid_out(project):
     for table in rows[0]["document"]["tables"]:
         for foreign_key in table["foreign_keys"]:
             foreign_key["name"] = None
-    management.set_section_sql_content(
-        "160", diagrams.render_view_sql(rows), management.get_schema_development_file_path(project)
-    )
+    snapshot_file = os.path.join(project, "development", modeling.SNAPSHOT_FILE_NAME)
+    with open(snapshot_file, "w") as f:
+        f.write(diagrams.dump_snapshot(rows[0]["document"]))
     assert modeling.list_diagrams(project)["schema_definition"]["current"] is True
 
     result = modeling.layout_diagram(project, "Main", ["orders"])

@@ -360,7 +360,10 @@ def test_a_rename_reaches_the_sql_the_diagrams_and_the_snapshot(project, fake_ed
     assert len(main["connections"]) == 1
     # No release yet: a deployment creates the schema from the script.
     assert result["migration_file"] is None
-    assert result["files"] == [management.get_schema_development_file_path(project)]
+    assert result["files"] == [
+        management.get_schema_development_file_path(project),
+        os.path.join(project, "development", modeling.SNAPSHOT_FILE_NAME),
+    ]
     assert fake_edit[0]["schema"] == "shop"
     assert fake_edit[0]["format"] == lsp.EDIT_FORMAT
 

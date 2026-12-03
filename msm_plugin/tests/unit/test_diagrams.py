@@ -26,11 +26,12 @@
 import json
 import os
 import re
+from typing import Optional
 
 import pytest
 
 from msm_plugin.tests.unit import helpers
-from msm_plugin.lib import diagrams, layout, lsp, management, modeling, sections, source
+from msm_plugin.lib import diagrams, editing, layout, lsp, management, modeling, sections, source
 from msm_plugin.lib.management import create_schema_project_folder
 
 LSP = lsp.find_lsp()
@@ -127,6 +128,28 @@ def section_160(project_path) -> str:
     return management.get_script_sections(dev_script(project_path))["160"]["sql_content"]
 
 
+def snapshot_path(project_path) -> str:
+    return os.path.join(project_path, "development", modeling.SNAPSHOT_FILE_NAME)
+
+
+def snapshot_file(project_path) -> Optional[dict]:
+    """The development snapshot's file, read; None where there is none."""
+    if not os.path.exists(snapshot_path(project_path)):
+        return None
+    with open(snapshot_path(project_path)) as f:
+        return json.load(f)
+
+
+def view_rows(project_path) -> list:
+    """The rows of the diagrams VIEW as Section 160 holds them."""
+    content = section_160(project_path)
+    if source.contains_source_directive(content):
+        content = source.expand_source_directives(
+            content, os.path.join(project_path, "development")
+        )[0]
+    return diagrams.parse_view_sql(content)
+
+
 # -----------------------------------------------------------------------------
 # The format
 
@@ -175,18 +198,73 @@ def test_documents_are_laid_out_one_short_value_per_line():
     assert diagrams.dump_document({"a": []}) == '{"a": []}'
 
 
-def test_moved_positions_do_not_change_the_layout():
-    # msm moves the snapshot's positions after writing Section 160 and relies
-    # on the line count staying: the numbers of a position count as fixed
-    # width, so no line wraps differently however many digits they have.
-    # Every name length up to the width meets the line-width limit somewhere.
-    def line_count(name_length, line):
-        position = {"line": line, "character": 0}
-        column = {"name": "a" * name_length, "range": {"start": position, "end": position}}
-        return diagrams.dump_document({"columns": [column]}).count("\n")
+def _positioned_snapshot() -> dict:
+    """A snapshot with positions at every depth the outline writes them."""
+    position = {"start": {"line": 3, "character": 0}, "end": {"line": 9, "character": 2}}
+    return {
+        "format": diagrams.SCHEMA_FORMAT, "schema": "shop", "outline_format": 1,
+        "source_hash": "abc", "files": ["shop_next.sql", "sections/a.sql"], "options": {},
+        "range": position, "selection_range": position,
+        "tables": [{
+            "name": "customer", "range": position, "selection_range": position, "source": 0,
+            "columns": [{"name": "id", "type": "INT", "range": position, "source": 0}],
+            "indexes": [{"name": "PRIMARY", "columns": ["id"], "range": position}],
+            "foreign_keys": [],
+        }],
+        "views": [], "sequences": [], "events": [],
+        "routines": [{"name": "f", "kind": "FUNCTION", "body": "RETURN 1;  ",
+                      "parameters": [{"name": "a", "range": position}], "range": position}],
+        "triggers": [{"name": "t", "table": "customer", "body": "SET @a = 1;",
+                      "range": position}],
+        "rest": {"services": [{"path": "/svc", "range": position, "declared": True,
+                               "statements": [{"kind": "create", "range": position,
+                                               "leading_comments": position}],
+                               "schemas": [{"path": "/shop", "selection_range": position}]}],
+                 "auth_apps": [], "roles": [], "users": []},
+        "rest_outline": True,
+        "notes": [{"kind": "syntax-error", "applied": True, "range": position}],
+    }
 
-    for name_length in range(1, 161):
-        assert line_count(name_length, 0) == line_count(name_length, 9999999), name_length
+
+def test_the_catalog_is_the_snapshot_without_where_things_are_written():
+    snapshot = _positioned_snapshot()
+    original = json.loads(json.dumps(snapshot))
+    catalog = diagrams.catalog_document(snapshot)
+    assert snapshot == original
+
+    def keys(node):
+        if isinstance(node, dict):
+            return set(node) | {key for value in node.values() for key in keys(value)}
+        if isinstance(node, list):
+            return {key for value in node for key in keys(value)}
+        return set()
+
+    assert not keys(catalog) & {"range", "selection_range", "source", "statements"}
+    assert catalog["format"] == diagrams.CATALOG_FORMAT
+    assert set(catalog) == {"format", "schema", "source_hash", "options", "tables", "views",
+                            "routines", "triggers", "events", "sequences", "rest",
+                            "rest_outline"}
+    # Bodies stay as written, the REST part without its statements
+    assert catalog["routines"][0]["body"] == "RETURN 1;  "
+    assert catalog["triggers"][0]["body"] == "SET @a = 1;"
+    assert catalog["tables"][0]["columns"] == [{"name": "id", "type": "INT"}]
+    assert catalog["rest"]["services"][0] == {
+        "path": "/svc", "declared": True, "schemas": [{"path": "/shop"}]
+    }
+    assert diagrams.catalog_row(snapshot) == {
+        "name": diagrams.SCHEMA_ROW_NAME, "format": diagrams.CATALOG_FORMAT, "document": catalog
+    }
+
+
+def test_the_snapshot_file_reads_back_and_is_checked():
+    snapshot = _positioned_snapshot()
+    text = diagrams.dump_snapshot(snapshot)
+    assert text.endswith("}\n")
+    assert diagrams.load_snapshot(text, "s.json") == snapshot
+    with pytest.raises(ValueError, match="not valid JSON"):
+        diagrams.load_snapshot("{", "s.json")
+    with pytest.raises(ValueError, match="not a msm-schema/1 document"):
+        diagrams.load_snapshot(json.dumps(diagrams.catalog_document(snapshot)), "s.json")
 
 
 def test_a_diagram_is_checked():
@@ -637,6 +715,8 @@ def test_the_snapshot_positions_follow_a_section_160_that_changes_size(project, 
         modeling.create_diagram(project, name)
         stored = modeling.read_diagram_rows(project)[0]["document"]
         assert stored == modeling.build_schema_definition(project)
+        # The file holds what the rows give
+        assert stored == snapshot_file(project)
     version_view = next(view for view in stored["views"] if view["name"] == "msm_schema_version")
     line = version_view["range"]["start"]["line"]
     assert dev_script(project).split("\n")[line].startswith("CREATE OR REPLACE")
@@ -750,6 +830,17 @@ def test_the_snapshot_is_made_from_the_create_statements(project):
     assert [row["name"] for row in rows] == ["schema_definition", "Main"]
     schema = rows[0]["document"]
     assert schema["format"] == diagrams.SCHEMA_FORMAT
+    assert result["files"] == [
+        management.get_schema_development_file_path(project), snapshot_path(project)
+    ]
+    # The snapshot is the file's; the VIEW holds its catalog, first
+    assert snapshot_file(project) == schema
+    assert [(row["name"], row["format"]) for row in view_rows(project)] == [
+        ("schema_definition", diagrams.CATALOG_FORMAT), ("Main", diagrams.DIAGRAM_FORMAT)
+    ]
+    assert view_rows(project)[0]["document"] == diagrams.catalog_document(schema)
+    # Made again from an unchanged script, nothing is written
+    assert modeling.update_schema_definition(project)["files"] == []
     assert schema["schema"] == "shop"
     assert schema["files"] == ["shop_next.sql"]
     tables = {table["name"]: table for table in schema["tables"]}
@@ -777,6 +868,52 @@ def test_the_snapshot_is_made_from_the_create_statements(project):
         management.get_schema_development_file_path(project),
     )
     assert modeling.list_diagrams(project)["schema_definition"]["current"] is False
+
+
+@needs_lsp
+def test_a_snapshot_in_the_view_moves_into_its_file(project):
+    # A VIEW written before the snapshot had a file of its own holds the
+    # snapshot itself, in place of the catalog: it is taken as the snapshot
+    # until the next write moves it out.
+    modeling.set_diagram(project, diagram())
+    modeling.update_schema_definition(project)
+    snapshot = snapshot_file(project)
+    old_view = diagrams.render_view_sql(
+        [{"name": diagrams.SCHEMA_ROW_NAME, "format": diagrams.SCHEMA_FORMAT,
+          "document": snapshot}]
+        + [row for row in view_rows(project) if row["format"] == diagrams.DIAGRAM_FORMAT]
+    )
+    management.set_section_sql_content(
+        "160", "\n" + old_view + "\n", management.get_schema_development_file_path(project)
+    )
+    os.remove(snapshot_path(project))
+
+    assert modeling.read_diagram_rows(project)[0]["document"] == snapshot
+    listing = modeling.list_diagrams(project)
+    assert listing["schema_definition"]["current"] is True
+    assert listing["schema_definition"]["source_hash"] == snapshot["source_hash"]
+    assert editing.check_base_hash(modeling._Project.load(project), snapshot["source_hash"])
+
+    # The next write puts the file down and the catalog in the VIEW
+    modeling.create_diagram(project, "Second")
+    assert snapshot_file(project)["source_hash"] == snapshot["source_hash"]
+    assert [row["format"] for row in view_rows(project)] == [
+        diagrams.CATALOG_FORMAT, diagrams.DIAGRAM_FORMAT, diagrams.DIAGRAM_FORMAT
+    ]
+
+
+@needs_lsp
+def test_a_damaged_snapshot_file_is_refused_until_made_again(project):
+    modeling.update_schema_definition(project)
+    with open(snapshot_path(project), "w") as f:
+        f.write("{ not json")
+    with pytest.raises(ValueError, match="is not valid JSON"):
+        modeling.read_diagram_rows(project)
+    # A deleted one is made again, the catalog the VIEW holds is no snapshot
+    os.remove(snapshot_path(project))
+    assert modeling.list_diagrams(project)["schema_definition"] is None
+    modeling.update_schema_definition(project)
+    assert modeling.list_diagrams(project)["schema_definition"]["current"] is True
 
 
 def test_mysql_collations_are_warned_about_with_their_mariadb_counterpart():
@@ -979,9 +1116,10 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
     version_file = os.path.join(path, "releases", "versions", f"{schema_name}_1.0.0.sql")
     with open(version_file) as f:
         released = management.get_script_sections(f.read())
-    assert [row["name"] for row in diagrams.parse_view_sql(released["160"]["sql_content"])] == [
-        "schema_definition",
-        "Main",
+    released_rows = diagrams.parse_view_sql(released["160"]["sql_content"])
+    assert [(row["name"], row["format"]) for row in released_rows] == [
+        ("schema_definition", diagrams.CATALOG_FORMAT),
+        ("Main", diagrams.DIAGRAM_FORMAT),
     ]
 
     # The second release's diagrams are large: a breakout file, a big VIEW
@@ -997,9 +1135,18 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
     try:
         deploy_schema(schema_project_path=path, version="1.0.0")
         assert [row[:2] for row in rows_on_server()] == [
-            ("schema_definition", diagrams.SCHEMA_FORMAT),
+            ("schema_definition", diagrams.CATALOG_FORMAT),
             ("Main", diagrams.DIAGRAM_FORMAT),
         ]
+        # The server's catalog is the project's, positions left out
+        catalog = json.loads(
+            msm_lib.core.MsmDbExec(
+                f"SELECT `document` FROM `{schema_name}`.`msm_schema_diagrams` "
+                "WHERE `format` = 'msm-catalog/1'"
+            ).exec(sandbox_session).items[0]["document"]
+        )
+        assert catalog == released_rows[0]["document"]
+        assert '"range"' not in json.dumps(catalog)
         deploy_schema(schema_project_path=path, version="1.1.0")
         rows = rows_on_server()
         assert [row[0] for row in rows] == ["schema_definition", "Main", "Large"]

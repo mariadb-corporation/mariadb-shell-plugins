@@ -1108,9 +1108,16 @@ def test_the_schema_snapshot_is_made_through_the_tools(project_lists, allowed_te
 
     result = _call(tools, "msm.update_schema_definition", path)
     assert result["tables"] == 2
-    schema = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]
+    rows = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)
+    schema = rows[0]
     assert schema["format"] == "msm-schema/1"
     assert {table["name"] for table in schema["document"]["tables"]} == {"customer", "orders"}
+    # The snapshot is the project's file; the VIEW's catalog row is never an
+    # answer's (the extension takes its source_hash as an edit base)
+    assert os.path.isfile(os.path.join(path, "development", "schema_definition.json"))
+    one = _call(tools, "msm.get_schema_diagrams", path, diagram="Main")
+    for answer in (rows, one):
+        assert [row["format"] for row in answer] == ["msm-schema/1", "msm-diagram/1"]
     assert _call(tools, "msm.get_schema_diagrams", path)["schema_definition"] == {
         "tables": 2,
         "current": True,
