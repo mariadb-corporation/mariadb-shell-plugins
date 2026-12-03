@@ -29,7 +29,7 @@ import {
     MrsDownstreamDocumentData, MrsBaseObjectCreate, IFindFirstOptions, MrsDownstreamDocumentListData,
     MrsBaseObjectDelete, MrsBaseObjectUpdate, IMrsDeleteResult, IMrsFunctionResponse, MrsBaseObjectFunctionCall,
     IMrsProcedureResponse, MrsBaseObjectProcedureCall, JsonObject, MrsAuthenticate, MrsBaseObject,
-    BigInteger,
+    BigInteger, MrsAuthenticationMechanism,
 } from "../MrsBaseClasses";
 
 // fixtures
@@ -175,7 +175,7 @@ describe("MRS SDK API", () => {
             });
 
             it.each([
-                ["an app looked up by name", undefined],
+                ["an app given only by name", undefined],
                 ["an MRS app", "0x30000000000000000000000000000000"],
             ])("sends the password in one step without a vendor id lookup for %s", async (_, vendor) => {
                 FetchMock.clear();
@@ -191,14 +191,33 @@ describe("MRS SDK API", () => {
                 expect(result).toEqual({ authApp, jwt: "abc" });
             });
 
-            it("reports a server that returns no access token", async () => {
+            it.each([
+                ["no access token", {}],
+                ["a null access token", { accessToken: null }],
+                ["an empty access token", { accessToken: "" }],
+            ])("reports a server that returns %s", async (_, answer) => {
                 FetchMock.clear();
-                FetchMock.push({ matchUrl: "/foo/authentication/login", response: JSON.stringify({}) });
+                FetchMock.push({ matchUrl: "/foo/authentication/login", response: JSON.stringify(answer) });
                 const query = new MrsAuthenticate(service, authApp, username, password, undefined, "password");
 
                 const result = await query.submit();
                 expect(result.errorCode).toBe(401);
-                expect(result.errorMessage).toMatch(/doesn't accept the password in one step/);
+                expect(result.errorMessage).toMatch(/answered without an access token/);
+                expect(service.session.accessToken).toBeUndefined();
+            });
+
+            it("names the app it signed in to, as SCRAM does", async () => {
+                service.session.authApp = "the app before";
+                FetchMock.clear();
+                FetchMock.push({
+                    matchUrl: "/foo/authentication/login",
+                    response: JSON.stringify({ accessToken: "abc" }),
+                });
+                const query = new MrsAuthenticate(service, authApp, username, password, undefined, "password");
+
+                await query.submit();
+                expect(service.session.authApp).toBe(authApp);
+                delete service.session.authApp;
             });
         });
 
@@ -211,6 +230,91 @@ describe("MRS SDK API", () => {
                 }).rejects
                     .toThrowError("Authentication failed. Only MRS authentication apps support SCRAM.");
                 expect(fetch).not.toHaveBeenCalled();
+            });
+        });
+
+        describe("and asking for an unknown mechanism", () => {
+            it("fails before any request", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, password, vendorId,
+                    "Password" as MrsAuthenticationMechanism);
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects
+                    .toThrowError('Authentication failed. Unknown authentication mechanism "Password".');
+                expect(fetch).not.toHaveBeenCalled();
+            });
+
+            it("takes null for none, as a JavaScript caller may pass it", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, password, vendorId,
+                    null as unknown as MrsAuthenticationMechanism);
+
+                await query.submit();
+                expect(fetch).toHaveBeenCalledOnce();
+                expect(fetch).toHaveBeenNthCalledWith(1, "/foo/authentication/login", expect.anything());
+            });
+        });
+
+        describe("and the sign-in failing", () => {
+            const earlierToken = "token-of-the-user-before";
+            const mrsVendorId = "0x30000000000000000000000000000000";
+
+            beforeEach(() => {
+                service.session.accessToken = earlierToken;
+            });
+
+            afterEach(() => {
+                delete service.session.accessToken;
+            });
+
+            it("forgets the earlier user's token when SCRAM fails on the way", async () => {
+                vi.spyOn(service.session, "sendClientFirst").mockRejectedValue(new Error("The network is down."));
+                const query = new MrsAuthenticate(service, authApp, username, password, mrsVendorId);
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects.toThrowError("The network is down.");
+                expect(service.session.accessToken).toBeUndefined();
+            });
+
+            it("reports a SCRAM answer without an access token and forgets the earlier one", async () => {
+                FetchMock.clear();
+                // the answers are taken last pushed first: the challenge, then the final answer without a token
+                FetchMock
+                    .push({ matchUrl: "/foo/authentication/login", response: "{}" })
+                    .push({
+                        matchUrl: "/foo/authentication/login",
+                        response: JSON.stringify({ nonce: "abc", salt: [1, 2, 3], iterations: 1 }),
+                    });
+                const query = new MrsAuthenticate(service, authApp, username, password, mrsVendorId);
+
+                const result = await query.submit();
+                expect(result.jwt).toBeUndefined();
+                expect(result.errorCode).toBe(401);
+                expect(result.errorMessage).toMatch(/answered without an access token/);
+                expect(service.session.accessToken).toBeUndefined();
+                // signed out: no app either, though SCRAM's first step had named the new one
+                expect(service.session.authApp).toBeUndefined();
+            });
+
+            it("keeps the session for SCRAM without a password, before any request", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, "", mrsVendorId);
+
+                const result = await query.submit();
+                expect(result.errorCode).toBe(1);
+                expect(result.errorMessage).toBe("No password given.");
+                expect(fetch).not.toHaveBeenCalled();
+                expect(service.session.accessToken).toBe(earlierToken);
+            });
+
+            it("keeps the session where the app does not exist", async () => {
+                const query = new MrsAuthenticate(service, "<nonexisting>", username, password);
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects
+                    .toThrowError("Authentication failed. The authentication app does not exist.");
+                expect(service.session.accessToken).toBe(earlierToken);
             });
         });
     });
@@ -245,10 +349,12 @@ describe("MRS SDK API", () => {
 
         it("resets the existing session state", async () => {
             service.session.accessToken = accessToken;
+            service.session.authApp = "foobar";
 
             await service.deauthenticate();
 
             expect(service.session.accessToken).toBeUndefined();
+            expect(service.session.authApp).toBeUndefined();
         });
     });
 

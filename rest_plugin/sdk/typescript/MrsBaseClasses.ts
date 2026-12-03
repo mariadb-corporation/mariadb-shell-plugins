@@ -249,13 +249,17 @@ export class MrsBaseSession {
             } else {
                 const result = await response.json() as IMrsAuthSuccessResponse;
 
-                if (result.accessToken === undefined) {
+                // null or empty too: no token is no sign-in
+                if (!result.accessToken) {
+                    this.accessToken = undefined;
+
                     return {
                         authApp,
                         errorCode: 401,
                         errorMessage:
-                            "Authentication failed. The authentication app doesn't accept the password in one " +
-                            "step; for an MRS app, the MariaDB REST Daemon may be too old.",
+                            "Authentication failed. The authentication app answered without an access token. " +
+                            "It may not take the password in one step (check the app's vendor), or, for an MRS " +
+                            "app, the MariaDB REST Daemon may be too old for it: sign in with SCRAM instead.",
                     };
                 }
 
@@ -338,7 +342,19 @@ export class MrsBaseSession {
                 } else {
                     const result = await response.json() as IMrsAuthSuccessResponse;
 
-                    this.accessToken = String(result.accessToken);
+                    // null or empty too: no token is no sign-in
+                    if (!result.accessToken) {
+                        this.accessToken = undefined;
+
+                        return {
+                            authApp: this.authApp,
+                            errorCode: 401,
+                            errorMessage: "Authentication failed. The authentication app answered without an access " +
+                                "token.",
+                        };
+                    }
+
+                    this.accessToken = result.accessToken;
 
                     return {
                         authApp: this.authApp,
@@ -372,6 +388,7 @@ export class MrsBaseSession {
         });
 
         delete this.accessToken;
+        delete this.authApp;
     }
 
     private readonly hex = (arrayBuffer: Uint8Array): string => {
@@ -797,11 +814,12 @@ interface IMrsRoutineMetadata<BigIntParameterNames extends string[] = never,
 // authenticate() API
 
 /**
- * How the password is checked when signing in.
+ * How the password is checked when signing in. Either way the service URL must be https://: the MariaDB REST Daemon
+ * disables every authentication app unless it serves HTTPS itself.
  *
  * - "scram": the SCRAM-SHA-256 exchange, which never sends the password. Only MRS authentication apps support it.
- * - "password": the password is sent once over HTTPS and checked by the server. MariaDB Internal apps support only
- *   this; MRS apps support it from the MariaDB REST Daemon version that accepts the password in one step.
+ * - "password": the password is sent once, in the request, and checked by the server. MariaDB Internal apps support
+ *   only this; MRS apps support it from the MariaDB REST Daemon version that accepts the password in one step.
  */
 export type MrsAuthenticationMechanism = "scram" | "password";
 
@@ -1594,13 +1612,52 @@ export class MrsAuthenticate {
         private readonly mechanism?: MrsAuthenticationMechanism) {
     }
 
+    /**
+     * Signs the user in. Choosing how (the mechanism, the app's vendor) leaves the session as it is where it fails:
+     * an unknown mechanism, an app that does not exist, SCRAM for an app that is no MRS app, SCRAM without a
+     * password. A sign-in that fails after that leaves the session without an access token or app, so no later
+     * request goes on as the user signed in before.
+     *
+     * @returns The sign-in's result: the access token, or the error.
+     */
     public submit = async (): Promise<IMrsLoginResult> => {
+        const signIn = await this.chooseSignIn();
+
+        // a caller's mistake as well: SCRAM would find it only after its first request
+        if (signIn === this.authenticateUsingMrsNative && this.password === "") {
+            return { authApp: this.authApp, errorCode: 1, errorMessage: "No password given." };
+        }
+
+        let result: IMrsLoginResult | undefined;
+
+        try {
+            result = await signIn();
+
+            return result;
+        } finally {
+            if (!result?.jwt) {
+                // signed out: no token, and no app it is for
+                this.service.session.accessToken = undefined;
+                this.service.session.authApp = undefined;
+            } else {
+                // the one-step sign-in doesn't set it on the way, as SCRAM's first step does
+                this.service.session.authApp = this.authApp;
+            }
+        }
+    };
+
+    private chooseSignIn = async (): Promise<() => Promise<IMrsLoginResult>> => {
+        // the type doesn't hold for callers in plain JavaScript, who may pass null for "not given"
+        if (this.mechanism != null && !(["scram", "password"] as string[]).includes(this.mechanism)) {
+            throw new Error(`Authentication failed. Unknown authentication mechanism "${this.mechanism}".`);
+        }
+
         // the password in one step doesn't depend on the app's vendor: no lookup is needed for it
         if (this.mechanism !== "password") {
             this.vendorId ??= await this.lookupVendorId();
 
             if (this.vendorId === MrsAuthenticate.mrsVendorId) {
-                return this.authenticateUsingMrsNative();
+                return this.authenticateUsingMrsNative;
             }
 
             if (this.mechanism === "scram") {
@@ -1608,7 +1665,7 @@ export class MrsAuthenticate {
             }
         }
 
-        return this.authenticateUsingPassword();
+        return this.authenticateUsingPassword;
     };
 
     private lookupVendorId = async (): Promise<string> => {
