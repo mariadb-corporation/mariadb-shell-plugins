@@ -476,11 +476,6 @@ def online_alter_settings_text(text: Optional[str], edits: list) -> Optional[str
 # Editing a project
 
 
-def _diagrams_breakout_path(project) -> str:
-    """The breakout file _write may move the diagrams VIEW into."""
-    return source.resolve_include_path(modeling.BREAKOUT_FILE, project.development)
-
-
 def check_base_hash(project, base_hash: str) -> list:
     """Refuses a change made against another snapshot than the project's.
 
@@ -517,17 +512,6 @@ def edit_result(rows: list, files: list = (), notes: list = (), **members) -> di
             "notes": list(notes), **members}
 
 
-def without_place(value, members=("range", "selection_range", "source")):
-    """An outline object (or list, or value) without the members that say
-    where it is written, at every level."""
-    if isinstance(value, dict):
-        return {key: without_place(member, members) for key, member in value.items()
-                if key not in members}
-    if isinstance(value, list):
-        return [without_place(member, members) for member in value]
-    return value
-
-
 def write_texts(
     project, texts: dict, lsp_path: str = None, outline: dict = None,
     follow_rows: Callable[[list], None] = None, check: Callable = None,
@@ -556,10 +540,8 @@ def write_texts(
     """
     # The files as they are on disk, to put back.
     originals = {path: sections_lib.read_if_exists(path) for path in texts}
-    originals[project.dev_file] = sections_lib.read_if_exists(project.dev_file)
-    originals[_diagrams_breakout_path(project)] = sections_lib.read_if_exists(
-        _diagrams_breakout_path(project)
-    )
+    for path in modeling._write_targets(project):
+        originals[path] = sections_lib.read_if_exists(path)
     for path in project.files:
         originals.setdefault(path, sections_lib.read_if_exists(path))
 
@@ -576,7 +558,7 @@ def write_texts(
         if follow_rows is not None:
             follow_rows(rows)
         _, rows, _ = modeling._replace_snapshot(project, rows, lsp_path, outline)
-        # _write may write the script and the VIEW's breakout file.
+        # _write may write any of modeling._write_targets().
         touched += [path for path in originals if path not in touched]
         written += [path for path in modeling._write(project, rows) if path not in written]
     except BaseException:

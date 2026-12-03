@@ -510,10 +510,15 @@ def register_msm_tools(server, function_groups=()) -> None:
         """Reads the schema diagrams of a database schema project.
 
         A project keeps its diagrams in MSM Section 160 of the development
-        script, the `msm_schema_diagrams` VIEW: one row `schema_definition`
-        (format msm-schema/1) with a snapshot of the schema objects the
-        CREATE statements define, as the MariaDB SQL language server
-        outlines them, and one row per EER diagram (format msm-diagram/1).
+        script, the `msm_schema_diagrams` VIEW, one row per EER diagram
+        (format msm-diagram/1), and its schema snapshot (format
+        msm-schema/1: the schema objects the CREATE statements define, as
+        the MariaDB SQL language server outlines them) in
+        development/schema_definition.json. The rows read here are the
+        snapshot's first, then the diagrams'. The VIEW's own first row, the
+        one a deployed server has, is the snapshot's catalog (format
+        msm-catalog/1: the same objects without their positions, files and
+        notes).
 
         Args:
             schema_project_path: The path to the schema project. Defaults to

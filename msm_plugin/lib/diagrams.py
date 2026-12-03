@@ -26,12 +26,19 @@
 MSM Section 160 creates the VIEW `msm_schema_diagrams` (`name`, `format`,
 `document`). Each row is a JSON document:
 
-- one row in format ``msm-schema/1``, named ``schema_definition``: the
-  snapshot of the schema objects the development script's CREATE statements
-  define, as the MariaDB SQL language server outlines them. The SQL is the
-  source of truth; the snapshot is regenerated from it and never edited.
+- one row in format ``msm-catalog/1``, named ``schema_definition``, first:
+  the catalog, the schema objects the development script's CREATE
+  statements define, as the MariaDB SQL language server outlines them,
+  without where they are written (catalog_document). It is what a server
+  needs to draw the diagrams.
 - one row per EER diagram in format ``msm-diagram/1``: its layers, figures
-  and connections, which name tables and foreign keys of the snapshot.
+  and connections, which name tables and foreign keys of the catalog.
+
+The development snapshot (``msm-schema/1``), the catalog with every object's
+position, the files and the outline's notes, is a project file of its own
+(development/schema_definition.json, see dump_snapshot); a VIEW written
+before it moved there holds it in place of the catalog. The SQL is the
+source of truth; both are made from it and never edited.
 
 This module holds the format alone, with no file and no shell access: the
 VIEW's SQL written and read back, the documents' layout, and the snapshot
@@ -49,6 +56,8 @@ from msm_plugin.lib import rest_paths
 
 DIAGRAMS_VIEW = "msm_schema_diagrams"
 SCHEMA_FORMAT = "msm-schema/1"
+_SCHEMA_FORMAT_PREFIX = SCHEMA_FORMAT.split("/")[0] + "/"
+CATALOG_FORMAT = "msm-catalog/1"
 DIAGRAM_FORMAT = "msm-diagram/1"
 SCHEMA_ROW_NAME = "schema_definition"
 
@@ -58,27 +67,23 @@ OUTLINE_FORMAT = 1
 # The members of an outline schema a snapshot keeps.
 SCHEMA_OBJECT_KINDS = ("tables", "views", "routines", "triggers", "events", "sequences")
 
+# The members that say where an object is written, at every depth of a
+# snapshot; the catalog leaves them out.
+POSITION_MEMBERS = ("range", "selection_range", "source")
+# The members of a snapshot about the files it was made from; the catalog
+# leaves them out.
+CATALOG_DROPPED = ("files", "notes", "outline_format")
+# The members whose values are the SQL's own data (table and REST options,
+# REST metadata): their keys are the user's, so a `source` or `range` there
+# is no position.
+USER_DATA_MEMBERS = ("options", "merge_options", "metadata")
+
 # A JSON value goes on one line of its own when it is at most this long.
 _ONE_LINE_WIDTH = 160
-# The width a number of a position ({line, character}) counts as when
-# dump_document decides whether a value fits on a line, whatever its digits:
-# the layout, and so the line count, of a snapshot then does not depend on
-# its positions, which msm moves after writing Section 160 (see
-# modeling._write).
-_POSITION_NUMBER_WIDTH = 7
 
 
 # -----------------------------------------------------------------------------
 # The documents' layout
-
-
-def is_position(value) -> bool:
-    """Whether a value is a position ({line, character}) of the snapshot."""
-    return (
-        isinstance(value, dict) and len(value) == 2
-        # type() rather than isinstance(): a bool is an int too
-        and type(value.get("line")) is int and type(value.get("character")) is int
-    )
 
 
 def dump_document(document) -> str:
@@ -86,9 +91,7 @@ def dump_document(document) -> str:
 
     A value that fits on a line stays on one; otherwise its members go on
     lines of their own, so a table, column, figure or connection is one line
-    where it is short enough and a change touches the lines it changes. The
-    numbers of a position count as _POSITION_NUMBER_WIDTH wide, so moving
-    positions never changes the layout.
+    where it is short enough and a change touches the lines it changes.
 
     Args:
         document: The JSON value.
@@ -106,12 +109,9 @@ def dump_document(document) -> str:
             return text, len(text)
         inner = indent + "  "
         if isinstance(value, dict):
-            position = is_position(value)
             parts = []
             for key, item in value.items():
                 text, width = dump(item, inner)
-                if position:
-                    width = _POSITION_NUMBER_WIDTH
                 key_text = f"{json.dumps(key, ensure_ascii=False)}: "
                 parts.append((key_text + text, len(key_text) + width))
             opening, closing = "{", "}"
@@ -129,6 +129,93 @@ def dump_document(document) -> str:
         )
 
     return dump(document, "")[0]
+
+
+def dump_snapshot(document: dict) -> str:
+    """Writes the development snapshot as its project file has it: JSON, a
+    member or item a line, in the outline's order, with a trailing line
+    break. A readable diff matters more here than a byte."""
+    return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
+
+
+class DamagedSnapshotError(ValueError):
+    """The snapshot's file is no snapshot at all: not JSON (a merge's
+    conflict markers, say), or JSON of something else."""
+
+
+def load_snapshot(text: str, path: str) -> dict:
+    """Reads the development snapshot's project file.
+
+    Raises:
+        DamagedSnapshotError: For a file that is no snapshot. It is made
+            from the development script, so it can be made again.
+        ValueError: For a snapshot of another msm-schema version: one a
+            newer msm wrote is not to be overwritten by an older one.
+    """
+    try:
+        document = json.loads(text)
+    except ValueError as e:
+        raise DamagedSnapshotError(
+            f"The schema snapshot `{path}` is not valid JSON: {e}."
+        ) from e
+    found = document.get("format") if isinstance(document, dict) else None
+    if not isinstance(found, str) or not found.startswith(_SCHEMA_FORMAT_PREFIX):
+        raise DamagedSnapshotError(f"The schema snapshot `{path}` is not a {SCHEMA_FORMAT} document.")
+    if found != SCHEMA_FORMAT:
+        raise ValueError(
+            f"The schema snapshot `{path}` is a {found} document, which this msm "
+            f"does not read (it reads {SCHEMA_FORMAT}): update msm."
+        )
+    return document
+
+
+def catalog_document(snapshot: dict) -> dict:
+    """The catalog (msm-catalog/1) of a development snapshot: its objects
+    and REST part without where they are written.
+
+    Every POSITION_MEMBERS member goes at every depth, the REST items'
+    statements (lsp's `rest_statements`) with them, and the snapshot's
+    CATALOG_DROPPED members; routine, trigger and event bodies stay.
+
+    Args:
+        snapshot: The msm-schema/1 document; not changed.
+
+    Returns:
+        A new document.
+    """
+    document = {
+        key: without_place(
+            value, POSITION_MEMBERS + ("statements",) if key == "rest" else POSITION_MEMBERS
+        )
+        for key, value in snapshot.items()
+        if key not in CATALOG_DROPPED + POSITION_MEMBERS
+    }
+    document["format"] = CATALOG_FORMAT
+    return document
+
+
+def without_place(value, members=POSITION_MEMBERS):
+    """An outline object (or list, or value) without the members that say
+    where it is written, at every depth; the members holding what the SQL
+    wrote as data (USER_DATA_MEMBERS) stay as they are, whatever their keys."""
+    if isinstance(value, dict):
+        return {key: member if key in USER_DATA_MEMBERS else without_place(member, members)
+                for key, member in value.items()
+                if key not in members}
+    if isinstance(value, list):
+        return [without_place(member, members) for member in value]
+    return value
+
+
+def schema_row(snapshot: dict) -> dict:
+    """The rows' row of a development snapshot."""
+    return {"name": SCHEMA_ROW_NAME, "format": SCHEMA_FORMAT, "document": snapshot}
+
+
+def catalog_row(snapshot: dict) -> dict:
+    """The VIEW's row of a snapshot's catalog."""
+    return {"name": SCHEMA_ROW_NAME, "format": CATALOG_FORMAT,
+            "document": catalog_document(snapshot)}
 
 
 # -----------------------------------------------------------------------------
@@ -216,7 +303,7 @@ def _string_literals(sql: str) -> list:
     return literals
 
 
-def parse_view_sql(sql: str) -> list:
+def parse_view_sql(sql: str, skip_formats=()) -> list:
     """Reads the rows back from the diagrams VIEW's CREATE statement.
 
     The statement is read as render_view_sql() writes it: every row a SELECT
@@ -224,6 +311,7 @@ def parse_view_sql(sql: str) -> list:
 
     Args:
         sql: The SQL holding the statement; comments around it are fine.
+        skip_formats: The formats of rows to leave out, unparsed.
 
     Returns:
         The rows, each {name, format, document} with the document parsed.
@@ -240,6 +328,8 @@ def parse_view_sql(sql: str) -> list:
     rows = []
     for index in range(0, len(literals), 3):
         name, row_format, text = literals[index : index + 3]
+        if row_format in skip_formats:
+            continue
         try:
             document = json.loads(text)
         except json.JSONDecodeError as e:

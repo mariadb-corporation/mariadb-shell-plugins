@@ -1,7 +1,8 @@
 # Schema snapshot out of the SQL, catalog on the server, drift in the diagrams
 
-Status: plan, 2026-11-26. Three PRs, plus a small preparatory one in the
-VS Code extension. Nothing here is started.
+Status: PR 0 and PR 1 in review (vscode-extension #82; PR 1 in msm, see
+"As built" there), 2026-12-03. PR 2 and PR 3 not started. Planned
+2026-11-26.
 
 ## Why
 
@@ -65,10 +66,13 @@ side is `SHOW CREATE` per object run through `mariadb-lsp outline`, which
 - Catalog row: name `schema_definition` (unchanged, `workbench.py` reserves
   it), format `msm-catalog/1`, first row of the VIEW as today. Members:
   `format`, `schema`, `source_hash` (so a client can tell which snapshot a
-  deployment came from), `options`, and the six object lists with
-  `range` / `selection_range` / `source` removed at every depth. `files`,
-  `notes`, `rest`, `rest_outline`, `outline_format` are dropped. Routine,
-  trigger and event bodies stay.
+  deployment came from), `options`, the six object lists, and `rest` with
+  `rest_outline` (decided 2026-12-03: `rest` stays, so a server-side
+  diagram or drift check can tell a gone endpoint), with
+  `range` / `selection_range` / `source` removed at every depth and the REST
+  items' `statements` (where each REST statement is written) dropped.
+  `files`, `notes`, `outline_format` are dropped. Routine, trigger and
+  event bodies stay.
 - The mcp / shell answers of `get_schema_diagrams`, `edit_schema`,
   `set_schema_statements` and friends keep returning
   the rows **with the `msm-schema/1` snapshot first**, built from the file.
@@ -84,12 +88,11 @@ side is `SHOW CREATE` per object run through `mariadb-lsp outline`, which
   Section 160 of a version file is still copied from the development script
   and still runs after 150 in the deployment script.
 
-Open decisions, to settle before PR 1 starts:
+Settled 2026-12-03:
 
-- Whether `rest` should stay in the catalog so a server-side diagram can
-  tell a REST object figure of a dropped endpoint (today
-  `reconcile_diagram` runs only in the project; the live viewer draws
-  `RestObjectFigure` from its own members). Plan: drop it.
+- `rest` stays in the catalog (see above).
+- `compare_live_schema(against="deployed")` refuses a server whose VIEW has
+  only the old `msm-schema/1` row (PR 2), as written below.
 - Whether a fresh clone without `development/schema_definition.json` and
   without the binary should still be able to **read** diagrams: yes, since
   the rows are in the SQL; edits refuse with the existing "no snapshot yet"
@@ -114,79 +117,59 @@ msm shows "The msm_schema_diagrams view has no schema snapshot".
 
 ## PR 1 (msm_plugin + mcp_plugin): snapshot file, catalog row
 
+As built (this section was rewritten to match the code).
+
 ### `lib/diagrams.py` (format only, no I/O)
 
 - `CATALOG_FORMAT = "msm-catalog/1"`, `POSITION_MEMBERS = ("range",
   "selection_range", "source")`, `CATALOG_DROPPED = ("files", "notes",
-  "rest", "rest_outline", "outline_format")`.
-- `catalog_document(snapshot: dict) -> dict`: a deep copy with
-  `POSITION_MEMBERS` removed at every depth (dicts inside lists included:
-  columns, indexes, foreign keys, checks, parameters all carry `source` /
-  `range`) and `CATALOG_DROPPED` off the top level; `format` set to
-  `CATALOG_FORMAT`. Pure, tested on a snapshot fixture: no key of
-  `POSITION_MEMBERS` anywhere in the result, object counts equal, bodies
-  equal.
-- `is_catalog_row(row)` / `is_snapshot_row(row)`.
-- `dump_document`: `_POSITION_NUMBER_WIDTH` and `is_position` were only
-  needed because positions sat in the VIEW and had to move without changing
-  a line break. Keep them in this PR (the un-migrated path still writes a
-  snapshot row until its first write), remove in a follow-up once no
-  project writes `msm-schema/1` into SQL.
-- `dump_snapshot(document) -> str` for the file: `json.dumps` with
-  `indent=1`, sorted keys off (keep outline order), trailing newline. A
-  readable diff matters more than a byte here.
+  "outline_format")`: `rest` and `rest_outline` stay in the catalog (user
+  decision 2026-12-03).
+- `without_place(value, members=POSITION_MEMBERS)`: the one walk that drops
+  where an outline value is written, at every depth; `rest_editing`'s
+  fingerprints use it too.
+- `catalog_document(snapshot)`: the snapshot without `CATALOG_DROPPED`,
+  `without_place` on every member, and on `rest` the REST items'
+  `statements` dropped as well; `format` set to `CATALOG_FORMAT`. Bodies
+  stay.
+- `schema_row(snapshot)` / `catalog_row(snapshot)`: the two rows named
+  `schema_definition`.
+- `dump_snapshot(document)` for the file: `json.dumps(indent=1)`, outline
+  order, trailing newline; `load_snapshot(text, path)` reads it strictly
+  (not JSON, or not `msm-schema/1`, raises: the file is msm's own).
+- `parse_view_sql(sql, skip_formats=())` leaves the rows of the given
+  formats out unparsed, so the catalog's JSON is not read only to be
+  dropped.
+- `dump_document`'s fixed-width positions (`_POSITION_NUMBER_WIDTH`) are
+  removed in this PR: no VIEW msm writes holds positions any more (an old
+  snapshot row is only read, and replaced by the next write).
 
 ### `lib/modeling.py`
 
-- `SNAPSHOT_FILE_NAME = "schema_definition.json"`;
-  `_Project` gets `snapshot: Optional[dict]` and `snapshot_text:
-  Optional[str]` (as read, for `write_if_changed`) and `snapshot_in_view:
-  bool` (migration pending). `_Project.load`: read the file if present
-  (strict: unreadable JSON or a document whose `format` is not
-  `SCHEMA_FORMAT` raises, the file is msm's own); else take an
-  `msm-schema/1` row of `_rows` as the snapshot and set `snapshot_in_view`.
-- `_rows(project)` returns the VIEW's rows as stored (diagram rows, plus a
-  catalog or legacy snapshot row). Add `_diagram_rows(project)` = only the
-  `msm-diagram/1` rows, and move every caller that wants diagrams to it.
-- `_schema_row(rows)` goes. Readers of the snapshot take
-  `project.snapshot`: `_snapshot_is_current`, `list_diagrams`
-  (`schema_definition.current`), `get_diagram_rows` (prepends a synthetic
-  `{name: schema_definition, format: msm-schema/1, document:
-  project.snapshot}` row so the mcp answer is unchanged), `_current_snapshot`,
-  `rest_objects` consumers, `split_sections`.
-- `_replace_snapshot(project, rows, ...)` sets `project.snapshot`, reconciles
-  the diagram rows against it, and returns `(document, diagram_rows,
-  changed)`; no row insertion.
-- `_write(project, diagram_rows)`:
-  1. Render the VIEW from `[catalog_row(project.snapshot)] + diagram_rows`
-     where a snapshot exists, else diagram rows only (a project without a
-     snapshot has no catalog; the live viewer then says so, as today).
-  2. `_plan_write` once; the line delta of Section 160 still moves the
-     snapshot's positions (`_shift_script_lines` on `project.snapshot`), but
-     since positions no longer sit in the VIEW the second planning pass and
-     the "changed its line count" check go.
-  3. Write the breakout file, the script, and the snapshot file through
-     `sections_lib.write_if_changed` (the file joins the returned `files`
-     list only when written). A project with `snapshot_in_view` writes the
-     file here for the first time, and the VIEW without the legacy row.
-- `keeping_snapshot_current`: writes the new `source_hash` into the file
-  only; Section 160 is untouched (today it rewrites the VIEW for 71 bytes).
-- `read_diagram_rows` / `write_diagram_rows` (public, used by tests and
-  `test_diagrams`'s helpers): keep names, now diagrams + the synthetic
-  snapshot row in, diagram rows out. Check every caller.
-- `create_project_from_workbench_model`, `_imported_snapshot`,
-  `create_project_from_live_schema`: go through `_replace_snapshot` +
-  `_write`, so they only need the signature changes.
-
-### `lib/editing.py`, `lib/rest_editing.py`
-
-- `check_base_hash(project, base_hash)` compares against
-  `project.snapshot["source_hash"]`; returns the diagram rows. `edit_result`
-  and `write_texts` build the answer's rows from `project.snapshot` +
-  diagram rows (same shape as today). `_edited_sections` and the base-hash
-  consumers at editing.py:1009 / 1039 read `project.snapshot`.
-- `rest_editing` only needs `check_base_hash` / `write_texts`; no own change
-  beyond the row helper.
+- `SNAPSHOT_FILE_NAME = "schema_definition.json"`; `_Project.snapshot_file`
+  and `_Project.snapshot_text` (the file as read, for `write_if_changed`).
+- No `project.snapshot` member: in memory the project's rows stay one list,
+  the snapshot's row (`msm-schema/1`) first. `_rows` reads the diagram rows
+  from the VIEW and the snapshot from the file (or, without the file, the
+  VIEW's old snapshot row: the silent migration); `_view_own_rows` is the
+  one filter for "the rows but the snapshot's and the catalog's".
+  `_schema_row(rows)` stays. Every caller (`editing`, `statement_changes`,
+  `rest_editing`, the answers) keeps working on rows unchanged.
+- `_write(project, rows)` puts the snapshot into the file and
+  `[catalog_row] + diagrams` into the VIEW; `_plan_write` runs once, and
+  the line delta of Section 160 still moves the snapshot's positions. The
+  file joins `files` only when written. `_write_targets(project)` lists the
+  files `_write` may write, so `editing.write_texts` puts back exactly
+  those on failure.
+- A write without a snapshot (its file missing, e.g. a clone without it,
+  or damaged, e.g. merge conflict markers) makes it first
+  (`_snapshot_for_write`); without mariadb-lsp the VIEW keeps its catalog
+  row and the answer warns. A damaged file is ignored on reads with a
+  warning; another `msm-schema/N` is refused. Warnings reach dict answers
+  as `warnings` (`modeling.collected_warnings`, the wrappers' `_warned`).
+- `keeping_snapshot_current` writes the catalog's new `source_hash` into the
+  VIEW too, so the VIEW's catalog and the file never disagree; the
+  development script is rewritten for the copyright years anyway.
 
 ### `lib/management.py`, `lib/renaming.py`, `lib/sections.py`
 

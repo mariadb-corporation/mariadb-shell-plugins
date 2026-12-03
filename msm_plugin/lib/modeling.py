@@ -21,14 +21,25 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""The schema diagrams of a project: MSM Section 160 of its development script.
+"""The schema diagrams of a project: MSM Section 160 of its development
+script, and its schema snapshot.
 
 The section holds the diagrams VIEW (see lib/diagrams.py), inline or, once it
 is larger than the project's maxInlineSectionSize, in a breakout file that a
 SOURCE directive includes. Both stay supported: a project may keep its whole
 script in one file.
+
+The development snapshot (msm-schema/1) is the file
+development/schema_definition.json; the VIEW's first row is its catalog
+(msm-catalog/1). In memory both are one list of rows, as the VIEW held them
+before the snapshot moved out: the snapshot's row first, then the
+diagrams' (_rows); _write puts each where it belongs. A VIEW written before
+holds the snapshot itself, which is read as the snapshot until the next
+write moves it into the file.
 """
 
+import contextlib
+import contextvars
 import os
 import shutil
 import uuid
@@ -43,9 +54,40 @@ from msm_plugin.lib.project_changes import changes_project
 DIAGRAMS_SECTION_ID = "160"
 BREAKOUT_FILE_NAME = "160_schema_diagrams.sql"
 BREAKOUT_FILE = f"./{sections_lib.BREAKOUT_FOLDER}/{BREAKOUT_FILE_NAME}"
+# The development snapshot's file, in development/
+SNAPSHOT_FILE_NAME = "schema_definition.json"
 
 # Every file of a SOURCE directive is read through source.read_include, so a
 # caller that has to check them sets source.checked_includes() around the call.
+
+# The warnings of the call collected_warnings() runs, None outside of one.
+_warnings = contextvars.ContextVar("msm_modeling_warnings", default=None)
+
+
+@contextlib.contextmanager
+def collected_warnings():
+    """Collects what msm warns about on its way: a snapshot file that was
+    damaged, or made again. A collection inside another one adds to it.
+
+    Yields:
+        The list of warnings, filled as the call runs.
+    """
+    outer = _warnings.get()
+    if outer is not None:
+        yield outer
+        return
+    token = _warnings.set([])
+    try:
+        yield _warnings.get()
+    finally:
+        _warnings.reset(token)
+
+
+def _warn(message: str) -> None:
+    """Adds a warning to the collection, once; outside of one it goes."""
+    collected = _warnings.get()
+    if collected is not None and message not in collected:
+        collected.append(message)
 
 
 def _section_directive(sql_content: str) -> Optional[tuple]:
@@ -73,6 +115,8 @@ class _Project:
         sections: Its MSM sections.
         files: The text of every file a SOURCE directive was read from, by
             the path read, so a file is read once.
+        snapshot_text: The snapshot file's text as read; None where there
+            is none.
     """
 
     path: str
@@ -81,6 +125,7 @@ class _Project:
     script: str
     sections: dict
     files: dict = field(default_factory=dict)
+    snapshot_text: Optional[str] = None
 
     @classmethod
     def load(cls, schema_project_path: str) -> "_Project":
@@ -98,11 +143,18 @@ class _Project:
         # snapshot's hash, the outline's positions and what _write writes
         # are all of the same, complete script.
         script, sections, _ = sections_lib.complete_script(schema_project_path, script, settings)
-        return cls(schema_project_path, settings, dev_file, script, sections)
+        project = cls(schema_project_path, settings, dev_file, script, sections)
+        project.snapshot_text = sections_lib.read_if_exists(project.snapshot_file)
+        return project
 
     @property
     def development(self) -> str:
         return os.path.dirname(self.dev_file)
+
+    @property
+    def snapshot_file(self) -> str:
+        """The development snapshot's file."""
+        return os.path.join(self.development, SNAPSHOT_FILE_NAME)
 
     def read(self, path: str) -> tuple:
         """Reads a SOURCE directive's file, as source.read_include does, once."""
@@ -111,7 +163,9 @@ class _Project:
         return read_path, content
 
 
-def _rows(project: _Project) -> list:
+def _view_rows(project: _Project, skip_formats=()) -> list:
+    """The rows of the diagrams VIEW, as Section 160 has them, without those
+    of skip_formats."""
     section = project.sections.get(DIAGRAMS_SECTION_ID)
     if section is None:
         return []
@@ -120,43 +174,77 @@ def _rows(project: _Project) -> list:
         content = source.expand_source_directives(
             content, project.development, read=project.read
         )[0]
-    return diagrams.parse_view_sql(content)
+    return diagrams.parse_view_sql(content, skip_formats)
+
+
+def _view_own_rows(rows: list) -> list:
+    """The rows but the snapshot's and its catalog's: the diagrams'."""
+    return [
+        row for row in rows
+        if row["format"] not in (diagrams.SCHEMA_FORMAT, diagrams.CATALOG_FORMAT)
+    ]
+
+
+def _rows(project: _Project) -> list:
+    """The project's rows: the development snapshot's first, where it has
+    one, then the diagrams VIEW's own, its catalog left out.
+
+    The snapshot is the file's; without the file, that of a VIEW written
+    before the snapshot moved out of it (taken as is, and moved into the
+    file by the next _write). A damaged file counts as none, with a
+    warning: the next _write makes the snapshot again.
+
+    Raises:
+        ValueError: For a snapshot file of another msm-schema version.
+    """
+    document = None
+    if project.snapshot_text is not None:
+        try:
+            document = diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
+        except diagrams.DamagedSnapshotError as e:
+            _warn(
+                f"{e} msm ignores it and makes it again from the development script "
+                "with the next change (or msm.updateSchemaDefinition)."
+            )
+    if document is None:
+        rows = _view_rows(project, (diagrams.CATALOG_FORMAT,))
+        snapshot = _schema_row(rows)
+    else:
+        rows = _view_rows(project, (diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT))
+        snapshot = diagrams.schema_row(document)
+    return ([snapshot] if snapshot is not None else []) + _view_own_rows(rows)
 
 
 def read_diagram_rows(schema_project_path: str) -> list:
-    """Returns the rows of the project's diagrams VIEW.
+    """Returns the project's rows: the development snapshot's (msm-schema/1)
+    first, where it has one, then the diagrams', see _rows().
 
     Returns:
-        The rows, each {name, format, document}; none where the section is
-        missing or empty.
+        The rows, each {name, format, document}.
     """
     return _rows(_Project.load(schema_project_path))
 
 
-def _plan_write(project: _Project, rows: list, moves_out: bool = None) -> tuple:
-    """Works out what _write writes, writing nothing.
+def _plan_write(project: _Project, rows: list) -> tuple:
+    """Works out what _write writes into Section 160, writing nothing.
 
     Args:
         project: The project, as it is on disk.
-        rows: The rows of the diagrams VIEW.
-        moves_out: Whether an inline section moves into the breakout file;
-            None decides by maxInlineSectionSize.
+        rows: The rows of the diagrams VIEW, as it holds them.
 
     Returns:
-        (breakout, sections, moves_out): the VIEW's breakout file as (path,
-        text, old text), or None where the section stays inline; the
-        script's sections with Section 160's new body (project.sections
-        unchanged); and whether an inline section moved out.
+        (breakout, sections): the VIEW's breakout file as (path, text, old
+        text), or None where the section stays inline; and the script's
+        sections with Section 160's new body (project.sections unchanged).
     """
     section = dict(project.sections[DIAGRAMS_SECTION_ID])
     view_sql = diagrams.render_view_sql(rows)
     breakout = None
 
     included = _section_directive(section["sql_content"])
-    if moves_out is None:
-        moves_out = included is None and len(view_sql) > sections_lib.get_max_inline_section_size(
-            project.settings
-        )
+    moves_out = included is None and len(view_sql) > sections_lib.get_max_inline_section_size(
+        project.settings
+    )
     if included is None and moves_out:
         header = sections_lib.breakout_header(
             project.settings, DIAGRAMS_SECTION_ID, "Schema Diagrams, written by msm"
@@ -201,7 +289,16 @@ def _plan_write(project: _Project, rows: list, moves_out: bool = None) -> tuple:
         sections_lib.set_section_body(section, body)
     sections = dict(project.sections)
     sections[DIAGRAMS_SECTION_ID] = section
-    return breakout, sections, moves_out
+    return breakout, sections
+
+
+def _is_position(value) -> bool:
+    """Whether a value is a position ({line, character}) of the snapshot."""
+    return (
+        isinstance(value, dict) and len(value) == 2
+        # type() rather than isinstance(): a bool is an int too
+        and type(value.get("line")) is int and type(value.get("character")) is int
+    )
 
 
 def _shift_script_lines(node, first_line: int, delta: int, in_script: bool = True) -> None:
@@ -213,8 +310,7 @@ def _shift_script_lines(node, first_line: int, delta: int, in_script: bool = Tru
             # An object (or a note) and its members each carry their own
             # `source`: one without it is in the script.
             in_script = not isinstance(node.get("source"), int)
-        # The positions dump_document lays out at a fixed width
-        if diagrams.is_position(node):
+        if _is_position(node):
             if in_script and node["line"] >= first_line:
                 node["line"] += delta
             return
@@ -226,13 +322,15 @@ def _shift_script_lines(node, first_line: int, delta: int, in_script: bool = Tru
 
 
 def _write(project: _Project, rows: list) -> list:
-    """Writes the rows of the project's diagrams VIEW into Section 160.
+    """Writes the project's rows: the snapshot's into its file, its catalog
+    and the diagrams into the VIEW of Section 160.
 
     A section that includes a file keeps doing so: the file's part the
     directive selects is replaced, its header and footer stay. An inline
     section stays inline while the VIEW fits maxInlineSectionSize; a larger
     one moves into the breakout file sections/160_schema_diagrams.sql. A file
-    that would not change is not written.
+    that would not change is not written. Rows without the snapshot's (its
+    file missing or damaged) get it made first, see _snapshot_for_write().
 
     The snapshot's positions are those of the script as it is: where the
     section's new body has another number of lines (an inline VIEW that
@@ -248,24 +346,34 @@ def _write(project: _Project, rows: list) -> list:
         "\n", 0, project.sections[DIAGRAMS_SECTION_ID]["end_position"]
     )
     schema = _schema_row(rows)
+    catalog = None
+    if schema is None:
+        schema, rows, catalog = _snapshot_for_write(project, rows)
+    view_rows = _view_own_rows(rows)
+    if schema is not None:
+        view_rows.insert(0, diagrams.catalog_row(schema["document"]))
+    elif catalog is not None:
+        view_rows.insert(0, catalog)
 
-    breakout, sections, moves_out = _plan_write(project, rows)
+    breakout, sections = _plan_write(project, view_rows)
     script = script_format.join_sections(sections)
     delta = script.count("\n") - old_lines
     if delta and schema is not None:
-        # In place, so the caller's snapshot is the one written. Moving a
-        # position changes no line break (diagrams.dump_document), so the
-        # section keeps its line count; whether it moves into its breakout
-        # file stays as decided.
+        # In place, so the caller's snapshot is the one written. The catalog
+        # has no positions, so the VIEW is the same either way.
         _shift_script_lines(schema["document"], first_line, delta)
-        breakout, sections, _ = _plan_write(project, rows, moves_out)
-        script = script_format.join_sections(sections)
-        if script.count("\n") - old_lines != delta:
-            raise ValueError(
-                f"MSM Section {DIAGRAMS_SECTION_ID} changed its line count when the "
-                "snapshot's positions were moved with it."
-            )
 
+    # The snapshot's file first: a VIEW written before the snapshot moved out
+    # loses it with the script's write, so the file has to hold it by then,
+    # for a reader in between and where a later write fails.
+    snapshot_written = False
+    if schema is not None:
+        text = diagrams.dump_snapshot(schema["document"])
+        if sections_lib.write_if_changed(project.snapshot_file, text, project.snapshot_text):
+            snapshot_written = True
+            project.snapshot_text = text
+
+    # The breakout file before the script that includes it
     written = []
     if breakout is not None:
         path, text, old = breakout
@@ -276,7 +384,48 @@ def _write(project: _Project, rows: list) -> list:
         management.write_sections_to_file(project.dev_file, sections, overwrite_existing=True)
         written.insert(0, project.dev_file)
         project.script, project.sections = script, management.get_script_sections(script)
+    if snapshot_written:
+        written.append(project.snapshot_file)
     return written
+
+
+def _snapshot_for_write(project: _Project, rows: list) -> tuple:
+    """For a write of rows without a snapshot (its file missing or damaged):
+    the snapshot made from the development script, so the VIEW keeps a
+    catalog. Where it cannot be made (no mariadb-lsp binary, a statement it
+    cannot read), the VIEW's catalog stays as it is, with a warning.
+
+    Returns:
+        (the snapshot's row or None, the rows, the catalog row to keep or None).
+    """
+    try:
+        _, rows, _ = _replace_snapshot(project, rows)
+    except ValueError as e:
+        _warn(
+            f"The project has no schema snapshot and it could not be made: {e} The "
+            "diagrams VIEW keeps its catalog as it was; make the snapshot with "
+            "msm.updateSchemaDefinition."
+        )
+        catalog = next(
+            (row for row in _view_rows(project) if row["format"] == diagrams.CATALOG_FORMAT),
+            None,
+        )
+        return None, rows, catalog
+    _warn(
+        f"The project had no schema snapshot, so `{project.snapshot_file}` was made "
+        "from the development script."
+    )
+    return _schema_row(rows), rows, None
+
+
+def _write_targets(project: _Project) -> list:
+    """The files _write may write: the script, the VIEW's breakout file and
+    the snapshot's file."""
+    return [
+        project.dev_file,
+        source.resolve_include_path(BREAKOUT_FILE, project.development),
+        project.snapshot_file,
+    ]
 
 
 @changes_project
@@ -487,15 +636,12 @@ def _replace_snapshot(
         The snapshot, the rows and the names of the diagrams that changed.
     """
     document = _build_schema_definition(project, lsp_path, outline)
-    rows = [row for row in rows if row["format"] != diagrams.SCHEMA_FORMAT]
+    rows = _view_own_rows(rows)
     changed = [
         row["name"] for row in rows
         if _is_diagram(row) and diagrams.reconcile_diagram(row["document"], document)
     ]
-    rows.insert(
-        0,
-        {"name": diagrams.SCHEMA_ROW_NAME, "format": diagrams.SCHEMA_FORMAT, "document": document},
-    )
+    rows.insert(0, diagrams.schema_row(document))
     return document, rows, changed
 
 
@@ -511,12 +657,13 @@ def update_schema_definition(schema_project_path: str, lsp_path: str = None) -> 
         diagrams that changed, the files written and warnings about what
         the schema should not keep (diagrams.mysql_collation_warnings).
     """
-    project = _Project.load(schema_project_path)
-    document, rows, changed = _replace_snapshot(project, _rows(project), lsp_path)
-    result = {kind: len(document[kind]) for kind in diagrams.SCHEMA_OBJECT_KINDS}
-    result["changed_diagrams"] = changed
-    result["files"] = _write(project, rows)
-    result["warnings"] = diagrams.mysql_collation_warnings(document)
+    with collected_warnings() as warnings:
+        project = _Project.load(schema_project_path)
+        document, rows, changed = _replace_snapshot(project, _rows(project), lsp_path)
+        result = {kind: len(document[kind]) for kind in diagrams.SCHEMA_OBJECT_KINDS}
+        result["changed_diagrams"] = changed
+        result["files"] = _write(project, rows)
+    result["warnings"] = warnings + diagrams.mysql_collation_warnings(document)
     return result
 
 
@@ -608,7 +755,8 @@ def get_diagram_rows(schema_project_path: str, name: str = None) -> list:
     found = [row for row in rows if _is_diagram(row, name)]
     if not found:
         raise ValueError(f"The project has no diagram `{name}`.")
-    return [row for row in rows if row["format"] == diagrams.SCHEMA_FORMAT] + diagrams.with_hashes(found)
+    schema = _schema_row(rows)
+    return ([schema] if schema is not None else []) + diagrams.with_hashes(found)
 
 
 def diagram_hash(schema_project_path: str, name: str) -> Optional[str]:

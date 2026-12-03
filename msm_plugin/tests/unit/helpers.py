@@ -24,6 +24,8 @@
 import os
 import mysqlsh
 
+from msm_plugin.lib import modeling
+
 
 def get_connection_data():
     return {
@@ -113,3 +115,8 @@ def write_section_unchecked(file_path, section_id, sql_content):
 
     with mock.patch.object(management, "_check_development_banners"):
         management.set_section_sql_content(section_id, sql_content, file_path)
+
+
+def snapshot_path(project_path) -> str:
+    """The development snapshot's file of a project."""
+    return os.path.join(project_path, "development", modeling.SNAPSHOT_FILE_NAME)
