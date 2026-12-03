@@ -369,8 +369,9 @@ binary `mariadb-lsp` (the one the `sql` tools use) and kept in
 script, the `msm_schema_diagrams` VIEW: one `msm-diagram/1` row per EER diagram,
 after the snapshot's catalog (`msm-catalog/1`, the objects without their
 positions, files and notes), which is what a deployed server holds. The tools
-answer with the snapshot's row first, as before. `msm.update_schema_definition` and `msm.prepare_release` run the binary;
-a release fails without it, or when a statement of the script cannot be read. Every
+answer with the snapshot's row first, as before. `msm.update_schema_definition`
+and `msm.prepare_release` run the binary; a release fails without it, or when a
+statement of the script cannot be read. Every
 file a SOURCE directive of the script includes must be within the allowed paths.
 `msm.edit_schema_diagram`'s `create` and `layout` actions lay tables out in layers,
 a table a foreign key refers to above the tables referring to it; views (a figure

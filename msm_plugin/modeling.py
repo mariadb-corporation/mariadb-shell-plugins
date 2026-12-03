@@ -145,8 +145,8 @@ def update_schema_definition(**kwargs) -> dict:
     The snapshot is made from the CREATE statements of the development script, with the files
     its SOURCE directives include, by the MariaDB SQL language server's binary mariadb-lsp. It is
     written to development/schema_definition.json, its catalog (the objects without their
-    positions) into the diagrams VIEW of MSM Section 160. Diagrams lose the figures and connections of objects the schema no longer has.
-    msm.prepareRelease does this too.
+    positions) into the diagrams VIEW of MSM Section 160. Diagrams lose the figures and
+    connections of objects the schema no longer has. msm.prepareRelease does this too.
 
     Args:
         **kwargs: Additional options.

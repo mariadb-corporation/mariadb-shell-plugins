@@ -63,7 +63,7 @@ DROP_KINDS = ("service", "schema", "object")
 _NOTE_PLACE = re.compile(r"^[^\s:]+:\d+: ")
 # What an item's fingerprint leaves out: where it is written, and what is
 # on it, which has fingerprints of its own.
-_PLACE_MEMBERS = {"range", "selection_range", "source", "statements", "leading_comments"}
+_PLACE_MEMBERS = diagrams.POSITION_MEMBERS + ("statements", "leading_comments")
 _CHILD_MEMBERS = {"schemas", "objects", "content_sets"}
 
 
@@ -131,7 +131,7 @@ def _in_subtree(key: tuple, root: tuple) -> bool:
 def _fingerprint(item: dict):
     """What a deployment makes of an item, without where it is written."""
     node = {name: member for name, member in item["node"].items() if name not in _CHILD_MEMBERS}
-    return item["kind"], editing.without_place(node, _PLACE_MEMBERS)
+    return item["kind"], diagrams.without_place(node, _PLACE_MEMBERS)
 
 
 def _describe(key: tuple, items: dict) -> str:

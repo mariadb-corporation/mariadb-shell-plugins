@@ -132,8 +132,9 @@ class _Project:
         return read_path, content
 
 
-def _view_rows(project: _Project) -> list:
-    """The rows of the diagrams VIEW, as Section 160 has them."""
+def _view_rows(project: _Project, skip_formats=()) -> list:
+    """The rows of the diagrams VIEW, as Section 160 has them, without those
+    of skip_formats."""
     section = project.sections.get(DIAGRAMS_SECTION_ID)
     if section is None:
         return []
@@ -142,7 +143,15 @@ def _view_rows(project: _Project) -> list:
         content = source.expand_source_directives(
             content, project.development, read=project.read
         )[0]
-    return diagrams.parse_view_sql(content)
+    return diagrams.parse_view_sql(content, skip_formats)
+
+
+def _view_own_rows(rows: list) -> list:
+    """The rows but the snapshot's and its catalog's: the diagrams'."""
+    return [
+        row for row in rows
+        if row["format"] not in (diagrams.SCHEMA_FORMAT, diagrams.CATALOG_FORMAT)
+    ]
 
 
 def _rows(project: _Project) -> list:
@@ -156,19 +165,15 @@ def _rows(project: _Project) -> list:
     Raises:
         ValueError: For a snapshot file that is not one.
     """
-    rows = _view_rows(project)
-    snapshot = next((row for row in rows if row["format"] == diagrams.SCHEMA_FORMAT), None)
-    if project.snapshot_text is not None:
-        snapshot = {
-            "name": diagrams.SCHEMA_ROW_NAME,
-            "format": diagrams.SCHEMA_FORMAT,
-            "document": diagrams.load_snapshot(project.snapshot_text, project.snapshot_file),
-        }
-    rows = [
-        row for row in rows
-        if row["format"] not in (diagrams.SCHEMA_FORMAT, diagrams.CATALOG_FORMAT)
-    ]
-    return ([snapshot] if snapshot is not None else []) + rows
+    if project.snapshot_text is None:
+        rows = _view_rows(project, (diagrams.CATALOG_FORMAT,))
+        snapshot = _schema_row(rows)
+    else:
+        rows = _view_rows(project, (diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT))
+        snapshot = diagrams.schema_row(
+            diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
+        )
+    return ([snapshot] if snapshot is not None else []) + _view_own_rows(rows)
 
 
 def read_diagram_rows(schema_project_path: str) -> list:
@@ -248,6 +253,15 @@ def _plan_write(project: _Project, rows: list) -> tuple:
     return breakout, sections
 
 
+def _is_position(value) -> bool:
+    """Whether a value is a position ({line, character}) of the snapshot."""
+    return (
+        isinstance(value, dict) and len(value) == 2
+        # type() rather than isinstance(): a bool is an int too
+        and type(value.get("line")) is int and type(value.get("character")) is int
+    )
+
+
 def _shift_script_lines(node, first_line: int, delta: int, in_script: bool = True) -> None:
     """Moves the positions in the development script on or after first_line
     by delta lines; positions in included files (of an object or note with a
@@ -257,7 +271,7 @@ def _shift_script_lines(node, first_line: int, delta: int, in_script: bool = Tru
             # An object (or a note) and its members each carry their own
             # `source`: one without it is in the script.
             in_script = not isinstance(node.get("source"), int)
-        if diagrams.is_position(node):
+        if _is_position(node):
             if in_script and node["line"] >= first_line:
                 node["line"] += delta
             return
@@ -293,10 +307,7 @@ def _write(project: _Project, rows: list) -> list:
         "\n", 0, project.sections[DIAGRAMS_SECTION_ID]["end_position"]
     )
     schema = _schema_row(rows)
-    view_rows = [
-        row for row in rows
-        if row["format"] not in (diagrams.SCHEMA_FORMAT, diagrams.CATALOG_FORMAT)
-    ]
+    view_rows = _view_own_rows(rows)
     if schema is not None:
         view_rows.insert(0, diagrams.catalog_row(schema["document"]))
 
@@ -307,6 +318,16 @@ def _write(project: _Project, rows: list) -> list:
         # In place, so the caller's snapshot is the one written. The catalog
         # has no positions, so the VIEW is the same either way.
         _shift_script_lines(schema["document"], first_line, delta)
+
+    # The snapshot's file first: a VIEW written before the snapshot moved out
+    # loses it with the script's write, so the file has to hold it by then,
+    # for a reader in between and where a later write fails.
+    snapshot_written = False
+    if schema is not None:
+        text = diagrams.dump_snapshot(schema["document"])
+        if sections_lib.write_if_changed(project.snapshot_file, text, project.snapshot_text):
+            snapshot_written = True
+            project.snapshot_text = text
 
     # The breakout file before the script that includes it
     written = []
@@ -319,12 +340,19 @@ def _write(project: _Project, rows: list) -> list:
         management.write_sections_to_file(project.dev_file, sections, overwrite_existing=True)
         written.insert(0, project.dev_file)
         project.script, project.sections = script, management.get_script_sections(script)
-    if schema is not None:
-        text = diagrams.dump_snapshot(schema["document"])
-        if sections_lib.write_if_changed(project.snapshot_file, text, project.snapshot_text):
-            written.append(project.snapshot_file)
-            project.snapshot_text = text
+    if snapshot_written:
+        written.append(project.snapshot_file)
     return written
+
+
+def _write_targets(project: _Project) -> list:
+    """The files _write may write: the script, the VIEW's breakout file and
+    the snapshot's file."""
+    return [
+        project.dev_file,
+        source.resolve_include_path(BREAKOUT_FILE, project.development),
+        project.snapshot_file,
+    ]
 
 
 @changes_project
@@ -535,15 +563,12 @@ def _replace_snapshot(
         The snapshot, the rows and the names of the diagrams that changed.
     """
     document = _build_schema_definition(project, lsp_path, outline)
-    rows = [row for row in rows if row["format"] != diagrams.SCHEMA_FORMAT]
+    rows = _view_own_rows(rows)
     changed = [
         row["name"] for row in rows
         if _is_diagram(row) and diagrams.reconcile_diagram(row["document"], document)
     ]
-    rows.insert(
-        0,
-        {"name": diagrams.SCHEMA_ROW_NAME, "format": diagrams.SCHEMA_FORMAT, "document": document},
-    )
+    rows.insert(0, diagrams.schema_row(document))
     return document, rows, changed
 
 
@@ -656,7 +681,8 @@ def get_diagram_rows(schema_project_path: str, name: str = None) -> list:
     found = [row for row in rows if _is_diagram(row, name)]
     if not found:
         raise ValueError(f"The project has no diagram `{name}`.")
-    return [row for row in rows if row["format"] == diagrams.SCHEMA_FORMAT] + diagrams.with_hashes(found)
+    schema = _schema_row(rows)
+    return ([schema] if schema is not None else []) + diagrams.with_hashes(found)
 
 
 def diagram_hash(schema_project_path: str, name: str) -> Optional[str]:

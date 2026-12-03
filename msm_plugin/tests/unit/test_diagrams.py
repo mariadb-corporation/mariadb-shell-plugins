@@ -128,26 +128,17 @@ def section_160(project_path) -> str:
     return management.get_script_sections(dev_script(project_path))["160"]["sql_content"]
 
 
-def snapshot_path(project_path) -> str:
-    return os.path.join(project_path, "development", modeling.SNAPSHOT_FILE_NAME)
-
-
 def snapshot_file(project_path) -> Optional[dict]:
     """The development snapshot's file, read; None where there is none."""
-    if not os.path.exists(snapshot_path(project_path)):
+    if not os.path.exists(helpers.snapshot_path(project_path)):
         return None
-    with open(snapshot_path(project_path)) as f:
+    with open(helpers.snapshot_path(project_path)) as f:
         return json.load(f)
 
 
 def view_rows(project_path) -> list:
     """The rows of the diagrams VIEW as Section 160 holds them."""
-    content = section_160(project_path)
-    if source.contains_source_directive(content):
-        content = source.expand_source_directives(
-            content, os.path.join(project_path, "development")
-        )[0]
-    return diagrams.parse_view_sql(content)
+    return modeling._view_rows(modeling._Project.load(project_path))
 
 
 # -----------------------------------------------------------------------------
@@ -831,7 +822,7 @@ def test_the_snapshot_is_made_from_the_create_statements(project):
     schema = rows[0]["document"]
     assert schema["format"] == diagrams.SCHEMA_FORMAT
     assert result["files"] == [
-        management.get_schema_development_file_path(project), snapshot_path(project)
+        management.get_schema_development_file_path(project), helpers.snapshot_path(project)
     ]
     # The snapshot is the file's; the VIEW holds its catalog, first
     assert snapshot_file(project) == schema
@@ -879,14 +870,13 @@ def test_a_snapshot_in_the_view_moves_into_its_file(project):
     modeling.update_schema_definition(project)
     snapshot = snapshot_file(project)
     old_view = diagrams.render_view_sql(
-        [{"name": diagrams.SCHEMA_ROW_NAME, "format": diagrams.SCHEMA_FORMAT,
-          "document": snapshot}]
+        [diagrams.schema_row(snapshot)]
         + [row for row in view_rows(project) if row["format"] == diagrams.DIAGRAM_FORMAT]
     )
     management.set_section_sql_content(
         "160", "\n" + old_view + "\n", management.get_schema_development_file_path(project)
     )
-    os.remove(snapshot_path(project))
+    os.remove(helpers.snapshot_path(project))
 
     assert modeling.read_diagram_rows(project)[0]["document"] == snapshot
     listing = modeling.list_diagrams(project)
@@ -905,12 +895,12 @@ def test_a_snapshot_in_the_view_moves_into_its_file(project):
 @needs_lsp
 def test_a_damaged_snapshot_file_is_refused_until_made_again(project):
     modeling.update_schema_definition(project)
-    with open(snapshot_path(project), "w") as f:
+    with open(helpers.snapshot_path(project), "w") as f:
         f.write("{ not json")
     with pytest.raises(ValueError, match="is not valid JSON"):
         modeling.read_diagram_rows(project)
     # A deleted one is made again, the catalog the VIEW holds is no snapshot
-    os.remove(snapshot_path(project))
+    os.remove(helpers.snapshot_path(project))
     assert modeling.list_diagrams(project)["schema_definition"] is None
     modeling.update_schema_definition(project)
     assert modeling.list_diagrams(project)["schema_definition"]["current"] is True

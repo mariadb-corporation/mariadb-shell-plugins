@@ -261,7 +261,7 @@ def test_a_rename_reaches_every_file(project):
     assert sorted(answer["files"]) == answer["files"]
     assert all(file.startswith(path + os.sep) for file in answer["files"])
     # The snapshot's file moved with the folder and was made again there
-    assert os.path.join(path, "development", modeling.SNAPSHOT_FILE_NAME) in answer["files"]
+    assert helpers.snapshot_path(path) in answer["files"]
     assert json.loads(read(path, "development", modeling.SNAPSHOT_FILE_NAME)) == snapshot
     assert any("string" in warning and "store_next.sql" in warning
                for warning in answer["warnings"])

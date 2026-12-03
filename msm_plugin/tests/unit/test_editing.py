@@ -362,7 +362,7 @@ def test_a_rename_reaches_the_sql_the_diagrams_and_the_snapshot(project, fake_ed
     assert result["migration_file"] is None
     assert result["files"] == [
         management.get_schema_development_file_path(project),
-        os.path.join(project, "development", modeling.SNAPSHOT_FILE_NAME),
+        helpers.snapshot_path(project),
     ]
     assert fake_edit[0]["schema"] == "shop"
     assert fake_edit[0]["format"] == lsp.EDIT_FORMAT

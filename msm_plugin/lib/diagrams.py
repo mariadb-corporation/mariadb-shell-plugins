@@ -72,11 +72,10 @@ POSITION_MEMBERS = ("range", "selection_range", "source")
 # The members of a snapshot about the files it was made from; the catalog
 # leaves them out.
 CATALOG_DROPPED = ("files", "notes", "outline_format")
-# The member of a REST item listing its statements in the files (lsp's
-# `rest_statements`); the catalog leaves it out.
-REST_STATEMENTS_MEMBER = "statements"
-# The snapshot's REST part: the outline's `rest`.
-REST_MEMBER = "rest"
+# The members whose values are the SQL's own data (table and REST options,
+# REST metadata): their keys are the user's, so a `source` or `range` there
+# is no position.
+USER_DATA_MEMBERS = ("options", "merge_options", "metadata")
 
 # A JSON value goes on one line of its own when it is at most this long.
 _ONE_LINE_WIDTH = 160
@@ -84,15 +83,6 @@ _ONE_LINE_WIDTH = 160
 
 # -----------------------------------------------------------------------------
 # The documents' layout
-
-
-def is_position(value) -> bool:
-    """Whether a value is a position ({line, character}) of the snapshot."""
-    return (
-        isinstance(value, dict) and len(value) == 2
-        # type() rather than isinstance(): a bool is an int too
-        and type(value.get("line")) is int and type(value.get("character")) is int
-    )
 
 
 def dump_document(document) -> str:
@@ -172,8 +162,8 @@ def catalog_document(snapshot: dict) -> dict:
     and REST part without where they are written.
 
     Every POSITION_MEMBERS member goes at every depth, the REST items'
-    statements with them, and the snapshot's CATALOG_DROPPED members;
-    routine, trigger and event bodies stay.
+    statements (lsp's `rest_statements`) with them, and the snapshot's
+    CATALOG_DROPPED members; routine, trigger and event bodies stay.
 
     Args:
         snapshot: The msm-schema/1 document; not changed.
@@ -181,24 +171,33 @@ def catalog_document(snapshot: dict) -> dict:
     Returns:
         A new document.
     """
-
-    def strip(value, in_rest: bool):
-        if isinstance(value, dict):
-            return {
-                key: strip(member, in_rest or key == REST_MEMBER)
-                for key, member in value.items()
-                if key not in POSITION_MEMBERS
-                and not (in_rest and key == REST_STATEMENTS_MEMBER)
-            }
-        if isinstance(value, list):
-            return [strip(member, in_rest) for member in value]
-        return value
-
-    document = strip(
-        {key: value for key, value in snapshot.items() if key not in CATALOG_DROPPED}, False
-    )
+    document = {
+        key: without_place(
+            value, POSITION_MEMBERS + ("statements",) if key == "rest" else POSITION_MEMBERS
+        )
+        for key, value in snapshot.items()
+        if key not in CATALOG_DROPPED + POSITION_MEMBERS
+    }
     document["format"] = CATALOG_FORMAT
     return document
+
+
+def without_place(value, members=POSITION_MEMBERS):
+    """An outline object (or list, or value) without the members that say
+    where it is written, at every depth; the members holding what the SQL
+    wrote as data (USER_DATA_MEMBERS) stay as they are, whatever their keys."""
+    if isinstance(value, dict):
+        return {key: member if key in USER_DATA_MEMBERS else without_place(member, members)
+                for key, member in value.items()
+                if key not in members}
+    if isinstance(value, list):
+        return [without_place(member, members) for member in value]
+    return value
+
+
+def schema_row(snapshot: dict) -> dict:
+    """The rows' row of a development snapshot."""
+    return {"name": SCHEMA_ROW_NAME, "format": SCHEMA_FORMAT, "document": snapshot}
 
 
 def catalog_row(snapshot: dict) -> dict:
@@ -292,7 +291,7 @@ def _string_literals(sql: str) -> list:
     return literals
 
 
-def parse_view_sql(sql: str) -> list:
+def parse_view_sql(sql: str, skip_formats=()) -> list:
     """Reads the rows back from the diagrams VIEW's CREATE statement.
 
     The statement is read as render_view_sql() writes it: every row a SELECT
@@ -300,6 +299,7 @@ def parse_view_sql(sql: str) -> list:
 
     Args:
         sql: The SQL holding the statement; comments around it are fine.
+        skip_formats: The formats of rows to leave out, unparsed.
 
     Returns:
         The rows, each {name, format, document} with the document parsed.
@@ -316,6 +316,8 @@ def parse_view_sql(sql: str) -> list:
     rows = []
     for index in range(0, len(literals), 3):
         name, row_format, text = literals[index : index + 3]
+        if row_format in skip_formats:
+            continue
         try:
             document = json.loads(text)
         except json.JSONDecodeError as e:
@@ -560,7 +562,7 @@ def schema_document_from_outline(
         name_foreign_keys(table)
         _add_relationship_members(table)
 
-    document[REST_MEMBER] = outline.get("rest", {})
+    document["rest"] = outline.get("rest", {})
     document["notes"] = outline.get("notes", [])
     return document
 
