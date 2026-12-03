@@ -25,7 +25,7 @@
 import json
 
 # Define plugin version
-VERSION = "26.11.3"
+VERSION = "26.12.0"
 
 
 def get_status(session):
