@@ -856,3 +856,22 @@ def msm_tools():
     with mock.patch.object(tool_registrar, "serves_gui_only_tools", return_value=True):
         msm_functions.register_msm_tools(recorder, function_groups=["msm"])
     return recorder.tools
+
+
+class OsNamed:
+    """The os module as a module under test sees it, with another os.name.
+
+    Patching os.name itself changes it for everything, pathlib included, which
+    from Python 3.14 refuses to make paths for a platform it is not on
+    ("cannot instantiate 'WindowsPath' on your system"). Put this in the
+    module's own 'os' instead: only that module's platform check changes, and
+    every other attribute is the real os module's.
+
+        monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
+    """
+
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, attribute):
+        return getattr(os, attribute)

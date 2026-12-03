@@ -1160,7 +1160,7 @@ def test_resolve_refuses_a_malformed_version(server_root):
 
 def test_server_root_follows_the_data_home_on_posix(monkeypatch):
     """On Linux and macOS an installation is under the XDG data home."""
-    monkeypatch.setattr(general.os, "name", "posix")
+    monkeypatch.setattr(general, "os", helpers.OsNamed("posix"))
     monkeypatch.setattr(general, "get_data_home", lambda: "/home/tester/.local/share")
 
     assert general.get_sandbox_server_root() == os.path.join(
@@ -1170,7 +1170,7 @@ def test_server_root_follows_the_data_home_on_posix(monkeypatch):
 
 def test_server_root_uses_local_app_data_on_windows(monkeypatch):
     """On Windows it is %LOCALAPPDATA%\\Programs, not an XDG path."""
-    monkeypatch.setattr(general.os, "name", "nt")
+    monkeypatch.setattr(general, "os", helpers.OsNamed("nt"))
     monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\tester\AppData\Local")
 
     root = general.get_sandbox_server_root()
@@ -1182,7 +1182,7 @@ def test_server_root_uses_local_app_data_on_windows(monkeypatch):
 
 def test_server_root_falls_back_when_local_app_data_is_unset(monkeypatch):
     """A stripped environment gets the default rather than no answer at all."""
-    monkeypatch.setattr(general.os, "name", "nt")
+    monkeypatch.setattr(general, "os", helpers.OsNamed("nt"))
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
 
     root = general.get_sandbox_server_root()
