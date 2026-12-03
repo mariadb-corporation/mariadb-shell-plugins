@@ -3121,7 +3121,13 @@ def _schema_columns(
 
     # The objects by their exact name, and by their name ignoring case where
     # that is unambiguous: a server with case-sensitive table names may hold
-    # both `T` and `t` in one schema, which must stay two objects.
+    # both `T` and `t` in one schema, which must stay two objects. Ambiguity is
+    # judged over the whole schema, not just the objects described: a page may
+    # hold `T` but not `t`, whose rows the whole-schema lookup still returns.
+    name_counts = {}
+    for entry in every_object:
+        name = _name_key(entry["name"])
+        name_counts[name] = name_counts.get(name, 0) + 1
     described = {}
     folded = {}
     for entry in objects:
@@ -3132,7 +3138,8 @@ def _schema_columns(
             entry["foreign_keys"] = []
         described[entry["name"]] = entry
         name = _name_key(entry["name"])
-        folded[name] = None if name in folded else entry
+        if name_counts.get(name, 0) == 1:
+            folded[name] = entry
 
     def described_as(table_name: str) -> Optional[dict]:
         entry = described.get(table_name)
