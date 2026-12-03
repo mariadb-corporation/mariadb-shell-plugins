@@ -803,9 +803,7 @@ export class MyService extends MrsBaseService {
     }
 
     public async authenticate(options: IAuthenticateOptions): Promise<IMrsLoginResult> {
-        const { username, password, app, vendor } = options;
-
-        return super.authenticate({ username, password, app, vendor });
+        return super.authenticate(options);
     }
 
     public async deauthenticate(): Promise<void> {

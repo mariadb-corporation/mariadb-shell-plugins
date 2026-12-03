@@ -49,6 +49,7 @@ from ..mrs_base_classes import (
     _MrsDocumentUpdateMixin,
     Authenticating,
     AuthenticationError,
+    AuthenticationMechanism,
     AuthenticateOptions,
     BoolField,
     Date,
@@ -1311,6 +1312,122 @@ async def test_authenticate_with_mariadb_internal(
     with pytest.raises(AuthenticationError, match="Bad response"):
         # do auth
         await my_service.authenticate(**options)
+
+
+####################################################################################
+#                     Test Authenticate With A Mechanism
+####################################################################################
+@pytest.mark.parametrize(
+    "vendor_id",
+    [
+        # an MRS app, which would use SCRAM by default
+        "0x30000000000000000000000000000000",
+        # a MariaDB Internal app
+        "0x31000000000000000000000000000000",
+        # unknown: no lookup is needed
+        None,
+    ],
+)
+async def test_authenticate_with_password_mechanism(
+    mock_urlopen: MagicMock,
+    mock_request_class: MagicMock,
+    urlopen_simulator: MagicMock,
+    mock_create_default_context: MagicMock,
+    mock_get_auth_apps: MagicMock,
+    vendor_id: Optional[str],
+    schema: MrsBaseSchema,
+):
+    """With `mechanism="password"` the password goes in one request, for every
+    app vendor, and the vendor isn't looked up."""
+    my_service = cast(Authenticating, schema._service)
+
+    mock_urlopen.return_value = urlopen_simulator(urlopen_read={"access_token": "abc"})
+    mock_create_default_context.return_value = ssl.create_default_context()
+
+    options: AuthenticateOptions = {
+        "app": "MRS",
+        "username": "furbo",
+        "password": "s3cr3t",
+        "mechanism": "password",
+    }
+    if vendor_id is not None:
+        options["vendor_id"] = vendor_id
+    await my_service.authenticate(**options)
+
+    mock_get_auth_apps.assert_not_called()
+    assert schema._service._session["access_token"] == "abc"
+    assert mock_request_class.call_count == 1
+    mock_request_class.assert_called_with(
+        url=f"{my_service._service_url}{my_service._auth_path}/login",
+        headers={"Accept": "application/json"},
+        data=json.dumps(
+            {
+                "username": "furbo",
+                "password": "s3cr3t",
+                "authApp": "MRS",
+                "sessionType": "bearer",
+            }
+        ).encode(),
+        method="POST",
+    )
+
+
+async def test_authenticate_password_mechanism_without_token(
+    mock_urlopen: MagicMock,
+    urlopen_simulator: MagicMock,
+    mock_create_default_context: MagicMock,
+    schema: MrsBaseSchema,
+):
+    """A server that returns no access token (e.g. an older daemon and an MRS
+    app) is reported as such."""
+    my_service = cast(Authenticating, schema._service)
+
+    mock_urlopen.return_value = urlopen_simulator(urlopen_read={})
+    mock_create_default_context.return_value = ssl.create_default_context()
+
+    with pytest.raises(
+        AuthenticationError, match="doesn't accept the password in one step"
+    ):
+        await my_service.authenticate(
+            app="MRS", username="furbo", password="s3cr3t", mechanism="password"
+        )
+
+
+async def test_authenticate_scram_mechanism_needs_mrs_app(
+    mock_request_class: MagicMock,
+    schema: MrsBaseSchema,
+):
+    """SCRAM is refused for an app that isn't an MRS app, before any request."""
+    my_service = cast(Authenticating, schema._service)
+
+    with pytest.raises(
+        AuthenticationError, match="Only MRS authentication apps support SCRAM"
+    ):
+        await my_service.authenticate(
+            app="MariaDB",
+            username="furbo",
+            password="s3cr3t",
+            vendor_id="0x31000000000000000000000000000000",
+            mechanism="scram",
+        )
+    mock_request_class.assert_not_called()
+
+
+async def test_authenticate_unknown_mechanism(
+    mock_request_class: MagicMock,
+    schema: MrsBaseSchema,
+):
+    """An unknown mechanism is refused, before any request."""
+    my_service = cast(Authenticating, schema._service)
+
+    with pytest.raises(AuthenticationError, match="Unknown authentication mechanism"):
+        await my_service.authenticate(
+            app="MRS",
+            username="furbo",
+            password="s3cr3t",
+            mechanism=cast(AuthenticationMechanism, "Password"),
+        )
+    mock_request_class.assert_not_called()
 
 
 ####################################################################################

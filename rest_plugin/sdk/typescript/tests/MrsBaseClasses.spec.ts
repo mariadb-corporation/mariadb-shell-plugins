@@ -168,6 +168,51 @@ describe("MRS SDK API", () => {
                     .toThrowError("Authentication failed. The authentication app does not exist.");
             });
         });
+
+        describe("and asking for the password mechanism", () => {
+            afterEach(() => {
+                delete service.session.accessToken; // reset session
+            });
+
+            it.each([
+                ["an app looked up by name", undefined],
+                ["an MRS app", "0x30000000000000000000000000000000"],
+            ])("sends the password in one step without a vendor id lookup for %s", async (_, vendor) => {
+                FetchMock.clear();
+                FetchMock.push({
+                    matchUrl: "/foo/authentication/login",
+                    matchBody: JSON.stringify({ username, password, authApp, sessionType: "bearer" }),
+                    response: JSON.stringify({ accessToken: "abc" }),
+                });
+                const query = new MrsAuthenticate(service, authApp, username, password, vendor, "password");
+
+                const result = await query.submit();
+                expect(fetch).toHaveBeenCalledOnce();
+                expect(result).toEqual({ authApp, jwt: "abc" });
+            });
+
+            it("reports a server that returns no access token", async () => {
+                FetchMock.clear();
+                FetchMock.push({ matchUrl: "/foo/authentication/login", response: JSON.stringify({}) });
+                const query = new MrsAuthenticate(service, authApp, username, password, undefined, "password");
+
+                const result = await query.submit();
+                expect(result.errorCode).toBe(401);
+                expect(result.errorMessage).toMatch(/doesn't accept the password in one step/);
+            });
+        });
+
+        describe("and asking for SCRAM", () => {
+            it("fails for an app that isn't an MRS app", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, password, vendorId, "scram");
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects
+                    .toThrowError("Authentication failed. Only MRS authentication apps support SCRAM.");
+                expect(fetch).not.toHaveBeenCalled();
+            });
+        });
     });
 
     describe("when deauthenticating a user", () => {

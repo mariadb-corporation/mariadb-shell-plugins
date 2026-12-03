@@ -346,15 +346,20 @@ packages with msm_plugin and mcp_plugin.
   uses the MariaDB names (`mariadb_rest_service`, `msm_schema_version`, `?` placeholders).
   Its content set is served under the module's own request path (`/testScripts/...`), not
   the content set's (`/mrsScripts`).
-- **REST Daemon caches a REST user's roles from the first sign-in.** It invalidates the user
-  cache only on `mrs_user` audit rows, so `GRANT REST ROLE` to a user who has already signed
-  in has no effect (403) until the daemon restarts. In tests, grant before the first sign-in
-  or restart the daemon. (The metadata does audit `mrs_user_has_role`; the fix belongs in
-  the daemon's `query_changes_auth_user.cc`.)
+- **REST role and privilege changes reach signed-in users** with the daemon's next metadata
+  poll (rest-daemon PR #20, 2026-12-02): a granted or revoked REST role, a group change or a
+  role's changed privileges apply on the user's next request. Older daemons cached a user's
+  roles from the first sign-in until a restart.
 - **REST user setup that works:** `CREATE REST USER "u"@"MRS" IDENTIFIED BY ...` (no `ON
   SERVICE`), then `GRANT REST ROLE "Full Access" ON ANY SERVICE TO "u"@"MRS"` (`Full Access`
   is a global role; without `ON ANY SERVICE` it is not found).
-- **Signing in to an MRS auth app from a script is SCRAM, not a JSON password.** POST
+- **Signing in to an MRS auth app: SCRAM, or the password in one step.** SCRAM: POST
   `{authApp, user, nonce, sessionType: "bearer"}` to `<service>/authentication/login`, then
   `{clientProof, nonce, state: "response"}` with the proof from PBKDF2-SHA256 + HMAC over the
-  server's salt, iterations and nonce; the second answer carries the bearer token.
+  server's salt, iterations and nonce; the second answer carries the bearer token. Since
+  rest-daemon PR #23 (2026-12-03) an MRS app also takes `{username, password, authApp,
+  sessionType}` in one POST, or `Authorization: Basic` (`curl -u`), over HTTPS only, as
+  MariaDB Internal apps do. The SDKs keep SCRAM as the default for MRS apps;
+  `mechanism: "password"` (TypeScript `IAuthenticateOptions`, Python `AuthenticateOptions`)
+  sends the password in one step and skips the vendor lookup. An older daemon answers that
+  for an MRS app without an access token, which the SDKs report.
