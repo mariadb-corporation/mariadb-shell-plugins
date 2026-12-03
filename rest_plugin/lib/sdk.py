@@ -124,7 +124,7 @@ def get_base_classes(
         raise LanguageNotSupportedError(sdk_language)
 
     path = os.path.abspath(__file__)
-    code = Path(os.path.dirname(path), "..", "sdk", sdk_language, file_name).read_text()
+    code = Path(os.path.dirname(path), "..", "sdk", sdk_language, file_name).read_text(encoding="utf-8")
 
     if prepare_for_runtime is True:
         # Remove exports as everything will be in a single file
@@ -182,7 +182,7 @@ def generate_service_sdk(
     path = os.path.abspath(__file__)
     template = Path(
         os.path.dirname(path), "..", "sdk", sdk_language, file_name
-    ).read_text()
+    ).read_text(encoding="utf-8")
 
     def binary_formatter(base64str: str):
         if base64str.startswith("type254:"):

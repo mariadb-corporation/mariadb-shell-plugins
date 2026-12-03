@@ -47,7 +47,7 @@ class ConfigFile:
             )
         )
         try:
-            with open(self._filename, "r") as f:
+            with open(self._filename, "r", encoding="utf-8") as f:
                 self._settings = json.load(f)
                 for item in self._settings.get("current_objects", []):
                     # Earlier versions stored the id in its '0x' form; a value
@@ -65,7 +65,7 @@ class ConfigFile:
         settings_copy = self._settings.copy()
 
         os.makedirs(os.path.dirname(self._filename), exist_ok=True)
-        with open(self._filename, "w") as f:
+        with open(self._filename, "w", encoding="utf-8") as f:
             json.dump(self._serialize(settings_copy), f)
 
     @property

@@ -56,7 +56,7 @@ def read_project_settings_file(project_path: str) -> dict:
     """A project's msm.project.json as stored, not as msm reads it."""
     import json
 
-    with open(os.path.join(project_path, "msm.project.json")) as f:
+    with open(os.path.join(project_path, "msm.project.json"), encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -67,7 +67,7 @@ def edit_project_settings_file(project_path: str, change) -> dict:
 
     settings = read_project_settings_file(project_path)
     change(settings)
-    with open(os.path.join(project_path, "msm.project.json"), "w") as f:
+    with open(os.path.join(project_path, "msm.project.json"), "w", encoding="utf-8") as f:
         json.dump(settings, f)
     return settings
 

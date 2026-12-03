@@ -704,7 +704,7 @@ def _kill_shell_running(argument: str, timeout: float = 10) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         listing = subprocess.run(
-            ["ps", "-axo", "pid=,command="], capture_output=True, text=True
+            ["ps", "-axo", "pid=,command="], capture_output=True, text=True, encoding="utf-8"
         ).stdout
         for line in listing.splitlines():
             pid, _, command = line.strip().partition(" ")

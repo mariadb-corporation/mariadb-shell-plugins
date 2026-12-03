@@ -343,7 +343,7 @@ def test_a_snapshot_with_unnamed_foreign_keys_is_laid_out(project):
         for foreign_key in table["foreign_keys"]:
             foreign_key["name"] = None
     snapshot_file = helpers.snapshot_path(project)
-    with open(snapshot_file, "w") as f:
+    with open(snapshot_file, "w", encoding="utf-8") as f:
         f.write(diagrams.dump_snapshot(rows[0]["document"]))
     assert modeling.list_diagrams(project)["schema_definition"]["current"] is True
 

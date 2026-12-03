@@ -15,6 +15,7 @@ Most of the context is in this file. Areas with a file of their own in
 
 ## Architecture / key decisions
 
+- **Text files are opened with `encoding="utf-8"`** (`open`, `Path.read_text`/`write_text`, `subprocess` with `text=True`): Windows would use its ANSI code page otherwise. CI checks the `open`/`Path` calls with `ruff check` (repo-root `ruff.toml`, PLW1514); `subprocess` calls need a reviewer.
 - **Two layers.** `management.py` / `general.py` / `modeling.py` are the `@plugin_function` wrappers (prompting, printing, defaults); `lib/management.py` does the work, `lib/core.py` has helpers (SQL exec, prompt, config file, update log, lock). `mcp_plugin` calls the WRAPPERS (`msm_plugin/management.py`, `msm_plugin/modeling.py`), except `lib/projects.py` and `lib/source.py`, which it imports directly.
 - **Interactive vs. returning.** Every wrapper checks `lib.core.get_interactive_default()` = `shell.options.useWizards` AND main thread. Interactive: prompts for missing args and PRINTS results (returns None). Non-interactive: returns values, raises instead of printing. The CLI (`mariadb-shell -- msm ...`) runs interactive even without a TTY (prompts read stdin; `< /dev/null` takes the defaults). Tests and the MCP server set `useWizards=False`.
 - **Working directory.** `msm.cd/pwd/ls` keep a plugin-own working dir in `plugin_data/msm_plugin/config.json` (`workingDirectory`, default `~`); every `schema_project_path` kwarg defaults to it. `ConfigFile` is a singleton.

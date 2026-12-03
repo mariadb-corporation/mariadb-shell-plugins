@@ -428,7 +428,7 @@ def dump_service_script(
 ):
     """Writes the REST SQL script of a service to a file."""
     script = service_script(session, service_path, endpoints)
-    with open(file_path, "w") as f:
+    with open(file_path, "w", encoding="utf-8") as f:
         f.write(script)
         if not script.endswith("\n"):
             f.write("\n")
@@ -622,7 +622,7 @@ def store_project(
             }
         )
 
-    with open(os.path.join(temp_dir, "mrs.package.json"), "w") as f:
+    with open(os.path.join(temp_dir, "mrs.package.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, indent=4)
 
     if create_zip:
@@ -732,7 +732,7 @@ def load_project(session, path: str):
         project_file = os.path.join(base_directory, "mrs.package.json")
         project_config = None
 
-        with open(project_file, "r") as f:
+        with open(project_file, "r", encoding="utf-8") as f:
             project_config = json.load(f)
 
         # The REST services must not exist yet. Checked before anything is
@@ -744,7 +744,7 @@ def load_project(session, path: str):
                 raise ValueError(f"The service '{service["serviceName"]}' already exists.")
 
             service_file = os.path.join(base_directory, service["fileName"])
-            with open(service_file) as f:
+            with open(service_file, encoding="utf-8") as f:
                 service_scripts.append(f.read())
 
         # A database schema may exist already: a dump is loaded with
@@ -754,7 +754,7 @@ def load_project(session, path: str):
             schema_path = os.path.join(base_directory, schema["path"])
 
             if schema["format"] == "sqlFile":
-                with open(schema_path) as f:
+                with open(schema_path, encoding="utf-8") as f:
                     run_sql_script(session, f.read())
             elif schema["format"] == "folder":
                 folder_path = schema_path
@@ -767,7 +767,7 @@ def load_project(session, path: str):
 
                 for file in only_files:
                     file = os.path.join(schema_path, file)
-                    with open(file) as f:
+                    with open(file, encoding="utf-8") as f:
                         run_sql_script(session, f.read())
 
             elif schema["format"] == "dump":

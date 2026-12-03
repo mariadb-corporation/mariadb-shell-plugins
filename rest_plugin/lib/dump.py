@@ -46,7 +46,7 @@ def read_audit_log_position(audit_log_position_file):
     """
     if not os.path.isfile(audit_log_position_file):
         return 0, []
-    with open(audit_log_position_file, "r") as f:
+    with open(audit_log_position_file, "r", encoding="utf-8") as f:
         try:
             data = json.loads(f.read())
         except json.JSONDecodeError:
@@ -128,7 +128,7 @@ def export_audit_log(
     )
 
     if len(rows) > 0:
-        with open(file_path, "a") as f:
+        with open(file_path, "a", encoding="utf-8") as f:
             for row in rows:
                 schema_name = row.get("schema_name")
                 if schema_name is None:
@@ -145,7 +145,7 @@ def export_audit_log(
 
     # Write the new audit log position to the audit_log_position_path file
     if audit_log_position_file is not None and new_position > 0:
-        with open(audit_log_position_file, "w") as f:
+        with open(audit_log_position_file, "w", encoding="utf-8") as f:
             f.write(
                 json.dumps(
                     {

@@ -195,7 +195,7 @@ def read_if_exists(path: str) -> Optional[str]:
     """A file's text, or None where there is no such file."""
     if not os.path.isfile(path):
         return None
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f:
         return f.read()
 
 
@@ -215,7 +215,7 @@ def write_text(path: str, text: str) -> None:
     temporary = os.path.join(folder, f".{os.path.basename(path)}.{uuid.uuid4().hex[:12]}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         try:
             os.chmod(temporary, stat.S_IMODE(os.stat(path).st_mode))
@@ -348,7 +348,7 @@ def write_section_parts(schema_project_path: str, section_id: str, parts: list) 
 @functools.lru_cache(maxsize=1)
 def _template_section_ids() -> tuple:
     """The numbered sections of the development script template."""
-    with open(management.DEVELOPMENT_SCRIPT_TEMPLATE, "r") as f:
+    with open(management.DEVELOPMENT_SCRIPT_TEMPLATE, "r", encoding="utf-8") as f:
         return tuple(
             section_id for section_id in management.get_script_sections(f.read())
             if section_id.isdigit()
@@ -499,7 +499,7 @@ def split_sections(
     dev_file = management.get_schema_development_file_path(schema_project_path)
     development = os.path.dirname(dev_file)
 
-    with open(dev_file, "r") as f:
+    with open(dev_file, "r", encoding="utf-8") as f:
         script = f.read()
     script, sections, added = complete_script(schema_project_path, script, settings)
     entries = statements_lib.sql_entries(script, lsp.split(binary, script))

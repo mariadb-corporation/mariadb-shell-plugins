@@ -114,7 +114,7 @@ def _install_test_dependencies(shell: str, requirements: Path, target: Path, env
 
     listed = subprocess.run(
         f"{shell} --pym pip list --format=freeze",
-        shell=True, env=env, capture_output=True, text=True,
+        shell=True, env=env, capture_output=True, text=True, encoding="utf-8",
     )
     if listed.returncode != 0:
         print(listed.stdout + listed.stderr)

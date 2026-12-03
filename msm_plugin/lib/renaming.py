@@ -300,7 +300,7 @@ def _template_lines(template_path: str, old_name: str, new_name: str) -> dict:
             schema_identifier=management.get_schema_identifier(schema_name),
         )
 
-    with open(template_path) as f:
+    with open(template_path, encoding="utf-8") as f:
         templates = [Template(line) for line in f.read().splitlines()]
     return {
         filled(template, old_name): filled(template, new_name)

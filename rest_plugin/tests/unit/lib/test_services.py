@@ -202,7 +202,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
         test_schema1_dir = os.path.join(directory_1, "MyTestDb1")
         test_schema2_dir = os.path.join(directory_1, "MyTestDb2")
 
-        with open(project_settings["icon_path"], "w") as iconFile:
+        with open(project_settings["icon_path"], "w", encoding="utf-8") as iconFile:
             iconFile.write(" ")
 
         lib.services.store_project(
@@ -210,7 +210,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
         )
 
         assert os.path.isfile(project_file_path)
-        with open(project_file_path, "r") as f:
+        with open(project_file_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
             assert data == {
@@ -262,7 +262,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
         test_schema1_dir = os.path.join(directory_zip_1, "MyTestDb1")
         test_schema2_dir = os.path.join(directory_zip_1, "MyTestDb2")
 
-        with open(project_settings["icon_path"], "w") as iconFile:
+        with open(project_settings["icon_path"], "w", encoding="utf-8") as iconFile:
             iconFile.write(" ")
 
         zip_path = os.path.join(directory_zip_1, "project.mrs.zip")
@@ -332,8 +332,8 @@ def test_service_as_project(phone_book, table_contents, mocker):
     compare = filecmp.dircmp(directory_1, directory_2)
 
     for file in compare.diff_files:
-        with open(os.path.join(directory_1, file)) as f1:
-            with open(os.path.join(directory_2, file)) as f2:
+        with open(os.path.join(directory_1, file), encoding="utf-8") as f1:
+            with open(os.path.join(directory_2, file), encoding="utf-8") as f2:
                 if file == "mrs.package.json":
                     json1 = json.load(f1)
                     json2 = json.load(f2)
@@ -388,8 +388,8 @@ def test_service_as_project(phone_book, table_contents, mocker):
     compare = filecmp.dircmp(directory_1, directory_3)
 
     for file in compare.diff_files:
-        with open(os.path.join(directory_1, file)) as f1:
-            with open(os.path.join(directory_3, file)) as f2:
+        with open(os.path.join(directory_1, file), encoding="utf-8") as f1:
+            with open(os.path.join(directory_3, file), encoding="utf-8") as f2:
                 if file == "mrs.package.json":
                     json1 = json.load(f1)
                     json2 = json.load(f2)
@@ -447,8 +447,8 @@ def test_service_as_project(phone_book, table_contents, mocker):
     compare = filecmp.dircmp(directory_1, directory_3)
 
     for file in compare.diff_files:
-        with open(os.path.join(directory_1, file)) as f1:
-            with open(os.path.join(directory_3, file)) as f2:
+        with open(os.path.join(directory_1, file), encoding="utf-8") as f1:
+            with open(os.path.join(directory_3, file), encoding="utf-8") as f2:
                 if file == "mrs.package.json":
                     json1 = json.load(f1)
                     json2 = json.load(f2)
@@ -496,10 +496,10 @@ def write_project(directory, services: dict):
     config = {"name": "p", "version": "1.0.0", "schemas": [], "restServices": []}
     for i, (name, script) in enumerate(services.items()):
         file_name = f"service{i}.service.mrs.sql"
-        with open(os.path.join(directory, file_name), "w") as f:
+        with open(os.path.join(directory, file_name), "w", encoding="utf-8") as f:
             f.write(script)
         config["restServices"].append({"serviceName": name, "fileName": file_name})
-    with open(os.path.join(directory, "mrs.package.json"), "w") as f:
+    with open(os.path.join(directory, "mrs.package.json"), "w", encoding="utf-8") as f:
         json.dump(config, f)
 
 

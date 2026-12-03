@@ -120,7 +120,7 @@ def figures_by_type(document) -> dict:
 
 
 def dev_script(project_path) -> str:
-    with open(management.get_schema_development_file_path(project_path)) as f:
+    with open(management.get_schema_development_file_path(project_path), encoding="utf-8") as f:
         return f.read()
 
 
@@ -132,7 +132,7 @@ def snapshot_file(project_path) -> Optional[dict]:
     """The development snapshot's file, read; None where there is none."""
     if not os.path.exists(helpers.snapshot_path(project_path)):
         return None
-    with open(helpers.snapshot_path(project_path)) as f:
+    with open(helpers.snapshot_path(project_path), encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -733,14 +733,14 @@ def test_large_diagrams_move_into_a_breakout_file(project):
     body = section_160(project)
     assert "SOURCE './sections/160_schema_diagrams.sql'[ln" in body
     breakout = os.path.join(project, "development", "sections", "160_schema_diagrams.sql")
-    with open(breakout) as f:
+    with open(breakout, encoding="utf-8") as f:
         content = f.read()
     assert content.startswith("-- Copyright (c) ")
     assert "Example Ltd." in content
 
     # It stays there, its header kept, whatever its size
     modeling.set_diagram(project, diagram("Second"))
-    with open(breakout) as f:
+    with open(breakout, encoding="utf-8") as f:
         second = f.read()
     assert second.splitlines()[:3] == content.splitlines()[:3]
     assert [row["name"] for row in diagram_rows(project)] == ["Main", "Second"]
@@ -772,7 +772,7 @@ def test_a_project_without_the_section_gets_it(project):
 def test_an_include_that_would_cut_the_view_is_refused(project):
     sections_dir = os.path.join(project, "development", "sections")
     os.makedirs(sections_dir)
-    with open(os.path.join(sections_dir, "160.sql"), "w") as f:
+    with open(os.path.join(sections_dir, "160.sql"), "w", encoding="utf-8") as f:
         f.write("-- header\n" + diagrams.render_view_sql([]) + "\n-- footer\n")
     dev_file = management.get_schema_development_file_path(project)
     # An end line counted from the start does not move with a larger VIEW
@@ -785,7 +785,7 @@ def test_an_include_that_would_cut_the_view_is_refused(project):
     management.set_section_sql_content("160", "SOURCE './sections/160.sql'[ln2:ln-2];", dev_file)
     modeling.set_diagram(project, diagram())
     assert [row["name"] for row in diagram_rows(project)] == ["Main"]
-    with open(os.path.join(sections_dir, "160.sql")) as f:
+    with open(os.path.join(sections_dir, "160.sql"), encoding="utf-8") as f:
         content = f.read()
     assert content.startswith("-- header\n") and content.endswith("\n-- footer\n")
 
@@ -916,7 +916,7 @@ def catalog_of(project_path) -> Optional[dict]:
 def test_a_damaged_snapshot_file_is_ignored_and_made_again(project):
     modeling.update_schema_definition(project)
     snapshot = snapshot_file(project)
-    with open(helpers.snapshot_path(project), "w") as f:
+    with open(helpers.snapshot_path(project), "w", encoding="utf-8") as f:
         f.write("<<<<<<< HEAD\n{ not json")
 
     # Read: no snapshot, and a warning that says why
@@ -933,7 +933,7 @@ def test_a_damaged_snapshot_file_is_ignored_and_made_again(project):
     assert len(warnings) == 2 and "was made from the development script" in warnings[1]
 
     # update_schema_definition answers with it among its warnings
-    with open(helpers.snapshot_path(project), "w") as f:
+    with open(helpers.snapshot_path(project), "w", encoding="utf-8") as f:
         f.write("[]")
     result = modeling.update_schema_definition(project)
     assert any("is not a msm-schema/1 document" in warning for warning in result["warnings"])
@@ -969,7 +969,7 @@ def test_a_snapshot_that_cannot_be_made_leaves_the_catalog(project, monkeypatch)
 
 
 def test_a_newer_snapshot_file_is_not_overwritten(project):
-    with open(helpers.snapshot_path(project), "w") as f:
+    with open(helpers.snapshot_path(project), "w", encoding="utf-8") as f:
         f.write(json.dumps({"format": "msm-schema/2"}))
     with pytest.raises(ValueError, match="update msm"):
         modeling.set_diagram(project, diagram())
@@ -979,7 +979,7 @@ def test_a_newer_snapshot_file_is_not_overwritten(project):
 def test_the_shell_answers_carry_the_warnings(project):
     from msm_plugin import modeling as msm_modeling
 
-    with open(helpers.snapshot_path(project), "w") as f:
+    with open(helpers.snapshot_path(project), "w", encoding="utf-8") as f:
         f.write("{")
     listing = msm_modeling.list_schema_diagrams(schema_project_path=project)
     assert "is not valid JSON" in listing["warnings"][0]
@@ -1115,7 +1115,7 @@ def test_a_rest_object_section_180_drops_leaves_the_diagrams(project):
 def test_included_objects_name_their_file(project):
     sections = os.path.join(project, "development", "sections")
     os.makedirs(sections)
-    with open(os.path.join(sections, "140-10_tables.sql"), "w") as f:
+    with open(os.path.join(sections, "140-10_tables.sql"), "w", encoding="utf-8") as f:
         f.write("-- Copyright (c) 2026, Example Ltd.\n" + TABLES_SQL + "\n")
     management.set_section_sql_content(
         "140",
@@ -1186,7 +1186,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
     # A release makes the snapshot first; it ships inlined in the version
     prepare_release(schema_project_path=path, version="1.0.0", next_version="1.1.0")
     version_file = os.path.join(path, "releases", "versions", f"{schema_name}_1.0.0.sql")
-    with open(version_file) as f:
+    with open(version_file, encoding="utf-8") as f:
         released = management.get_script_sections(f.read())
     released_rows = diagrams.parse_view_sql(released["160"]["sql_content"])
     assert [(row["name"], row["format"]) for row in released_rows] == [

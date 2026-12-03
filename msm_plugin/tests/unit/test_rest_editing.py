@@ -91,7 +91,7 @@ def base_hash(path) -> str:
 
 
 def section_180(path) -> str:
-    with open(management.get_schema_development_file_path(path)) as f:
+    with open(management.get_schema_development_file_path(path), encoding="utf-8") as f:
         script = f.read()
     return management.get_script_sections(script)["180"]["sql_content"].strip()
 
@@ -128,7 +128,7 @@ def test_a_new_service_goes_into_an_empty_section(tmp_path):
     assert entry["kind"] == "service" and entry["service"] == "/notes"
     assert entry["replaced"] is False
     assert entry["file"] == management.get_schema_development_file_path(path)
-    with open(entry["file"]) as f:
+    with open(entry["file"], encoding="utf-8") as f:
         assert f.read().split("\n")[entry["line"] - 1] == "CREATE OR REPLACE REST SERVICE /notes;"
     assert result["migration"] == [] and result["migration_file"] is None
     # The snapshot is made again
@@ -309,14 +309,14 @@ def test_a_new_object_goes_into_the_breakout_file_its_schema_is_in(tmp_path):
     development = os.path.dirname(management.get_schema_development_file_path(path))
     os.makedirs(os.path.join(development, "sections"))
     breakout = os.path.join(development, "sections", "180_rest.sql")
-    with open(breakout, "w") as f:
+    with open(breakout, "w", encoding="utf-8") as f:
         f.write("-- header\n" + REST_SQL + "\n")
     set_section_180(path, "SOURCE './sections/180_rest.sql'[ln2:]; -- Without the header")
     modeling.update_schema_definition(path, LSP)
     result = set_statements(
         path, "CREATE REST VIEW /n ON SERVICE /svc SCHEMA /shop AS `shop`.`n`"
     )
-    with open(breakout) as f:
+    with open(breakout, encoding="utf-8") as f:
         text = f.read()
     assert "AS `shop`.`item`;\n\nCREATE OR REPLACE REST VIEW /n ON SERVICE /svc SCHEMA /shop " \
            "AS `shop`.`n`;\n\nALTER REST SERVICE /svc COMMENT" in text

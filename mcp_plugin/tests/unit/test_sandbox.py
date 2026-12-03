@@ -227,7 +227,7 @@ def _make_instance(base_dir, port):
     """Lays out what the shell leaves behind for a deployed instance."""
     instance_dir = os.path.join(str(base_dir), str(port))
     os.makedirs(instance_dir)
-    with open(os.path.join(instance_dir, "my.cnf"), "w") as f:
+    with open(os.path.join(instance_dir, "my.cnf"), "w", encoding="utf-8") as f:
         f.write("[mysqld]\n")
 
 

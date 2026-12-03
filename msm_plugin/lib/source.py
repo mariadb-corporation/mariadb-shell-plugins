@@ -256,7 +256,7 @@ def read_include(path: str) -> tuple[str, str]:
     path = checked_include_path(path)
     if not os.path.exists(path):
         raise ValueError(f"The file `{path}` could not be resolved.")
-    with open(path, "r") as f:
+    with open(path, "r", encoding='utf-8') as f:
         return path, f.read()
 
 

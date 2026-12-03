@@ -321,7 +321,7 @@ def test_an_update_whose_removals_all_come_back_is_left_out(project):
 def development_files(path) -> dict:
     folder = os.path.join(path, "development")
     return {
-        os.path.relpath(os.path.join(root, name), folder): open(os.path.join(root, name)).read()
+        os.path.relpath(os.path.join(root, name), folder): open(os.path.join(root, name), encoding="utf-8").read()
         for root, _, names in os.walk(folder) for name in names
     }
 

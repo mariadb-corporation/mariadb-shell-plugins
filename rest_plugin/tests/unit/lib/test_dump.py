@@ -38,7 +38,7 @@ def _insert_audit_row(session, schema, id):
 
 
 def _exported_ids(file_path):
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8") as f:
         return [int(line.split(" ")[2]) for line in f]
 
 
@@ -55,7 +55,7 @@ def test_export_audit_log_writes_rows_committed_late(init_mrs):
             lib.dump.export_audit_log(
                 log_file, starting_from_today=False, session=session
             )
-            with open(position_file) as f:
+            with open(position_file, encoding="utf-8") as f:
                 position = json.load(f)
             last_id = session.run_sql(
                 f"SELECT MAX(id) FROM `{schema}`.audit_log"
@@ -80,7 +80,7 @@ def test_export_audit_log_writes_rows_committed_late(init_mrs):
             ids = _exported_ids(log_file)
             assert ids[-2:] == [last_id + 100, last_id + 50]
             assert len(ids) == len(set(ids))
-            with open(position_file) as f:
+            with open(position_file, encoding="utf-8") as f:
                 position = json.load(f)
             assert position["position"] == last_id + 100
             assert last_id + 50 in position["exportedIds"]

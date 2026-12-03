@@ -558,7 +558,7 @@ def new_project(tmp_path) -> str:
 def test_a_new_project_has_the_setting(tmp_path):
     import json
 
-    with open(os.path.join(new_project(tmp_path), "msm.project.json")) as f:
+    with open(os.path.join(new_project(tmp_path), "msm.project.json"), encoding="utf-8") as f:
         assert json.load(f)["onlineAlter"] == {"enabled": True}
 
 
@@ -766,7 +766,7 @@ def test_the_setting_is_replaced_and_read_back(tmp_path):
 
     setting = {"maxRetries": 3, "tables": {"orders": {"maxRebuildBytes": 0, "lockWait": 2}}}
     assert management.set_project_settings(path, {"onlineAlter": setting}) == [settings_file]
-    with open(settings_file) as f:
+    with open(settings_file, encoding="utf-8") as f:
         written = json.load(f)
     # As given: `enabled` left out takes msm's default (on)
     assert written["onlineAlter"] == setting
@@ -782,7 +782,7 @@ def test_the_setting_is_replaced_and_read_back(tmp_path):
     # The same again writes nothing; None removes the setting
     assert management.set_project_settings(path, {"onlineAlter": setting}) == []
     assert management.set_project_settings(path, {"onlineAlter": None}) == [settings_file]
-    with open(settings_file) as f:
+    with open(settings_file, encoding="utf-8") as f:
         assert "onlineAlter" not in json.load(f)
     assert management.get_online_alter_settings(path, "orders")["enabled"] is True
     management.set_project_settings(path, {"onlineAlter": False})
@@ -801,9 +801,9 @@ def test_a_bad_setting_is_refused_and_nothing_is_written(tmp_path, setting, mess
     from msm_plugin.lib import management
 
     path = new_project(tmp_path)
-    with open(os.path.join(path, "msm.project.json")) as f:
+    with open(os.path.join(path, "msm.project.json"), encoding="utf-8") as f:
         before = f.read()
     with pytest.raises(ValueError, match=message):
         management.set_project_settings(path, {"onlineAlter": setting})
-    with open(os.path.join(path, "msm.project.json")) as f:
+    with open(os.path.join(path, "msm.project.json"), encoding="utf-8") as f:
         assert f.read() == before

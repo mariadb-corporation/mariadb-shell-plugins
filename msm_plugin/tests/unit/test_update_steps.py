@@ -218,7 +218,7 @@ class Log:
         self.start = os.path.getsize(self.path) if os.path.exists(self.path) else 0
 
     def text(self) -> str:
-        with open(self.path) as f:
+        with open(self.path, encoding="utf-8") as f:
             f.seek(self.start)
             return f.read()
 
@@ -280,9 +280,9 @@ def test_a_script_without_marked_steps_runs_as_written(sandbox_session, project,
     copy = str(tmp_path / "old")
     shutil.copytree(project, copy)
     script_path = os.path.join(copy, "releases", "deployment", f"{SCHEMA}_deployment_1.0.1.sql")
-    with open(script_path) as f:
+    with open(script_path, encoding="utf-8") as f:
         script = f.read()
-    with open(script_path, "w") as f:
+    with open(script_path, "w", encoding="utf-8") as f:
         f.write("".join(line for line in script.splitlines(True)
                         if "MSM-UPDATE-STEP-" not in line))
     fresh_1_0_0(sandbox_session, copy)

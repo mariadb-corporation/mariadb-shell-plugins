@@ -56,7 +56,7 @@ def get_msm_schema_update_log_path() -> str:
 
 def write_to_msm_schema_update_log(type, message):
     # Create/Open the log file and append the message
-    with open(get_msm_schema_update_log_path(), "a+") as file:
+    with open(get_msm_schema_update_log_path(), "a+", encoding="utf-8") as file:
         file.write(f"{datetime.datetime.now()} - {type} - {message}\n")
 
 
@@ -71,7 +71,7 @@ class ConfigFile:
 
         self._filename = os.path.join(get_msm_plugin_data_path(), "config.json")
         try:
-            with open(self._filename, "r") as f:
+            with open(self._filename, "r", encoding="utf-8") as f:
                 self._settings = json.load(f)
         except:
             pass
@@ -81,7 +81,7 @@ class ConfigFile:
         settings_copy = self._settings.copy()
 
         os.makedirs(os.path.dirname(self._filename), exist_ok=True)
-        with open(self._filename, "w") as f:
+        with open(self._filename, "w", encoding="utf-8") as f:
             json.dump(self._serialize(settings_copy), f)
 
     @property
@@ -677,7 +677,7 @@ def execute_msm_sql_script(
     write_to_msm_schema_update_log("INFO", f"Running SQL script `{script_name}` ...")
 
     if sql_file_path is not None:
-        with open(sql_file_path) as f:
+        with open(sql_file_path, encoding="utf-8") as f:
             sql_script = f.read()
 
     # The /*<msm:name>*/ placeholders are replaced before the script is split

@@ -113,6 +113,8 @@ def find_lsp() -> Optional[str]:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=_VERSION_TIMEOUT,
                 check=False,
             )

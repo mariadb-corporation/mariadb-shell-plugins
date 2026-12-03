@@ -427,6 +427,8 @@ def _version_output(executable: str, log) -> Optional[str]:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=VERSION_PROBE_TIMEOUT,
             check=False,
         )
@@ -1074,6 +1076,8 @@ def _command_line(pid: int) -> Optional[list]:
             ["ps", "-ww", "-o", "args=", "-p", str(pid)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -1424,6 +1428,8 @@ def setup(
             input=f"{password}\n{secrets.token_hex(32)}\n",
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )

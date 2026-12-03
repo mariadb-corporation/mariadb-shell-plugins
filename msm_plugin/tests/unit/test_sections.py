@@ -99,7 +99,7 @@ def make_project(tmp_path, schema_name="shop") -> str:
 
 
 def dev_script(path) -> str:
-    with open(management.get_schema_development_file_path(path)) as f:
+    with open(management.get_schema_development_file_path(path), encoding="utf-8") as f:
         return f.read()
 
 
@@ -108,7 +108,7 @@ def body(path, section_id) -> str:
 
 
 def breakout(path, file_name) -> str:
-    with open(os.path.join(path, "development", "sections", file_name)) as f:
+    with open(os.path.join(path, "development", "sections", file_name), encoding="utf-8") as f:
         return f.read()
 
 
@@ -257,7 +257,7 @@ def test_sections_that_cannot_be_split_are_left_as_they_are(tmp_path):
         "140", "\nCREATE TABLE a (i INT);\nSET @x = 1;\nCREATE TABLE b (i INT);\n", dev_file)
     # A breakout file that exists with other content
     os.makedirs(os.path.join(path, "development", "sections"))
-    with open(os.path.join(path, "development", "sections", "170_roles.sql"), "w") as f:
+    with open(os.path.join(path, "development", "sections", "170_roles.sql"), "w", encoding="utf-8") as f:
         f.write("-- mine\n")
     original = dev_script(path)
 

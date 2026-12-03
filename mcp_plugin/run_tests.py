@@ -143,7 +143,7 @@ def _install_test_dependencies(shell: str, requirements: Path, target: Path, env
 
     listed = subprocess.run(
         f"{shell} --pym pip list --format=freeze",
-        shell=True, env=env, capture_output=True, text=True,
+        shell=True, env=env, capture_output=True, text=True, encoding="utf-8",
     )
     if listed.returncode != 0:
         print(listed.stdout + listed.stderr)
@@ -315,7 +315,7 @@ def main() -> int:
     code = "import importlib.metadata as m; print(m.version('mcp'))"
     found = subprocess.run(
         f"{shell} --py -e {shlex.quote(code)}",
-        shell=True, env=env, capture_output=True, text=True,
+        shell=True, env=env, capture_output=True, text=True, encoding="utf-8",
     )
     lines = [line.strip() for line in found.stdout.splitlines() if line.strip()]
     sdk_version = lines[-1] if found.returncode == 0 and lines else None

@@ -441,7 +441,7 @@ class FakeLoader:
         progress = options.get("progressFile") or os.path.join(directory, "load-progress.fake.json")
         done = set()
         if os.path.exists(progress):
-            with open(progress) as file:
+            with open(progress, encoding="utf-8") as file:
                 for line in file:
                     entry = json.loads(line)
                     if entry["op"] == "TABLE-DATA" and entry["done"]:
@@ -451,7 +451,7 @@ class FakeLoader:
 
         def log(entry):
             entry["timestamp"] = int(time.time() * 1000)
-            with open(progress, "a") as file:
+            with open(progress, "a", encoding="utf-8") as file:
                 file.write(json.dumps(entry) + "\n")
 
         log({"op": "SERVER-UUID", "done": True})
@@ -715,7 +715,7 @@ def test_an_abort_reaches_the_utility_running_and_one_started_later():
 
 def _complete_metadata(directory):
     """Adds what the shell writes to @.json and @.done.json of a schema dump."""
-    with open(os.path.join(directory, "@.json")) as file:
+    with open(os.path.join(directory, "@.json"), encoding="utf-8") as file:
         root = json.load(file)
     root.update({
         "origin": "dumpSchemas", "dumper": "mysqlsh Ver 26.11.2", "server": "db1",
@@ -792,7 +792,7 @@ def test_what_is_no_dump_is_refused(tmp_path, what):
     if what == "empty folder":
         os.makedirs(path)
     elif what == "no zip":
-        with open(path, "w") as file:
+        with open(path, "w", encoding="utf-8") as file:
             file.write("text")
     with pytest.raises(util_zip.ZipDumpError, match="does not exist|no @.json|no valid ZIP"):
         util_zip.inspect_dump(path)
@@ -802,11 +802,11 @@ def test_names_of_routines_events_and_users_are_listed_and_a_schema_uncapped(tmp
     monkeypatch.setattr(util_zip, "INSPECT_NAMES_LIMIT", 2)
     directory = str(tmp_path / "dump")
     make_dump(directory, chunk_size=KB, chunks=1)
-    with open(os.path.join(directory, "@.json")) as file:
+    with open(os.path.join(directory, "@.json"), encoding="utf-8") as file:
         root = json.load(file)
     root["users"] = ["'a'@'%'", "'b'@'localhost'", "'c'@'%'"]
     _write(directory, "@.json", root)
-    with open(os.path.join(directory, "shop.json")) as file:
+    with open(os.path.join(directory, "shop.json"), encoding="utf-8") as file:
         shop = json.load(file)
     shop.update({"functions": ["f1"], "procedures": ["p1", "p2", "p3"], "events": ["e1"]})
     _write(directory, "shop.json", shop)
@@ -905,9 +905,9 @@ def test_a_loaded_chunk_whose_emptying_was_not_logged_is_emptied_again(tmp_path,
 
     # a crash lost the log's records of the emptied chunks
     log = os.path.join(plan.directory, util_zip.STATE_FILE)
-    with open(log) as file:
+    with open(log, encoding="utf-8") as file:
         kept = [line for line in file if '"emptied"' not in line]
-    with open(log, "w") as file:
+    with open(log, "w", encoding="utf-8") as file:
         file.writelines(kept)
 
     plan = util_zip.plan_load(util_zip.DumpArchive.open(zip_path), {}, budget_mb=1)

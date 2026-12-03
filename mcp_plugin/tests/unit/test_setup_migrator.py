@@ -560,7 +560,7 @@ def _release_with_config(version, contents="mode: one_step\n", runs=False):
     """Makes an installed release, with a configuration and maybe a run."""
     release = general.get_migrator_path(version)
     os.makedirs(os.path.join(release, "config"))
-    with open(os.path.join(release, setup_migrator.MIGRATOR_CONFIG), "w") as handle:
+    with open(os.path.join(release, setup_migrator.MIGRATOR_CONFIG), "w", encoding="utf-8") as handle:
         handle.write(contents)
     if runs:
         os.makedirs(os.path.join(release, "artifacts", "run_one_step_1"))
@@ -586,7 +586,7 @@ def test_a_pin_bump_carries_the_newest_configuration_over(
     setup_migrator.report_carry_over(target_dir)
 
     copied = os.path.join(target_dir, setup_migrator.MIGRATOR_CONFIG)
-    with open(copied) as handle:
+    with open(copied, encoding="utf-8") as handle:
         assert handle.read() == "mode: one_step\n"
     assert stat.S_IMODE(os.stat(copied).st_mode) == 0o600
     output = capsys.readouterr().out
@@ -602,7 +602,7 @@ def test_a_configuration_already_there_is_never_replaced(migrator_data_path, mon
     target_dir = _release_with_config(general.MIGRATOR_VERSION, "mode: binlog\n")
 
     assert setup_migrator.carry_over_config(target_dir) is None
-    with open(os.path.join(target_dir, setup_migrator.MIGRATOR_CONFIG)) as handle:
+    with open(os.path.join(target_dir, setup_migrator.MIGRATOR_CONFIG), encoding="utf-8") as handle:
         assert handle.read() == "mode: binlog\n"
 
 
@@ -683,7 +683,7 @@ def test_provisioning_builds_a_working_venv_and_installs_nothing_extra(
     # not. This is what the tooling's launcher relies on.
     probe = subprocess.run(
         [venv_python, "-c", "import sys; print(sys.prefix != sys.base_prefix)"],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
     assert probe.returncode == 0, probe.stderr
     assert probe.stdout.strip() == "True"
@@ -828,7 +828,7 @@ def test_the_wrapper_is_actually_runnable(
 
     result = subprocess.run(
         [path, "plan", "--mode", "one_step"],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
 
     assert result.returncode == 0, result.stderr

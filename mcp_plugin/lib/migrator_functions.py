@@ -461,6 +461,9 @@ def _run_orchestrator(
         "PATH", ""
     )
     child_env.pop("PYTHONHOME", None)
+    # Its output is read as UTF-8 below; on Windows a Python child would
+    # write the ANSI code page into the pipe otherwise.
+    child_env["PYTHONIOENCODING"] = "utf-8"
 
     general.log_event(
         f"migrator.{command} in '{install_dir}' with passwords for "
@@ -482,6 +485,8 @@ def _run_orchestrator(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )

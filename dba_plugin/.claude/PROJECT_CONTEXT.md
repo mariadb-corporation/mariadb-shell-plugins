@@ -14,6 +14,7 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 
 ## Architecture / key decisions
 
+- **Text files are opened with `encoding="utf-8"`** (`open`, `Path.read_text`/`write_text`, `subprocess` with `text=True`): Windows would use its ANSI code page otherwise. CI checks the `open`/`Path` calls with `ruff check` (repo-root `ruff.toml`, PLW1514); `subprocess` calls need a reviewer.
 - **Direct REST, no vendor SDKs** (the user's choice): the SDKs need `requests`
   and `python-dateutil`, which the shell does not bundle; MariaDB Cloud has
   none. One client, `lib/rest_client.py` on the bundled `httpx2`: retries (429
