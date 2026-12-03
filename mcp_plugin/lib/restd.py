@@ -80,7 +80,7 @@ RESTD_NAME = "mariadb-restd"
 # MCP configs set it beside MARIADB_SHELL_VERSION). Not set by hand:
 # tools/update_version raises it to the newest rest-daemon release with each
 # plugin release, as the ai-plugins /release raises the shell's floor.
-DEFAULT_MINIMUM_VERSION = "26.11.0"
+DEFAULT_MINIMUM_VERSION = "26.12.0"
 
 
 def minimum_version() -> str:
