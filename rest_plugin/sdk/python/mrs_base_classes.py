@@ -2310,7 +2310,7 @@ class MrsAuthenticate:
         except AuthenticationError:
             raise
         except _SIGN_IN_ERRORS as err:
-            raise AuthenticationError(msg=str(err)) from err
+            raise AuthenticationError(msg=_sign_in_error_message(err)) from err
 
         signed_in = False
         try:
@@ -2326,7 +2326,7 @@ class MrsAuthenticate:
         except _SIGN_IN_ERRORS as err:
             # refused (HTTPError), no answer or a broken one, an answer that is
             # not what the sign-in expects
-            raise AuthenticationError(msg=str(err)) from err
+            raise AuthenticationError(msg=_sign_in_error_message(err)) from err
         finally:
             # cancelled, too
             if not signed_in:
@@ -2363,7 +2363,23 @@ class MrsAuthenticate:
 
 # What a sign-in's requests and answers can raise besides an AuthenticationError:
 # OSError covers URLError (and HTTPError), timeouts and dropped connections.
-_SIGN_IN_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError)
+_SIGN_IN_ERRORS = (
+    OSError,
+    http.client.HTTPException,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
+
+
+def _sign_in_error_message(err: Exception) -> str:
+    """An error of a sign-in's requests or answers, for its AuthenticationError."""
+    if isinstance(err, KeyError):
+        return f"The sign-in answer has no {err.args[0]!r}."
+    if isinstance(err, (TypeError, AttributeError)):
+        return f"The sign-in answer is not what was expected: {err}"
+    return str(err)
 
 
 class MrsDeauthenticate:

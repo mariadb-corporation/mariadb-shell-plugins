@@ -194,6 +194,7 @@ describe("MRS SDK API", () => {
             it.each([
                 ["no access token", {}],
                 ["a null access token", { accessToken: null }],
+                ["an empty access token", { accessToken: "" }],
             ])("reports a server that returns %s", async (_, answer) => {
                 FetchMock.clear();
                 FetchMock.push({ matchUrl: "/foo/authentication/login", response: JSON.stringify(answer) });
@@ -296,6 +297,16 @@ describe("MRS SDK API", () => {
                 expect(service.session.authApp).toBeUndefined();
             });
 
+            it("keeps the session for SCRAM without a password, before any request", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, "", mrsVendorId);
+
+                const result = await query.submit();
+                expect(result.errorCode).toBe(1);
+                expect(result.errorMessage).toBe("No password given.");
+                expect(fetch).not.toHaveBeenCalled();
+                expect(service.session.accessToken).toBe(earlierToken);
+            });
+
             it("keeps the session where the app does not exist", async () => {
                 const query = new MrsAuthenticate(service, "<nonexisting>", username, password);
 
@@ -338,10 +349,12 @@ describe("MRS SDK API", () => {
 
         it("resets the existing session state", async () => {
             service.session.accessToken = accessToken;
+            service.session.authApp = "foobar";
 
             await service.deauthenticate();
 
             expect(service.session.accessToken).toBeUndefined();
+            expect(service.session.authApp).toBeUndefined();
         });
     });
 

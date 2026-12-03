@@ -1421,9 +1421,12 @@ async def test_a_failed_sign_in_forgets_the_earlier_token(
         pytest.param(URLError("The network is down."), id="no answer"),
         pytest.param(http.client.RemoteDisconnected("closed"), id="dropped connection"),
         pytest.param(KeyError("salt"), id="challenge without a salt"),
+        pytest.param(TypeError("cannot convert 'NoneType'"), id="null salt"),
+        pytest.param(AttributeError("'list' object has no attribute 'get'"), id="answer a list"),
         pytest.param(ValueError("Expecting value"), id="answer not JSON"),
         pytest.param({}, id="SCRAM answer without a token"),
         pytest.param({"access_token": None}, id="SCRAM answer with a null token"),
+        pytest.param([], id="SCRAM answer a list"),
         pytest.param(asyncio.CancelledError(), id="cancelled"),
     ],
 )
@@ -1453,6 +1456,22 @@ async def test_a_sign_in_that_fails_on_the_way_forgets_the_earlier_token(
             vendor_id="0x30000000000000000000000000000000",
         )
     assert my_service._session["access_token"] is None
+
+
+async def test_a_sign_in_answer_without_a_member_names_it(
+    mocker, schema: MrsBaseSchema
+):
+    my_service = cast(Authenticating, schema._service)
+    scram = mocker.patch("python.mrs_base_classes.MrsAuthenticate._submit_mrs_native")
+    scram.side_effect = KeyError("salt")
+
+    with pytest.raises(AuthenticationError, match="The sign-in answer has no 'salt'"):
+        await my_service.authenticate(
+            app="MRS",
+            username="furbo",
+            password="s3cr3t",
+            vendor_id="0x30000000000000000000000000000000",
+        )
 
 
 @pytest.mark.parametrize(

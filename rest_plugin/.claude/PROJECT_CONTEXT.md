@@ -365,11 +365,12 @@ packages with msm_plugin and mcp_plugin.
   one step and skips the vendor lookup. An older daemon answers the one step for an MRS
   app without an access token, which the SDKs report. Both SDKs sign in in two phases
   (`MrsAuthenticate.submit`): choosing how (unknown mechanism, app that does not exist,
-  SCRAM for a non-MRS app) fails with the session as it was; any failure of the sign-in
+  SCRAM for a non-MRS app, TypeScript: SCRAM without a password) fails with the session as
+  it was; any failure of the sign-in
   itself (refused, no answer, an answer without a token, cancelled) clears the session's
   access token (TypeScript: and `session.authApp`; a successful sign-in sets it, for the
-  one step too), so no request goes on as the user signed in before. A null token is no
-  token; Python wraps every transport or answer error in `AuthenticationError`.
+  one step too; `logout()` clears both), so no request goes on as the user signed in before.
+  A null or empty token is no token; Python wraps every transport or answer error in `AuthenticationError`.
 - **Every sign-in needs HTTPS on the daemon itself.** The REST Daemon disables every auth
   app (MRS: SCRAM and the one step; MariaDB Internal; OAuth) unless its own http_server
   has `ssl` configured, checked once when it creates the app (`authorize_manager.cc`

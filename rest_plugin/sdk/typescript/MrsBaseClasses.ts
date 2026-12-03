@@ -249,8 +249,8 @@ export class MrsBaseSession {
             } else {
                 const result = await response.json() as IMrsAuthSuccessResponse;
 
-                // null too: no token is no sign-in
-                if (result.accessToken == null) {
+                // null or empty too: no token is no sign-in
+                if (!result.accessToken) {
                     this.accessToken = undefined;
 
                     return {
@@ -342,8 +342,8 @@ export class MrsBaseSession {
                 } else {
                     const result = await response.json() as IMrsAuthSuccessResponse;
 
-                    // null too: no token is no sign-in
-                    if (result.accessToken == null) {
+                    // null or empty too: no token is no sign-in
+                    if (!result.accessToken) {
                         this.accessToken = undefined;
 
                         return {
@@ -388,6 +388,7 @@ export class MrsBaseSession {
         });
 
         delete this.accessToken;
+        delete this.authApp;
     }
 
     private readonly hex = (arrayBuffer: Uint8Array): string => {
@@ -1613,14 +1614,20 @@ export class MrsAuthenticate {
 
     /**
      * Signs the user in. Choosing how (the mechanism, the app's vendor) leaves the session as it is where it fails:
-     * an unknown mechanism, an app that does not exist, SCRAM for an app that is no MRS app. A sign-in that fails
-     * after that leaves the session without an access token, so no later request goes on as the user signed in
-     * before.
+     * an unknown mechanism, an app that does not exist, SCRAM for an app that is no MRS app, SCRAM without a
+     * password. A sign-in that fails after that leaves the session without an access token or app, so no later
+     * request goes on as the user signed in before.
      *
      * @returns The sign-in's result: the access token, or the error.
      */
     public submit = async (): Promise<IMrsLoginResult> => {
         const signIn = await this.chooseSignIn();
+
+        // a caller's mistake as well: SCRAM would find it only after its first request
+        if (signIn === this.authenticateUsingMrsNative && this.password === "") {
+            return { authApp: this.authApp, errorCode: 1, errorMessage: "No password given." };
+        }
+
         let result: IMrsLoginResult | undefined;
 
         try {
@@ -1628,7 +1635,7 @@ export class MrsAuthenticate {
 
             return result;
         } finally {
-            if (result?.jwt == null) {
+            if (!result?.jwt) {
                 // signed out: no token, and no app it is for
                 this.service.session.accessToken = undefined;
                 this.service.session.authApp = undefined;
