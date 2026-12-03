@@ -586,7 +586,7 @@ def test_a_pid_file_left_by_a_killed_daemon_does_not_stop_a_start(fake_restd, tm
     executable, _ = fake_restd
     directory = str(tmp_path / "deployment")
     _set_up(executable, directory)
-    with open(os.path.join(directory, restd.PID_FILE), "w") as file:
+    with open(os.path.join(directory, restd.PID_FILE), "w", encoding="utf-8") as file:
         file.write("999999")
 
     try:
@@ -605,13 +605,13 @@ def test_a_pid_used_again_by_another_process_is_not_the_daemon(fake_restd, tmp_p
     _set_up(executable, directory)
     other = subprocess.Popen(["sleep", "30"])
     try:
-        with open(os.path.join(directory, restd.PID_FILE), "w") as file:
+        with open(os.path.join(directory, restd.PID_FILE), "w", encoding="utf-8") as file:
             file.write(str(other.pid))
 
         assert restd.status(directory)["status"] == "stopped"
         assert not os.path.exists(os.path.join(directory, restd.PID_FILE))
 
-        with open(os.path.join(directory, restd.PID_FILE), "w") as file:
+        with open(os.path.join(directory, restd.PID_FILE), "w", encoding="utf-8") as file:
             file.write(str(other.pid))
         restd.stop(directory)
         assert other.poll() is None
@@ -1738,7 +1738,7 @@ def test_a_sandbox_really_gets_a_rest_daemon():
                 assert served(daemon["url"])
                 # The one certificate of every daemon here, for localhost.
                 served_pem = ssl.get_server_certificate(("localhost", daemon["port"]))
-                with open(os.path.join(restd_certs.certs_dir(), "server.crt")) as f:
+                with open(os.path.join(restd_certs.certs_dir(), "server.crt"), encoding="utf-8") as f:
                     assert ssl.PEM_cert_to_DER_cert(served_pem) == \
                         ssl.PEM_cert_to_DER_cert(f.read())
                 await call("db.close", {"connection_id": connection_id})

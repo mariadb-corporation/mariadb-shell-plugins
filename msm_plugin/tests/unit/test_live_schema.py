@@ -142,7 +142,7 @@ def test_a_live_schema_becomes_a_project(live, tmp_path):
     assert result["warnings"] == []
     project = result["project_path"]
     script = "".join(
-        Path(path).read_text() for path in result["files"] if path.endswith(".sql")
+        Path(path).read_text(encoding="utf-8") for path in result["files"] if path.endswith(".sql")
     )
     # Nothing ties the statements to the server they were read from
     assert "DEFINER=" not in script
@@ -186,7 +186,7 @@ def test_a_selection_of_a_live_schema_becomes_a_project(live, tmp_path):
         "it was left out."
     ]
     script = "".join(
-        Path(path).read_text() for path in result["files"] if path.endswith(".sql")
+        Path(path).read_text(encoding="utf-8") for path in result["files"] if path.endswith(".sql")
     )
     # Its index stays, as the server made it for the foreign key
     assert "CONSTRAINT `orders_customer`" in script and "CONSTRAINT `orders_note`" not in script
@@ -231,7 +231,7 @@ def test_the_imported_project_deploys_the_schema_again(live, tmp_path):
 
     dev_file = msm_lib.management.get_schema_development_file_path(result["project_path"])
     # Its breakout files included, as a deployment script has them
-    with open(dev_file) as f:
+    with open(dev_file, encoding="utf-8") as f:
         script = msm_lib.management.substitute_source_statements_with_content(f.read(), os.path.dirname(dev_file))
     msm_lib.core.execute_msm_sql_script(
         live, sql_script=script, script_name=dev_file, take_lock=False,

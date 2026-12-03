@@ -90,7 +90,7 @@ def rename(path, *args, **kwargs):
 
 
 def read(path, *parts) -> str:
-    with open(os.path.join(path, *parts)) as f:
+    with open(os.path.join(path, *parts), encoding="utf-8") as f:
         return f.read()
 
 
@@ -99,7 +99,7 @@ def folder_contents(path) -> list:
 
 
 def release(path) -> None:
-    with open(os.path.join(path, "releases", "versions", "shop_1.0.0.sql"), "w") as f:
+    with open(os.path.join(path, "releases", "versions", "shop_1.0.0.sql"), "w", encoding="utf-8") as f:
         f.write("-- released\n")
 
 
@@ -301,7 +301,7 @@ def test_a_markdown_line_the_user_changed_stays(project):
     text = read(readme).replace(
         "# Database Schema Project `shop`", "# Our `shop` schema"
     )
-    with open(readme, "w") as f:
+    with open(readme, "w", encoding="utf-8") as f:
         f.write(text)
     path = rename(project, "store")["project_path"]
     readme = read(path, "README.md")
@@ -390,7 +390,7 @@ def test_a_name_that_would_merge_two_schemas_is_refused(project):
 @needs_rename_lsp
 def test_a_file_of_the_new_name_is_not_replaced(project):
     other = os.path.join(project, "development", "store_next.sql")
-    with open(other, "w") as f:
+    with open(other, "w", encoding="utf-8") as f:
         f.write("-- someone else's\n")
     answer = rename(project, "store", dry_run=True)
     assert (answer["allowed"], answer["reason"]) == (False, renaming.REASON_INVALID_NAME)

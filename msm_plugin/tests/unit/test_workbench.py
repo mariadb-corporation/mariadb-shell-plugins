@@ -518,7 +518,7 @@ def test_a_large_section_goes_into_breakout_files(project):
     body = management.get_file_sections(dev_file)["140"]["sql_content"]
     assert "SOURCE './sections/140-10_tables.sql'[ln" in body
     assert "SOURCE './sections/140-30_inserts.sql'[ln" in body
-    with open(dev_file) as f:
+    with open(dev_file, encoding='utf-8') as f:
         script = f.read()
     from msm_plugin.lib import source
     expanded = source.expand_source_directives(script, development)[0]

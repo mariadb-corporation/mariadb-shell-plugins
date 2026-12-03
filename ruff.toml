@@ -1,0 +1,16 @@
+# Checked in CI (shell-plugins-ci.yml, job "lint"); run `ruff check` at the
+# repository root to check locally.
+#
+# Only one rule for now: every text-mode open() / Path.read_text() /
+# Path.write_text() names its encoding. Without one, Python uses the locale's
+# code page, which on Windows is the ANSI code page (cp1252 and the like), so
+# non-ASCII text in SQL scripts, JSON files etc. would be garbled or fail.
+# All text files of the plugins are UTF-8.
+target-version = "py312"
+extend-exclude = ["external"]
+
+[lint]
+# PLW1514 (unspecified-encoding) is still a preview rule.
+preview = true
+explicit-preview-rules = true
+select = ["PLW1514"]

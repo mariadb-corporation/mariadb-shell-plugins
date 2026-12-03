@@ -224,7 +224,7 @@ def get_file_sections(file_path: str) -> dict[str, dict]:
     if not os.path.exists(file_path):
         raise ValueError(f"The file `{file_path}` could not be found.")
 
-    with open(file_path, "r") as f:
+    with open(file_path, "r", encoding="utf-8") as f:
         script = f.read()
 
     return get_script_sections(script)
@@ -837,7 +837,7 @@ def get_license_text(
             raise ValueError(
                 f"No license stored under the given license name `{license}`. Please use a custom license text."
             )
-        with open(license_file_path) as f:
+        with open(license_file_path, encoding="utf-8") as f:
             license_template = Template(strip_template_copyright_header(f.readlines()))
 
     try:
@@ -883,7 +883,7 @@ def copy_template_file_and_substitute(
 
 def render_template_file(source_file_path: str, substitutions: dict) -> str:
     """A template file's text without its copyright header, placeholders replaced."""
-    with open(source_file_path, "r") as f:
+    with open(source_file_path, "r", encoding="utf-8") as f:
         return Template(strip_template_copyright_header(f.readlines())).substitute(substitutions)
 
 
@@ -1050,7 +1050,7 @@ def create_schema_project_folder(
     # Replace placeholders in all markdown files
     files = list(Path(project_path).rglob("*.md"))
     for file in files:
-        with open(file, "r") as f:
+        with open(file, "r", encoding="utf-8") as f:
             script = Template(f.read())
             script = script.substitute(
                 {
@@ -1068,7 +1068,7 @@ def create_schema_project_folder(
         notices = render_copyright_notices(project_settings)
         script = COPYRIGHT_BLOCK_REGEX.sub(lambda _: notices, script)
 
-        with open(file, "w") as f:
+        with open(file, "w", encoding="utf-8") as f:
             f.write(script)
 
     copy_template_file_and_substitute(
@@ -1106,7 +1106,7 @@ def get_schema_development_file_path(schema_project_path: str = None) -> str:
 def get_schema_development_sections(schema_project_path: str = None) -> dict[str, dict]:
     schema_dev_file_path = get_schema_development_file_path(schema_project_path)
 
-    with open(schema_dev_file_path, "r") as f:
+    with open(schema_dev_file_path, "r", encoding="utf-8") as f:
         script = f.read()
 
     return get_script_sections(script)
@@ -1251,7 +1251,7 @@ def get_project_settings(schema_project_path: str) -> dict:
     require_project_folder(schema_project_path)
     project_settings_file = os.path.join(schema_project_path, "msm.project.json")
 
-    with open(project_settings_file, "r") as f:
+    with open(project_settings_file, "r", encoding="utf-8") as f:
         try:
             project_settings = json.loads(f.read())
         except ValueError:
@@ -1634,7 +1634,7 @@ def prepare_release(
         raise ValueError(
             f"The MSM project folder does not contain a schema development file `{schema_dev_file_path}`."
         )
-    with open(schema_dev_file_path, "r") as f:
+    with open(schema_dev_file_path, "r", encoding="utf-8") as f:
         schema_dev_script = f.read()
     # Make sure to resolve SOURCE statements with actual content
     schema_dev_script = substitute_source_statements_with_content(
@@ -1651,7 +1651,7 @@ def prepare_release(
         raise ValueError(
             f"The schema release version template file `{schema_version_template_file_path}` does not exist."
         )
-    with open(schema_version_template_file_path, "r") as f:
+    with open(schema_version_template_file_path, "r", encoding="utf-8") as f:
         # Remove the copyright header and replace placeholders
         schema_version_script = Template(strip_template_copyright_header(f.readlines()))
     schema_version_script = schema_version_script.substitute(
@@ -1860,7 +1860,7 @@ def generate_deployment_script(
         raise ValueError(
             f"The schema release version template file `{schema_deployment_template_file_path}` does not exist."
         )
-    with open(schema_deployment_template_file_path, "r") as f:
+    with open(schema_deployment_template_file_path, "r", encoding="utf-8") as f:
         # Remove the copyright header and replace placeholders
         schema_deployment_script = Template(
             strip_template_copyright_header(f.readlines())
@@ -2169,7 +2169,7 @@ def _with_license_section(script: str, project_settings: dict) -> str:
     first = next(iter(find_banners(script)), None)
     if first is None:
         raise ValueError("The development script has no MSM sections; its license block cannot be found.")
-    with open(DEVELOPMENT_SCRIPT_TEMPLATE) as f:
+    with open(DEVELOPMENT_SCRIPT_TEMPLATE, encoding="utf-8") as f:
         template = strip_template_copyright_header(f.readlines())
     template_first = find_banners(template)[0]
     preamble = Template(template[: template_first.start()]).substitute(
@@ -2902,7 +2902,7 @@ def deploy_schema(
         )
         try:
             # Read once: the handler runs the update's steps from the same text
-            with open(deployment_file_path) as f:
+            with open(deployment_file_path, encoding="utf-8") as f:
                 deployment_script = apply_substitutions(f.read(), substitution_values)
             lib.core.execute_msm_sql_script(
                 session=session,

@@ -308,7 +308,7 @@ def file_last_modification(path):
 def get_folder_mrs_scripts_language(path, ignore_list):
     for full_name, _ in iter_directory_files(path, ignore_list):
         if is_mrs_script_file(full_name):
-            with open(full_name, "r") as f:
+            with open(full_name, "r", encoding="utf-8") as f:
                 if defines_mrs_module(f.read()):
                     return "TypeScript"
 
@@ -778,7 +778,7 @@ def get_file_mrs_script_definitions(path, language):
     path = os.path.expanduser(path)
 
     # Read the file content
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f:
         code = f.read()
         # Clear TypeScript comments and strings for regex matching
         code_cleared = blank_quoted_js_strings(blank_js_comments(code))
@@ -880,7 +880,7 @@ def get_code_files_from_folder(path, ignore_list, language):
         for full_name, request_path in iter_directory_files(path, ignore_list):
             if not is_mrs_script_file(full_name):
                 continue
-            with open(full_name, "r") as f:
+            with open(full_name, "r", encoding="utf-8") as f:
                 code = f.read()
             code_files.append(
                 {

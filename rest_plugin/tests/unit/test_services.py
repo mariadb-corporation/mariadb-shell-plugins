@@ -242,7 +242,7 @@ def test_service_as_project(phone_book, table_contents):
         test_schema1_dir = os.path.join(directory_1, "MyTestDb1")
         test_schema2_dir = os.path.join(directory_1, "MyTestDb2")
 
-        with open(project_settings["icon_path"], "w") as iconFile:
+        with open(project_settings["icon_path"], "w", encoding="utf-8") as iconFile:
             iconFile.write(" ")
 
         dump_service_as_project(
@@ -255,7 +255,7 @@ def test_service_as_project(phone_book, table_contents):
         )
 
         assert os.path.isfile(project_file_path)
-        with open(project_file_path, "r") as f:
+        with open(project_file_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
             assert data == {
@@ -307,7 +307,7 @@ def test_service_as_project(phone_book, table_contents):
         test_schema1_dir = os.path.join(directory_zip_1, "MyTestDb1")
         test_schema2_dir = os.path.join(directory_zip_1, "MyTestDb2")
 
-        with open(project_settings["icon_path"], "w") as iconFile:
+        with open(project_settings["icon_path"], "w", encoding="utf-8") as iconFile:
             iconFile.write(" ")
 
         zip_path = os.path.join(directory_zip_1, "project.mrs.zip")
@@ -389,8 +389,8 @@ def test_service_as_project(phone_book, table_contents):
     compare = filecmp.dircmp(directory_1, directory_2)
 
     for file in compare.diff_files:
-        with open(os.path.join(directory_1, file)) as f1:
-            with open(os.path.join(directory_2, file)) as f2:
+        with open(os.path.join(directory_1, file), encoding="utf-8") as f1:
+            with open(os.path.join(directory_2, file), encoding="utf-8") as f2:
                 if file == "mrs.package.json":
                     json1 = json.load(f1)
                     json2 = json.load(f2)
@@ -444,7 +444,7 @@ def test_dump_and_load_service(phone_book):
         file_path = os.path.join(directory, "test.mrs.sql")
 
         dump_service("/test", file_path, endpoints="database", session=session)
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8") as f:
             assert f.read() == script + "\n"
 
         with pytest.raises(Exception, match="already exists"):
@@ -457,7 +457,7 @@ def test_dump_and_load_service(phone_book):
 
         # Only the CREATE REST SERVICE statement
         dump_service("/test", file_path, endpoints="", overwrite=True, session=session)
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8") as f:
             assert f.read().startswith("CREATE OR REPLACE REST SERVICE /test\n")
 
         # Loaded under another request path
@@ -481,7 +481,7 @@ def test_sdk_service_files_are_dumped_and_made_again(phone_book):
 
     with tempfile.TemporaryDirectory() as directory:
         # A folder msm.dumpRestSdk made from a schema project before
-        with open(os.path.join(directory, "mrs.config.json"), "w") as f:
+        with open(os.path.join(directory, "mrs.config.json"), "w", encoding="utf-8") as f:
             json.dump({"msmProject": {"path": "../shop.msm.project", "service": "/test"},
                        "serviceId": None}, f)
 
@@ -498,12 +498,12 @@ def test_sdk_service_files_are_dumped_and_made_again(phone_book):
         assert lib.core.id_to_uuid(config["serviceId"], "serviceId") == \
             lib.core.convert_id_to_string(phone_book["service_id"])
         assert config["sdkLanguage"] == "TypeScript"
-        with open(os.path.join(directory, "test.ts")) as f:
+        with open(os.path.join(directory, "test.ts"), encoding="utf-8") as f:
             code = f.read()
 
         # Made again from the stored options alone
         assert dump_sdk_service_files(directory=directory, options={}, session=session) is True
-        with open(os.path.join(directory, "test.ts")) as f:
+        with open(os.path.join(directory, "test.ts"), encoding="utf-8") as f:
             assert f.read() == code
 
 
@@ -515,7 +515,7 @@ def test_sdk_service_files_of_a_project_folder_take_the_projects_service(phone_b
         other = lib.services.get_service(url_context_root="/sdkProject", session=session)
         with tempfile.TemporaryDirectory() as directory:
             # A folder msm.dumpRestSdk made, made again from the server
-            with open(os.path.join(directory, "mrs.config.json"), "w") as f:
+            with open(os.path.join(directory, "mrs.config.json"), "w", encoding="utf-8") as f:
                 json.dump({"msmProject": {"path": "../shop.msm.project", "service": "/sdkProject"},
                            "serviceId": None, "serviceUrl": "https://localhost:8443/sdkProject"},
                           f)

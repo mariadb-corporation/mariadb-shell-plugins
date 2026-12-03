@@ -203,7 +203,7 @@ def test_create_new_project_folder():
         # The generated files carry the notice of the project, so the notices of
         # this repository that the templates hold must be gone. Exactly one is
         # left, rather than one per notice the template carried.
-        readme = Path(os.path.join(project_path, "README.md")).read_text()
+        readme = Path(os.path.join(project_path, "README.md")).read_text(encoding="utf-8")
         assert readme.count("Copyright") == 1
         assert "MariaDB plc" not in readme
         assert readme.rstrip().endswith(
@@ -447,11 +447,11 @@ def test_create_new_project_folder_with_a_year_of_creation(tmp_path):
             "yearOfLastUpdate": this_year,
         }
     ]
-    readme = Path(os.path.join(project_path, "README.md")).read_text()
+    readme = Path(os.path.join(project_path, "README.md")).read_text(encoding="utf-8")
     assert readme.rstrip().endswith(f"Copyright (c) {earlier}, {this_year}, ACME Corp.")
     dev_script = Path(
         lib.management.get_schema_development_file_path(schema_project_path=project_path)
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert f" * Copyright (c) {earlier}, {this_year}, ACME Corp.\n" in dev_script
 
     # A year that is not one is refused before anything is written
@@ -488,10 +488,10 @@ def test_update_copyright_years(tmp_path, monkeypatch):
         lib.sections.breakout_header(
             get_project_settings(schema_project_path=project_path), "140", "Tables"
         )
-        + "CREATE TABLE t (id INT);\n"
+        + "CREATE TABLE t (id INT);\n", encoding="utf-8"
     )
     released = os.path.join(project_path, "releases", "versions", "old.sql")
-    Path(released).write_text(f"-- Copyright (c) {this_year}, ACME Corp.\n")
+    Path(released).write_text(f"-- Copyright (c) {this_year}, ACME Corp.\n", encoding="utf-8")
 
     # Nothing to do in the year the project was created
     assert lib.management.update_copyright_years(project_path) == []
@@ -509,14 +509,14 @@ def test_update_copyright_years(tmp_path, monkeypatch):
     assert project_settings["copyrights"][1]["yearOfLastUpdate"] == later
     assert "yearOfLastUpdate" not in project_settings["copyrights"][0]
 
-    dev_script = Path(dev_file).read_text()
+    dev_script = Path(dev_file).read_text(encoding="utf-8")
     assert " * Copyright (c) 2021, Upstream Inc.\n" in dev_script
     assert f" * Copyright (c) {this_year}, {later}, ACME Corp.\n" in dev_script
-    assert f"-- Copyright (c) {this_year}, {later}, ACME Corp.\n" in Path(breakout).read_text()
-    readme = Path(os.path.join(project_path, "README.md")).read_text()
+    assert f"-- Copyright (c) {this_year}, {later}, ACME Corp.\n" in Path(breakout).read_text(encoding="utf-8")
+    readme = Path(os.path.join(project_path, "README.md")).read_text(encoding="utf-8")
     assert f"Copyright (c) {this_year}, {later}, ACME Corp." in readme
     # A released file keeps the notice it was released with
-    assert Path(released).read_text() == f"-- Copyright (c) {this_year}, ACME Corp.\n"
+    assert Path(released).read_text(encoding="utf-8") == f"-- Copyright (c) {this_year}, ACME Corp.\n"
 
     # Once per year
     assert lib.management.update_copyright_years(project_path) == []
@@ -565,7 +565,7 @@ def test_every_write_to_a_project_moves_the_copyright_years_along(tmp_path, monk
         assert last_update() == str(this_year + offset)
     assert f" * Copyright (c) {this_year}, {this_year + len(writes) + 1}, ACME Corp.\n" in Path(
         dev_file
-    ).read_text()
+    ).read_text(encoding="utf-8")
 
 
 def test_a_refused_write_leaves_the_copyright_years(tmp_path, monkeypatch):
@@ -673,7 +673,7 @@ def test_a_project_of_an_unknown_format_is_refused(tmp_path, version, message):
     project_path = _settings_project(tmp_path)
     helpers.set_project_setting(project_path, "formatVersion", version)
     settings_path = Path(project_path, "msm.project.json")
-    before = settings_path.read_text()
+    before = settings_path.read_text(encoding="utf-8")
 
     with pytest.raises(ValueError, match=message):
         get_project_settings(schema_project_path=project_path)
@@ -682,7 +682,7 @@ def test_a_project_of_an_unknown_format_is_refused(tmp_path, version, message):
         lib.management.set_project_settings(project_path, {"schemaDependencies": ["sakila"]})
     with pytest.raises(ValueError, match=message):
         lib.management.update_copyright_years(project_path)
-    assert settings_path.read_text() == before
+    assert settings_path.read_text(encoding="utf-8") == before
 
 
 def test_license_text_holds_every_notice():
@@ -758,7 +758,7 @@ def test_create_new_project_folder_with_multiple_copyrights():
         assert "copyrightHolder" not in project_settings
 
         # Both notices reach the markdown files
-        readme = Path(os.path.join(project_path, "README.md")).read_text()
+        readme = Path(os.path.join(project_path, "README.md")).read_text(encoding="utf-8")
         assert "Copyright (c) 2021, Upstream Inc." in readme
         assert "ACME Corp." in readme
 
@@ -766,7 +766,7 @@ def test_create_new_project_folder_with_multiple_copyrights():
         dev_file_path = lib.management.get_schema_development_file_path(
             schema_project_path=project_path
         )
-        dev_script = Path(dev_file_path).read_text()
+        dev_script = Path(dev_file_path).read_text(encoding="utf-8")
         assert " * Copyright (c) 2021, Upstream Inc." in dev_script
         assert "ACME Corp." in dev_script
         assert "${" not in dev_script
@@ -811,8 +811,8 @@ def test_project_information_lists_the_versions(tmp_path):
 
     releases = os.path.join(project_path, "releases")
     for version in ("0.0.10", "0.0.2"):
-        Path(releases, "versions", f"my_schema_{version}.sql").write_text("")
-    Path(releases, "deployment", "my_schema_deployment_0.0.2.sql").write_text("")
+        Path(releases, "versions", f"my_schema_{version}.sql").write_text("", encoding="utf-8")
+    Path(releases, "deployment", "my_schema_deployment_0.0.2.sql").write_text("", encoding="utf-8")
 
     info = get_project_information(schema_project_path=project_path)
     assert info["releasedVersions"] == ["0.0.2", "0.0.10"]
@@ -821,7 +821,7 @@ def test_project_information_lists_the_versions(tmp_path):
     assert info["missingDeploymentScripts"] == ["0.0.10"]
     assert info["unreleasedDeploymentScripts"] == []
 
-    Path(releases, "deployment", "my_schema_deployment_0.0.3.sql").write_text("")
+    Path(releases, "deployment", "my_schema_deployment_0.0.3.sql").write_text("", encoding="utf-8")
     info = get_project_information(schema_project_path=project_path)
     assert info["unreleasedDeploymentScripts"] == ["0.0.3"]
 
@@ -880,7 +880,7 @@ def test_deployment_script_without_a_version(tmp_path, monkeypatch):
 def test_a_loop_block_with_two_placeholders_fills_both(tmp_path, monkeypatch):
     """Every placeholder of an UPDATABLE-VERSIONS block gets its section, not
     only the last one (docs/script-format.md lets a new section join 240's)."""
-    template = Path(lib.management.DEPLOYMENT_SCRIPT_TEMPLATE).read_text()
+    template = Path(lib.management.DEPLOYMENT_SCRIPT_TEMPLATE).read_text(encoding="utf-8")
     placeholder = "${section_240_non_idempotent_schema_object_changes_and_all_drops}\n"
     assert template.count(placeholder) == 1
     patched = tmp_path / "schema_deployment_a.b.c.sql"
@@ -898,7 +898,7 @@ def test_a_loop_block_with_two_placeholders_fills_both(tmp_path, monkeypatch):
     lib.management.set_section_sql_content("240", "\nSELECT 'from 240';\n", update_file)
     lib.management.set_section_sql_content("230", "\nSELECT 'from 230';\n", update_file)
 
-    with open(generate_deployment_script(schema_project_path=project_path)) as f:
+    with open(generate_deployment_script(schema_project_path=project_path), encoding="utf-8") as f:
         script = f.read()
     assert "SELECT 'from 240';" in script
     assert script.count("SELECT 'from 230';") == 2  # 330 and the patched 340
@@ -1159,7 +1159,7 @@ def test_deployment_backup_restores_failed_update(
             "deployment",
             f"{SCHEMA_NAME}_deployment_{version_str_next}.sql",
         ),
-        "a",
+        "a", encoding="utf-8",
     ) as f:
         f.write("\nSELECT * FROM `no_such_schema`.`no_such_table`;\n")
 
@@ -1228,7 +1228,7 @@ def test_a_failed_dump_leaves_the_disk_and_the_server_as_they_were(
     # A folder of the caller's own, with a file in it, stays as it is
     own = os.path.join(temp_dir, "own")
     os.makedirs(own)
-    Path(own, "keep.txt").write_text("mine")
+    Path(own, "keep.txt").write_text("mine", encoding="utf-8")
     new = os.path.join(temp_dir, "new")
     for folder in (own, new):
         with pytest.raises(RuntimeError, match="dump refused"):
@@ -1287,7 +1287,7 @@ def test_deployment_takes_the_lock_before_it_looks_at_the_schema(
         holder.run_sql(f"SELECT RELEASE_LOCK({lock})", [SCHEMA_NAME])
         holder.close()
 
-    with open(log_path) as f:
+    with open(log_path, encoding="utf-8") as f:
         f.seek(log_size)
         log = f.read()
     assert "Failed to acquire MSM schema update lock" in log
@@ -1515,7 +1515,7 @@ def test_a_routine_added_again_survives_an_old_removal(sandbox_session, temp_dir
     for version in ("1.0.0", "1.1.0", "1.2.0"):
         script_path = generate_deployment_script(schema_project_path=project, version=version)
         if version != "1.0.0":
-            with open(script_path, "r") as f:
+            with open(script_path, "r", encoding="utf-8") as f:
                 script = f.read()
             # Section 360 runs the 260s before Section 150 (none in 1.1.0) and 160
             assert (
@@ -1572,7 +1572,7 @@ def test_release_states_its_own_version(temp_dir):
     deployment_file = generate_deployment_script(
         schema_project_path=project, version="1.0.0"
     )
-    with open(deployment_file, "r") as f:
+    with open(deployment_file, "r", encoding="utf-8") as f:
         assert "SELECT 1, 0, 0;" in f.read()
 
 
@@ -1780,7 +1780,7 @@ def test_substitution_helpers():
 def test_source_statements(temp_dir):
     sections = os.path.join(temp_dir, "sections")
     os.makedirs(sections)
-    with open(os.path.join(sections, "part.sql"), "w") as f:
+    with open(os.path.join(sections, "part.sql"), "w", encoding="utf-8") as f:
         f.write("-- header\nSELECT 1;\nSELECT 2;\n-- footer\n")
     substitute = lib.management.substitute_source_statements_with_content
 
@@ -1815,7 +1815,7 @@ def test_source_statements(temp_dir):
     )
     # Only "\n" ends a line, and a last line without one counts; the
     # directive's own line break stays, so the next line is not glued on
-    with open(os.path.join(sections, "form_feed.sql"), "w") as f:
+    with open(os.path.join(sections, "form_feed.sql"), "w", encoding="utf-8") as f:
         f.write("SELECT 1;\f-- page\nSELECT 2;")
     assert expand("SOURCE './sections/form_feed.sql'[ln2:];") == (
         "USE s;\nSELECT 2;\nSELECT 3;\n"
@@ -1861,20 +1861,20 @@ def test_deployment_with_substitutions(sandbox_session, temp_dir):
     )
 
     settings_file = os.path.join(project, "msm.project.json")
-    with open(settings_file) as f:
+    with open(settings_file, encoding="utf-8") as f:
         settings = json.load(f)
     settings["schemaName"] = template
     settings["substitutions"] = {
         "schema_prefix": {"default": ""},
         "schema_postfix": {"default": "", "pattern": "(_[a-z0-9]+)?"},
     }
-    with open(settings_file, "w") as f:
+    with open(settings_file, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=4)
 
     dev_file = os.path.join(project, "development", f"{base}_next.sql")
-    with open(dev_file) as f:
+    with open(dev_file, encoding="utf-8") as f:
         script = f.read()
-    with open(dev_file, "w") as f:
+    with open(dev_file, "w", encoding="utf-8") as f:
         f.write(script.replace(f"`{base}`", template))
     set_section_sql_content(
         file_path=dev_file,
@@ -1955,13 +1955,13 @@ def test_markdown_files_of_the_users_own_keep_their_years(tmp_path, monkeypatch)
     project_path = management.create_schema_project_folder(
         "own_md", str(tmp_path), "ACME Corp.", license="MIT")
     notes = Path(project_path, "development", "notes.md")
-    notes.write_text("Copyright (c) 2026, ACME Corp.\n")
+    notes.write_text("Copyright (c) 2026, ACME Corp.\n", encoding="utf-8")
 
     in_year(monkeypatch, "2027")
     written = management.update_copyright_years(project_path)
     assert os.path.join(project_path, "README.md") in written
     assert str(notes) not in written
-    assert notes.read_text() == "Copyright (c) 2026, ACME Corp.\n"
+    assert notes.read_text(encoding="utf-8") == "Copyright (c) 2026, ACME Corp.\n"
 
 
 # -----------------------------------------------------------------------------
@@ -2010,7 +2010,7 @@ def test_bad_project_settings_are_refused_and_nothing_is_written(tmp_path, setti
 def test_settings_given_change_and_the_others_stay(tmp_path):
     project_path = _settings_project(tmp_path)
     settings_file = os.path.join(project_path, "msm.project.json")
-    with open(settings_file) as f:
+    with open(settings_file, encoding="utf-8") as f:
         before = json.load(f)
 
     written = lib.management.set_project_settings(project_path, {
@@ -2019,7 +2019,7 @@ def test_settings_given_change_and_the_others_stay(tmp_path):
         "maxInlineSectionSize": 2000,
     })
     assert written == [settings_file]
-    with open(settings_file) as f:
+    with open(settings_file, encoding="utf-8") as f:
         after = json.load(f)
     assert after == {**before, "schemaDependencies": ["sakila"],
                      "substitutions": {"schema_prefix": {"default": "acme_"}},
@@ -2027,7 +2027,7 @@ def test_settings_given_change_and_the_others_stay(tmp_path):
 
     # None removes an optional one; the same again writes nothing
     lib.management.set_project_settings(project_path, {"maxInlineSectionSize": None})
-    with open(settings_file) as f:
+    with open(settings_file, encoding="utf-8") as f:
         assert "maxInlineSectionSize" not in json.load(f)
     assert lib.management.set_project_settings(project_path, {"schemaDependencies": ["sakila"]}) == []
     assert lib.management.set_project_settings(project_path, {}) == []
@@ -2037,7 +2037,7 @@ def test_set_years_are_brought_into_the_notices(tmp_path):
     this_year = lib.management.current_year()
     project_path = _settings_project(tmp_path)
     dev_file = lib.management.get_schema_development_file_path(project_path)
-    lines_before = Path(dev_file).read_text().count("\n")
+    lines_before = Path(dev_file).read_text(encoding="utf-8").count("\n")
 
     written = lib.management.set_project_settings(project_path, {"copyrights": [
         {"holder": "ACME Corp.", "yearOfCreation": "2020", "tracksUpdates": False},
@@ -2046,16 +2046,16 @@ def test_set_years_are_brought_into_the_notices(tmp_path):
     settings = get_project_settings(schema_project_path=project_path)
     assert settings["copyrights"] == [
         {"holder": "ACME Corp.", "yearOfCreation": "2020", "tracksUpdates": False}]
-    text = Path(dev_file).read_text()
+    text = Path(dev_file).read_text(encoding="utf-8")
     assert " * Copyright (c) 2020, ACME Corp.\n" in text
     assert text.count("\n") == lines_before
-    assert "Copyright (c) 2020, ACME Corp.\n" in Path(project_path, "README.md").read_text()
+    assert "Copyright (c) 2020, ACME Corp.\n" in Path(project_path, "README.md").read_text(encoding="utf-8")
 
     # A holder that tracks updates gets this year as its last update: a change
     lib.management.set_project_settings(project_path, {"copyrights": [
         {"holder": "ACME Corp.", "yearOfCreation": "2020", "tracksUpdates": True},
     ]})
-    assert f" * Copyright (c) 2020, {this_year}, ACME Corp.\n" in Path(dev_file).read_text()
+    assert f" * Copyright (c) 2020, {this_year}, ACME Corp.\n" in Path(dev_file).read_text(encoding="utf-8")
 
 
 def test_new_holders_make_the_license_blocks_again(tmp_path):
@@ -2070,22 +2070,22 @@ def test_new_holders_make_the_license_blocks_again(tmp_path):
         project_path, "140", [sections.Part("140-10_tables.sql", "Tables", "\nSELECT 2;\n")]
     )
     breakout = Path(project_path, "development", sections.BREAKOUT_FOLDER, "140-10_tables.sql")
-    assert "140-10_tables.sql'[ln4:]" in Path(dev_file).read_text()
+    assert "140-10_tables.sql'[ln4:]" in Path(dev_file).read_text(encoding="utf-8")
 
     lib.management.set_project_settings(project_path, {"copyrights": [
         {"holder": "ACME Corp.", "yearOfCreation": this_year, "tracksUpdates": True},
         {"holder": "Beta GmbH.", "yearOfCreation": this_year, "tracksUpdates": False},
     ]})
-    text = Path(dev_file).read_text()
+    text = Path(dev_file).read_text(encoding="utf-8")
     assert f" * Copyright (c) {this_year}, ACME Corp.\n * Copyright (c) {this_year}, Beta GmbH.\n" \
         in text
     # The breakout file's header grew by a line, its SQL is included from where it starts now
-    assert breakout.read_text().startswith(
+    assert breakout.read_text(encoding="utf-8").startswith(
         f"-- Copyright (c) {this_year}, ACME Corp.\n-- Copyright (c) {this_year}, Beta GmbH.\n"
     )
     assert "140-10_tables.sql'[ln5:]" in text
-    assert breakout.read_text().splitlines()[4:] == ["SELECT 2;"]
-    readme = Path(project_path, "README.md").read_text()
+    assert breakout.read_text(encoding="utf-8").splitlines()[4:] == ["SELECT 2;"]
+    readme = Path(project_path, "README.md").read_text(encoding="utf-8")
     assert f"Copyright (c) {this_year}, Beta GmbH.\n" in readme
 
 
@@ -2096,7 +2096,7 @@ def test_a_custom_license_text_is_written_into_the_development_script(tmp_path):
     custom = "/*\n${copyright_notices}\n *\n * Licensed to ${copyright_holder} customers only.\n */\n"
 
     lib.management.set_project_settings(project_path, {"license": "CUSTOM", "customLicense": custom})
-    text = Path(dev_file).read_text()
+    text = Path(dev_file).read_text(encoding="utf-8")
     assert text.startswith(
         f"/*\n * Copyright (c) {this_year}, ACME Corp.\n *\n"
         " * Licensed to ACME Corp customers only.\n */\n"
@@ -2117,7 +2117,7 @@ def test_a_custom_license_year_follows_set_years(tmp_path):
     lib.management.set_project_settings(project_path, {"copyrights": [
         {"holder": "ACME Corp.", "yearOfCreation": "2020", "tracksUpdates": False},
     ]})
-    assert Path(dev_file).read_text().startswith("/*\n * (C) 2020 ACME Corp\n */\n")
+    assert Path(dev_file).read_text(encoding="utf-8").startswith("/*\n * (C) 2020 ACME Corp\n */\n")
 
 
 def test_a_license_name_must_be_a_template(tmp_path):

@@ -137,7 +137,7 @@ class _Project:
             raise ValueError(
                 f"The MSM project folder does not contain a schema development file `{dev_file}`."
             )
-        with open(dev_file, "r") as f:
+        with open(dev_file, "r", encoding="utf-8") as f:
             script = f.read()
         # Every template section the script lacks is added here, so that the
         # snapshot's hash, the outline's positions and what _write writes

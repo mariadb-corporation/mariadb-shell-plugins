@@ -232,13 +232,13 @@ def write_sdk_files(directory, mrs_config, url_context_root, service_classes, so
     written = []
 
     base_classes = get_sdk_base_classes(sdk_language=sdk_language)
-    with open(base_classes_file, "w") as f:
+    with open(base_classes_file, "w", encoding="utf-8") as f:
         f.write(base_classes)
     written.append(base_classes_file)
 
     file_name = file_name_using_language_convention(service_name, sdk_language)
     service_file = os.path.join(directory, f"{file_name}.{file_type}")
-    with open(service_file, "w") as f:
+    with open(service_file, "w", encoding="utf-8") as f:
         f.write(code)
     written.append(service_file)
 
@@ -250,7 +250,7 @@ def write_sdk_files(directory, mrs_config, url_context_root, service_classes, so
 
     # cspell:ignore timespec
     conf_file = Path(directory, "mrs.config.json")
-    with open(conf_file, "w") as f:
+    with open(conf_file, "w", encoding="utf-8") as f:
         f.write(json.dumps(mrs_config, indent=4))
     written.append(str(conf_file))
 
@@ -258,7 +258,7 @@ def write_sdk_files(directory, mrs_config, url_context_root, service_classes, so
     if sdk_language == "python":
         # In Python, we should create a "__init__.py" file to be able to import the directory as a regular package
         package_file = Path(directory, "__init__.py")
-        with open(package_file, "w") as f:
+        with open(package_file, "w", encoding="utf-8") as f:
             f.write(mrs_config["header"])
         written.append(str(package_file))
 
@@ -376,7 +376,7 @@ def get_stored_sdk_options(directory):
     conf_file = Path(directory, "mrs.config.json")
     if conf_file.is_file():
         try:
-            with open(conf_file) as f:
+            with open(conf_file, encoding="utf-8") as f:
                 mrs_config = json.load(f)
         except:
             pass
@@ -582,7 +582,7 @@ def load_service(file_path, **kwargs):
     if not os.path.isfile(file_path):
         raise ValueError(f"The file '{file_path}' does not exist.")
 
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8") as f:
         script = f.read()
 
     with lib.core.MrsDbSession(

@@ -356,7 +356,7 @@ def release_removals_of_project(
             "endpoints it created and this version no longer does are not dropped here."
         )
     development = management.get_schema_development_file_path(project_path)
-    with open(development) as f:
+    with open(development, encoding="utf-8") as f:
         script = management.substitute_source_statements_with_content(
             f.read(), os.path.dirname(development)
         )

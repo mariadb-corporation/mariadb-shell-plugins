@@ -23,6 +23,7 @@ packages with msm_plugin and mcp_plugin.
 
 ## Architecture / key decisions
 
+- **Text files are opened with `encoding="utf-8"`** (`open`, `Path.read_text`/`write_text`, `subprocess` with `text=True`): Windows would use its ANSI code page otherwise. CI checks the `open`/`Path` calls with `ruff check` (repo-root `ruff.toml`, PLW1514); `subprocess` calls need a reviewer.
 - **Two layers**, as in msm_plugin: top-level `*.py` are the `@plugin_function` wrappers
   (`general`, `services`, `content_sets`, `dump`); `lib/*.py` does the work and holds only
   code those 13 functions reach (cleanup 2026-10-09).

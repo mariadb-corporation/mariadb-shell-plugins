@@ -205,6 +205,7 @@ def _bash_major_version():
             [bash, "-c", "echo ${BASH_VERSINFO[0]}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=30,
             check=False,
         )
@@ -291,6 +292,7 @@ def _setup_cli(*options, password=None) -> str:
         env=child_env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=SETUP_TIMEOUT,
         check=False,
     )

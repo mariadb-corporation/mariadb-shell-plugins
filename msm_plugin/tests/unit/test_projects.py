@@ -49,7 +49,7 @@ def _make_project(root, name, schema_name=None):
     """Makes a folder that passes for a schema project and returns its path."""
     folder = os.path.join(str(root), f"{name}.msm.project")
     os.makedirs(folder)
-    with open(os.path.join(folder, "msm.project.json"), "w") as settings:
+    with open(os.path.join(folder, "msm.project.json"), "w", encoding="utf-8") as settings:
         json.dump({"schemaName": schema_name or name}, settings)
 
     return folder
@@ -130,7 +130,7 @@ def test_a_project_is_added_listed_and_removed(data_path, tmp_path):
     }
     assert projects.list_projects() == [{**added, "last_released_version": None}]
 
-    with open(projects.get_projects_file_path()) as list_file:
+    with open(projects.get_projects_file_path(), encoding="utf-8") as list_file:
         content = json.load(list_file)
     assert content == {
         "version": 1,
@@ -154,7 +154,7 @@ def test_a_project_without_details_is_at_the_top_level(data_path, tmp_path):
     assert listed["folder"] == "/"
     assert listed["caption"] == ""
     assert listed["color"] == ""
-    with open(projects.get_projects_file_path()) as list_file:
+    with open(projects.get_projects_file_path(), encoding="utf-8") as list_file:
         assert json.load(list_file)["projects"] == {notes: {"mcpAccess": True}}
 
 
@@ -213,7 +213,7 @@ def test_an_update_moves_recaptions_and_clears(data_path, tmp_path):
     assert cleared["folder"] == "/"
     assert cleared["caption"] == ""
     assert cleared["color"] == ""
-    with open(projects.get_projects_file_path()) as list_file:
+    with open(projects.get_projects_file_path(), encoding="utf-8") as list_file:
         assert json.load(list_file)["projects"] == {shop: {"mcpAccess": True}}
 
 
@@ -271,16 +271,16 @@ def test_owners_keep_lists_of_their_own(data_path, tmp_path):
 def test_a_damaged_file_lists_nothing_and_is_not_overwritten(data_path, tmp_path):
     shop = _make_project(tmp_path, "shop")
     path = projects.get_projects_file_path()
-    with open(path, "w") as list_file:
+    with open(path, "w", encoding="utf-8") as list_file:
         list_file.write("{not json")
 
     assert projects.list_projects() == []
     with pytest.raises(ValueError, match="cannot be read"):
         projects.add_project(shop)
-    with open(path) as list_file:
+    with open(path, encoding="utf-8") as list_file:
         assert list_file.read() == "{not json"
 
-    with open(path, "w") as list_file:
+    with open(path, "w", encoding="utf-8") as list_file:
         json.dump({"version": 1, "projects": []}, list_file)
     with pytest.raises(ValueError, match="does not hold a project list"):
         projects.remove_project(shop)
@@ -288,7 +288,7 @@ def test_a_damaged_file_lists_nothing_and_is_not_overwritten(data_path, tmp_path
 
 def test_unknown_fields_and_shapes_are_ignored(data_path, tmp_path):
     shop = _make_project(tmp_path, "shop")
-    with open(projects.get_projects_file_path(), "w") as list_file:
+    with open(projects.get_projects_file_path(), "w", encoding="utf-8") as list_file:
         json.dump(
             {
                 "version": 1,
@@ -362,7 +362,7 @@ def test_mcp_access_is_kept_and_defaults_by_caller(data_path, tmp_path):
     assert projects.update_project(shop, mcp_access=False)["mcp_access"] is False
     assert projects.update_project(shop, color="red")["mcp_access"] is False
 
-    with open(projects.get_projects_file_path()) as list_file:
+    with open(projects.get_projects_file_path(), encoding="utf-8") as list_file:
         stored = json.load(list_file)["projects"]
     assert stored[shop] == {"caption": "Prod", "color": "red", "mcpAccess": False}
     assert stored[notes] == {"mcpAccess": True}
@@ -378,7 +378,7 @@ def test_mcp_access_has_to_be_a_bool(data_path, tmp_path):
 
 def test_an_entry_from_before_the_setting_has_access(data_path, tmp_path):
     shop = _make_project(tmp_path, "shop")
-    with open(projects.get_projects_file_path(), "w") as list_file:
+    with open(projects.get_projects_file_path(), "w", encoding="utf-8") as list_file:
         json.dump({"version": 1, "projects": {shop: {"folder": "/Shop"}}}, list_file)
 
     assert projects.list_projects()[0]["mcp_access"] is True

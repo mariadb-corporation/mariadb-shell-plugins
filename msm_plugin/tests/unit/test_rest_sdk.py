@@ -353,7 +353,7 @@ def test_a_binary_without_the_rest_details_is_refused(monkeypatch):
 
 
 def _config(directory) -> dict:
-    with open(os.path.join(directory, "mrs.config.json")) as f:
+    with open(os.path.join(directory, "mrs.config.json"), encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -377,7 +377,7 @@ def test_the_sdk_files_are_written_and_record_the_project(project, tmp_path):
     assert os.path.realpath(os.path.join(directory, config["msmProject"]["path"])) == \
         os.path.realpath(project)
 
-    with open(os.path.join(directory, "svc.ts")) as f:
+    with open(os.path.join(directory, "svc.ts"), encoding="utf-8") as f:
         code = f.read()
     assert "class SvcShopCustomers" in code
     assert "Customer" in code and "firstName" in code
@@ -405,7 +405,7 @@ def test_the_sdk_is_made_again_from_the_stored_options(project, tmp_path):
     assert again["msmProject"] == first["msmProject"]
     # No header unless one is given
     assert again["header"] == ""
-    with open(os.path.join(directory, "__init__.py")) as f:
+    with open(os.path.join(directory, "__init__.py"), encoding="utf-8") as f:
         assert f.read() == ""
 
 
@@ -421,7 +421,7 @@ def test_a_given_header_is_kept_and_the_former_default_dropped(project, tmp_path
     # A folder written with the former default header
     config = _config(directory)
     config["header"] = "# Copyright (c) 2023, 2026, Oracle and/or its affiliates."
-    with open(os.path.join(directory, "mrs.config.json"), "w") as f:
+    with open(os.path.join(directory, "mrs.config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f)
     rest_sdk.dump_rest_sdk(project, "/svc", directory, {}, lsp_path=LSP)
     assert _config(directory)["header"] == ""

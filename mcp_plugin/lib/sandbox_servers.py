@@ -518,6 +518,8 @@ def path_server_version() -> Optional[str]:
                 [binary, "--version"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=_VERSION_TIMEOUT,
                 check=False,
             ).stdout
@@ -648,6 +650,8 @@ def clear_quarantine_flags(target_dir: str) -> None:
         [xattr, "-cr", target_dir],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode != 0:

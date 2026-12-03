@@ -382,7 +382,7 @@ def test_the_command_line_takes_the_option(stored_connections):
     completed = subprocess.run(
         [helpers.shell_binary(), "--quiet-start=2", "--", "mcp", "start-server",
          f"--port={helpers.find_free_port()}", "--trusted-proxies=::/0"],
-        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL,
     )
     assert completed.returncode != 0
     assert "cannot trust every address" in completed.stdout + completed.stderr

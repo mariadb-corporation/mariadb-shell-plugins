@@ -149,6 +149,8 @@ def provision(target_dir: str) -> str:
         cwd=target_dir,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=MIGRATOR_PIP_TIMEOUT,
         check=False,
     )

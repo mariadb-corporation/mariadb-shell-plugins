@@ -130,7 +130,7 @@ def base_hash(path) -> str:
 
 
 def dev_script(path) -> str:
-    with open(management.get_schema_development_file_path(path)) as f:
+    with open(management.get_schema_development_file_path(path), encoding="utf-8") as f:
         return f.read()
 
 
@@ -310,7 +310,7 @@ def test_a_pending_script_written_before_section_260_keeps_its_drops(project):
         "MSM Section 290: Removal of Update Helpers",
     ) + "DROP PROCEDURE IF EXISTS `p`;\n"
     path = editing.pending_update_path(project, settings)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(legacy)
     assert editing.read_pending_update(path) == {
         "240": "ALTER TABLE `t` ADD `c` INT;",
@@ -319,7 +319,7 @@ def test_a_pending_script_written_before_section_260_keeps_its_drops(project):
 
     text = editing.pending_update_text(legacy, settings, {"260": "DROP FUNCTION IF EXISTS `f`;"})
     assert "MSM Section 290" not in text
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     assert editing.read_pending_update(path) == {
         "240": "ALTER TABLE `t` ADD `c` INT;",
@@ -457,7 +457,7 @@ def test_a_released_project_keeps_the_migration(project, fake_edit, monkeypatch)
         "RENAME TABLE `client` TO `buyer`;"
     )
     assert kept["260"] == "-- msm.editSchema: rename_routine p -> q\nDROP PROCEDURE IF EXISTS `p`;"
-    with open(pending) as f:
+    with open(pending, encoding="utf-8") as f:
         assert f.read().startswith("-- Copyright (c)")
 
 
@@ -527,7 +527,7 @@ def test_a_release_moves_the_routine_drops_of_an_old_pending_script_into_260(pro
     prepare_release(schema_project_path=project, version="1.0.0", next_version="1.0.1")
     settings = management.get_project_settings(project)
     pending = editing.pending_update_path(project, settings)
-    with open(pending, "w") as f:
+    with open(pending, "w", encoding="utf-8") as f:
         f.write(editing.pending_update_text(None, settings, {}).replace(
             "MSM Section 260: Removal of PROCEDUREs and FUNCTIONs",
             "MSM Section 290: Removal of Update Helpers",
@@ -783,7 +783,7 @@ def test_one_save_of_a_table_deploys_as_one_online_alter(deployed):
     log_path = lib.core.get_msm_schema_update_log_path()
     start = os.path.getsize(log_path) if os.path.exists(log_path) else 0
     release(path, "1.0.1", "1.0.2")
-    with open(log_path) as f:
+    with open(log_path, encoding="utf-8") as f:
         f.seek(start)
         log = f.read()
     assert log.count("ALTER TABLE `customer`:") == 1
@@ -1244,7 +1244,7 @@ def test_msms_templates_filled_are_added(project, kind, name, table, created):
     )
     (entry,) = result["schema_statements"]
     # Where the statement starts, for an editor to open
-    with open(entry["file"]) as f:
+    with open(entry["file"], encoding="utf-8") as f:
         lines = f.read().split("\n")
     assert created in lines[entry["line"] - 1] or (
         kind != "sequence" and created in " ".join(lines[entry["line"] - 1:entry["line"] + 1])
@@ -1299,7 +1299,7 @@ def set_statements(path, *statements, **kwargs):
 
 
 def line_at(entry) -> str:
-    with open(entry["file"]) as f:
+    with open(entry["file"], encoding="utf-8") as f:
         return f.read().split("\n")[entry["line"] - 1]
 
 
@@ -1325,7 +1325,7 @@ def test_new_objects_of_every_kind_are_added(project):
     assert all(e["replaced"] is False and e["changed"] is True for e in entries)
     for entry in entries:
         assert entry["name"] in line_at(entry) or entry["name"] in " ".join(
-            open(entry["file"]).read().split("\n")[entry["line"] - 1:entry["line"] + 1]
+            open(entry["file"], encoding="utf-8").read().split("\n")[entry["line"] - 1:entry["line"] + 1]
         )
     script = dev_script(project)
     section_150 = script.index("\n-- MSM Section 150:")
@@ -1358,7 +1358,7 @@ def test_an_unchanged_definition_is_left_as_it_is(project):
     snapshot = modeling.read_diagram_rows(project)[0]["document"]
     routine = next(r for r in snapshot["routines"] if r["name"] == "p_count")
     # The statement as the project has it, read back from the file
-    with open(management.get_schema_development_file_path(project)) as f:
+    with open(management.get_schema_development_file_path(project), encoding="utf-8") as f:
         text = f.read()
     starts = editing.line_starts(text)
     statement = text[editing._offset(text, starts, routine["range"]["start"]):

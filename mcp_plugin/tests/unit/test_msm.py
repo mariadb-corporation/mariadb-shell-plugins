@@ -536,7 +536,7 @@ def _make_project(root, name):
 
     folder = os.path.join(root, f"{name}.msm.project")
     os.makedirs(folder)
-    with open(os.path.join(folder, "msm.project.json"), "w") as settings:
+    with open(os.path.join(folder, "msm.project.json"), "w", encoding="utf-8") as settings:
         json.dump({"schemaName": name}, settings)
 
     return folder
@@ -934,7 +934,7 @@ def test_a_project_kept_from_llms_is_not_renamed(project_lists, allowed_temp_dir
 def test_a_released_project_is_not_renamed_through_the_tool(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
-    with open(os.path.join(path, "releases", "versions", "shop_1.0.0.sql"), "w") as f:
+    with open(os.path.join(path, "releases", "versions", "shop_1.0.0.sql"), "w", encoding="utf-8") as f:
         f.write("-- released\n")
 
     [listed] = _call(tools, "msm.list_projects")
@@ -1027,7 +1027,7 @@ def test_project_settings_are_changed_through_the_tool(project_lists, allowed_te
     assert [c["holder"] for c in info["copyrights"]] == ["Example Ltd.", "Partner Inc."]
     assert (info["license"], info["customLicense"]) == ("CUSTOM", custom)
     assert info["onlineAlter"] == {"tables": {"customer": {"lockWait": 2}}}
-    with open(info["schemaDevelopmentFilePath"]) as f:
+    with open(info["schemaDevelopmentFilePath"], encoding="utf-8") as f:
         assert " * Internal use only.\n" in f.read()
 
     with pytest.raises(Exception, match="the project's identity"):
@@ -1265,7 +1265,7 @@ def test_rest_items_are_set_and_dropped_through_the_tools(
         ("added", "service"), ("added", "schema"), ("added", "view")
     ]
     script = management.get_schema_development_file_path(path)
-    with open(script) as f:
+    with open(script, encoding="utf-8") as f:
         assert "CREATE OR REPLACE REST VIEW /customer ON SERVICE /svc SCHEMA /shop" in f.read()
 
     # The service's client SDK, made from the project without a server
@@ -1279,7 +1279,7 @@ def test_rest_items_are_set_and_dropped_through_the_tools(
         assert sorted(os.path.basename(f) for f in dumped["files"]) == [
             "MrsBaseClasses.ts", "mrs.config.json", "svc.ts"
         ]
-        with open(os.path.join(directory, "svc.ts")) as f:
+        with open(os.path.join(directory, "svc.ts"), encoding="utf-8") as f:
             assert "class SvcShopCustomer" in f.read()
 
     base = result["rows"][0]["document"]["source_hash"]
@@ -1288,7 +1288,7 @@ def test_rest_items_are_set_and_dropped_through_the_tools(
                    schema_project_path=path)
     assert result["statements"][0]["action"] == "dropped"
     assert len(result["removed"]) == 1
-    with open(script) as f:
+    with open(script, encoding="utf-8") as f:
         assert "REST VIEW /customer" not in f.read()
 
 

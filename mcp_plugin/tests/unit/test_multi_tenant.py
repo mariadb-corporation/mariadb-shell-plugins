@@ -1038,7 +1038,7 @@ def _make_project(root, name):
     """Makes a folder that passes for a schema project and returns its path."""
     folder = os.path.join(str(root), f"{name}.msm.project")
     os.makedirs(folder)
-    with open(os.path.join(folder, "msm.project.json"), "w") as settings:
+    with open(os.path.join(folder, "msm.project.json"), "w", encoding="utf-8") as settings:
         json.dump({"schemaName": name}, settings)
 
     return folder

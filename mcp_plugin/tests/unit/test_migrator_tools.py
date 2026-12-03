@@ -145,6 +145,7 @@ def test_loading_the_plugin_imports_no_mcp_sdk_module():
         [*helpers.shell_command(), "--quiet-start=2", "--py", "-e", probe],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=120,
         check=False,
     )
@@ -496,6 +497,7 @@ def test_the_invocation_runs_in_the_install_with_the_venv_interpreter(
     assert child_env["VIRTUAL_ENV"] == venv_dir
     assert child_env["PATH"].startswith(os.path.join(venv_dir, "bin") + os.pathsep)
     assert "PYTHONHOME" not in child_env
+    assert child_env["PYTHONIOENCODING"] == "utf-8"
     # The gate stops a non-interactive run instead of continuing through it.
     assert child_env["MIGRATOR_BLOCK_ON_LOAD_FAILURES"] == "1"
     # The passwords reach the orchestrator through the environment ...
@@ -627,7 +629,7 @@ def test_a_gate_stop_is_recognised_from_the_report_alone(
     def fake_run(command, **kwargs):
         report_dir = os.path.join(fake_install, out_dir)
         os.makedirs(report_dir)
-        with open(os.path.join(report_dir, "report.json"), "w") as handle:
+        with open(os.path.join(report_dir, "report.json"), "w", encoding="utf-8") as handle:
             json.dump({"success": False, "message": "Stopped at the load-failure gate."}, handle)
         return subprocess.CompletedProcess(command, 1, stdout="Halting.\n", stderr="")
 

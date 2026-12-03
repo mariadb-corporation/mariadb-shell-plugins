@@ -51,7 +51,7 @@ ERRORS = {
 
 def read_fixture(name: str) -> str:
     # newline="": the CRLF case reaches the reader as it is on disk.
-    with open(FIXTURES / f"{name}.sql", newline="") as f:
+    with open(FIXTURES / f"{name}.sql", encoding="utf-8", newline="") as f:
         return f.read()
 
 
@@ -107,7 +107,7 @@ def test_a_fixture_reads_the_same_as_msm_reads_files(name):
     expected = expectation(name)
     if "error" in expected:
         return
-    with open(FIXTURES / f"{name}.sql") as f:
+    with open(FIXTURES / f"{name}.sql", encoding="utf-8") as f:
         as_msm_reads = f.read()
     assert script_format.get_script_sections(read_fixture(name)) == (
         script_format.get_script_sections(as_msm_reads)
@@ -145,7 +145,7 @@ TEMPLATE_VALUES = {
 
 
 def test_the_template_fixture_is_the_template():
-    with open(management.DEVELOPMENT_SCRIPT_TEMPLATE, newline="") as f:
+    with open(management.DEVELOPMENT_SCRIPT_TEMPLATE, encoding="utf-8", newline="") as f:
         rendered = Template(f.read()).substitute(TEMPLATE_VALUES)
         assert read_fixture("template_next") == rendered, (
             "templates/scripts/schema_next.sql changed: copy it to the fixture "
@@ -230,7 +230,7 @@ def test_a_development_script_with_a_banner_in_a_string_is_refused(tmp_path, mon
         schema_name="banners", target_path=str(tmp_path), copyright_holder="Example Ltd.", license="MIT",
     )
     dev_file = management.get_schema_development_file_path(path)
-    with open(dev_file) as f:
+    with open(dev_file, encoding="utf-8") as f:
         before = f.read()
     sql = (
         "\nCREATE TABLE notes (body TEXT);\nINSERT INTO notes VALUES ('\n"
@@ -238,7 +238,7 @@ def test_a_development_script_with_a_banner_in_a_string_is_refused(tmp_path, mon
     )
     with pytest.raises(ValueError, match="looks like the banner of MSM Section 145"):
         management.set_section_sql_content("140", sql, dev_file)
-    with open(dev_file) as f:
+    with open(dev_file, encoding="utf-8") as f:
         assert f.read() == before
     # The same text outside a string is a section of its own, as both read it.
     management.set_section_sql_content("140", "\nCREATE TABLE notes (body TEXT);\n", dev_file)

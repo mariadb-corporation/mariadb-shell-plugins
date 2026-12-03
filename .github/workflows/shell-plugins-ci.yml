@@ -48,6 +48,23 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
 
+  # Static checks from ruff.toml at the repository root: for now that every
+  # text file is opened with encoding="utf-8", since Windows would use its
+  # ANSI code page otherwise. On a hosted runner, and for every change - it
+  # takes seconds and needs neither the VM nor a server.
+  lint:
+    name: Lint (ruff)
+    needs: bypass
+    if: ${{ needs.bypass.outputs.bypass != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Pinned, so a new ruff release cannot fail a PR that changed nothing.
+      - name: Run ruff
+        run: pipx run ruff==0.17.6 check --output-format=github
+
   # Skipping this job skips the two that need it, so the VM is not started
   # and Shell-Plugins-CI-Verification reports as skipped, as it does when no
   # plugin changed.

@@ -177,7 +177,7 @@ def temp_root(tmp_path, monkeypatch):
 
 def test_every_run_of_a_user_shares_one_private_scratch_folder(temp_root):
     first = session_paths.create_scratch_dir()
-    Path(first, "dump.zip").write_text("")
+    Path(first, "dump.zip").write_text("", encoding="utf-8")
     assert session_paths.create_scratch_dir() == first
     assert os.path.isfile(os.path.join(first, "dump.zip"))
     if hasattr(os, "getuid"):

@@ -105,7 +105,7 @@ def base_hash(path) -> str:
 
 
 def script(path) -> str:
-    with open(management.get_schema_development_file_path(path)) as f:
+    with open(management.get_schema_development_file_path(path), encoding="utf-8") as f:
         return f.read()
 
 
@@ -115,7 +115,7 @@ def section(path, section_id: str) -> str:
 
 
 def breakout(path, file_name: str) -> str:
-    with open(os.path.join(path, "development", "sections", file_name)) as f:
+    with open(os.path.join(path, "development", "sections", file_name), encoding="utf-8") as f:
         return f.read()
 
 
