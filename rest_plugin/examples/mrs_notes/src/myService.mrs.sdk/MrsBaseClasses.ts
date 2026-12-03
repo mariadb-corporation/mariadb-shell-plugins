@@ -800,12 +800,12 @@ interface IMrsRoutineMetadata<BigIntParameterNames extends string[] = never,
 // authenticate() API
 
 /**
- * How the password is checked when signing in.
+ * How the password is checked when signing in. Either way the service URL must be https://: the MariaDB REST Daemon
+ * disables every authentication app unless it serves HTTPS itself.
  *
  * - "scram": the SCRAM-SHA-256 exchange, which never sends the password. Only MRS authentication apps support it.
- * - "password": the password is sent once, in the request, and checked by the server. Over an http:// service URL
- *   it goes in plain text: use "scram" there. MariaDB Internal apps support only this; MRS apps support it from the
- *   MariaDB REST Daemon version that accepts the password in one step.
+ * - "password": the password is sent once, in the request, and checked by the server. MariaDB Internal apps support
+ *   only this; MRS apps support it from the MariaDB REST Daemon version that accepts the password in one step.
  */
 export type MrsAuthenticationMechanism = "scram" | "password";
 

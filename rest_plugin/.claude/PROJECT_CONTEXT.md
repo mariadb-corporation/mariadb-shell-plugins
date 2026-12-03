@@ -362,8 +362,13 @@ packages with msm_plugin and mcp_plugin.
   sessionType}` in one POST, or `Authorization: Basic` (`curl -u`), as MariaDB Internal
   apps do. The SDKs keep SCRAM as the default for MRS apps; `mechanism: "password"`
   (TypeScript `IAuthenticateOptions`, Python `AuthenticateOptions`) sends the password in
-  one step and skips the vendor lookup. The SDKs don't check the URL's scheme: over
-  `http://` that password goes in plain text, and the docs say to use SCRAM there (user
-  decision 2026-12-03: documented, not refused). An older daemon answers the one step for
-  an MRS app without an access token, which the SDKs report. A failed sign-in clears the
+  one step and skips the vendor lookup. An older daemon answers the one step for an MRS
+  app without an access token, which the SDKs report. A failed sign-in clears the
   session's access token in both SDKs.
+- **Every sign-in needs HTTPS on the daemon itself.** The REST Daemon disables every auth
+  app (MRS: SCRAM and the one step; MariaDB Internal; OAuth) unless its own http_server
+  has `ssl` configured, checked once when it creates the app (`authorize_manager.cc`
+  `create_authentication_application`); a login then answers 400 "there is no
+  authorization application available". No localhost exception, no `X-Forwarded-Proto`:
+  a TLS-terminating proxy in front of a plain-http daemon leaves sign-in off. The SDKs
+  don't check the scheme themselves; their docs say the service URL must be https://.
