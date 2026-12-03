@@ -136,6 +136,13 @@ def snapshot_file(project_path) -> Optional[dict]:
         return json.load(f)
 
 
+def diagram_rows(project_path) -> list:
+    """The project's diagram rows, without the snapshot's: a diagram write
+    makes the snapshot where it can (with a mariadb-lsp binary)."""
+    return [row for row in modeling.read_diagram_rows(project_path)
+            if row["format"] == diagrams.DIAGRAM_FORMAT]
+
+
 def view_rows(project_path) -> list:
     """The rows of the diagrams VIEW as Section 160 holds them."""
     return modeling._view_rows(modeling._Project.load(project_path))
@@ -252,10 +259,14 @@ def test_the_snapshot_file_reads_back_and_is_checked():
     text = diagrams.dump_snapshot(snapshot)
     assert text.endswith("}\n")
     assert diagrams.load_snapshot(text, "s.json") == snapshot
-    with pytest.raises(ValueError, match="not valid JSON"):
+    with pytest.raises(diagrams.DamagedSnapshotError, match="not valid JSON"):
         diagrams.load_snapshot("{", "s.json")
-    with pytest.raises(ValueError, match="not a msm-schema/1 document"):
+    with pytest.raises(diagrams.DamagedSnapshotError, match="not a msm-schema/1 document"):
         diagrams.load_snapshot(json.dumps(diagrams.catalog_document(snapshot)), "s.json")
+    # A newer msm's snapshot is no damage: it is refused, never made again
+    with pytest.raises(ValueError, match="msm-schema/2 document") as refused:
+        diagrams.load_snapshot(json.dumps({**snapshot, "format": "msm-schema/2"}), "s.json")
+    assert not isinstance(refused.value, diagrams.DamagedSnapshotError)
 
 
 def test_a_diagram_is_checked():
@@ -633,7 +644,7 @@ def test_small_diagrams_stay_inline(project):
     assert not os.path.exists(
         os.path.join(project, "development", "sections", "160_schema_diagrams.sql")
     )
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Main"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Main"]
     # The next section's banner keeps its blank lines
     assert "}';\n\n\n-- ####" in dev_script(project)
 
@@ -641,12 +652,12 @@ def test_small_diagrams_stay_inline(project):
     assert modeling.set_diagram(project, diagram()) == []
     modeling.set_diagram(project, {**diagram(), "width": 10.0})
     modeling.set_diagram(project, diagram("Second"))
-    rows = modeling.read_diagram_rows(project)
+    rows = diagram_rows(project)
     assert [row["name"] for row in rows] == ["Main", "Second"]
     assert rows[0]["document"]["width"] == 10.0
 
     modeling.remove_diagram(project, "Main")
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Second"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Second"]
     with pytest.raises(ValueError, match="no diagram `Main`"):
         modeling.remove_diagram(project, "Main")
 
@@ -660,13 +671,13 @@ def test_a_diagram_is_renamed_with_its_pictures_and_place(project):
     modeling.set_diagram(project, diagram("Third"))
 
     assert modeling.rename_diagram(project, "Second", "  Orders  ") != []
-    rows = modeling.read_diagram_rows(project)
+    rows = diagram_rows(project)
     assert [row["name"] for row in rows] == ["Main", "Orders", "Third"]
     assert rows[1]["document"] == {**diagram("Second"), "name": "Orders"}
 
     # A change of case of the diagram itself; the picture stays
     modeling.rename_diagram(project, "Main", "main")
-    rows = modeling.read_diagram_rows(project)
+    rows = diagram_rows(project)
     assert [row["name"] for row in rows] == ["main", "Orders", "Third"]
     assert rows[0]["document"]["figures"][1]["image"] == picture
     assert rows[0]["document"]["name"] == "main"
@@ -688,7 +699,7 @@ def test_a_rename_is_refused(project, name, new_name, message):
     modeling.set_diagram(project, diagram("Second"))
     with pytest.raises(ValueError, match=re.escape(message)):
         modeling.rename_diagram(project, name, new_name)
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Main", "Second"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Main", "Second"]
 
 
 @needs_lsp
@@ -732,12 +743,15 @@ def test_large_diagrams_move_into_a_breakout_file(project):
     with open(breakout) as f:
         second = f.read()
     assert second.splitlines()[:3] == content.splitlines()[:3]
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Main", "Second"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Main", "Second"]
     # The release's expansion of the development script sees the same rows
     expanded = source.expand_source_directives(
         dev_script(project), os.path.join(project, "development")
     )[0]
-    assert len(diagrams.parse_view_sql(management.get_script_sections(expanded)["160"]["sql_content"])) == 2
+    view = diagrams.parse_view_sql(management.get_script_sections(expanded)["160"]["sql_content"])
+    assert [row["name"] for row in view if row["format"] == diagrams.DIAGRAM_FORMAT] == [
+        "Main", "Second"
+    ]
 
 
 def test_a_project_without_the_section_gets_it(project):
@@ -770,7 +784,7 @@ def test_an_include_that_would_cut_the_view_is_refused(project):
     # Counted from the end, it does
     management.set_section_sql_content("160", "SOURCE './sections/160.sql'[ln2:ln-2];", dev_file)
     modeling.set_diagram(project, diagram())
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Main"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Main"]
     with open(os.path.join(sections_dir, "160.sql")) as f:
         content = f.read()
     assert content.startswith("-- header\n") and content.endswith("\n-- footer\n")
@@ -789,7 +803,7 @@ def test_an_include_can_be_refused(project):
         modeling.read_diagram_rows(project)
     # The check gives the path to use
     with source.checked_includes(lambda path: path):
-        assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Main"]
+        assert [row["name"] for row in diagram_rows(project)] == ["Main"]
 
 
 def test_a_bad_inline_size_setting_is_refused():
@@ -810,8 +824,8 @@ def test_without_the_binary_there_is_no_snapshot(project, tmp_path):
 
 @needs_lsp
 def test_the_snapshot_is_made_from_the_create_statements(project):
-    modeling.set_diagram(project, diagram(tables=("customer", "orders")))
     result = modeling.update_schema_definition(project)
+    modeling.set_diagram(project, diagram(tables=("customer", "orders")))
     assert result["tables"] == 3
     assert result["changed_diagrams"] == []
     # A new project names MariaDB's collations only
@@ -892,18 +906,86 @@ def test_a_snapshot_in_the_view_moves_into_its_file(project):
     ]
 
 
+def catalog_of(project_path) -> Optional[dict]:
+    """The catalog row's document in the diagrams VIEW, or None."""
+    return next((row["document"] for row in view_rows(project_path)
+                 if row["format"] == diagrams.CATALOG_FORMAT), None)
+
+
 @needs_lsp
-def test_a_damaged_snapshot_file_is_refused_until_made_again(project):
+def test_a_damaged_snapshot_file_is_ignored_and_made_again(project):
     modeling.update_schema_definition(project)
+    snapshot = snapshot_file(project)
     with open(helpers.snapshot_path(project), "w") as f:
-        f.write("{ not json")
-    with pytest.raises(ValueError, match="is not valid JSON"):
-        modeling.read_diagram_rows(project)
-    # A deleted one is made again, the catalog the VIEW holds is no snapshot
-    os.remove(helpers.snapshot_path(project))
-    assert modeling.list_diagrams(project)["schema_definition"] is None
+        f.write("<<<<<<< HEAD\n{ not json")
+
+    # Read: no snapshot, and a warning that says why
+    with modeling.collected_warnings() as warnings:
+        assert modeling.list_diagrams(project)["schema_definition"] is None
+    assert len(warnings) == 1 and "is not valid JSON" in warnings[0]
+
+    # The next write makes it again, and says so
+    with modeling.collected_warnings() as warnings:
+        files = modeling.set_diagram(project, diagram())
+    assert helpers.snapshot_path(project) in files
+    assert diagrams.without_place(snapshot_file(project)) == diagrams.without_place(snapshot)
+    assert catalog_of(project) == diagrams.catalog_document(snapshot)
+    assert len(warnings) == 2 and "was made from the development script" in warnings[1]
+
+    # update_schema_definition answers with it among its warnings
+    with open(helpers.snapshot_path(project), "w") as f:
+        f.write("[]")
+    result = modeling.update_schema_definition(project)
+    assert any("is not a msm-schema/1 document" in warning for warning in result["warnings"])
+    assert diagrams.without_place(snapshot_file(project)) == diagrams.without_place(snapshot)
+
+
+@needs_lsp
+def test_a_diagram_write_without_a_snapshot_file_makes_it(project):
     modeling.update_schema_definition(project)
-    assert modeling.list_diagrams(project)["schema_definition"]["current"] is True
+    snapshot = snapshot_file(project)
+    # A clone that has not got the file: the VIEW still holds the catalog
+    os.remove(helpers.snapshot_path(project))
+    modeling.set_diagram(project, diagram())
+    assert diagrams.without_place(snapshot_file(project)) == diagrams.without_place(snapshot)
+    assert catalog_of(project) == diagrams.catalog_document(snapshot)
+
+
+@needs_lsp
+def test_a_snapshot_that_cannot_be_made_leaves_the_catalog(project, monkeypatch):
+    modeling.update_schema_definition(project)
+    catalog = catalog_of(project)
+    os.remove(helpers.snapshot_path(project))
+
+    def no_binary(lsp_path=None):
+        raise ValueError("No mariadb-lsp binary.")
+
+    monkeypatch.setattr(lsp, "require_lsp", no_binary)
+    with modeling.collected_warnings() as warnings:
+        modeling.set_diagram(project, diagram())
+    assert snapshot_file(project) is None
+    assert catalog_of(project) == catalog
+    assert len(warnings) == 1 and "No mariadb-lsp binary." in warnings[0]
+
+
+def test_a_newer_snapshot_file_is_not_overwritten(project):
+    with open(helpers.snapshot_path(project), "w") as f:
+        f.write(json.dumps({"format": "msm-schema/2"}))
+    with pytest.raises(ValueError, match="update msm"):
+        modeling.set_diagram(project, diagram())
+    assert snapshot_file(project) == {"format": "msm-schema/2"}
+
+
+def test_the_shell_answers_carry_the_warnings(project):
+    from msm_plugin import modeling as msm_modeling
+
+    with open(helpers.snapshot_path(project), "w") as f:
+        f.write("{")
+    listing = msm_modeling.list_schema_diagrams(schema_project_path=project)
+    assert "is not valid JSON" in listing["warnings"][0]
+    # Without warnings the answer is as it was
+    os.remove(helpers.snapshot_path(project))
+    assert "warnings" not in msm_modeling.list_schema_diagrams(schema_project_path=project)
 
 
 def test_mysql_collations_are_warned_about_with_their_mariadb_counterpart():
@@ -1165,7 +1247,7 @@ def test_a_diagram_can_be_given_as_a_file(project, tmp_path):
     path = tmp_path / "diagram.json"
     path.write_text(json.dumps(diagram("File")))
     wrappers.set_schema_diagram(document_file=str(path), schema_project_path=project)
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["File"]
+    assert [row["name"] for row in diagram_rows(project)] == ["File"]
     with pytest.raises(ValueError, match="not both"):
         wrappers.set_schema_diagram(diagram(), document_file=str(path), schema_project_path=project)
     path.write_text("{")
@@ -1185,7 +1267,7 @@ def test_one_function_takes_every_diagram_action(project):
     edit = wrappers.edit_schema_diagram
     assert edit("set", document=diagram("Main"), schema_project_path=project)["files"]
     assert edit("rename", "Main", new_name="Orders", schema_project_path=project)["files"]
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Orders"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Orders"]
 
     refusals = [
         (("layout", "Orders"), {"new_name": "X"},
@@ -1200,7 +1282,7 @@ def test_one_function_takes_every_diagram_action(project):
     for args, kwargs, message in refusals:
         with pytest.raises(ValueError, match=message):
             edit(*args, schema_project_path=project, **kwargs)
-    assert [row["name"] for row in modeling.read_diagram_rows(project)] == ["Orders"]
+    assert [row["name"] for row in diagram_rows(project)] == ["Orders"]
 
     assert edit("remove", "Orders", schema_project_path=project, lsp_path=None)["files"]
-    assert modeling.read_diagram_rows(project) == []
+    assert diagram_rows(project) == []

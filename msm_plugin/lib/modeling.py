@@ -38,6 +38,8 @@ holds the snapshot itself, which is read as the snapshot until the next
 write moves it into the file.
 """
 
+import contextlib
+import contextvars
 import os
 import shutil
 import uuid
@@ -57,6 +59,35 @@ SNAPSHOT_FILE_NAME = "schema_definition.json"
 
 # Every file of a SOURCE directive is read through source.read_include, so a
 # caller that has to check them sets source.checked_includes() around the call.
+
+# The warnings of the call collected_warnings() runs, None outside of one.
+_warnings = contextvars.ContextVar("msm_modeling_warnings", default=None)
+
+
+@contextlib.contextmanager
+def collected_warnings():
+    """Collects what msm warns about on its way: a snapshot file that was
+    damaged, or made again. A collection inside another one adds to it.
+
+    Yields:
+        The list of warnings, filled as the call runs.
+    """
+    outer = _warnings.get()
+    if outer is not None:
+        yield outer
+        return
+    token = _warnings.set([])
+    try:
+        yield _warnings.get()
+    finally:
+        _warnings.reset(token)
+
+
+def _warn(message: str) -> None:
+    """Adds a warning to the collection, once; outside of one it goes."""
+    collected = _warnings.get()
+    if collected is not None and message not in collected:
+        collected.append(message)
 
 
 def _section_directive(sql_content: str) -> Optional[tuple]:
@@ -160,19 +191,27 @@ def _rows(project: _Project) -> list:
 
     The snapshot is the file's; without the file, that of a VIEW written
     before the snapshot moved out of it (taken as is, and moved into the
-    file by the next _write).
+    file by the next _write). A damaged file counts as none, with a
+    warning: the next _write makes the snapshot again.
 
     Raises:
-        ValueError: For a snapshot file that is not one.
+        ValueError: For a snapshot file of another msm-schema version.
     """
-    if project.snapshot_text is None:
+    document = None
+    if project.snapshot_text is not None:
+        try:
+            document = diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
+        except diagrams.DamagedSnapshotError as e:
+            _warn(
+                f"{e} msm ignores it and makes it again from the development script "
+                "with the next change (or msm.updateSchemaDefinition)."
+            )
+    if document is None:
         rows = _view_rows(project, (diagrams.CATALOG_FORMAT,))
         snapshot = _schema_row(rows)
     else:
         rows = _view_rows(project, (diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT))
-        snapshot = diagrams.schema_row(
-            diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
-        )
+        snapshot = diagrams.schema_row(document)
     return ([snapshot] if snapshot is not None else []) + _view_own_rows(rows)
 
 
@@ -290,8 +329,8 @@ def _write(project: _Project, rows: list) -> list:
     directive selects is replaced, its header and footer stay. An inline
     section stays inline while the VIEW fits maxInlineSectionSize; a larger
     one moves into the breakout file sections/160_schema_diagrams.sql. A file
-    that would not change is not written. Rows without the snapshot's leave
-    the snapshot file as it is and the VIEW without a catalog.
+    that would not change is not written. Rows without the snapshot's (its
+    file missing or damaged) get it made first, see _snapshot_for_write().
 
     The snapshot's positions are those of the script as it is: where the
     section's new body has another number of lines (an inline VIEW that
@@ -307,9 +346,14 @@ def _write(project: _Project, rows: list) -> list:
         "\n", 0, project.sections[DIAGRAMS_SECTION_ID]["end_position"]
     )
     schema = _schema_row(rows)
+    catalog = None
+    if schema is None:
+        schema, rows, catalog = _snapshot_for_write(project, rows)
     view_rows = _view_own_rows(rows)
     if schema is not None:
         view_rows.insert(0, diagrams.catalog_row(schema["document"]))
+    elif catalog is not None:
+        view_rows.insert(0, catalog)
 
     breakout, sections = _plan_write(project, view_rows)
     script = script_format.join_sections(sections)
@@ -343,6 +387,35 @@ def _write(project: _Project, rows: list) -> list:
     if snapshot_written:
         written.append(project.snapshot_file)
     return written
+
+
+def _snapshot_for_write(project: _Project, rows: list) -> tuple:
+    """For a write of rows without a snapshot (its file missing or damaged):
+    the snapshot made from the development script, so the VIEW keeps a
+    catalog. Where it cannot be made (no mariadb-lsp binary, a statement it
+    cannot read), the VIEW's catalog stays as it is, with a warning.
+
+    Returns:
+        (the snapshot's row or None, the rows, the catalog row to keep or None).
+    """
+    try:
+        _, rows, _ = _replace_snapshot(project, rows)
+    except ValueError as e:
+        _warn(
+            f"The project has no schema snapshot and it could not be made: {e} The "
+            "diagrams VIEW keeps its catalog as it was; make the snapshot with "
+            "msm.updateSchemaDefinition."
+        )
+        catalog = next(
+            (row for row in _view_rows(project) if row["format"] == diagrams.CATALOG_FORMAT),
+            None,
+        )
+        return None, rows, catalog
+    _warn(
+        f"The project had no schema snapshot, so `{project.snapshot_file}` was made "
+        "from the development script."
+    )
+    return _schema_row(rows), rows, None
 
 
 def _write_targets(project: _Project) -> list:
@@ -584,12 +657,13 @@ def update_schema_definition(schema_project_path: str, lsp_path: str = None) -> 
         diagrams that changed, the files written and warnings about what
         the schema should not keep (diagrams.mysql_collation_warnings).
     """
-    project = _Project.load(schema_project_path)
-    document, rows, changed = _replace_snapshot(project, _rows(project), lsp_path)
-    result = {kind: len(document[kind]) for kind in diagrams.SCHEMA_OBJECT_KINDS}
-    result["changed_diagrams"] = changed
-    result["files"] = _write(project, rows)
-    result["warnings"] = diagrams.mysql_collation_warnings(document)
+    with collected_warnings() as warnings:
+        project = _Project.load(schema_project_path)
+        document, rows, changed = _replace_snapshot(project, _rows(project), lsp_path)
+        result = {kind: len(document[kind]) for kind in diagrams.SCHEMA_OBJECT_KINDS}
+        result["changed_diagrams"] = changed
+        result["files"] = _write(project, rows)
+    result["warnings"] = warnings + diagrams.mysql_collation_warnings(document)
     return result
 
 

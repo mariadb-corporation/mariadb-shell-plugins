@@ -46,6 +46,22 @@ def _plain(value):
     return value
 
 
+def _warned(call, *args, **kwargs):
+    """Runs a lib call, with what msm warns about on its way (a damaged
+    schema snapshot file, one made again): a dict answer gets the warnings
+    as `warnings`, an interactive shell prints them."""
+    with lib.modeling.collected_warnings() as warnings:
+        result = call(*args, **kwargs)
+    if warnings:
+        if isinstance(result, dict):
+            given = result.setdefault("warnings", [])
+            given.extend(warning for warning in warnings if warning not in given)
+        if lib.core.get_interactive_default():
+            for warning in warnings:
+                print(f"WARNING: {warning}")
+    return result
+
+
 def _json_argument(value, kwargs: dict, name: str, what: str):
     """An argument given as itself or, on the command line, as a JSON file
     (the keyword argument <name>_file)."""
@@ -84,7 +100,7 @@ def list_schema_diagrams(**kwargs) -> dict:
         script as it is now (None without a snapshot), and diagrams: their names, figure and
         connection counts.
     """
-    result = lib.modeling.list_diagrams(_project(kwargs))
+    result = _warned(lib.modeling.list_diagrams, _project(kwargs))
     if lib.core.get_interactive_default():
         schema = result["schema_definition"]
         if schema is None:
@@ -115,7 +131,7 @@ def get_schema_diagrams(**kwargs) -> list:
         The rows, each name, format (msm-schema/1 for the snapshot, msm-diagram/1 for a
         diagram) and the document.
     """
-    return lib.modeling.get_diagram_rows(_project(kwargs), kwargs.get("diagram"))
+    return _warned(lib.modeling.get_diagram_rows, _project(kwargs), kwargs.get("diagram"))
 
 
 @plugin_function("msm.get.schemaDiagramImage", shell=True, cli=True, web=True)
@@ -200,7 +216,9 @@ def set_schema_diagram(document: dict = None, **kwargs) -> list:
     document = _json_argument(document, kwargs, "document", "diagram")
     if document is None:
         raise ValueError("No diagram given: pass document or document_file.")
-    return lib.modeling.set_diagram(_project(kwargs), _plain(document), kwargs.get("base_hash"))
+    return _warned(
+        lib.modeling.set_diagram, _project(kwargs), _plain(document), kwargs.get("base_hash")
+    )
 
 
 @plugin_function("msm.editSchema", shell=True, cli=True, web=True)
@@ -241,8 +259,8 @@ def edit_schema(edits: list = None, base_hash: str = None, **kwargs) -> dict:
     edits = _json_argument(edits, kwargs, "edits", "edits")
     if base_hash is None:
         raise ValueError("No base_hash given: the source_hash of the snapshot the edits are for.")
-    return lib.editing.edit_schema(
-        _project(kwargs), _plain(edits), base_hash, kwargs.get("lsp_path")
+    return _warned(
+        lib.editing.edit_schema, _project(kwargs), _plain(edits), base_hash, kwargs.get("lsp_path")
     )
 
 
@@ -324,8 +342,8 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
         object (and file, line, replaced for a CREATE) for a REST item.
     """
     statements = _json_argument(statements, kwargs, "statements", "statements")
-    return lib.statement_changes.apply_statements(
-        _project(kwargs), _plain(statements), base_hash, expect=_plain(kwargs.get("expect")),
+    return _warned(
+        lib.statement_changes.apply_statements, _project(kwargs), _plain(statements), base_hash, expect=_plain(kwargs.get("expect")),
         renames=_plain(kwargs.get("renames")),
         dropped_columns=_plain(kwargs.get("dropped_columns")),
         replaces=_plain(kwargs.get("replaces")), lsp_path=kwargs.get("lsp_path"),
@@ -380,7 +398,7 @@ def remove_schema_diagram(name: str, **kwargs) -> list:
     Returns:
         The files written.
     """
-    return lib.modeling.remove_diagram(_project(kwargs), name)
+    return _warned(lib.modeling.remove_diagram, _project(kwargs), name)
 
 
 @plugin_function("msm.renameSchemaDiagram", shell=True, cli=True, web=True)
@@ -401,7 +419,7 @@ def rename_schema_diagram(name: str, new_name: str, **kwargs) -> list:
     Returns:
         The files written.
     """
-    return lib.modeling.rename_diagram(_project(kwargs), name, new_name)
+    return _warned(lib.modeling.rename_diagram, _project(kwargs), name, new_name)
 
 
 @plugin_function("msm.createSchemaDiagram", shell=True, cli=True, web=True)
@@ -437,7 +455,8 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
     Returns:
         The diagram's name, its number of figures and connections, and the files written.
     """
-    result = lib.modeling.create_diagram(
+    result = _warned(
+        lib.modeling.create_diagram,
         _project(kwargs),
         name,
         kwargs.get("tables"),
@@ -492,7 +511,8 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
         and groups they show), the number of connections added, and the files written.
     """
     keep_placed = kwargs.get("keep_placed")
-    result = lib.modeling.layout_diagram(
+    result = _warned(
+        lib.modeling.layout_diagram,
         _project(kwargs),
         name,
         kwargs.get("tables"),
@@ -528,6 +548,13 @@ _DIAGRAM_ACTIONS = {
 
 
 def edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
+    """Creates, lays out, sets, edits, renames or removes a diagram (the mcp
+    tool msm.edit_schema_diagram), see _edit_schema_diagram(); the answer
+    has warnings where msm gave any (_warned)."""
+    return _warned(_edit_schema_diagram, action, name, **kwargs)
+
+
+def _edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
     """Creates, lays out, sets, edits, renames or removes a diagram (the mcp
     tool msm.edit_schema_diagram).
 

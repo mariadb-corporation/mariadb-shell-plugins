@@ -161,6 +161,12 @@ As built (this section was rewritten to match the code).
   file joins `files` only when written. `_write_targets(project)` lists the
   files `_write` may write, so `editing.write_texts` puts back exactly
   those on failure.
+- A write without a snapshot (its file missing, e.g. a clone without it,
+  or damaged, e.g. merge conflict markers) makes it first
+  (`_snapshot_for_write`); without mariadb-lsp the VIEW keeps its catalog
+  row and the answer warns. A damaged file is ignored on reads with a
+  warning; another `msm-schema/N` is refused. Warnings reach dict answers
+  as `warnings` (`modeling.collected_warnings`, the wrappers' `_warned`).
 - `keeping_snapshot_current` writes the catalog's new `source_hash` into the
   VIEW too, so the VIEW's catalog and the file never disagree; the
   development script is rewritten for the copyright years anyway.

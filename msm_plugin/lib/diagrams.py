@@ -56,6 +56,7 @@ from msm_plugin.lib import rest_paths
 
 DIAGRAMS_VIEW = "msm_schema_diagrams"
 SCHEMA_FORMAT = "msm-schema/1"
+_SCHEMA_FORMAT_PREFIX = SCHEMA_FORMAT.split("/")[0] + "/"
 CATALOG_FORMAT = "msm-catalog/1"
 DIAGRAM_FORMAT = "msm-diagram/1"
 SCHEMA_ROW_NAME = "schema_definition"
@@ -137,22 +138,33 @@ def dump_snapshot(document: dict) -> str:
     return json.dumps(document, indent=1, ensure_ascii=False) + "\n"
 
 
+class DamagedSnapshotError(ValueError):
+    """The snapshot's file is no snapshot at all: not JSON (a merge's
+    conflict markers, say), or JSON of something else."""
+
+
 def load_snapshot(text: str, path: str) -> dict:
     """Reads the development snapshot's project file.
 
     Raises:
-        ValueError: For a file that is no msm-schema/1 document: it is
-            msm's own, so it is never taken for none.
+        DamagedSnapshotError: For a file that is no snapshot. It is made
+            from the development script, so it can be made again.
+        ValueError: For a snapshot of another msm-schema version: one a
+            newer msm wrote is not to be overwritten by an older one.
     """
     try:
         document = json.loads(text)
     except ValueError as e:
-        raise ValueError(f"The schema snapshot `{path}` is not valid JSON: {e}") from e
-    if not isinstance(document, dict) or document.get("format") != SCHEMA_FORMAT:
+        raise DamagedSnapshotError(
+            f"The schema snapshot `{path}` is not valid JSON: {e}."
+        ) from e
+    found = document.get("format") if isinstance(document, dict) else None
+    if not isinstance(found, str) or not found.startswith(_SCHEMA_FORMAT_PREFIX):
+        raise DamagedSnapshotError(f"The schema snapshot `{path}` is not a {SCHEMA_FORMAT} document.")
+    if found != SCHEMA_FORMAT:
         raise ValueError(
-            f"The schema snapshot `{path}` is not a {SCHEMA_FORMAT} document. It is "
-            "made from the development script: delete it and make it again "
-            "(msm.updateSchemaDefinition)."
+            f"The schema snapshot `{path}` is a {found} document, which this msm "
+            f"does not read (it reads {SCHEMA_FORMAT}): update msm."
         )
     return document
 

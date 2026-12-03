@@ -1034,6 +1034,12 @@ def test_project_settings_are_changed_through_the_tool(project_lists, allowed_te
         _call(tools, "msm.set_project_settings", {"schemaName": "other"}, path)
 
 
+def _diagram_names(rows: list) -> list:
+    """The diagrams' names of rows; a diagram write makes the schema
+    snapshot where it can (with a mariadb-lsp binary), so it may be among them."""
+    return [row["name"] for row in rows if row["format"] == "msm-diagram/1"]
+
+
 def test_diagrams_are_kept_through_the_tools(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
@@ -1047,13 +1053,13 @@ def test_diagrams_are_kept_through_the_tools(project_lists, allowed_temp_dir):
     assert listed["diagrams"][0].pop("hash").startswith("sha256:")
     assert listed["diagrams"] == [{"name": "Main", "figures": 1, "connections": 0}]
     rows = _call(tools, "msm.get_schema_diagrams", path, "Main")
-    assert [row["name"] for row in rows] == ["Main"]
+    assert _diagram_names(rows) == ["Main"]
 
     with pytest.raises(Exception, match="format"):
         _set_diagram(tools, path, {**_diagram(), "format": "mwb-diagram/1"})
 
     _call(tools, "msm.edit_schema_diagram", "rename", "Main", path, new_name="Orders")
-    assert [row["name"] for row in _call(tools, "msm.get_schema_diagrams", path, all_rows=True)] == [
+    assert _diagram_names(_call(tools, "msm.get_schema_diagrams", path, all_rows=True)) == [
         "Orders"
     ]
     with pytest.raises(Exception, match="no diagram `Main`"):
@@ -1067,7 +1073,7 @@ def test_diagrams_are_kept_through_the_tools(project_lists, allowed_temp_dir):
         _call(tools, "msm.edit_schema_diagram", "remove", schema_project_path=path)
     with pytest.raises(Exception, match="diagram or all_rows"):
         _call(tools, "msm.get_schema_diagrams", path, "Main", True)
-    assert _call(tools, "msm.get_schema_diagrams", path, all_rows=True) == []
+    assert _diagram_names(_call(tools, "msm.get_schema_diagrams", path, all_rows=True)) == []
 
 
 def test_a_diagram_is_edited_against_the_hash_it_was_read_with(project_lists, allowed_temp_dir):
