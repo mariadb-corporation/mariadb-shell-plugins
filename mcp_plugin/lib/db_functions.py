@@ -3483,8 +3483,11 @@ def _register_connection_management_tools(tool) -> None:
         Args:
             uri: The connection URI to store, for example
                 mariadb://user@host:3306. A URI with no scheme is stored as
-                mariadb://, the MariaDB client-server protocol; give
-                mariadb+ssh:// to reach the server through an SSH tunnel. It
+                mariadb://, which requires TLS and verifies the server
+                certificate like the mariadb client; give mysql:// for a
+                MySQL server, whose self-signed certificate a mariadb://
+                connection cannot verify, and mariadb+ssh:// to reach the
+                server through an SSH tunnel. It
                 must NOT carry a password - normalization strips one, so it
                 would be stored without a password at all; pass it as the
                 password argument instead.
@@ -3754,8 +3757,9 @@ def _register_connection_management_tools(tool) -> None:
         Args:
             uri: The connection URI to try, for example
                 mariadb://user@host:3306. A URI with no scheme is read as
-                mariadb://. As with db.add_connection it must not carry a
-                password.
+                mariadb://; a MySQL server needs mysql://, as with
+                db.add_connection, which also says why. It must not carry a
+                password either.
             password: The password to try. Left out, the password already
                 stored for this connection is used - which is what lets an
                 editor test a connection the user has not retyped the password

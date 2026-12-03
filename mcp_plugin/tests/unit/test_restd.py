@@ -352,7 +352,7 @@ def test_the_windows_prefix_takes_localappdata_as_the_extension_does(monkeypatch
     """Only one not set at all falls back to ~/AppData/Local."""
     monkeypatch.delenv("MARIADB_RESTD_PREFIX", raising=False)
     monkeypatch.setenv("LOCALAPPDATA", "")
-    monkeypatch.setattr(restd.os, "name", "nt")
+    monkeypatch.setattr(restd, "os", helpers.OsNamed("nt"))
     try:
         empty = restd.install_prefix()
         monkeypatch.delenv("LOCALAPPDATA")
@@ -1381,7 +1381,7 @@ def test_on_windows_the_prerelease_is_asked_for_through_the_environment(monkeypa
 
     _stub_installer(monkeypatch, run)
     monkeypatch.delenv("MARIADB_RESTD_PRERELEASE", raising=False)
-    monkeypatch.setattr(restd_install.os, "name", "nt")
+    monkeypatch.setattr(restd_install, "os", helpers.OsNamed("nt"))
     try:
         restd_install.install()
     finally:
@@ -1396,10 +1396,10 @@ def test_the_install_script_is_the_pinned_releases_own_as_the_shells_is(monkeypa
     """At the release's tag, as the extension's installScriptUrl; else on main."""
     base = "https://github.com/mariadb-corporation/rest-daemon/raw/"
     monkeypatch.setattr(restd_install, "INSTALL_SCRIPT_BASE_URL", _REAL_INSTALL_SCRIPT_BASE_URL)
-    monkeypatch.setattr(restd_install.os, "name", "posix")
+    monkeypatch.setattr(restd_install, "os", helpers.OsNamed("posix"))
     try:
         posix = (restd_install.script_url("v26.10.1"), restd_install.script_url())
-        monkeypatch.setattr(restd_install.os, "name", "nt")
+        monkeypatch.setattr(restd_install, "os", helpers.OsNamed("nt"))
         windows = restd_install.script_url("v26.10.1")
     finally:
         monkeypatch.undo()
@@ -1416,7 +1416,7 @@ def test_install_sh_is_run_with_posix_sh_as_the_shells_is(monkeypatch):
         return _Completed()
 
     _stub_installer(monkeypatch, run)
-    monkeypatch.setattr(restd_install.os, "name", "posix")
+    monkeypatch.setattr(restd_install, "os", helpers.OsNamed("posix"))
     try:
         restd_install.install("v1")
     finally:
@@ -1435,7 +1435,7 @@ def test_install_ps1_is_run_remote_signed_as_the_shells_is(monkeypatch):
         return _Completed()
 
     _stub_installer(monkeypatch, run)
-    monkeypatch.setattr(restd_install.os, "name", "nt")
+    monkeypatch.setattr(restd_install, "os", helpers.OsNamed("nt"))
     try:
         restd_install.install("v1")
     finally:

@@ -534,7 +534,7 @@ def test_deploy_description_recommends_no_password():
 
 def test_stop_uses_the_password_deploy_stored(monkeypatch):
     """Windows asks for the shutdown with root's password; the caller has none."""
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(
         monkeypatch,
@@ -556,7 +556,7 @@ def test_stop_uses_the_password_deploy_stored(monkeypatch):
 
 def test_stop_off_windows_does_not_read_the_store(monkeypatch):
     """Elsewhere the shell ignores the password, so none is looked up."""
-    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("posix"))
     calls = []
     stop = _registered(
         monkeypatch,
@@ -574,7 +574,7 @@ def test_stop_off_windows_does_not_read_the_store(monkeypatch):
 
 def test_stop_without_a_stored_password_passes_none(monkeypatch):
     """A sandbox deployed by hand has no connection; the shell does without."""
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(monkeypatch, False, calls, [])["sandbox.stop"]
 
@@ -585,7 +585,7 @@ def test_stop_without_a_stored_password_passes_none(monkeypatch):
 
 def test_stop_with_a_secret_gone_from_the_store_passes_none(monkeypatch):
     """The connection is registered but its secret was deleted since."""
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(
         monkeypatch,
@@ -605,7 +605,7 @@ def test_stop_with_a_failing_lookup_passes_none(monkeypatch):
     """The same connection stored under two spellings must not break stop."""
     import mysqlsh
 
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(monkeypatch, False, calls, [])["sandbox.stop"]
 

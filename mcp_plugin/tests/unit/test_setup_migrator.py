@@ -42,6 +42,7 @@ import pytest
 import mysqlsh
 
 from mcp_plugin.lib import general, setup_migrator, setup_prompts
+import mcp_plugin.tests.unit.helpers as helpers
 
 
 def _write_archive(archive_path, entries):
@@ -472,7 +473,7 @@ def test_the_tooling_is_not_offered_on_windows(migrator_data_path, monkeypatch):
     assert os.name != "nt", "this test assumes the suite does not run on Windows"
     assert setup_migrator.is_supported() is True
 
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(setup_migrator, "os", helpers.OsNamed("nt"))
     assert setup_migrator.is_supported() is False
 
 

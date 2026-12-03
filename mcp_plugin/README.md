@@ -39,8 +39,11 @@ Everything below can also be given as command-line options instead, for use wher
 is no terminal — see [Non-interactive setup](#non-interactive-setup).
 
 - **Connections**: enter a MariaDB connection URI (e.g.
-  `mariadb://user@host:3306`). A URI with no scheme is read as `mariadb://`;
-  give `mariadb+ssh://` to reach the server through an SSH tunnel. The
+  `mariadb://user@host:3306`). A URI with no scheme is read as `mariadb://`,
+  which requires TLS and verifies the server certificate like the mariadb
+  client; give `mysql://` for a MySQL server, whose self-signed certificate a
+  `mariadb://` connection cannot verify, and `mariadb+ssh://` to reach the
+  server through an SSH tunnel. The
   password is prompted for and the connection is verified with `shell.open_session()`
   before the password is stored in the shell secret store under the key
   `MCP:CONN:<uri>`, with the URI normalized first (see below), so that one
