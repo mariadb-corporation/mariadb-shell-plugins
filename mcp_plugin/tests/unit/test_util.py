@@ -650,7 +650,7 @@ def test_an_error_before_a_success_is_a_message(fake_shell, monkeypatch):
     (None, True), (-9, True), (1, False), (10, False), (0xC0000005, False),
 ])
 def test_what_is_a_crash(monkeypatch, returncode, crashed):
-    monkeypatch.setattr(util_process.os, "name", "posix")
+    monkeypatch.setattr(util_process, "os", helpers.OsNamed("posix"))
     assert util_process._crashed(returncode) is crashed
 
 
@@ -659,7 +659,7 @@ def test_what_is_a_crash(monkeypatch, returncode, crashed):
 ])
 def test_what_is_a_crash_on_windows(monkeypatch, returncode, crashed):
     # a crash there is an exception code, which is positive
-    monkeypatch.setattr(util_process.os, "name", "nt")
+    monkeypatch.setattr(util_process, "os", helpers.OsNamed("nt"))
     assert util_process._crashed(returncode) is crashed
 
 
