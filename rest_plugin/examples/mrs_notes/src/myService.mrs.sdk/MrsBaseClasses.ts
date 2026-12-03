@@ -249,7 +249,8 @@ export class MrsBaseSession {
             } else {
                 const result = await response.json() as IMrsAuthSuccessResponse;
 
-                if (result.accessToken === undefined) {
+                // null too: no token is no sign-in
+                if (result.accessToken == null) {
                     this.accessToken = undefined;
 
                     return {
@@ -341,7 +342,8 @@ export class MrsBaseSession {
                 } else {
                     const result = await response.json() as IMrsAuthSuccessResponse;
 
-                    if (result.accessToken === undefined) {
+                    // null too: no token is no sign-in
+                    if (result.accessToken == null) {
                         this.accessToken = undefined;
 
                         return {
@@ -1626,8 +1628,13 @@ export class MrsAuthenticate {
 
             return result;
         } finally {
-            if (result?.jwt === undefined) {
+            if (result?.jwt == null) {
+                // signed out: no token, and no app it is for
                 this.service.session.accessToken = undefined;
+                this.service.session.authApp = undefined;
+            } else {
+                // the one-step sign-in doesn't set it on the way, as SCRAM's first step does
+                this.service.session.authApp = this.authApp;
             }
         }
     };

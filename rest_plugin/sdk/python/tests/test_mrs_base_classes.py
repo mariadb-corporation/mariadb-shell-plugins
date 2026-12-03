@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import decimal
+import http.client
 import json
 import os
 import ssl
@@ -1418,7 +1419,11 @@ async def test_a_failed_sign_in_forgets_the_earlier_token(
     "failure",
     [
         pytest.param(URLError("The network is down."), id="no answer"),
+        pytest.param(http.client.RemoteDisconnected("closed"), id="dropped connection"),
+        pytest.param(KeyError("salt"), id="challenge without a salt"),
+        pytest.param(ValueError("Expecting value"), id="answer not JSON"),
         pytest.param({}, id="SCRAM answer without a token"),
+        pytest.param({"access_token": None}, id="SCRAM answer with a null token"),
         pytest.param(asyncio.CancelledError(), id="cancelled"),
     ],
 )

@@ -191,14 +191,32 @@ describe("MRS SDK API", () => {
                 expect(result).toEqual({ authApp, jwt: "abc" });
             });
 
-            it("reports a server that returns no access token", async () => {
+            it.each([
+                ["no access token", {}],
+                ["a null access token", { accessToken: null }],
+            ])("reports a server that returns %s", async (_, answer) => {
                 FetchMock.clear();
-                FetchMock.push({ matchUrl: "/foo/authentication/login", response: JSON.stringify({}) });
+                FetchMock.push({ matchUrl: "/foo/authentication/login", response: JSON.stringify(answer) });
                 const query = new MrsAuthenticate(service, authApp, username, password, undefined, "password");
 
                 const result = await query.submit();
                 expect(result.errorCode).toBe(401);
                 expect(result.errorMessage).toMatch(/answered without an access token/);
+                expect(service.session.accessToken).toBeUndefined();
+            });
+
+            it("names the app it signed in to, as SCRAM does", async () => {
+                service.session.authApp = "the app before";
+                FetchMock.clear();
+                FetchMock.push({
+                    matchUrl: "/foo/authentication/login",
+                    response: JSON.stringify({ accessToken: "abc" }),
+                });
+                const query = new MrsAuthenticate(service, authApp, username, password, undefined, "password");
+
+                await query.submit();
+                expect(service.session.authApp).toBe(authApp);
+                delete service.session.authApp;
             });
         });
 
@@ -274,6 +292,8 @@ describe("MRS SDK API", () => {
                 expect(result.errorCode).toBe(401);
                 expect(result.errorMessage).toMatch(/answered without an access token/);
                 expect(service.session.accessToken).toBeUndefined();
+                // signed out: no app either, though SCRAM's first step had named the new one
+                expect(service.session.authApp).toBeUndefined();
             });
 
             it("keeps the session where the app does not exist", async () => {

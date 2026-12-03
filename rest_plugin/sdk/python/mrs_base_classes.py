@@ -32,6 +32,7 @@ import base64
 import datetime
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import random
@@ -67,7 +68,6 @@ from typing import (
     get_origin,
 )
 from types import GenericAlias, NoneType, UnionType
-from urllib.error import URLError
 from urllib.parse import urlencode, quote
 from urllib.request import HTTPError, Request, urlopen
 
@@ -2307,7 +2307,9 @@ class MrsAuthenticate:
         """
         try:
             submit = await self._choose_submit()
-        except URLError as err:
+        except AuthenticationError:
+            raise
+        except _SIGN_IN_ERRORS as err:
             raise AuthenticationError(msg=str(err)) from err
 
         signed_in = False
@@ -2319,8 +2321,11 @@ class MrsAuthenticate:
                 )
             self._service._session["access_token"] = access_token
             signed_in = True
-        except URLError as err:
-            # an HTTPError (a refused sign-in) or no answer at all
+        except AuthenticationError:
+            raise
+        except _SIGN_IN_ERRORS as err:
+            # refused (HTTPError), no answer or a broken one, an answer that is
+            # not what the sign-in expects
             raise AuthenticationError(msg=str(err)) from err
         finally:
             # cancelled, too
@@ -2354,6 +2359,11 @@ class MrsAuthenticate:
         if self._mechanism == "scram":
             raise AuthenticationError(msg="Only MRS authentication apps support SCRAM.")
         return self._submit_password
+
+
+# What a sign-in's requests and answers can raise besides an AuthenticationError:
+# OSError covers URLError (and HTTPError), timeouts and dropped connections.
+_SIGN_IN_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError)
 
 
 class MrsDeauthenticate:
