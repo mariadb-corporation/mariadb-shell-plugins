@@ -222,6 +222,30 @@ def list_schema_objects(session, schema: str, lsp_path: Optional[str] = None) ->
         ValueError: For a schema the server does not have (or the account
             cannot see).
     """
+    result, left_out = _listed_objects(session, schema)
+    stored = {row["name"]: row["definition"] for row in _rows(session, _VIEWS_SQL, [schema])}
+    reads = _view_reads(
+        {view["name"]: stored.get(view["name"]) for view in result["views"]},
+        {kind: {item["name"] for item in result[kind]} for kind in _READ_KINDS},
+        schema, lsp_path,
+    )
+    for view in result["views"]:
+        view["reads"] = reads[view["name"]]
+    result["schema"] = schema
+    result["project_folder_name"] = management.project_folder_name(schema)
+    result["schema_version"] = _schema_version(session, schema, left_out)
+    result["left_out"] = sorted(left_out)
+    return result
+
+
+def _listed_objects(session, schema: str) -> tuple:
+    """The objects of a live schema by kind, as list_schema_objects lists
+    them but for the views' reads, and the names of msm's own objects.
+
+    Raises:
+        ValueError: For a schema the server does not have (or the account
+            cannot see).
+    """
     if not core.db_schema_exists(session, schema):
         raise ValueError(f"The server has no schema `{schema}`, or this account cannot see it.")
     result = {kind: [] for kind in OBJECT_KINDS}
@@ -250,19 +274,7 @@ def list_schema_objects(session, schema: str, lsp_path: Optional[str] = None) ->
             tables[row["table"]]["triggers"].append(row["name"])
     result["triggers"].sort(key=lambda trigger: trigger["name"])
     result["events"] = [{"name": row["name"]} for row in _rows(session, _EVENTS_SQL, [schema])]
-    stored = {row["name"]: row["definition"] for row in _rows(session, _VIEWS_SQL, [schema])}
-    reads = _view_reads(
-        {view["name"]: stored.get(view["name"]) for view in result["views"]},
-        {kind: {item["name"] for item in result[kind]} for kind in _READ_KINDS},
-        schema, lsp_path,
-    )
-    for view in result["views"]:
-        view["reads"] = reads[view["name"]]
-    result["schema"] = schema
-    result["project_folder_name"] = management.project_folder_name(schema)
-    result["schema_version"] = _schema_version(session, schema, left_out)
-    result["left_out"] = sorted(left_out)
-    return result
+    return result, left_out
 
 
 def selected_objects(listed: dict, objects: Optional[dict]) -> dict:
@@ -391,10 +403,11 @@ def _reference_name(reference: str) -> tuple:
     return (None, names[0]) if len(names) == 1 else (names[0], names[1])
 
 
-def table_sql(sql: str, schema: str, tables: set) -> tuple:
+def table_sql(sql: str, schema: str, tables: Optional[set]) -> tuple:
     """A CREATE TABLE statement of SHOW CREATE TABLE without its AUTO_INCREMENT
     counter and without the foreign keys to tables of the schema that are
-    not imported; and the (name, table) of the foreign keys left out.
+    not imported (tables None: every foreign key is kept); and the (name,
+    table) of the foreign keys left out.
 
     SHOW CREATE TABLE writes one definition per line, so a foreign key is
     left out by its line."""
@@ -406,7 +419,7 @@ def table_sql(sql: str, schema: str, tables: set) -> tuple:
         match = _FOREIGN_KEY_LINE.match(line)
         if match:
             ref_schema, ref_table = _reference_name(match.group("ref"))
-            if ref_schema in (None, schema) and ref_table not in tables:
+            if tables is not None and ref_schema in (None, schema) and ref_table not in tables:
                 name = re.match(r"\s*CONSTRAINT\s+(`(?:[^`]|``)+`|\w+)", line, re.IGNORECASE)
                 left_out.append((name.group(1).strip("`") if name else "", ref_table))
                 continue
@@ -557,3 +570,98 @@ def schema_sql(
             setattr(result, member, statements_lib.delimiter_block(written, title))
             result.counts[member] = len(written)
     return result
+
+
+# What SHOW CREATE calls the kinds a catalog's script ends its statements
+# with a delimiter of its own for, in the order they are written
+_DELIMITED_KINDS = (
+    ("views", "VIEW"), ("procedures", "PROCEDURE"), ("functions", "FUNCTION"),
+    ("triggers", "TRIGGER"), ("events", "EVENT"),
+)
+
+
+def _delimiter(statements: list) -> str:
+    """A delimiter none of the statements has in it."""
+    candidates = ["%%", "$$", "//"]
+    number = 0
+    while True:
+        for candidate in candidates:
+            if not any(candidate in statement for statement in statements):
+                return candidate
+        number += 1
+        candidates = [f"%%msm{number}%%"]
+
+
+def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
+    """The catalog (msm-catalog/1) of a schema on a server, and warnings.
+
+    The CREATE statement the server gives for each object (SHOW CREATE ...)
+    is cleaned as for an import (no DEFINER, no qualifier of the schema's
+    own name, no AUTO_INCREMENT counter; every foreign key kept), and all of
+    them are outlined by mariadb-lsp as one script: the catalog is made by
+    the parser that makes a project's, so the two compare member by member
+    (schema_diff.compare_catalogs). msm's own objects (views and routines
+    named msm_*) are left out.
+
+    Returns:
+        (catalog, warnings): the document, its `source_hash` empty and
+        without a REST part; a warning for each object the server gave no
+        CREATE statement for or the parser could not read, which the
+        catalog then lacks.
+
+    Raises:
+        ValueError: For a schema the server does not have, or without the
+            mariadb-lsp binary.
+    """
+    from msm_plugin.lib import lsp
+
+    binary = lsp.require_lsp(lsp_path)
+    listed, _ = _listed_objects(session, schema)
+    warnings = []
+
+    def created(show: str, name: str) -> Optional[str]:
+        sql = _show_create(session, show, schema, name)
+        if not sql:
+            warnings.append(
+                f"The server gave no CREATE statement for the {show.lower()} `{name}` "
+                "(this account may not read its definition); it is not compared."
+            )
+            return None
+        return statements_lib.strip_statement(sql)
+
+    plain = []
+    for sequence in listed["sequences"]:
+        sql = created("SEQUENCE", sequence["name"])
+        if sql:
+            plain.append(statements_lib.unqualified(sql, schema))
+    for table in listed["tables"]:
+        sql = created("TABLE", table["name"])
+        if sql:
+            plain.append(table_sql(sql, schema, None)[0])
+    delimited = []
+    for kind, show in _DELIMITED_KINDS:
+        for item in listed[kind]:
+            sql = created(show, item["name"])
+            if sql:
+                delimited.append(
+                    statements_lib.unqualified(statements_lib.without_definer(sql), schema)
+                )
+    delimiter = _delimiter(delimited)
+    script = f"USE {quote_identifier(schema)};\n\n" + "".join(f"{sql};\n\n" for sql in plain)
+    if delimited:
+        script += (
+            f"DELIMITER {delimiter}\n\n"
+            + "".join(f"{sql}{delimiter}\n\n" for sql in delimited)
+            + "DELIMITER ;\n"
+        )
+    outlined = lsp.outline(binary, script)
+    lines = script.split("\n")
+    for note in diagrams.unread_statements(outlined):
+        line = (note.get("start") or {}).get("line")
+        at = f" (`{lines[line].strip()[:80]}`)" if isinstance(line, int) and line < len(lines) else ""
+        warnings.append(
+            f"A CREATE statement the server gave{at} could not be read, so what it defines "
+            f"is not compared: {note.get('message', '')}"
+        )
+    document = diagrams.schema_document_from_outline(outlined, schema, [], "")
+    return diagrams.catalog_document(document), warnings

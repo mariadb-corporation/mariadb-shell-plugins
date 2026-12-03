@@ -1,8 +1,8 @@
 # Schema snapshot out of the SQL, catalog on the server, drift in the diagrams
 
-Status: PR 0 and PR 1 in review (vscode-extension #82; PR 1 in msm, see
-"As built" there), 2026-12-03. PR 2 and PR 3 not started. Planned
-2026-11-26.
+Status: PR 0 released (vscode-extension 26.12.0, #82) and PR 1 merged
+(#170), 2026-12-03. PR 2 in review (see "As built" there). PR 3 not
+started. Planned 2026-11-26.
 
 ## Why
 
@@ -235,121 +235,170 @@ snapshot tests need the binary.
 
 ## PR 2 (msm_plugin + mcp_plugin): `compareLiveSchema`
 
-A comparison of a live schema with a catalog, both in the outline's shape,
-made by the same parser.
+As built (this section was rewritten to match the code). A comparison of
+a live schema with a catalog, both in the outline's shape, made by the
+same parser. Nothing is written, on the server or in the project.
 
 ### The live catalog, `lib/live_schema.py`
 
-- `live_catalog(session, schema, lsp_path=None) -> dict`: the `msm-catalog/1`
-  document of a live schema.
-  1. `list_schema_objects` (exists) for the names; `_show_create` (exists)
-     per table, view, routine, trigger, event, and `SHOW CREATE SEQUENCE`.
-  2. One script: `USE <schema>;` then the statements, each through the
-     existing cleaners: `statements.without_definer`,
-     `statements.unqualified` (own-schema qualifier off), `table_sql`
-     (AUTO_INCREMENT off; **keep** every foreign key here, unlike the
-     import), routines/triggers/events in `DELIMITER %%` blocks via
-     `statements.delimiter_block`. Reuse `schema_sql`'s pieces, not
-     `schema_sql` itself (it warns and reorders for an import).
-  3. `lsp.outline(binary, script)` (no source dir) →
-     `diagrams.schema_document_from_outline` → `diagrams.catalog_document`.
-     The outline's `notes` with `applied: false` are returned as
-     `warnings` (an object the parser could not read is reported, not
-     silently equal).
-  Needs `lsp.outlines_column_types` (feature `column_types`, lsp-server #52,
-  already probed for the REST SDK) so both sides carry the normalized type.
-  Without it the comparison still runs on the written type with a warning.
+- `live_catalog(session, schema, lsp_path=None) -> (catalog, warnings)`:
+  the `msm-catalog/1` document of a live schema.
+  1. `_listed_objects` (the listing of `list_schema_objects` without the
+     views' reads) for the names; `_show_create` per sequence, table, view,
+     routine, trigger and event. msm's own objects (views and routines
+     named `msm_*`) are left out, as the listing leaves them out.
+  2. One script: `USE <schema>;`, the sequences and tables, then the
+     other kinds in a DELIMITER block whose delimiter none of the
+     statements contains. Each statement goes through the import's
+     cleaners: `statements.without_definer`, `statements.unqualified`,
+     `table_sql(sql, schema, None)` (AUTO_INCREMENT off; `None` keeps
+     every foreign key, unlike the import).
+  3. `lsp.outline(binary, script)` → `diagrams.schema_document_from_outline`
+     → `diagrams.catalog_document`. An object the server gives no CREATE
+     for, or the parser does not read, is a warning (it is then missing
+     from the catalog, not silently equal).
 
 ### The comparison, `lib/schema_diff.py` (no shell imports)
 
-- `compare_catalogs(expected: dict, actual: dict) -> dict`:
+- `compare_catalogs(expected, actual) -> dict`:
   ```
   {
-    "tables":    {"added": [name], "dropped": [name], "changed": [TableDiff]},
-    "views":     {...}, "routines": {...}, "triggers": {...},
-    "events":    {...}, "sequences": {...},
-    "equal": bool
+    "tables": {"added": [name], "dropped": [name], "changed": [TableDiff]},
+    "views": {..., "changed": [ObjectDiff]}, "procedures": {...},
+    "functions": {...}, "triggers": {...}, "events": {...},
+    "sequences": {...},
+    "equal": bool,
+    "uncertain": [Uncertain]
   }
-  TableDiff = {"name", "columns": {"added", "dropped", "changed": [MemberDiff],
-               "reordered": bool}, "indexes": {...}, "foreign_keys": {...},
-               "checks": {...}, "options": [MemberDiff]}
+  TableDiff  = {"name", "columns": {"added", "dropped", "changed": [MemberDiff],
+                "reordered": bool}, "indexes": {...}, "foreign_keys": {...},
+                "checks": {...}, "options": [Change]}
   MemberDiff = {"name", "member", "expected", "actual"}
+  ObjectDiff = {"name", "changes": [Change]}
+  Change     = {"member", "expected", "actual"}
+  Uncertain  = {"kind", "name", "part", "item", "member", "expected", "actual"}
   ```
-  `added` / `dropped` are from the **expected** side's view: `added` is on
-  the server only, `dropped` is in the catalog but not on the server.
-- Names match as `diagrams.same_name` (case-insensitive, like the outline).
-  Foreign keys match by name; the server names unnamed ones
-  `<table>_ibfk_<n>` exactly as `diagrams.name_foreign_keys` does, so the
-  names agree by construction; a generated name that does not match falls
-  back to matching by (columns, referenced table, referenced columns).
-- **The one normalization rule**: a member the expected catalog leaves
-  unset (`None` / missing: no charset, no collation, no engine, no
-  `ROW_FORMAT`, no comment) is not compared, because the server filled a
-  default. A member the expected side states is compared after
-  normalization: type through `column_type` where present, else the
-  written type upper-cased with display widths dropped (`int(11)` → `INT`);
-  defaults with quotes and `CURRENT_TIMESTAMP()` / `current_timestamp()`
-  folded; collations lower-cased. Bodies (routine, trigger, event) compare
-  after trailing-whitespace trimming only; a difference is reported as
-  `member: body` with both texts, no finer detail.
-- Views compare by `definition` text the outline writes, same trimming;
-  columns are not compared until lsp's `view_columns` exists.
-- Table options compared: `engine`, `charset`, `collation`, `comment`,
-  `row_format`, partitioning text; never `AUTO_INCREMENT`, `AVG_ROW_LENGTH`,
-  `STATS_*`.
+  `added` is on the server only, `dropped` is in the catalog but not on
+  the server. Procedures and functions are two kinds (a catalog has
+  `routines`): their names are apart on a server, and
+  `list_live_schema_objects` names the kinds so.
+- Names match case-insensitively. An index, check or foreign key the
+  expected side leaves unnamed is found by what it is made of: MariaDB
+  12.3 names an unnamed foreign key `1`, not `<table>_ibfk_1`, so the
+  generated name is only tried first.
+- Normalization rules (the module's docstring has them in full):
+  - What the expected side leaves unset and the server fills with a
+    default of its own is not compared: a table's engine, character set,
+    collation and row format, a sequence's bounds, an index's algorithm.
+  - What has a known default compares with it filled in: no DEFAULT is
+    DEFAULT NULL, a view is ALGORITHM=UNDEFINED / SQL SECURITY DEFINER, a
+    generated column VIRTUAL, an event enabled, a foreign key RESTRICT, a
+    sequence INCREMENT BY 1 / CACHE 1000 / NOCYCLE.
+  - Types compare by the outline's `column_type` (feature `column_types`)
+    where both sides have it, else as written without display widths,
+    with a warning.
+  - Defaults: `CURRENT_TIMESTAMP` / `NOW()` / `current_timestamp()`, a
+    number however written (`0`, `b'0'`, `'0'`, `FALSE`), a string however
+    quoted.
+  - The server's own additions are no differences: the index it makes for
+    a foreign key, the unique key of a SERIAL column, the JSON_VALID check
+    and binary collation of a JSON column, the name `CONSTRAINT_n` of an
+    unnamed check, `STARTS` on an event's schedule.
+  - Bodies (routine, trigger, event) compare as written but for line
+    ends and trailing white space.
+- **`uncertain`** (not in the plan; found on the MRS project). The server
+  keeps only its own form of some texts, rewritten beyond what a text rule
+  undoes: a view's SELECT always (`SELECT id FROM t` comes back as
+  ``select `t`.`id` AS `id` from `t` ``), and so the expression of a check,
+  a generated column, an expression DEFAULT or a partitioning (`INSTR(a, b)`
+  becomes `locate(b, a)`, `LENGTH` becomes `octet_length`). Where two such
+  texts still differ after normalization (no spacing, quotes, case,
+  introducers, outer parentheses), nothing here can tell a rewrite from a
+  change: the difference goes to `uncertain`, with both texts, and does
+  not make the schemas unequal. Otherwise every comparison would report
+  drift right after a deployment. A hand-edited view body or check
+  expression is therefore listed as uncertain, not as drift.
+- Table options compared: those the expected side states (but
+  `AUTO_INCREMENT`, `AVG_ROW_LENGTH`, `STATS_*`), `comment`, partitioning,
+  system versioning.
 
-### The shell function and the expected side, `lib/live_schema.py` + `management.py`
+### The expected side and the function, `lib/live_compare.py`
+
+A module of its own: `live_schema` cannot import `modeling` (which imports
+it).
 
 - `compare_live_schema(session, schema, against="deployed" | "project" |
-  "release", version=None, schema_project_path=None, lsp_path=None) ->
-  dict`:
-  - `deployed`: `SELECT document FROM <schema>.msm_schema_diagrams WHERE
-    format = 'msm-catalog/1'` on the same session; refused when there is
-    none (a schema deployed before PR 1, or not an MSM schema).
-  - `project`: `_Project.load(path).snapshot` → `catalog_document`; the
-    answer carries `snapshot_current` so a stale snapshot is visible; a
-    missing snapshot is refused with the existing message.
+  "release", version=None, schema_project_path=None, lsp_path=None,
+  substitutions=None) -> dict`:
+  - `deployed`: the `msm-catalog/1` row of `<schema>.msm_schema_diagrams`
+    on the same session; refused when the VIEW is missing (not deployed
+    by msm) or has only the old `msm-schema/1` row.
+  - `project`: the project's snapshot → `catalog_document`; the answer
+    carries `snapshot_current`, and a stale snapshot warns (a release
+    leaves it stale: the script moves on to the next version). A missing
+    snapshot is refused.
   - `release`: `releases/versions/<file>_<version>.sql` outlined with
-    Section 160 blanked (as `_outline_input` does) → catalog. Default
-    `version` = the server's `msm_schema_version`, so "did anyone change
-    the deployed 1.4.0 by hand" is one call.
+    Section 160 blanked → catalog. Default `version` = the server's
+    `msm_schema_version`.
+  - `project` and `release` get the project's substitution placeholders
+    replaced in every text (`substitutions`, else their defaults), as a
+    deployment replaces them in the script: a body with
+    `/*<msm:schema_prefix>*/` would differ otherwise.
+  - msm's own views and routines (`msm_*`) are left out of both sides.
   - Answer: `{schema, against, version (server's msm_schema_version or
-    None), expected_version (release), snapshot_current (project), diff,
-    warnings}`.
+    None), expected_version (release), snapshot_current (project), diff
+    (without `uncertain`), equal, uncertain, warnings}`.
+- `summary_lines(result)`: the lines an interactive shell prints.
 - Shell: `msm.compareLiveSchema(schema, against=, version=,
-  schema_project_path=, lsp_path=)` in `management.py`, interactive mode
-  prints a per-object summary; CLI `mariadb-shell -- msm
-  compare-live-schema <schema> --against=project`.
+  schema_project_path=, substitutions=, session=, lsp_path=)` in
+  `msm_plugin/modeling.py`, next to the other live schema functions; CLI
+  `mariadb-shell -- msm compare-live-schema <schema> --against=project`.
 - mcp: `msm.compare_live_schema(connection_id, schema, against, version?,
-  schema_project_path?)` in `msm_functions.py`, with the `db` group like
-  `msm.list_live_schema_objects`; `_in_project` only for `project` /
-  `release`. Synchronous: one `SHOW CREATE` per object, the MRS project's
-  170 objects take well under a second on a local server. If a schema with
-  thousands of objects turns up, a task variant comes later.
+  schema_project_path?, substitutions?)` in `msm_functions.py`, read-only,
+  with the `db` group, served without `--gui` too. The project is
+  authorized only for `project` / `release`. Synchronous: the MRS
+  project's objects take 0.12 s on a local server.
 
-### Tests, `tests/unit/test_live_schema.py` (sandbox + binary)
+### Tests, `tests/unit/test_live_compare.py`
 
-- Deploy a project (the `project` fixture of test_diagrams, released) and
-  compare `deployed`, `project`, `release`: all `equal`.
-- Normalization guard: a table with `INT`, `BIGINT UNSIGNED`, `VARCHAR(10)`
-  without charset, `BOOLEAN`, `SERIAL`, `DECIMAL(10,2)`, `JSON`, `UUID`,
-  `TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`, an
-  unnamed FK, a CHECK, a generated column: deployed and compared → `equal`.
-  This is the test every "spelled differently" fix lands in.
-- Drift cases, each one ALTER by hand on the sandbox: column type change,
-  column added, column dropped, index added, FK dropped, table dropped,
-  table added, trigger body edited, routine dropped, view definition
-  changed. Each asserts the exact diff entry and nothing else.
-- Without `column_types` (monkeypatched probe): same cases, `warnings` says
-  the types were compared as written.
-- mcp `test_msm.py`: the tool over a sandbox connection, `against:
-  deployed`.
+- Without a server: the text rules, the server's own additions, a table's
+  parts, `uncertain`, routines of one name, bodies, the summary.
+- On the sandbox, with a binary that has `column_types`: a project with
+  every kind of object and the types and defaults a server spells its
+  own way (the normalization guard) is released and deployed; `deployed`,
+  `project` and `release` are equal, with only the view's SELECT
+  uncertain. Fifteen drift cases, each one statement by hand, assert the
+  exact differences and that the undo restores equality.
+- Without `column_types` (outline patched): types compare as written,
+  with the warning.
+- The refusals; the shell function.
+- mcp `test_msm.py`: the tool over the sandbox connection, all three
+  sources, a column added by hand, an unknown release.
+
+### Open: views and expressions for certain
+
+`uncertain` is honest but leaves a hand-edited view undetected. Two ways
+to settle those texts, neither in this PR:
+
+- **In lsp-server** (preferred, user's direction 2026-12-03): compare the
+  two SELECTs or expressions by parse tree, with the names resolved
+  against the outline's tables (so `id` is `` `t`.`id` AS `id` `` and `*`
+  is its columns) and the server's known rewrites folded. Three results:
+  equal, differs, cannot tell. No server access, fast enough for the main
+  comparison; `compare_catalogs` would ask it for each `uncertain` entry.
+- **On the server**: `EXPLAIN EXTENDED` of both SELECTs with the schema
+  as current schema, comparing the rewritten text of `SHOW WARNINGS`
+  (tried on 12.3: both spellings give one text). Exact, but two
+  statements per view, a changed current schema, SELECT rights on what
+  the view reads, and views only. Would be an optional, slow step run as
+  a task with progress (user's request, should it be built).
 
 ### Docs
 
-- `mcp_plugin/README.md` tool table, ai-plugins develop/deploy skills ("to
-  see whether a deployed schema was changed by hand, …"),
-  `PROJECT_CONTEXT.md`.
+- `mcp_plugin/README.md` tool table, `PROJECT_CONTEXT.md`, the mcp
+  context files. The ai-plugins develop/deploy skills ("to see whether a
+  deployed schema was changed by hand, ...") follow once a shell release
+  has the tool.
 
 ## PR 3 (vscode-extension): drift in the viewer
 
@@ -369,7 +418,11 @@ Read-only painting; generating the ALTERs to reconcile is out of scope.
   tree-expansion cost).
 - `src/mcp/msmApi.ts`: `compareLiveSchema(connectionId, schema, against,
   options)` → `IDriftReport` (the PR 2 answer, typed in
-  `src/modeler/modelFormat.ts` next to `ISchemaDefinition`).
+  `src/modeler/modelFormat.ts` next to `ISchemaDefinition`). Its
+  `uncertain` entries (a view's SELECT, an expression the server may only
+  have rewritten) are painted apart from the differences, e.g. in a
+  neutral colour with both texts in the tooltip, and do not count in the
+  Drift bar's "n objects differ".
 
 ### Protocol and webview
 
