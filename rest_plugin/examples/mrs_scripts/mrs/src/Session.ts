@@ -23,13 +23,23 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-const fetchOneObject = (): IDictionary => { return {}; }
-const fetchOne = (): IMrsRow | null => { return null; }
-const fetchAll = (): IMrsRow[] => { return []; }
-const nextResult = (): boolean => { return true; }
+const fetchOneObject = (): IDictionary => {
+    return {};
+};
+const fetchOne = (): IMrsRow | null => {
+    return null;
+};
+const fetchAll = (): IMrsRow[] => {
+    return [];
+};
+const nextResult = (): boolean => {
+    return true;
+};
 
 export class Session {
-    public pushRunSqlResults(...res: IDictionary[][]): void { }
+    public pushRunSqlResults(...res: IDictionary[][]): void {
+        // Only the mock session buffers results.
+    }
 
     public runSql(sql: string, params?: unknown): Promise<IMrsResultSet> {
         return new Promise((resolve, reject) => {

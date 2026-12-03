@@ -1285,3 +1285,356 @@ def test_db_connect_execute_and_close(sandbox):
         pytest.skip("sandbox was not deployed")
 
     asyncio.run(_db_flow(sandbox.uri, sandbox.sandbox_dir))
+
+
+async def _relations_flow(uri):
+    """Drives db.get_object_details over tables related in every way it reports.
+
+    Two schemas: the table `parent` is referenced 1:1 by `twin` (whose primary
+    key is the foreign key), 1:n by `line` (composite primary key) and from the
+    other schema by `cross_ref`. `loose` references it without a primary key of
+    its own, `tree` references itself, `Gadget` has a mixed-case name and
+    `checked` a CHECK constraint.
+    """
+    async with helpers.mcp_session(["db"]) as call:
+        connect_result = await call("db.connect", {"uri": uri})
+        assert connect_result.is_error is False
+        connection_id = helpers.tool_payload(connect_result)
+        schema = "mcp_rel_" + uuid.uuid4().hex
+        other = "mcp_rel_other_" + uuid.uuid4().hex
+        in_mysql = "mcp_rel_" + uuid.uuid4().hex
+
+        async def get_details(object_name, schema_name=schema):
+            result = await call(
+                "db.get_object_details",
+                {
+                    "connection_id": connection_id,
+                    "schema_name": schema_name,
+                    "object_name": object_name,
+                },
+            )
+            assert result.is_error is False, helpers.tool_payload(result)
+            return helpers.tool_payload(result)
+
+        try:
+            script_result = await call(
+                "db.execute_sql_script",
+                {
+                    "connection_id": connection_id,
+                    "sql_script": (
+                        f"CREATE SCHEMA `{schema}`;"
+                        f"CREATE SCHEMA `{other}`;"
+                        f"CREATE TABLE `{schema}`.`parent` (id INT PRIMARY KEY);"
+                        f"CREATE TABLE `{schema}`.`twin` (id INT PRIMARY KEY, "
+                        f"CONSTRAINT fk_twin_parent FOREIGN KEY (id) "
+                        f"REFERENCES `{schema}`.`parent` (id));"
+                        f"CREATE TABLE `{schema}`.`line` (line_no INT, "
+                        f"order_id INT, PRIMARY KEY (order_id, line_no), "
+                        f"CONSTRAINT fk_line_parent FOREIGN KEY (order_id) "
+                        f"REFERENCES `{schema}`.`parent` (id));"
+                        f"CREATE TABLE `{other}`.`cross_ref` (id INT PRIMARY KEY, "
+                        f"note INT, parent_id INT, "
+                        f"CONSTRAINT fk_cross_parent FOREIGN KEY (parent_id) "
+                        f"REFERENCES `{schema}`.`parent` (id));"
+                        f"CREATE TABLE `{schema}`.`loose` (parent_id INT, "
+                        f"CONSTRAINT fk_loose_parent FOREIGN KEY (parent_id) "
+                        f"REFERENCES `{schema}`.`parent` (id));"
+                        f"CREATE TABLE `{schema}`.`tree` (id INT PRIMARY KEY, "
+                        f"parent_id INT, CONSTRAINT fk_tree_tree "
+                        f"FOREIGN KEY (parent_id) REFERENCES `{schema}`.`tree` (id));"
+                        f"CREATE TABLE `{schema}`.`Gadget` (Id INT PRIMARY KEY);"
+                        f"CREATE TABLE `{schema}`.`gadget_parts` (id INT PRIMARY KEY, "
+                        f"gadget_id INT, CONSTRAINT fk_part_gadget "
+                        f"FOREIGN KEY (gadget_id) REFERENCES `{schema}`.`Gadget` (Id));"
+                        f"CREATE TABLE `{schema}`.`checked` (id INT PRIMARY KEY, "
+                        f"n INT, CONSTRAINT positive_n CHECK (n > 0));"
+                    ),
+                },
+            )
+            assert script_result.is_error is False, helpers.tool_payload(script_result)
+
+            references =(await get_details("parent"))["references"]
+            assert [
+                (
+                    entry["name"],
+                    entry["reference_mapping"]["kind"],
+                    entry["reference_mapping"]["to_many"],
+                    entry["reference_mapping"]["referenced_schema"],
+                    entry["position"],
+                )
+                for entry in references
+            ] == [
+                # twin's primary key is its foreign key to parent: 1:1.
+                ("twin", "1:1", False, schema, 1001),
+                # line's primary key holds a column of its own too: 1:n.
+                ("line", "1:n", True, schema, 1002),
+                # Found in the other schema as well.
+                ("cross_ref", "1:n", True, other, 1003),
+                # loose, without a primary key, is left out.
+            ]
+            assert references[2]["reference_mapping"]["constraint"] == (
+                f"{other}.fk_cross_parent"
+            )
+            assert references[2]["table_schema"] == schema
+            assert references[2]["table_name"] == "parent"
+
+            # The referencing side of the cross-schema key sees it as n:1.
+            cross = (await get_details("cross_ref", other))["references"]
+            assert [
+                (entry["name"], entry["reference_mapping"]["referenced_schema"])
+                for entry in cross
+            ] == [("parent", schema)]
+
+            # A table referencing itself sees the key from both ends.
+            tree = (await get_details("tree"))["references"]
+            assert [
+                (entry["name"], entry["position"], entry["ref_column_names"])
+                for entry in tree
+            ] == [("tree", 102, "parent_id"), ("tree", 1002, "parent_id")]
+
+            # Mixed-case names are reported as declared.
+            gadget = (await get_details("Gadget"))["references"]
+            assert len(gadget) == 1
+            assert gadget[0]["name"] == "gadget_parts"
+            assert gadget[0]["reference_mapping"]["column_mapping"] == [
+                {"base": "Id", "ref": "gadget_id"}
+            ]
+
+            # A CHECK constraint has no key columns: one entry, without one.
+            assert {
+                (entry["constraint_name"], entry["constraint_type"], entry["column_name"])
+                for entry in (await get_details("checked"))["constraints"]
+            } == {("PRIMARY", "PRIMARY KEY", "id"), ("positive_n", "CHECK", None)}
+
+            # A table in a schema the incoming search skips still sees the
+            # foreign keys of its own schema, here its own.
+            created = await call(
+                "db.execute_sql",
+                {
+                    "connection_id": connection_id,
+                    "sql": (
+                        f"CREATE TABLE mysql.`{in_mysql}` (id INT PRIMARY KEY, "
+                        f"parent_id INT, FOREIGN KEY (parent_id) "
+                        f"REFERENCES mysql.`{in_mysql}` (id))"
+                    ),
+                },
+            )
+            assert created.is_error is False, helpers.tool_payload(created)
+            assert [
+                entry["position"]
+                for entry in (await get_details(in_mysql, "mysql"))["references"]
+            ] == [102, 1002]
+        finally:
+            dropped = await call(
+                "db.execute_sql",
+                {
+                    "connection_id": connection_id,
+                    "sql": f"DROP TABLE IF EXISTS mysql.`{in_mysql}`",
+                },
+            )
+            assert dropped.is_error is False
+            for name in (other, schema):
+                dropped = await call(
+                    "db.execute_sql",
+                    {
+                        "connection_id": connection_id,
+                        "sql": f"DROP SCHEMA IF EXISTS `{name}`",
+                    },
+                )
+                assert dropped.is_error is False
+            await call("db.close", {"connection_id": connection_id})
+
+
+def test_object_details_relations(sandbox):
+    """db.get_object_details reports constraints and references in every shape.
+
+    Runs between test_sandbox_deploy and test_sandbox_shutdown, like the test
+    above.
+    """
+    if not sandbox.deployed:
+        pytest.skip("sandbox was not deployed")
+
+    asyncio.run(_relations_flow(sandbox.uri))
+
+
+async def _schema_columns_flow(uri):
+    """Drives db.get_schema_columns over a schema with every kind of key.
+
+    `beta` has a composite primary key declared in an order other than the
+    table's, a unique key and a foreign key to `alpha`. `gamma` has no primary
+    key and a composite foreign key to `beta`. A table in another schema
+    references `alpha`, which must not show up in this schema's description.
+    """
+    async with helpers.mcp_session(["db"]) as call:
+        connect_result = await call("db.connect", {"uri": uri})
+        assert connect_result.is_error is False
+        connection_id = helpers.tool_payload(connect_result)
+        schema = "mcp_cols_" + uuid.uuid4().hex
+        other = "mcp_cols_other_" + uuid.uuid4().hex
+
+        async def schema_columns(**arguments):
+            result = await call(
+                "db.get_schema_columns",
+                {"connection_id": connection_id, "schema_name": schema, **arguments},
+            )
+            assert result.is_error is False, helpers.tool_payload(result)
+            return helpers.tool_payload(result)
+
+        try:
+            script_result = await call(
+                "db.execute_sql_script",
+                {
+                    "connection_id": connection_id,
+                    "sql_script": (
+                        f"CREATE SCHEMA `{schema}`;"
+                        f"CREATE SCHEMA `{other}`;"
+                        f"CREATE TABLE `{schema}`.`alpha` (id INT PRIMARY KEY, "
+                        f"code VARCHAR(10) UNIQUE, "
+                        f"name VARCHAR(20) COMMENT 'the name') COMMENT 'first';"
+                        f"CREATE TABLE `{schema}`.`beta` (a INT, b INT, "
+                        f"alpha_id INT, PRIMARY KEY (b, a), "
+                        f"CONSTRAINT uq_beta UNIQUE (alpha_id, a), "
+                        f"CONSTRAINT fk_beta_alpha FOREIGN KEY (alpha_id) "
+                        f"REFERENCES `{schema}`.`alpha` (id));"
+                        f"CREATE TABLE `{schema}`.`gamma` (x INT, y INT, "
+                        f"CONSTRAINT fk_gamma_beta FOREIGN KEY (y, x) "
+                        f"REFERENCES `{schema}`.`beta` (b, a));"
+                        f"CREATE VIEW `{schema}`.`v_alpha` AS "
+                        f"SELECT id, code FROM `{schema}`.`alpha`;"
+                        f"CREATE TABLE `{other}`.`delta` (id INT PRIMARY KEY, "
+                        f"alpha_id INT, FOREIGN KEY (alpha_id) "
+                        f"REFERENCES `{schema}`.`alpha` (id));"
+                    ),
+                },
+            )
+            assert script_result.is_error is False, helpers.tool_payload(script_result)
+
+            described = await schema_columns()
+            assert described["schema"] == schema
+            # No limit, no page flag.
+            assert "has_more_pages" not in described
+            objects = {entry["name"]: entry for entry in described["objects"]}
+            assert [entry["name"] for entry in described["objects"]] == [
+                "alpha",
+                "beta",
+                "gamma",
+                "v_alpha",
+            ]
+
+            alpha = objects["alpha"]
+            assert (alpha["type"], alpha["comment"]) == ("table", "first")
+            # The columns are exactly the rows db.get_object_details reports.
+            details = await call(
+                "db.get_object_details",
+                {
+                    "connection_id": connection_id,
+                    "schema_name": schema,
+                    "object_name": "alpha",
+                },
+            )
+            assert alpha["columns"] == helpers.tool_payload(details)["columns"]
+            assert alpha["keys"] == [
+                {"name": "PRIMARY", "type": "PRIMARY KEY", "columns": ["id"]},
+                {"name": "code", "type": "UNIQUE", "columns": ["code"]},
+            ]
+            # delta, in the other schema, points at alpha but is not listed.
+            assert alpha["foreign_keys"] == []
+
+            beta = objects["beta"]
+            assert [column["name"] for column in beta["columns"]] == [
+                "a",
+                "b",
+                "alpha_id",
+            ]
+            # Key columns in the order the key declares them.
+            assert beta["keys"] == [
+                {"name": "PRIMARY", "type": "PRIMARY KEY", "columns": ["b", "a"]},
+                {"name": "uq_beta", "type": "UNIQUE", "columns": ["alpha_id", "a"]},
+            ]
+            assert beta["foreign_keys"] == [
+                {
+                    "name": "fk_beta_alpha",
+                    "columns": ["alpha_id"],
+                    "referenced_schema": schema,
+                    "referenced_table": "alpha",
+                    "referenced_columns": ["id"],
+                }
+            ]
+
+            gamma = objects["gamma"]
+            assert gamma["keys"] == []
+            assert gamma["foreign_keys"] == [
+                {
+                    "name": "fk_gamma_beta",
+                    "columns": ["y", "x"],
+                    "referenced_schema": schema,
+                    "referenced_table": "beta",
+                    "referenced_columns": ["b", "a"],
+                }
+            ]
+
+            # A view has columns but no keys.
+            view = objects["v_alpha"]
+            assert view["type"] == "view"
+            assert [column["name"] for column in view["columns"]] == ["id", "code"]
+            assert "keys" not in view and "foreign_keys" not in view
+
+            # Pages: two of two, the second the last one.
+            first = await schema_columns(limit=2)
+            second = await schema_columns(limit=2, offset=2)
+            assert [entry["name"] for entry in first["objects"]] == ["alpha", "beta"]
+            assert first["has_more_pages"] is True
+            assert [entry["name"] for entry in second["objects"]] == [
+                "gamma",
+                "v_alpha",
+            ]
+            assert second["has_more_pages"] is False
+            assert first["objects"] + second["objects"] == described["objects"]
+
+            # Named objects only, ignoring case; unknown names are left out.
+            named = await schema_columns(object_names=["GAMMA", "no_such_table"])
+            assert [entry["name"] for entry in named["objects"]] == ["gamma"]
+            assert named["objects"][0] == gamma
+
+            # An unknown schema has no objects.
+            unknown = await call(
+                "db.get_schema_columns",
+                {"connection_id": connection_id, "schema_name": "no_such_schema_here"},
+            )
+            assert unknown.is_error is False
+            assert helpers.tool_payload(unknown)["objects"] == []
+
+            # Bad arguments are refused in the tool's own words.
+            for arguments, words in (
+                ({"limit": 0}, "'limit' must be at least 1"),
+                ({"offset": 2}, "An 'offset' needs a 'limit'"),
+            ):
+                refused = await call(
+                    "db.get_schema_columns",
+                    {"connection_id": connection_id, "schema_name": schema, **arguments},
+                )
+                assert refused.is_error is True
+                assert words in helpers.tool_payload(refused)
+        finally:
+            for name in (other, schema):
+                dropped = await call(
+                    "db.execute_sql",
+                    {
+                        "connection_id": connection_id,
+                        "sql": f"DROP SCHEMA IF EXISTS `{name}`",
+                    },
+                )
+                assert dropped.is_error is False
+            await call("db.close", {"connection_id": connection_id})
+
+
+def test_schema_columns(sandbox):
+    """db.get_schema_columns describes a schema's tables and views in one call.
+
+    Runs between test_sandbox_deploy and test_sandbox_shutdown, like the tests
+    above.
+    """
+    if not sandbox.deployed:
+        pytest.skip("sandbox was not deployed")
+
+    asyncio.run(_schema_columns_flow(sandbox.uri))

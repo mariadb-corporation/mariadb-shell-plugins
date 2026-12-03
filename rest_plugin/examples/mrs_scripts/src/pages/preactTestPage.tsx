@@ -23,10 +23,16 @@
  * 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-import { renderToString } from 'preact-render-to-string';
+import { renderToString } from "preact-render-to-string";
 
-export function renderTestPage(name: string): string {
+/**
+ * Renders a greeting with Preact on the server.
+ *
+ * @param name The name to greet.
+ * @returns The rendered HTML.
+ */
+export const renderTestPage = (name: string): string => {
     const App = <div class="foo">Hello {name}</div>;
 
     return renderToString(App);
-}
+};

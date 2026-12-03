@@ -501,33 +501,40 @@ def test_deploy_stores_the_password_it_sets(monkeypatch, given, expected):
     assert [password for _, _, _, password in stored] == [expected]
 
 
-def test_deploy_without_a_password_stores_nothing(monkeypatch):
-    """The shell refuses a deploy without a password; no connection is left behind."""
+def test_deploy_without_a_password_generates_and_stores_one(monkeypatch):
+    """Left out, root gets a random password that only the secret store holds."""
     calls, stored = [], []
     tools = _registered(monkeypatch, False, calls, stored)
 
-    def refuse(port, options=None):
-        calls.append(("deploy", port, options))
-        if "password" not in options:
-            raise RuntimeError("Missing root password for the deployed instance.")
+    message = asyncio.run(tools["sandbox.deploy"](None, 3399))
+    asyncio.run(tools["sandbox.deploy"](None, 3398))
 
-    import mysqlsh.globals
+    given = [options["password"] for _, _, options in calls]
+    assert [password for _, _, _, password in stored] == given
+    for password in given:
+        assert len(password) == 24
+        assert password.isascii() and password.isalnum()
+    # Generated afresh for each instance.
+    assert given[0] != given[1]
+    # The agent never sees it.
+    assert given[0] not in message
 
-    monkeypatch.setattr(mysqlsh.globals.sandbox, "deploy", refuse)
 
-    from mcp.server.mcpserver.exceptions import ToolError
+def test_deploy_description_recommends_no_password():
+    """The agent is told to leave the password out, not to make one up."""
+    description = " ".join(
+        helpers.list_tools(["sandbox"])["sandbox.deploy"].description.split()
+    )
 
-    with pytest.raises(ToolError, match="Missing root password"):
-        asyncio.run(tools["sandbox.deploy"](None, 3399))
-
-    # Left out, the option is not passed at all, not passed as None.
-    assert "password" not in calls[0][2]
-    assert stored == []
+    assert "password: Leave this out" in description
+    assert "only when the user explicitly asks" in description
+    assert "freshly generated" not in description
+    assert "Required" not in description
 
 
 def test_stop_uses_the_password_deploy_stored(monkeypatch):
     """Windows asks for the shutdown with root's password; the caller has none."""
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(
         monkeypatch,
@@ -549,7 +556,7 @@ def test_stop_uses_the_password_deploy_stored(monkeypatch):
 
 def test_stop_off_windows_does_not_read_the_store(monkeypatch):
     """Elsewhere the shell ignores the password, so none is looked up."""
-    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("posix"))
     calls = []
     stop = _registered(
         monkeypatch,
@@ -567,7 +574,7 @@ def test_stop_off_windows_does_not_read_the_store(monkeypatch):
 
 def test_stop_without_a_stored_password_passes_none(monkeypatch):
     """A sandbox deployed by hand has no connection; the shell does without."""
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(monkeypatch, False, calls, [])["sandbox.stop"]
 
@@ -578,7 +585,7 @@ def test_stop_without_a_stored_password_passes_none(monkeypatch):
 
 def test_stop_with_a_secret_gone_from_the_store_passes_none(monkeypatch):
     """The connection is registered but its secret was deleted since."""
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(
         monkeypatch,
@@ -598,7 +605,7 @@ def test_stop_with_a_failing_lookup_passes_none(monkeypatch):
     """The same connection stored under two spellings must not break stop."""
     import mysqlsh
 
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
     stop = _registered(monkeypatch, False, calls, [])["sandbox.stop"]
 

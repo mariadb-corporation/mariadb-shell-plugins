@@ -39,8 +39,11 @@ Everything below can also be given as command-line options instead, for use wher
 is no terminal — see [Non-interactive setup](#non-interactive-setup).
 
 - **Connections**: enter a MariaDB connection URI (e.g.
-  `mariadb://user@host:3306`). A URI with no scheme is read as `mariadb://`;
-  give `mariadb+ssh://` to reach the server through an SSH tunnel. The
+  `mariadb://user@host:3306`). A URI with no scheme is read as `mariadb://`,
+  which requires TLS and verifies the server certificate like the mariadb
+  client; give `mysql://` for a MySQL server, whose self-signed certificate a
+  `mariadb://` connection cannot verify, and `mariadb+ssh://` to reach the
+  server through an SSH tunnel. The
   password is prompted for and the connection is verified with `shell.open_session()`
   before the password is stored in the shell secret store under the key
   `MCP:CONN:<uri>`, with the URI normalized first (see below), so that one
@@ -273,7 +276,8 @@ and to do the same for anything else a tool covers: a client run from a shell
 needs the password on its command line or in its environment, where it lands
 in the process list, in logs and in the transcript the model provider sees.
 What no tool covers is left to the clients. They also tell the agent never to
-ask for a password and to deploy sandboxes with a random password. For a
+ask for a password, and to deploy sandboxes without passing a password so that
+`sandbox.deploy` sets a random one of its own. For a
 missing server, a server that does not authenticate has the agent ask the user
 to add it with `mariadb-shell -- mcp setup`; a multi-tenant or OAuth server,
 whose connections come from a sign-in or from its administrator, has the agent
@@ -293,6 +297,7 @@ with `db.connect` are cached in-process and identified by the returned UUID:
 | `db.list_schemas` | Lists the schemas available on a connection UUID, with their type (system or user) and comment. Optional `limit`/`offset` pages, `name_prefix` keeps names starting with a text (case ignored), and `include_system_schemas=false` lists only user schemas. |
 | `db.list_objects` | Lists the objects of one type (`table`, `view`, `function`, `procedure`, `sequence`, `trigger`, `event`; defaults to `table`) in a schema. Optional `limit`/`offset` pages, and `name_prefix` keeps names starting with a text (case ignored). |
 | `db.get_object_details` | Describes one object in detail: columns, constraints, foreign keys in both directions, parameters, or type-specific properties. |
+| `db.get_schema_columns` | Describes the tables and views of a schema in one call: their columns, primary and unique keys, and outgoing foreign keys. Pages with `limit`/`offset`, or narrows to `object_names`. |
 | `db.execute_sql` | Runs a single SQL statement (with optional parameters) on a connection UUID. |
 | `db.execute_sql_script` | Runs a multi-statement SQL script on a connection UUID, inline (`sql_script`) or from a file (`file_path`). Expands MSM `SOURCE '<path>'[<start>:<end>];` directives first, as schema management does, so a project's development script runs with its section files: relative paths are taken from the file's folder, or from `source_dir` for an inline script, and every included file must be within the allowed paths. A directive that cannot be expanded fails the call before any statement runs. |
 | `db.close` | Closes the connection for a UUID (`session.close()`). |
@@ -505,11 +510,13 @@ shell's `sandbox` global object. Sandbox instances are only meant for local test
 | `sandbox.version` | `sandbox.version` |
 
 `sandbox.deploy` registers the instance as a connection, `mariadb://root@127.0.0.1:<port>`,
-that `db.connect` opens, with the root password in the secret store. Its description asks an agent for a random
-password, which it then never needs again. The shell refuses a deploy without a
-password. An empty string is accepted and gives root no password - which, with the
-default `allow_root_from` of `%`, opens root to any host that can reach the port - so
-the description tells the agent to pass one only when the user asks for it. `sandbox.stop` uses the stored password where the
+that `db.connect` opens, with the root password in the secret store. Its description tells an agent to
+leave `password` out: `sandbox.deploy` then generates a random root password (24 letters
+and digits), stores it with the connection and never returns it, so it appears in no tool
+call, reply or log. A password is passed only when the user asks for a particular one. An
+empty string is accepted and gives root no password - which, with the default
+`allow_root_from` of `%`, opens root to any host that can reach the port - so the
+description tells the agent to pass one only when the user asks for it. `sandbox.stop` uses the stored password where the
 shutdown needs it (on Windows), so it does not have to be passed again.
 
 A sandbox can have a MariaDB REST Daemon (see [REST Daemon tools](#rest-daemon-tools-rest)).

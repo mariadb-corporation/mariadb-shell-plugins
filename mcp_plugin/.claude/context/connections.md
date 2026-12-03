@@ -316,7 +316,7 @@ produced most of this is in [security-review.md](security-review.md).
   `_serialize_result`;
   the introspection SQL constants (`_LIST_SCHEMAS_SQL`, `_LIST_OBJECTS_SQL`,
   `_OBJECT_BASIC_SQL`, `_OBJECT_DETAILS_SQL`, `_ROUTINE_PARAMETERS_SQL`,
-  `_OBJECT_COLUMNS_SQL`, `_OBJECT_CONSTRAINTS_SQL`, `_OBJECT_REFERENCES_SQL`).
+  `_OBJECT_COLUMNS_SQL`, and the key lookups `_table_relations` unions).
 
 - tests/unit/test_db_sessions.py -> the connection safeguards, driven IN-PROCESS with a
   `_StubSession` and a `_ToolRecorder` (a fake server whose `.tool(name=)` decorator just

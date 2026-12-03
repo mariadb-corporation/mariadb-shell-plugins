@@ -59,8 +59,8 @@ export interface IMrsAuthStatus {
 }
 
 /**
- * If the authentication is successful, the MariaDB REST Daemon sends back an HTTP response with an empty JSON object in the
- * body and the "Set-Cookie" header if the session type is "cookie".
+ * If the authentication is successful, the MariaDB REST Daemon sends back an HTTP response with an empty JSON object in
+ * the body and the "Set-Cookie" header if the session type is "cookie".
  * If the session type is "bearer" the "Set-Cookie" header is not set and the JSON object contains an "accessToken"
  * field with the corresponding bearer token.
  */
@@ -168,16 +168,16 @@ export class MrsBaseSession {
             if (e instanceof Error) {
                 if (e.name === "TimeoutError" && signal.aborted) {
                     throw new Error(`${errorMsg}\n\nRequest to endpoint ` +
-                        `${this.serviceUrl}${input} timed out.`);
+                        `${this.serviceUrl}${input} timed out.`, { cause: e });
                 }
                 if (e.name === "TypeError" && e.message.includes("Failed to fetch")) {
                     throw new Error(`${errorMsg}\n\nNetwork error during request to endpoint ` +
                         `${this.serviceUrl}${input}.\nPlease check if the MariaDB REST Daemon is running and its SSL ` +
-                        `certificates are valid.\n\n${e.message}`);
+                        `certificates are valid.\n\n${e.message}`, { cause: e });
                 }
             }
             throw new Error(`${errorMsg}\n\nError during request to endpoint ` +
-                `${this.serviceUrl}${input}.\n\n${(e instanceof Error) ? e.message : String(e)}`);
+                `${this.serviceUrl}${input}.\n\n${(e instanceof Error) ? e.message : String(e)}`, { cause: e });
         }
 
         if (!response.ok && autoResponseCheck) {
@@ -197,7 +197,7 @@ export class MrsBaseSession {
             }
             // If there is a message, throw with that message
             if (typeof errorInfo.message === "string") {
-                throw new Error(String(errorInfo.message));
+                throw new Error(errorInfo.message);
             } else {
                 throw new Error(`${response.status}. ${errorMsg} (${response.statusText})` +
                     "\n\n" + JSON.stringify(errorInfo, null, 4) + "\n");
@@ -222,7 +222,7 @@ export class MrsBaseSession {
     };
 
     public readonly verifyCredentials = async ({ username, password = "", authApp }: {
-        username: string, password: string, authApp: string
+        username: string, password?: string, authApp: string
     }): Promise<IMrsLoginResult> => {
         try {
             const response = await this.doFetch({
@@ -467,8 +467,8 @@ export interface IMrsOperator {
 }
 
 /**
- * A collection of MRS resources is represented by a JSON object returned by the MariaDB REST Daemon, which includes the list
- * of underlying resource objects and additional hypermedia-related properties with pagination state and the
+ * A collection of MRS resources is represented by a JSON object returned by the MariaDB REST Daemon, which includes the
+ * list of underlying resource objects and additional hypermedia-related properties with pagination state and the
  * relationships with additional resources.
  *
  * @see MrsDownstreamDocumentData
@@ -690,6 +690,7 @@ export type MaybeNull<T> = T | null;
 
 export type BigInteger = bigint | number;
 export type Decimal = string | number;
+export type Vector = number[];
 
 /**
  * A GEOMETRY column can store geometry values of any spatial type.
@@ -1013,7 +1014,7 @@ class MrsJSON {
             if (value !== null && options.fixedPointKeys?.includes(key)) {
                 // remove trailing zeros
                 const normalized = rawValue.replace(/0+$/, "");
-                const [_, int, decimal] = normalized.match(/(\d+).(\d+)/) ?? [];
+                const [, int, decimal] = normalized.match(/(\d+).(\d+)/) ?? [];
                 const isUnsafe = `${int}.${decimal}` !== Number.parseFloat(`${int}.${decimal}`)
                     .toFixed(decimal.length);
 
@@ -1657,7 +1658,7 @@ export class MrsBaseService {
             }
             const errorDesc = "Failed to fetch Authentication Apps.\n\n" +
                 "Please ensure the MariaDB REST Daemon is running and the REST endpoint " +
-                `${String(this.serviceUrl)}${this.authPath}/authApps is accessible. `;
+                `${this.serviceUrl}${this.authPath}/authApps is accessible. `;
 
             throw new Error(errorDesc + `(${response.status}:${response.statusText})` +
                 ((errorInfo !== null) ? ("\n\n" + JSON.stringify(errorInfo, null, 4) + "\n") : ""));

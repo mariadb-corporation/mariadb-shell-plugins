@@ -72,6 +72,20 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   in-process in `tests/unit/test_sandbox.py` against stand-in `sandbox`/`shell`
   globals, and verified by hand against two real instances (one running, one stopped).
 
+- **`sandbox.deploy` GENERATES the root password when none is passed** (user
+  decision, 2026-12-02). Until then `password` was "Required" and the agent was
+  told to make up a random one, which put it in the tool call, the transcript and
+  the client's logs; a session took that as "sandbox.deploy needs a password".
+  Now `password=None` -> `_generate_password()` (24 letters+digits from
+  `secrets`, URI- and option-file-safe), passed to the shell and stored with the
+  connection, never returned. The description and the server instructions tell
+  the agent to LEAVE IT OUT and pass one only when the user explicitly asks for a
+  particular password. `""` still means "no root password" (explicit request
+  only). The VS Code extension's New Sandbox dialog passes its own password, so
+  it is unaffected. Tests: `test_deploy_without_a_password_generates_and_stores_one`,
+  `test_deploy_description_recommends_no_password`, the instruction markers in
+  `test_server_instructions.py`.
+
 - **`sandbox.deploy` takes `mcp_access` in `--gui` mode ONLY** (default
   True = the shared `mcp` list, as before; False = the extension's own `gui`
   list, still in `/Sandboxes`). Without `--gui` it is not ADVERTISED:
