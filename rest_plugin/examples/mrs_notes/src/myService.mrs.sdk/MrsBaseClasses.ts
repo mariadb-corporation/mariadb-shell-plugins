@@ -256,8 +256,9 @@ export class MrsBaseSession {
                         authApp,
                         errorCode: 401,
                         errorMessage:
-                            "Authentication failed. The authentication app doesn't accept the password in one " +
-                            "step; for an MRS app, the MariaDB REST Daemon may be too old.",
+                            "Authentication failed. The authentication app answered without an access token. " +
+                            "It may not take the password in one step (check the app's vendor), or, for an MRS " +
+                            "app, the MariaDB REST Daemon may be too old for it: sign in with SCRAM instead.",
                     };
                 }
 
@@ -802,8 +803,9 @@ interface IMrsRoutineMetadata<BigIntParameterNames extends string[] = never,
  * How the password is checked when signing in.
  *
  * - "scram": the SCRAM-SHA-256 exchange, which never sends the password. Only MRS authentication apps support it.
- * - "password": the password is sent once over HTTPS and checked by the server. MariaDB Internal apps support only
- *   this; MRS apps support it from the MariaDB REST Daemon version that accepts the password in one step.
+ * - "password": the password is sent once, in the request, and checked by the server. Over an http:// service URL
+ *   it goes in plain text: use "scram" there. MariaDB Internal apps support only this; MRS apps support it from the
+ *   MariaDB REST Daemon version that accepts the password in one step.
  */
 export type MrsAuthenticationMechanism = "scram" | "password";
 

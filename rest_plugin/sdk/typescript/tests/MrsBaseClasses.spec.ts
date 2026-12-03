@@ -198,7 +198,7 @@ describe("MRS SDK API", () => {
 
                 const result = await query.submit();
                 expect(result.errorCode).toBe(401);
-                expect(result.errorMessage).toMatch(/doesn't accept the password in one step/);
+                expect(result.errorMessage).toMatch(/answered without an access token/);
             });
         });
 

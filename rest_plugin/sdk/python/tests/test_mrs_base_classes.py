@@ -1385,12 +1385,31 @@ async def test_authenticate_password_mechanism_without_token(
     mock_urlopen.return_value = urlopen_simulator(urlopen_read={})
     mock_create_default_context.return_value = ssl.create_default_context()
 
-    with pytest.raises(
-        AuthenticationError, match="doesn't accept the password in one step"
-    ):
+    with pytest.raises(AuthenticationError, match="answered without an access token"):
         await my_service.authenticate(
             app="MRS", username="furbo", password="s3cr3t", mechanism="password"
         )
+
+
+async def test_a_failed_sign_in_forgets_the_earlier_token(
+    mock_urlopen: MagicMock,
+    urlopen_simulator: MagicMock,
+    mock_create_default_context: MagicMock,
+    schema: MrsBaseSchema,
+):
+    """After a failed sign-in no request goes on with the token of the user
+    signed in before."""
+    my_service = cast(Authenticating, schema._service)
+    my_service._session["access_token"] = "token-of-the-user-before"
+
+    mock_urlopen.return_value = urlopen_simulator(urlopen_read={})
+    mock_create_default_context.return_value = ssl.create_default_context()
+
+    with pytest.raises(AuthenticationError):
+        await my_service.authenticate(
+            app="MRS", username="furbo", password="s3cr3t", mechanism="password"
+        )
+    assert my_service._session["access_token"] is None
 
 
 async def test_authenticate_scram_mechanism_needs_mrs_app(

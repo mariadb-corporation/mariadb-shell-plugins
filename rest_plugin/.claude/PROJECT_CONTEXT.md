@@ -359,8 +359,11 @@ packages with msm_plugin and mcp_plugin.
   `{clientProof, nonce, state: "response"}` with the proof from PBKDF2-SHA256 + HMAC over the
   server's salt, iterations and nonce; the second answer carries the bearer token. Since
   rest-daemon PR #23 (2026-12-03) an MRS app also takes `{username, password, authApp,
-  sessionType}` in one POST, or `Authorization: Basic` (`curl -u`), over HTTPS only, as
-  MariaDB Internal apps do. The SDKs keep SCRAM as the default for MRS apps;
-  `mechanism: "password"` (TypeScript `IAuthenticateOptions`, Python `AuthenticateOptions`)
-  sends the password in one step and skips the vendor lookup. An older daemon answers that
-  for an MRS app without an access token, which the SDKs report.
+  sessionType}` in one POST, or `Authorization: Basic` (`curl -u`), as MariaDB Internal
+  apps do. The SDKs keep SCRAM as the default for MRS apps; `mechanism: "password"`
+  (TypeScript `IAuthenticateOptions`, Python `AuthenticateOptions`) sends the password in
+  one step and skips the vendor lookup. The SDKs don't check the URL's scheme: over
+  `http://` that password goes in plain text, and the docs say to use SCRAM there (user
+  decision 2026-12-03: documented, not refused). An older daemon answers the one step for
+  an MRS app without an access token, which the SDKs report. A failed sign-in clears the
+  session's access token in both SDKs.
