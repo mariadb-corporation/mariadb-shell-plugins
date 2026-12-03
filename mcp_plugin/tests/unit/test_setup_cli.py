@@ -450,11 +450,19 @@ def test_deleting_a_path_that_is_not_allowed_is_an_error(clean_config, tmp_path)
 
 
 def test_the_migrator_is_installed_in_three_steps(clean_config, monkeypatch):
-    """Download, provision, wrap - the same three the menu drives."""
+    """Download, provision, wrap - the same three the menu drives.
+
+    The download also carries an older release's configuration over, as the
+    menu's does.
+    """
     calls = []
     monkeypatch.setattr(setup_migrator, "is_supported", lambda: True)
     monkeypatch.setattr(
         setup_migrator, "download", lambda: calls.append("download") or "/dir"
+    )
+    monkeypatch.setattr(
+        setup_migrator, "report_carry_over",
+        lambda target: calls.append(("carry_over", target)),
     )
     monkeypatch.setattr(
         setup_migrator, "provision",
@@ -467,7 +475,9 @@ def test_the_migrator_is_installed_in_three_steps(clean_config, monkeypatch):
 
     setup_cli.apply({"install_migrator": True})
 
-    assert calls == ["download", ("provision", "/dir"), ("wrapper", "/dir")]
+    assert calls == [
+        "download", ("carry_over", "/dir"), ("provision", "/dir"), ("wrapper", "/dir")
+    ]
 
 
 def test_installing_the_tooling_where_it_does_not_run_is_refused(
@@ -499,6 +509,7 @@ def test_remove_and_install_together_is_the_reinstall_idiom(clean_config, monkey
     monkeypatch.setattr(setup_migrator, "is_supported", lambda: True)
     monkeypatch.setattr(setup_migrator, "remove", lambda: calls.append("remove") or "/root")
     monkeypatch.setattr(setup_migrator, "download", lambda: calls.append("download") or "/dir")
+    monkeypatch.setattr(setup_migrator, "report_carry_over", lambda target: None)
     monkeypatch.setattr(setup_migrator, "provision", lambda target: "/dir/.venv")
     monkeypatch.setattr(setup_migrator, "install_wrapper", lambda target: "/bin/m")
 

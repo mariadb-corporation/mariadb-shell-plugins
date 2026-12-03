@@ -830,6 +830,7 @@ def _install_migrator() -> None:
     print(f"Downloading {setup_migrator.archive_url()} ...")
     target_dir = setup_migrator.download()
     print(f"Migration tooling {general.MIGRATOR_VERSION} installed in '{target_dir}'.")
+    setup_migrator.report_carry_over(target_dir)
 
     print("Creating the virtual environment and installing dependencies ...")
     venv_dir = setup_migrator.provision(target_dir)
