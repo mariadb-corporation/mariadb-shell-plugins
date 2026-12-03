@@ -77,11 +77,12 @@ the migration tooling. The tooling is not part of the first-run walkthrough - it
 download nothing else here depends on, so it is only ever installed by asking for it
 from the menu.
 
-That menu entry offers whichever of the two steps applies: **Download** when nothing is
-installed, and **Remove** when something is - there is no update step, so installing a
-different release means removing the installed one and downloading again. Removal is the
-one step the setup does not suggest going ahead with, and it takes any leftovers of an
-interrupted download with it.
+That menu entry offers whichever of the two steps applies: **Download** when the
+configured release is not installed, and **Remove** when it is. There is no update step:
+after a plugin update moves the configured release on, Download installs it beside the old
+one and carries the old one's configuration over (see below). Removal is the one step the
+setup does not suggest going ahead with, and it takes every installed release and any
+leftovers of an interrupted download with it.
 
 On **Windows** the entry is not shown at all, and the menu numbers its remaining choices
 accordingly - the tooling is a POSIX shell entry point driving a directory of shell
@@ -153,15 +154,15 @@ its password, so a provisioning script is safe to run twice.
 
 ### Migration tooling
 
-The release configured as `MIGRATOR_VERSION` in `lib/general.py` (currently
-`v1.5.0`) is downloaded from GitHub as a source archive and extracted into
+The release configured as `MIGRATOR_VERSION` in `lib/general.py` is downloaded from
+GitHub as a source archive and extracted into
 
 ```
 ~/.local/share/mariadb-migrator/<version>/
 ```
 
 with the archive's own top-level directory stripped, so the tooling's entry point sits
-at `~/.local/share/mariadb-migrator/v1.5.0/mariadb-migrator`. The recorded file
+at `~/.local/share/mariadb-migrator/<version>/mariadb-migrator`. The recorded file
 modes are restored, so the entry point and the `scripts/*.sh` remain executable.
 
 The base directory is `$XDG_DATA_HOME` when that is set to an absolute path, and
@@ -172,8 +173,13 @@ where such a program belongs rather than somewhere only this plugin would look f
 **The release is part of the path**, which makes the directory name the one authoritative
 record of what a copy is - there is no version file inside an install that could disagree
 with it - and means installing a different release never extracts over the top of an
-existing one. To install a newer release, change `MIGRATOR_VERSION` to its tag, remove
-what is installed, and download again.
+existing one. When a plugin update moves `MIGRATOR_VERSION` on, the setup offers the
+new release for download and installs it beside the old one. The new release starts with
+the old one's `config/migration.yaml`, copied from the newest release that has one, so the
+migration does not have to be configured again. Runs started with the old release stay in
+its `artifacts` directory, and the setup names it; the tools only drive the configured
+release, so those runs cannot be resumed from the new one. Removing the tooling takes
+every installed release.
 
 Downloading is atomic in effect: the new copy is extracted into a dot-prefixed working
 directory beside the release directories and only moved into place once it is complete,
