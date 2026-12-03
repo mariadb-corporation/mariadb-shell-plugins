@@ -250,6 +250,8 @@ export class MrsBaseSession {
                 const result = await response.json() as IMrsAuthSuccessResponse;
 
                 if (result.accessToken === undefined) {
+                    this.accessToken = undefined;
+
                     return {
                         authApp,
                         errorCode: 401,
@@ -1595,6 +1597,11 @@ export class MrsAuthenticate {
     }
 
     public submit = async (): Promise<IMrsLoginResult> => {
+        // the type doesn't hold for callers in plain JavaScript
+        if (this.mechanism !== undefined && !(["scram", "password"] as string[]).includes(this.mechanism)) {
+            throw new Error(`Authentication failed. Unknown authentication mechanism "${this.mechanism}".`);
+        }
+
         // the password in one step doesn't depend on the app's vendor: no lookup is needed for it
         if (this.mechanism !== "password") {
             this.vendorId ??= await this.lookupVendorId();

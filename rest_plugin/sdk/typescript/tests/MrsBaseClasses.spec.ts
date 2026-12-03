@@ -29,7 +29,7 @@ import {
     MrsDownstreamDocumentData, MrsBaseObjectCreate, IFindFirstOptions, MrsDownstreamDocumentListData,
     MrsBaseObjectDelete, MrsBaseObjectUpdate, IMrsDeleteResult, IMrsFunctionResponse, MrsBaseObjectFunctionCall,
     IMrsProcedureResponse, MrsBaseObjectProcedureCall, JsonObject, MrsAuthenticate, MrsBaseObject,
-    BigInteger,
+    BigInteger, MrsAuthenticationMechanism,
 } from "../MrsBaseClasses";
 
 // fixtures
@@ -175,7 +175,7 @@ describe("MRS SDK API", () => {
             });
 
             it.each([
-                ["an app looked up by name", undefined],
+                ["an app given only by name", undefined],
                 ["an MRS app", "0x30000000000000000000000000000000"],
             ])("sends the password in one step without a vendor id lookup for %s", async (_, vendor) => {
                 FetchMock.clear();
@@ -210,6 +210,19 @@ describe("MRS SDK API", () => {
                     await query.submit();
                 }).rejects
                     .toThrowError("Authentication failed. Only MRS authentication apps support SCRAM.");
+                expect(fetch).not.toHaveBeenCalled();
+            });
+        });
+
+        describe("and asking for an unknown mechanism", () => {
+            it("fails before any request", async () => {
+                const query = new MrsAuthenticate(service, authApp, username, password, vendorId,
+                    "Password" as MrsAuthenticationMechanism);
+
+                await expect(async () => {
+                    await query.submit();
+                }).rejects
+                    .toThrowError('Authentication failed. Unknown authentication mechanism "Password".');
                 expect(fetch).not.toHaveBeenCalled();
             });
         });
