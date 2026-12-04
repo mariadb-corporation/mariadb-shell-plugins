@@ -735,54 +735,62 @@ def list_live_schema_objects(schema: str, **kwargs) -> dict:
     return result
 
 
-@plugin_function("msm.compareLiveSchema", shell=True, cli=True, web=True)
-def compare_live_schema(schema: str, **kwargs) -> dict:
-    """Compares a schema on a server with what it should be
+@plugin_function("msm.compareSchema", shell=True, cli=True, web=True)
+def compare_schema(schema: str = None, **kwargs) -> dict:
+    """Compares two versions of a schema: on a server, deployed, in development or released
 
     The schema's objects are read from the server (SHOW CREATE) by the mariadb-lsp binary, as a
-    project's are from its script, and compared with what a deployment left in the schema
-    itself, with a project's development snapshot, or with one of its releases. Tables compare by
-    their columns, indexes, foreign keys, checks and options; routines, triggers and events also by
-    their bodies. What only spells differently on the server (types, defaults, the names and
-    indexes it adds itself) is no difference. Nothing is written.
+    project's are from its script. By default the schema on the server is compared with what its
+    deployment left in the schema itself, which tells what was changed by hand since; it can also
+    be compared with a project's development snapshot or one of its releases, and two versions of
+    a project can be compared with each other, without a server. Tables compare by their columns,
+    indexes, foreign keys, checks and options; routines, triggers and events also by their bodies.
+    What only spells differently on the server (types, defaults, the names and indexes it adds
+    itself) is no difference. Nothing is written.
 
     Args:
-        schema (str): The schema on the server.
+        schema (str): The schema on the server, where a side is `deployed`, `live` or `release`.
         **kwargs: Additional options.
 
     Keyword Args:
-        against (str): What to compare with: `deployed` (the default), the catalog the deployment
-            left in the schema's msm_schema_diagrams view, which tells what was changed on the
-            server by hand since and needs no project; `project`, the project's development
-            snapshot; or `release`, a released version of the project.
-        version (str): With `release`, the version to compare with. Defaults to the version the
-            server says the schema has.
-        schema_project_path (str): The path to the schema project, for `project` and `release`.
-            Defaults to the working directory.
-        substitutions (dict): With `project` and `release`, the values the schema was deployed
-            with for the project's substitutions. Defaults to their defaults.
+        expected (str): What the schema should be: `deployed` (the default), the catalog the
+            deployment left in the schema's msm_schema_diagrams view; `release`, the released
+            version the server says the schema has; `development`, the project's development
+            snapshot; `previous`, the last release before the development version; or a release's
+            version, x.y.z.
+        actual (str): What it is: `live` (the default), the schema on the server; `development`;
+            or a release's version.
+        schema_project_path (str): The path to the schema project, for every side but `deployed`
+            and `live`. Defaults to the working directory.
+        substitutions (dict): Where a version of the project is compared with the server or its
+            deployed catalog, the values the schema was deployed with for the project's
+            substitutions. Defaults to their defaults.
+        objects (dict): Only these objects, on both sides: lists of names by kind (tables, views,
+            procedures, functions, triggers, events, sequences). The tables bring their triggers
+            without a triggers list. Defaults to all.
         session (object): The database session to use. Defaults to the global session.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
 
     Returns:
-        The schema, what it was compared with, the version msm deployed of it, the differences by
-        kind of object (added: only on the server, dropped: missing on the server, changed: with
-        the members that differ, expected and actual), whether the two are equal, the texts that
-        could not be told changed from rewritten by the server (a view's SELECT, an expression;
-        uncertain; with a mariadb-lsp that has the `canonical` command, only those it could not
-        key, each with its reason), and warnings.
+        The schema, the two sides compared, the version msm deployed of it on the server, the
+        differences by kind of object (added: only on the actual side, dropped: missing there,
+        changed: with the members that differ, expected and actual), whether the two are equal,
+        the texts that could not be told changed from only written differently (a view's SELECT,
+        an expression; uncertain; with a mariadb-lsp that has the `canonical` command, only those
+        it could not key, each with its reason), and warnings.
     """
-    session = lib.core.get_current_session(kwargs.get("session", None))
-    against = kwargs.get("against") or "deployed"
-    result = lib.live_compare.compare_live_schema(
-        session,
+    expected, actual = kwargs.get("expected"), kwargs.get("actual")
+    on_server, of_project = lib.live_compare.needs(expected, actual)
+    result = lib.live_compare.compare_schema(
+        lib.core.get_current_session(kwargs.get("session", None)) if on_server else None,
         schema,
-        against,
-        version=kwargs.get("version"),
-        schema_project_path=None if against == "deployed" else _project(kwargs),
+        expected,
+        actual,
+        schema_project_path=_project(kwargs) if of_project else None,
         lsp_path=kwargs.get("lsp_path"),
         substitutions=_plain(kwargs.get("substitutions")),
+        objects=_plain(kwargs.get("objects")),
     )
     if lib.core.get_interactive_default():
         for line in lib.live_compare.summary_lines(result):

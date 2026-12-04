@@ -42,12 +42,12 @@ from collections import Counter
 from contextlib import contextmanager
 from typing import Optional
 
-from msm_plugin.lib import core, diagrams, management
+from msm_plugin.lib import core, diagrams, management, schema_diff
 from msm_plugin.lib import statements as statements_lib
 from msm_plugin.lib.statements import quote_identifier
 
 # The kinds of objects listed and selected, as the objects dicts name them
-OBJECT_KINDS = ("tables", "views", "procedures", "functions", "triggers", "events", "sequences")
+OBJECT_KINDS = schema_diff.DIFF_KINDS
 
 # msm's own objects in a deployed schema (Sections 120, 160 and helpers);
 # never imported, as every development script makes them itself.
@@ -303,18 +303,10 @@ def selected_objects(listed: dict, objects: Optional[dict]) -> dict:
     if objects is None:
         _refuse_names_differing_in_case(available)
         return available
-    if not isinstance(objects, dict):
-        raise ValueError("`objects` must be an object of lists of names, or null for all.")
-    unknown = set(objects) - set(OBJECT_KINDS)
-    if unknown:
-        raise ValueError(
-            f"Unknown object kind `{sorted(unknown)[0]}`; the kinds are {', '.join(OBJECT_KINDS)}."
-        )
+    schema_diff.checked_objects(objects)
     selected = {}
     for kind in OBJECT_KINDS:
         names = objects.get(kind) or []
-        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-            raise ValueError(f"`objects.{kind}` must be a list of names.")
         known = set(available[kind])
         missing = [name for name in names if name not in known]
         if missing:
@@ -604,7 +596,32 @@ def _outline_features(binary: str) -> frozenset:
         return frozenset()
 
 
-def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
+def listing(session, schema: str) -> dict:
+    """The objects of a live schema by kind but msm's own, as live_catalog
+    takes them (`listed`): one listing for several reads of a schema.
+
+    Raises:
+        ValueError: For a schema the server does not have.
+    """
+    return _listed_objects(session, schema)[0]
+
+
+def _wanted_listing(listed: dict, objects: dict) -> dict:
+    """A listing (_listed_objects') with only what a checked `objects`
+    (schema_diff.checked_objects) names; names the schema lacks are left
+    out, without the case-sensitive check of selected_objects."""
+    wanted = schema_diff.wanted_names(objects)
+    return {
+        kind: [item for item in listed[kind]
+               if schema_diff.is_wanted(wanted, kind, item["name"], item.get("table"))]
+        for kind in OBJECT_KINDS
+    }
+
+
+def live_catalog(
+    session, schema: str, lsp_path: Optional[str] = None, objects: Optional[dict] = None,
+    listed: Optional[dict] = None,
+) -> tuple:
     """The catalog (msm-catalog/1) of a schema on a server, and warnings.
 
     The CREATE statement the server gives for each object (SHOW CREATE ...)
@@ -614,6 +631,17 @@ def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
     the parser that makes a project's, so the two compare member by member
     (schema_diff.compare_catalogs). msm's own objects (views and routines
     named msm_*) are left out.
+
+    Args:
+        session: The session to the server.
+        schema: The schema.
+        lsp_path: The mariadb-lsp binary or its folder, instead of searching.
+        objects: Only these objects (schema_diff.checked_objects; a name
+            the schema lacks is left out, and the tables bring their
+            triggers without a `triggers` list), each read by itself;
+            None for all.
+        listed: The schema's listing (listing()), where the caller has
+            it; else it is listed here.
 
     Returns:
         (catalog, warnings): the document, its `source_hash` empty and
@@ -629,7 +657,10 @@ def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
     from msm_plugin.lib import lsp
 
     binary = lsp.require_lsp(lsp_path)
-    listed, _ = _listed_objects(session, schema)
+    if listed is None:
+        listed = listing(session, schema)
+    if objects is not None:
+        listed = _wanted_listing(listed, objects)
     warnings = []
     if "column_types" not in _outline_features(binary):
         warnings.append(

@@ -21,32 +21,56 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""A schema on a server compared with what a project says it should be.
+"""Two versions of a schema compared: a server's, a deployment's, a
+project's development snapshot or one of its releases.
 
-compare_live_schema reads the server's schema as a catalog
-(live_schema.live_catalog) and compares it (schema_diff.compare_catalogs)
-with the catalog of one of three sources:
+compare_schema compares (schema_diff.compare_catalogs) the catalog of an
+`expected` side with that of an `actual` side:
 
-- `deployed`: the catalog the deployment left in the schema itself, the
-  msm-catalog/1 row of its msm_schema_diagrams VIEW. Tells what was changed
-  on the server by hand since, and needs no project.
-- `project`: the project's development snapshot, so what the development
-  script would make of the schema.
-- `release`: a released version file of the project, by default the
-  version the server says it has.
+- `deployed` (expected only): the catalog the deployment left in the
+  schema itself, the msm-catalog/1 row of its msm_schema_diagrams VIEW.
+- `live` (actual only): the schema on the server, read by
+  live_schema.live_catalog.
+- `development`: the project's development snapshot.
+- `x.y.z`: a released version file of the project; `release` (expected
+  only) the one the server says the schema has, `previous` (expected only)
+  the last release before the development version.
+
+deployed against live tells what was changed on the server by hand since;
+a release against development what the next release changes, with no
+server at all. With `objects`, only the objects named are compared.
 
 Nothing is written, on the server or in the project.
 """
 
 import os
 import re
+import threading
+from collections import OrderedDict
 from typing import Optional
 
 from msm_plugin.lib import core, diagrams, live_schema, lsp, management, modeling, rest_removal
 from msm_plugin.lib import schema_diff, script_format, source
 from msm_plugin.lib.statements import quote_identifier
 
-AGAINST = ("deployed", "project", "release")
+# The sides besides a release's version (x.y.z)
+EXPECTED = ("deployed", "release", "development", "previous")
+ACTUAL = ("live", "development")
+
+# The sides read from a server, the others from a project
+_SERVER_SIDES = ("deployed", "live")
+
+_VERSION = re.compile(r"\d+\.\d+\.\d+")
+
+
+def needs(expected: Optional[str], actual: Optional[str]) -> tuple:
+    """(whether the server is needed, whether the project is) to compare
+    two sides, their defaults (deployed, live) where left out."""
+    sides = (expected or "deployed", actual or "live")
+    return (
+        any(side in _SERVER_SIDES or side == "release" for side in sides),
+        any(side not in _SERVER_SIDES for side in sides),
+    )
 
 # The members of a catalog msm's own objects are left out of (the live
 # catalog has none: live_schema's listing leaves them out)
@@ -151,9 +175,20 @@ def _project_catalog(schema_project_path: str) -> tuple:
     )
 
 
+# The catalogs of release files, by what made them (the file's path and
+# expanded text, the binary, the schema name): compare_schema runs again for
+# each edit of a diagram that shows its drift, and a release file can be long
+_RELEASE_CATALOGS = OrderedDict()
+_RELEASE_CATALOGS_KEPT = 8
+# MCP tools run in worker threads, so the cache is changed under a lock
+_RELEASE_CATALOGS_LOCK = threading.Lock()
+
+
 def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[str]) -> tuple:
     """(catalog, warnings) of a released version file of a project, read as
-    the development snapshot is: Section 160 left out.
+    the development snapshot is: Section 160 left out. Outlined once per
+    content of the file (its includes in it) and binary; the catalog is
+    shared with later calls, so it is only read, never changed.
 
     Raises:
         ValueError: Where the project has no such release, or without the
@@ -179,18 +214,52 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
         script = script_format.normalize_line_breaks(f.read())
     script = modeling.blank_diagrams_section(script, script_format.get_script_sections(script))
     folder = os.path.dirname(path)
-    # Expanded first, so every include is checked before the binary reads it
-    source.expand_source_directives(script, folder)
-    outlined = lsp.outline(binary, script, folder)
-    warnings = [
-        f"A statement of `{file_name}` was not read, so what it defines is not compared: "
-        + diagrams.unread_note_text(note)
-        for note in diagrams.unread_statements(outlined)
-    ]
-    document = diagrams.schema_document_from_outline(
-        outlined, management.get_effective_schema_name(settings), [file_name], ""
+    # Expanded first, so every include is checked before the binary reads it, cached or not
+    expanded, _ = source.expand_source_directives(script, folder)
+    schema_name = management.get_effective_schema_name(settings)
+    key = (
+        os.path.realpath(path), binary, os.stat(binary).st_mtime_ns, schema_name,
+        diagrams.source_hash(expanded),
     )
-    return diagrams.catalog_document(document), warnings
+    with _RELEASE_CATALOGS_LOCK:
+        made = _RELEASE_CATALOGS.get(key)
+        if made is not None:
+            _RELEASE_CATALOGS.move_to_end(key)
+    if made is None:
+        outlined = lsp.outline(binary, script, folder)
+        warnings = [
+            f"A statement of `{file_name}` was not read, so what it defines is not compared: "
+            + diagrams.unread_note_text(note)
+            for note in diagrams.unread_statements(outlined)
+        ]
+        document = diagrams.schema_document_from_outline(outlined, schema_name, [file_name], "")
+        made = (diagrams.catalog_document(document), warnings)
+        with _RELEASE_CATALOGS_LOCK:
+            _RELEASE_CATALOGS[key] = made
+            while len(_RELEASE_CATALOGS) > _RELEASE_CATALOGS_KEPT:
+                _RELEASE_CATALOGS.popitem(last=False)
+    catalog, warnings = made
+    return catalog, list(warnings)
+
+
+def _previous_release(schema_project_path: str) -> str:
+    """The last release of a project before its development version.
+
+    Raises:
+        ValueError: Where it has none.
+    """
+    development = management.get_schema_development_version(schema_project_path)
+    before = core.convert_version_str_to_list(development)
+    earlier = [
+        version for version in management.get_released_versions(schema_project_path)
+        if list(version) < before
+    ]
+    if not earlier:
+        raise ValueError(
+            f"The project has no release before its development version {development}, so "
+            "there is no previous release to compare with."
+        )
+    return core.convert_version_list_to_str(max(earlier))
 
 
 def _settled(
@@ -207,44 +276,107 @@ def _settled(
     try:
         return schema_diff.verdicts(uncertain, lsp.canonical_keys(binary, request))
     except lsp.LspError as e:
-        warnings.append(f"The texts the server may have rewritten could not be keyed: {e}")
+        warnings.append(f"The uncertain texts could not be keyed: {e}")
         return None
 
 
-def compare_live_schema(
-    session,
-    schema: str,
-    against: str = "deployed",
-    version: Optional[str] = None,
+def _live_context(
+    session, schema: str, live: dict, listed: dict, expected: dict, uncertain: list,
+    lsp_path: Optional[str],
+) -> dict:
+    """The live catalog of a comparison of some objects (its schema's
+    listing `listed`), with what the canonical request needs besides to
+    resolve the names of its uncertain texts: the tables and views the
+    uncertain views read, through the views of either side, read from the
+    server now in one go, and the schema's procedures and functions by name
+    and kind, from the listing. Not compared."""
+    uncertain_views = {each["name"].lower() for each in uncertain if each["kind"] == "views"}
+    views = [
+        view for view in (live.get("views") or []) + (expected.get("views") or [])
+        if str(view.get("name")).lower() in uncertain_views
+    ]
+    have = {
+        str(item.get("name")).lower()
+        for item in (live.get("tables") or []) + (live.get("views") or [])
+    }
+    context = dict(live)
+    for kind in ("tables", "views"):
+        context[kind] = list(live.get(kind) or [])
+    # A view read now may read others again that neither catalog had
+    names = sorted(schema_diff.view_reads(views, live, expected) - have)
+    while names:
+        extra, _ = live_schema.live_catalog(
+            session, schema, lsp_path, {"tables": names, "views": names, "triggers": []}, listed
+        )
+        for kind in ("tables", "views"):
+            context[kind] += extra.get(kind) or []
+        have |= set(names)
+        names = sorted(schema_diff.view_reads(views, context, expected) - have)
+    named = {str(routine.get("name")).lower() for routine in live.get("routines") or []}
+    context["routines"] = list(live.get("routines") or []) + [
+        {"name": item["name"], "kind": kind[:-1]}
+        for kind in ("procedures", "functions") for item in listed[kind]
+        if item["name"].lower() not in named
+    ]
+    return context
+
+
+def _checked_side(name: str, side: str, sides: tuple) -> str:
+    if side in sides or _VERSION.fullmatch(side):
+        return side
+    raise ValueError(
+        f"`{name}` must be one of {', '.join(sides)} or a release's version (x.y.z), "
+        f"not `{side}`."
+    )
+
+
+def compare_schema(
+    session=None,
+    schema: Optional[str] = None,
+    expected: str = "deployed",
+    actual: str = "live",
     schema_project_path: Optional[str] = None,
     lsp_path: Optional[str] = None,
     substitutions: Optional[dict] = None,
+    objects: Optional[dict] = None,
 ) -> dict:
-    """Compares a schema on a server with what it should be.
+    """Compares two versions of a schema.
 
     Args:
-        session: The session to the server.
-        schema: The schema on the server.
-        against: What to compare it with: `deployed` (the catalog its
-            deployment left in its msm_schema_diagrams VIEW), `project`
-            (the project's development snapshot) or `release` (a released
-            version of the project).
-        version: With `release`, the version; by default the one the
-            server says the schema has (its msm_schema_version).
-        schema_project_path: The project, for `project` and `release`.
+        session: The session to the server, for the sides `deployed`,
+            `live` and `release`.
+        schema: The schema on the server, for those sides.
+        expected: What the schema should be: `deployed` (the catalog its
+            deployment left in its msm_schema_diagrams VIEW), `release`
+            (the released version the server says it has, its
+            msm_schema_version), `development` (the project's development
+            snapshot), `previous` (the last release before the development
+            version) or a release's version, x.y.z.
+        actual: What it is: `live` (the schema on the server),
+            `development` or a release's version.
+        schema_project_path: The project, for every side but `deployed`
+            and `live`.
         lsp_path: The mariadb-lsp binary or its folder, instead of searching.
-        substitutions: With `project` and `release`, the values the schema
-            was deployed with for the project's substitutions, as
-            deploy_schema takes them; their defaults where left out.
+        substitutions: Where a side of the project is compared with one of
+            the server, the values the schema was deployed with for the
+            project's substitutions, as deploy_schema takes them; their
+            defaults where left out.
+        objects: Only these objects, on both sides: {tables, views,
+            procedures, functions, triggers, events, sequences: [name]},
+            each kind optional; the tables bring their triggers without a
+            `triggers` list. A name only one side has is added or dropped,
+            one neither has is left out. None for all.
 
     Returns:
-        {schema, against, version: the version msm deployed of the schema
-        or None, expected_version: the release compared with (`release`
-        only), snapshot_current: whether the project's snapshot was made
-        from its development script as it is (`project` only), diff:
+        {schema, expected, actual: the two sides, a release named by its
+        version, version: the version msm deployed of the schema on the
+        server or None, expected_version: the release compared with where
+        expected is one, snapshot_current: whether the project's snapshot
+        was made from its development script as it is (where a side is
+        `development`), partial: True with objects, diff:
         schema_diff.compare_catalogs' result without its `uncertain`,
-        `added` being what only the server has, equal: diff.equal,
-        uncertain: the texts that may only be rewritten by the server (a
+        `added` being what only the actual side has, equal: diff.equal,
+        uncertain: the texts that may only be written differently (a
         view's SELECT, an expression), as compare_catalogs lists them,
         warnings}. With a mariadb-lsp that keys texts (`canonical`), a
         pair of texts that mean the same is no longer listed, one whose
@@ -252,66 +384,101 @@ def compare_live_schema(
         key stay `uncertain`, each with the binary's `reason`.
 
     Raises:
-        ValueError: For an unknown `against`, a schema the server does not
-            have, a `version` that is not three numbers, `substitutions`
-            with `deployed`, an expected side that is missing (no catalog on the
-            server, no snapshot, no such release, no project given), or
-            without the mariadb-lsp binary.
+        ValueError: For an unknown side, the same side twice, a side of
+            the server without a session and schema or one of the project
+            without the project, `substitutions` without a side of each, a
+            schema the server does not have, a side that is missing (no
+            catalog on the server, no snapshot, no such release, no
+            release before the development version), malformed `objects`,
+            or without the mariadb-lsp binary.
     """
-    if against not in AGAINST:
-        raise ValueError(f"`against` must be one of {', '.join(AGAINST)}, not `{against}`.")
-    if against != "deployed" and not schema_project_path:
-        raise ValueError(f"Comparing with a {against} needs the project (schema_project_path).")
-    if version is not None and against != "release":
-        raise ValueError("A `version` is only given with `against` = `release`.")
-    if version is not None and not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError(f"A `version` is three numbers, as 1.0.0, not `{version}`.")
-    if substitutions and against == "deployed":
+    expected = _checked_side("expected", expected or "deployed", EXPECTED)
+    actual = _checked_side("actual", actual or "live", ACTUAL)
+    on_server, of_project = needs(expected, actual)
+    if on_server and (session is None or not schema):
         raise ValueError(
-            "`substitutions` are only given with `against` = `project` or `release`: the "
-            "deployed catalog already has the values the schema was deployed with."
+            f"Comparing `{expected}` with `{actual}` needs a connection to the server and the "
+            "schema on it."
         )
-    if not core.db_schema_exists(session, schema):
+    if of_project and not schema_project_path:
+        raise ValueError(
+            f"Comparing `{expected}` with `{actual}` needs the project (schema_project_path)."
+        )
+    with_substitutions = of_project and any(
+        side in _SERVER_SIDES for side in (expected, actual)
+    )
+    if substitutions and not with_substitutions:
+        raise ValueError(
+            "`substitutions` are only given where a version of the project is compared with "
+            "the server or its deployed catalog: the deployed catalog already has the values "
+            "the schema was deployed with, and two versions of the project have the same "
+            "placeholders."
+        )
+    objects = schema_diff.checked_objects(objects)
+    if on_server and not core.db_schema_exists(session, schema):
         raise ValueError(f"The server has no schema `{schema}`, or this account cannot see it.")
 
-    result = {
-        "schema": schema, "against": against,
-        "version": live_schema.deployed_version(session, schema),
-    }
-    warnings = []
-    if against == "deployed":
-        expected = _deployed_catalog(session, schema)
-    elif against == "project":
-        # What msm warns about on its way to the snapshot (a damaged file) is told too
-        with modeling.collected_warnings() as collected:
-            expected, result["snapshot_current"] = _project_catalog(schema_project_path)
-        warnings.extend(collected)
-        if not result["snapshot_current"]:
-            warnings.append(
-                "The project's schema snapshot is not current: the development script changed "
-                "since it was made. Make it again with msm.updateSchemaDefinition to compare "
-                "with the script as it is."
-            )
-    else:
-        version = version or result["version"]
-        if version is None:
+    deployed_version = live_schema.deployed_version(session, schema) if on_server else None
+    if expected == "release":
+        if deployed_version is None:
             raise ValueError(
                 f"The schema `{schema}` has no msm_schema_version to tell its version by; "
-                "give the `version` of the release to compare with."
+                "give the version of the release to compare with as `expected`."
             )
-        result["expected_version"] = version
-        expected, warnings = _release_catalog(schema_project_path, version, lsp_path)
-    if against != "deployed":
-        # The server has the script with its placeholders replaced
-        values = management.resolve_substitutions(
-            management.get_project_settings(schema_project_path), substitutions
+        expected = deployed_version
+    elif expected == "previous":
+        expected = _previous_release(schema_project_path)
+    if expected == actual:
+        raise ValueError(
+            f"`expected` and `actual` are both `{expected}`: compare two different versions."
         )
-        if values:
-            expected = _substituted(expected, values)
+    if not schema:
+        schema = management.get_effective_schema_name(
+            management.get_project_settings(schema_project_path)
+        )
+    result = {"schema": schema, "expected": expected, "actual": actual,
+              "version": deployed_version}
+    if _VERSION.fullmatch(expected):
+        result["expected_version"] = expected
+    if objects is not None:
+        result["partial"] = True
+    warnings, live_warnings = [], []
+    listed = live_schema.listing(session, schema) if actual == "live" else None
 
-    actual, live_warnings = live_schema.live_catalog(session, schema, lsp_path)
-    expected = _without_own_objects(expected)
-    diff = schema_diff.compare_catalogs(expected, actual)
+    def catalog_of(side: str) -> dict:
+        if side == "deployed":
+            return _without_own_objects(_deployed_catalog(session, schema))
+        if side == "live":
+            catalog, found = live_schema.live_catalog(session, schema, lsp_path, objects, listed)
+            live_warnings.extend(found)
+            return catalog
+        if side == "development":
+            # What msm warns about on its way to the snapshot (a damaged file) is told too
+            with modeling.collected_warnings() as collected:
+                catalog, result["snapshot_current"] = _project_catalog(schema_project_path)
+            warnings.extend(collected)
+            if not result["snapshot_current"]:
+                warnings.append(
+                    "The project's schema snapshot is not current: the development script "
+                    "changed since it was made. Make it again with msm.updateSchemaDefinition "
+                    "to compare with the script as it is."
+                )
+        else:
+            catalog, found = _release_catalog(schema_project_path, side, lsp_path)
+            warnings.extend(found)
+        catalog = _without_own_objects(catalog)
+        if with_substitutions:
+            # The server has the script with its placeholders replaced
+            values = management.resolve_substitutions(
+                management.get_project_settings(schema_project_path), substitutions
+            )
+            if values:
+                catalog = _substituted(catalog, values)
+        return catalog
+
+    stated, found = catalog_of(expected), catalog_of(actual)
+    compared = (schema_diff.restricted(stated, objects), schema_diff.restricted(found, objects))
+    diff = schema_diff.compare_catalogs(*compared)
     binary = lsp.require_lsp(lsp_path)
     # How the warning on what stays uncertain ends
     ending = (
@@ -319,9 +486,14 @@ def compare_live_schema(
         "update it, or the MariaDB Shell, which comes with it."
     )
     if diff["uncertain"] and lsp.keys_canonically(binary):
-        verdicts = _settled(diff["uncertain"], expected, actual, binary, warnings)
+        context = found
+        if actual == "live" and objects is not None:
+            context = _live_context(
+                session, schema, found, listed, stated, diff["uncertain"], lsp_path
+            )
+        verdicts = _settled(diff["uncertain"], stated, context, binary, warnings)
         if verdicts:
-            diff = schema_diff.compare_catalogs(expected, actual, verdicts)
+            diff = schema_diff.compare_catalogs(*compared, verdicts)
         # Only an entry the binary was asked about and could not key has a reason
         ending = (
             ", with mariadb-lsp's reason where it could not key one."
@@ -331,22 +503,32 @@ def compare_live_schema(
     result["diff"] = diff
     result["equal"] = diff["equal"]
     if result["uncertain"]:
+        count = len(result["uncertain"])
         views = sum(1 for each in result["uncertain"] if each["kind"] == "views")
+        if actual == "live":
+            where = "on the server and could not be told changed from rewritten"
+            why = " the server keeps only its own form of them."
+        else:
+            where, why = "in the two versions and could not be told changed", ""
         warnings.append(
-            f"{len(result['uncertain'])} text(s) are written differently on the server and "
-            f"could not be told changed from rewritten ({views} view SELECT(s), "
-            f"{len(result['uncertain']) - views} expression(s)): the server keeps only its "
-            "own form of them. They are listed as `uncertain` and not counted as differences"
-            + ending
+            f"{count} text(s) are written differently {where} ({views} view SELECT(s), "
+            f"{count - views} expression(s)):{why} They are listed as `uncertain` and not "
+            "counted as differences" + ending
         )
     result["warnings"] = warnings + live_warnings
     return result
 
 
-_AGAINST_TEXT = {
+# How summary_lines names a side of a comparison, a release apart
+_SIDE_TEXT = {
     "deployed": "the catalog its deployment left",
-    "project": "the project's development snapshot",
+    "live": "the server",
+    "development": "the project's development snapshot",
 }
+
+
+def _side_text(side: str) -> str:
+    return _SIDE_TEXT.get(side, f"release {side} of the project")
 
 
 def _short(value) -> str:
@@ -363,19 +545,23 @@ _PART_TEXT = {"columns": "column", "indexes": "index", "foreign_keys": "foreign 
 
 
 def summary_lines(result: dict) -> list:
-    """What compare_live_schema found, as lines to print: one for the
-    whole, then one per object that differs."""
-    against = _AGAINST_TEXT.get(
-        result["against"], f"release {result.get('expected_version')} of the project"
-    )
+    """What compare_schema found, as lines to print: one for the whole,
+    then one per object that differs."""
+    actual = result["actual"]
     version = f" (version {result['version']})" if result.get("version") else ""
-    head = f"The schema `{result['schema']}`{version} compared with {against}: "
+    head = f"The schema `{result['schema']}`{version}"
+    if actual == "live":
+        head, where = head + " ", "on the server"
+    else:
+        head, where = head + f": {_side_text(actual)} ", f"in {_side_text(actual)}"
+    head += f"compared with {_side_text(result['expected'])}: "
+    only, missing = f"only {where}", f"missing {where}"
     diff = result["diff"]
     lines = []
     for kind in schema_diff.DIFF_KINDS:
         what = kind[:-1]
-        lines += [f"  {what} `{name}`: only on the server" for name in diff[kind]["added"]]
-        lines += [f"  {what} `{name}`: missing on the server" for name in diff[kind]["dropped"]]
+        lines += [f"  {what} `{name}`: {only}" for name in diff[kind]["added"]]
+        lines += [f"  {what} `{name}`: {missing}" for name in diff[kind]["dropped"]]
         for changed in diff[kind]["changed"]:
             if kind != "tables":
                 parts = [f"{change['member']} {_values(change)}" for change in changed["changes"]]
@@ -386,8 +572,8 @@ def summary_lines(result: dict) -> list:
                 for part in schema_diff.TABLE_PARTS:
                     item = _PART_TEXT[part]
                     of_part = changed[part]
-                    parts += [f"{item} `{name}` only on the server" for name in of_part["added"]]
-                    parts += [f"{item} `{name}` missing on the server" for name in of_part["dropped"]]
+                    parts += [f"{item} `{name}` {only}" for name in of_part["added"]]
+                    parts += [f"{item} `{name}` {missing}" for name in of_part["dropped"]]
                     parts += [
                         f"{item} `{change['name']}` {change['member']} {_values(change)}"
                         for change in of_part["changed"]

@@ -140,7 +140,7 @@ session machinery the db tools sit on is in
 - **Cross-group dependency mechanism**: `build_mcp_server` passes the full enabled-group
   list to EVERY registrar, so `register_db_tools`/`register_msm_tools`/
   `register_sandbox_tools` all take `(server, function_groups=())`. db and sandbox ignore
-  it. msm uses it to register `msm.deploy_schema`, `msm.online_alter_table`, `msm.list_live_schema_objects`, `msm.compare_live_schema` and `msm.import_live_schema` ONLY when `db` is also served — those tools
+  it. msm uses it to register `msm.deploy_schema`, `msm.online_alter_table`, `msm.list_live_schema_objects`, `msm.compare_schema` and `msm.import_live_schema` ONLY when `db` is also served — those tools
   need a `connection_id` from `db.connect`, so with msm alone it is left UNADVERTISED
   rather than exposed as something that cannot succeed. It is therefore registered LAST in
   the registrar, inside an `if` (see Gotchas — an early `return` there silently drops the

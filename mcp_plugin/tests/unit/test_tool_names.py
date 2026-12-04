@@ -262,7 +262,7 @@ _READS = {
     "util.inspect_dump",
     "msm.list_projects", "msm.get_project_information", "msm.get_schema_diagrams",
     "msm.get_section_sql_content", "msm.list_live_schema_objects",
-    "msm.compare_live_schema",
+    "msm.compare_schema",
     "msm.get_schema_diagram_image", "msm.get_object_templates",
     "msm.get_online_alter_defaults", "msm.get_online_alter_settings",
 }
