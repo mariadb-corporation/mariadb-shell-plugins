@@ -323,7 +323,7 @@ def release_removals(
     return "\n".join(lines) if lines else None
 
 
-def _released_version_file(project_path: str, file_name: str, version: str) -> Optional[str]:
+def released_version_file(project_path: str, file_name: str, version: str) -> Optional[str]:
     """A release's version script: msm's name for it, else the one file of
     releases/versions that msm takes for that version."""
     folder = os.path.join(project_path, "releases", "versions")
@@ -349,7 +349,7 @@ def release_removals_of_project(
 
     A previous release whose script msm cannot find is named in a comment.
     """
-    previous_file = _released_version_file(project_path, file_name, previous_version)
+    previous_file = released_version_file(project_path, file_name, previous_version)
     if previous_file is None:
         return (
             f"-- msm could not find the script of version {previous_version}, so the REST "

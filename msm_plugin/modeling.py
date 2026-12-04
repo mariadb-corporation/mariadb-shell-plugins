@@ -735,6 +735,63 @@ def list_live_schema_objects(schema: str, **kwargs) -> dict:
     return result
 
 
+@plugin_function("msm.compareLiveSchema", shell=True, cli=True, web=True)
+def compare_live_schema(schema: str, **kwargs) -> dict:
+    """Compares a schema on a server with what it should be
+
+    The schema's objects are read from the server (SHOW CREATE) by the mariadb-lsp binary, as a
+    project's are from its script, and compared with what a deployment left in the schema
+    itself, with a project's development snapshot, or with one of its releases. Tables compare by
+    their columns, indexes, foreign keys, checks and options; routines, triggers and events also by
+    their bodies. What only spells differently on the server (types, defaults, the names and
+    indexes it adds itself) is no difference. Nothing is written.
+
+    Args:
+        schema (str): The schema on the server.
+        **kwargs: Additional options.
+
+    Keyword Args:
+        against (str): What to compare with: `deployed` (the default), the catalog the deployment
+            left in the schema's msm_schema_diagrams view, which tells what was changed on the
+            server by hand since and needs no project; `project`, the project's development
+            snapshot; or `release`, a released version of the project.
+        version (str): With `release`, the version to compare with. Defaults to the version the
+            server says the schema has.
+        schema_project_path (str): The path to the schema project, for `project` and `release`.
+            Defaults to the working directory.
+        substitutions (dict): With `project` and `release`, the values the schema was deployed
+            with for the project's substitutions. Defaults to their defaults.
+        session (object): The database session to use. Defaults to the global session.
+        lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
+            the shell, on the PATH and in ~/.local/bin.
+
+    Returns:
+        The schema, what it was compared with, the version msm deployed of it, the differences by
+        kind of object (added: only on the server, dropped: missing on the server, changed: with
+        the members that differ, expected and actual), whether the two are equal, the texts that
+        could not be told changed from rewritten by the server (a view's SELECT, an expression;
+        uncertain), and warnings.
+    """
+    session = lib.core.get_current_session(kwargs.get("session", None))
+    against = kwargs.get("against") or "deployed"
+    result = lib.live_compare.compare_live_schema(
+        session,
+        schema,
+        against,
+        version=kwargs.get("version"),
+        schema_project_path=None if against == "deployed" else _project(kwargs),
+        lsp_path=kwargs.get("lsp_path"),
+        substitutions=_plain(kwargs.get("substitutions")),
+    )
+    if lib.core.get_interactive_default():
+        for line in lib.live_compare.summary_lines(result):
+            print(line)
+        for warning in result["warnings"]:
+            print(f"WARNING: {warning}")
+        return None
+    return result
+
+
 @plugin_function("msm.importLiveSchema", shell=True, cli=True, web=True)
 def import_live_schema(schema: str, target_path: str, **kwargs) -> dict:
     """Creates a schema project from a schema on a server

@@ -105,7 +105,7 @@ def register_msm_tools(server, function_groups=()) -> None:
     tool_registrar.serves_gui_only_tools). Those
     that need a database connection opened with db.connect
     (msm.deploy_schema, msm.online_alter_table, msm.list_live_schema_objects,
-    msm.import_live_schema) are only registered when the db function group
+    msm.compare_live_schema, msm.import_live_schema) are only registered when the db function group
     is served as well - they would have no way to obtain a connection
     otherwise.
 
@@ -1535,6 +1535,112 @@ def register_msm_tools(server, function_groups=()) -> None:
                         raise tool_error(str(error)) from error
 
             return await anyio.to_thread.run_sync(_list)
+
+        @tool(name="msm.compare_live_schema", read_only=True)
+        async def compare_live_schema(
+            ctx: Context,
+            connection_id: str,
+            schema: str,
+            against: str = "deployed",
+            version: Optional[str] = None,
+            schema_project_path: Optional[str] = None,
+            substitutions: Optional[dict] = None,
+        ) -> dict:
+            """Compares a schema on a server with what it should be: its drift.
+
+            The schema's objects are read from the server (SHOW CREATE) by
+            mariadb-lsp, as a project's are from its script, and compared
+            with one of three sources. Use it to see whether a deployed
+            schema was changed by hand, or how far a server is from a
+            project. Nothing is written, on the server or in the project.
+
+            Tables compare by their columns, indexes, foreign keys, checks
+            and options; procedures, functions, triggers and events also by
+            their bodies; sequences by their settings; views by ALGORITHM,
+            SQL SECURITY and CHECK OPTION. What the server only spells
+            differently is no difference: its type names, defaults, the
+            names it gives unnamed keys and checks, the index it adds for a
+            foreign key. msm's own objects (msm_*) are left out.
+
+            Args:
+                connection_id: The UUID returned by db.connect.
+                schema: The schema on the server.
+                against: What to compare with. deployed (the default): the
+                    catalog the deployment left in the schema's
+                    msm_schema_diagrams view, so what was changed on the
+                    server since; needs no project, and is refused for a
+                    schema msm did not deploy or deployed before it wrote
+                    a catalog. project: the project's development snapshot,
+                    so what the development script would make. release: a
+                    released version of the project.
+                version: With release, the version ("x.y.z"). Defaults to
+                    the version the server says the schema has.
+                schema_project_path: The project, for project and release.
+                    Defaults to the working directory.
+                substitutions: With project and release, the values the
+                    schema was deployed with for the project's
+                    substitutions, as msm.deploy_schema takes them.
+                    Defaults to their defaults.
+
+            Returns:
+                {schema, against, version: the version msm deployed of the
+                schema ("x.y.z") or null, expected_version: the release
+                compared with (release only), snapshot_current: whether the
+                project's snapshot matches its development script (project
+                only; when false, run msm.update_schema_definition first),
+                equal, diff, uncertain, warnings}.
+
+                diff: {tables, views, procedures, functions, triggers,
+                events, sequences: {added: [name], dropped: [name],
+                changed: [...]}, equal}. added is what only the server has,
+                dropped what the server lacks. A changed table: {name,
+                columns: {added, dropped, changed, reordered}, indexes,
+                foreign_keys, checks: {added, dropped, changed}, options:
+                [{member, expected, actual}]}, each part's changed a list of
+                {name, member, expected, actual}, one per member that
+                differs (a column's type, nullable, default, ...). A changed
+                object of another kind: {name, changes: [{member, expected,
+                actual}]}.
+
+                uncertain: texts that are written differently on the server
+                and may only have been rewritten by it, which keeps only
+                its own form of a view's SELECT and of expressions: [{kind,
+                name, part, item, member, expected, actual}] with member
+                definition (a view), expression (a check), generated or
+                default (a column) or partitioning (a table). They are not
+                counted in equal: read expected and actual to judge them.
+            """
+            from msm_plugin.lib import live_compare as msm_live_compare
+
+            if against not in msm_live_compare.AGAINST:
+                raise tool_error(
+                    f"`against` must be one of {', '.join(msm_live_compare.AGAINST)}."
+                )
+            client = general.get_client_identity(ctx)
+            lsp_path = _lsp_path()
+
+            def _compare(schema_project_path=None):
+                with db_functions.use_session(connection_id, client) as session:
+                    try:
+                        return msm_live_compare.compare_live_schema(
+                            session, schema, against, version=version,
+                            schema_project_path=schema_project_path, lsp_path=lsp_path,
+                            substitutions=substitutions,
+                        )
+                    except ValueError as error:
+                        raise tool_error(str(error)) from error
+
+            if against == "deployed":
+                if schema_project_path is not None or version is not None:
+                    raise tool_error(
+                        "`schema_project_path` and `version` are only given with "
+                        "`against` project or release."
+                    )
+                return await anyio.to_thread.run_sync(_compare)
+            await _authorize_project(ctx, schema_project_path)
+            return await _with_checked_includes(
+                client.user, _compare, schema_project_path or os.getcwd()
+            )
 
         async def import_live_schema(
             ctx: Context,

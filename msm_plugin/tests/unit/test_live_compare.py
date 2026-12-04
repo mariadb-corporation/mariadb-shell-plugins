@@ -1,0 +1,674 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is designed to work with certain software (including
+# but not limited to OpenSSL) that is licensed under separate terms, as
+# designated in a particular file or component or in included license
+# documentation.  The authors of MySQL hereby grant you an additional
+# permission to link the program and your derivative works with the
+# separately licensed software that they have either included with
+# the program or referenced in the documentation.
+#
+# This program is distributed in the hope that it will be useful,  but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+
+"""A schema on a server compared with what it should be: lib/schema_diff.py
+(two catalogs compared), live_schema.live_catalog (the server's catalog) and
+lib/live_compare.py (the three things to compare with).
+
+The tests against the sandbox need the mariadb-lsp binary, which reads both
+sides (MSM_TEST_LSP names one, the binary or its folder, else the binaries
+msm would find are tried).
+"""
+
+import copy
+
+import pytest
+
+from msm_plugin.lib import diagrams, live_compare, live_schema, lsp, management, modeling
+from msm_plugin.lib import schema_diff
+from msm_plugin.lib.management import create_schema_project_folder
+from msm_plugin.tests.unit import helpers
+
+LSP = helpers.find_test_lsp(lambda binary: "column_types" in lsp.outline_features(binary))
+needs_lsp = pytest.mark.skipif(
+    LSP is None, reason="no mariadb-lsp binary that outlines column types (MSM_TEST_LSP names one)"
+)
+
+SCHEMA = "msm_compare_test"
+
+# Written as a person writes it: every kind of object, and what a server
+# spells its own way (the normalization guard: a type, default or implied
+# object that compares unequal right after a deployment is fixed here)
+TABLES_SQL = """
+CREATE SEQUENCE IF NOT EXISTS `numbers` START WITH 1000;
+
+CREATE TABLE IF NOT EXISTS `parent` (
+    id INT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS `t` (
+    id SERIAL,
+    a INT NOT NULL DEFAULT 5 COMMENT 'c',
+    b BIGINT UNSIGNED,
+    c VARCHAR(10),
+    d BOOLEAN DEFAULT TRUE,
+    e DECIMAL(10,2) DEFAULT 1.5,
+    f JSON,
+    g UUID,
+    h TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    i INT AS (a + 1) STORED,
+    j INT AS (a * 2),
+    k BIT(1) NOT NULL DEFAULT 0,
+    p INT,
+    s VARCHAR(5) NOT NULL DEFAULT 'x''y',
+    n VARCHAR(20) CHARACTER SET latin1 DEFAULT "x",
+    en ENUM('a','B') NOT NULL DEFAULT 'a',
+    ts DATETIME(6) NOT NULL DEFAULT NOW(6),
+    txt TEXT COLLATE utf8mb4_bin,
+    FOREIGN KEY (p) REFERENCES parent (id),
+    CHECK (a > 0),
+    UNIQUE KEY (n, en),
+    KEY k2 (n(5) DESC) USING BTREE COMMENT 'ic',
+    KEY (c)
+) COMMENT 'x';
+
+CREATE TABLE IF NOT EXISTS `child` (
+    a_id INT NOT NULL,
+    other INT,
+    CONSTRAINT fk_child FOREIGN KEY (a_id) REFERENCES parent (id) ON DELETE CASCADE ON UPDATE RESTRICT,
+    FOREIGN KEY (other) REFERENCES parent (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin ROW_FORMAT=DYNAMIC;
+
+CREATE TABLE IF NOT EXISTS `lonely` (
+    id INT PRIMARY KEY,
+    v INT
+);
+"""
+
+PROCEDURE_SQL = """CREATE PROCEDURE `p`(IN x INT, OUT y VARCHAR(10))
+BEGIN
+    -- A comment the server keeps
+    SELECT x;
+    SET y = 'a';
+END"""
+
+OBJECTS_SQL = f"""
+DELIMITER %%
+
+CREATE OR REPLACE VIEW `v` AS SELECT id FROM t%%
+
+DROP PROCEDURE IF EXISTS `p`%%
+{PROCEDURE_SQL}%%
+
+DROP FUNCTION IF EXISTS `f`%%
+CREATE FUNCTION `f`(x INT) RETURNS INT DETERMINISTIC SQL SECURITY INVOKER COMMENT 'fc'
+RETURN x * 2%%
+
+DROP TRIGGER IF EXISTS `tr`%%
+CREATE TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = 1%%
+
+CREATE OR REPLACE EVENT `ev` ON SCHEDULE EVERY 1 DAY DO DELETE FROM lonely%%
+
+DELIMITER ;
+"""
+
+
+# -----------------------------------------------------------------------------
+# Two catalogs compared (no server)
+
+
+@pytest.mark.parametrize("one, other", [
+    ("a + 1", "(`a` + 1)"),
+    ("A  IN ('x', 'Y')", "`a` in (_utf8mb4'x',_utf8mb4'Y')"),
+    ("x != 5", "`x` <> 5"),
+    ('JSON_EXTRACT(c, "$.in")', "json_extract(`c`,'$.in')"),
+    ("((a))", "a"),
+])
+def test_an_expression_compares_however_it_is_spelled(one, other):
+    assert schema_diff.expression_key(one) == schema_diff.expression_key(other)
+
+
+@pytest.mark.parametrize("one, other", [
+    ("'a'", "'A'"),
+    ("(a + 1) * 2", "a + (1 * 2)"),
+    ("(a) + (b)", "a + b"),
+])
+def test_an_expression_that_says_something_else_does_not_compare(one, other):
+    assert schema_diff.expression_key(one) != schema_diff.expression_key(other)
+
+
+@pytest.mark.parametrize("one, other", [
+    (None, "NULL"),
+    ("CURRENT_TIMESTAMP", "current_timestamp()"),
+    ("NOW(6)", "current_timestamp(6)"),
+    ("TRUE", "1"),
+    ("0", "b'0'"),
+    ("1.0", "1"),
+    ("'5'", "5"),
+    ('"x"', "'x'"),
+    ("'x\\'y'", "'x''y'"),
+])
+def test_a_default_compares_however_it_is_spelled(one, other):
+    assert schema_diff._default_key(one) == schema_diff._default_key(other)
+    assert schema_diff._default_key(one) != schema_diff._default_key("'other'")
+
+
+def _table(**members) -> dict:
+    return {"name": "t", "options": {}, "columns": [], "indexes": [], "foreign_keys": [],
+            "checks": [], "partitioning": None, "system_versioning": False, **members}
+
+
+def _column(name: str, **members) -> dict:
+    return {"name": name, "type": "INT", "column_type": "int(11)", "nullable": True,
+            "default": None, **members}
+
+
+def _catalog(*tables, **kinds) -> dict:
+    return {"format": diagrams.CATALOG_FORMAT, "schema": "s", "tables": list(tables),
+            "views": [], "routines": [], "triggers": [], "events": [], "sequences": [], **kinds}
+
+
+def differences(diff: dict) -> list:
+    """A comparison's differences, flat: (kind, name, added | dropped), (kind,
+    name, member, expected, actual), and for a table's parts (tables, name,
+    part, item, added | dropped) and (tables, name, part, item, member,
+    expected, actual); `reordered` and options likewise."""
+    found = []
+    for kind in schema_diff.DIFF_KINDS:
+        found += [(kind, name, "added") for name in diff[kind]["added"]]
+        found += [(kind, name, "dropped") for name in diff[kind]["dropped"]]
+        for changed in diff[kind]["changed"]:
+            name = changed["name"]
+            if kind != "tables":
+                found += [(kind, name, change["member"], change["expected"], change["actual"])
+                          for change in changed["changes"]]
+                continue
+            found += [(kind, name, "options", change["member"], change["expected"], change["actual"])
+                      for change in changed["options"]]
+            if changed["columns"]["reordered"]:
+                found.append((kind, name, "columns", "reordered"))
+            for part in schema_diff.TABLE_PARTS:
+                found += [(kind, name, part, item, "added") for item in changed[part]["added"]]
+                found += [(kind, name, part, item, "dropped") for item in changed[part]["dropped"]]
+                found += [
+                    (kind, name, part, change["name"], change["member"], change["expected"],
+                     change["actual"])
+                    for change in changed[part]["changed"]
+                ]
+    assert diff["equal"] is (not found)
+    return found
+
+
+def test_equal_catalogs_have_no_differences():
+    catalog = _catalog(_table(columns=[_column("id")]))
+    diff = schema_diff.compare_catalogs(catalog, copy.deepcopy(catalog))
+    assert differences(diff) == [] and diff["uncertain"] == []
+
+
+def test_what_the_server_adds_by_itself_is_no_difference():
+    expected = _catalog(_table(
+        columns=[_column("id", type="SERIAL", column_type="bigint(20) unsigned", nullable=False,
+                         auto_increment=True),
+                 _column("doc", type="JSON", column_type="longtext"),
+                 _column("p")],
+        indexes=[{"name": None, "kind": "index", "columns": ["doc"]}],
+        foreign_keys=[{"name": "t_ibfk_1", "generated_name": True, "columns": ["p"],
+                       "references": {"schema": None, "table": "parent", "columns": ["id"]},
+                       "on_delete": "RESTRICT", "on_update": None}],
+        checks=[{"name": None, "expression": "p > 0", "column": None}],
+    ))
+    actual = _catalog(_table(
+        options={"engine": "InnoDB", "charset": "utf8mb4", "collation": "utf8mb4_general_ci"},
+        columns=[_column("id", type="bigint(20) unsigned", column_type="bigint(20) unsigned",
+                         nullable=False, auto_increment=True),
+                 _column("doc", type="longtext", column_type="longtext", default="NULL",
+                         charset="utf8mb4", collation="utf8mb4_bin"),
+                 _column("p", type="int(11)", default="NULL")],
+        indexes=[{"name": "id", "kind": "unique", "columns": ["id"]},
+                 {"name": "doc", "kind": "index", "columns": ["doc"]},
+                 {"name": "p", "kind": "index", "columns": ["p"]}],
+        # A server that numbers its unnamed foreign keys, and one in another schema's words
+        foreign_keys=[{"name": "1", "columns": ["p"],
+                       "references": {"schema": "S", "table": "Parent", "columns": ["id"]},
+                       "on_delete": None, "on_update": None}],
+        checks=[{"name": None, "expression": "json_valid(`doc`)", "column": "doc"},
+                {"name": "CONSTRAINT_1", "expression": "`p` > 0", "column": None}],
+    ))
+    diff = schema_diff.compare_catalogs(expected, actual)
+    assert differences(diff) == [] and diff["uncertain"] == []
+
+
+def test_a_table_differs_by_its_parts():
+    expected = _catalog(_table(
+        options={"engine": "InnoDB", "comment": "old"},
+        columns=[_column("a"), _column("b", default="1"), _column("gone")],
+        indexes=[{"name": "k", "kind": "index", "columns": ["a"]}],
+        foreign_keys=[{"name": "fk", "columns": ["a"],
+                       "references": {"schema": None, "table": "p", "columns": ["id"]},
+                       "on_delete": "CASCADE", "on_update": None}],
+        checks=[{"name": "positive", "expression": "a > 0", "column": None}],
+    ))
+    actual = _catalog(_table(
+        options={"engine": "Aria", "charset": "utf8mb4"},
+        columns=[_column("b", default="2", nullable=False), _column("a"), _column("new")],
+        indexes=[{"name": "k", "kind": "unique", "columns": ["a", "b"]},
+                 {"name": "hand", "kind": "index", "columns": ["b"]}],
+        foreign_keys=[{"name": "fk", "columns": ["a"],
+                       "references": {"schema": None, "table": "q", "columns": ["id"]},
+                       "on_delete": None, "on_update": None}],
+        checks=[],
+    ))
+    diff = schema_diff.compare_catalogs(expected, actual)
+    assert differences(diff) == [
+        ("tables", "t", "options", "engine", "InnoDB", "Aria"),
+        ("tables", "t", "options", "comment", "old", ""),
+        ("tables", "t", "columns", "reordered"),
+        ("tables", "t", "columns", "new", "added"),
+        ("tables", "t", "columns", "gone", "dropped"),
+        ("tables", "t", "columns", "b", "nullable", True, False),
+        ("tables", "t", "columns", "b", "default", "1", "2"),
+        ("tables", "t", "indexes", "hand", "added"),
+        ("tables", "t", "indexes", "k", "kind", "index", "unique"),
+        ("tables", "t", "indexes", "k", "columns", ["a"], ["a", "b"]),
+        ("tables", "t", "foreign_keys", "fk", "references",
+         {"schema": None, "table": "p", "columns": ["id"]},
+         {"schema": None, "table": "q", "columns": ["id"]}),
+        ("tables", "t", "foreign_keys", "fk", "on_delete", "CASCADE", None),
+        ("tables", "t", "checks", "positive", "dropped"),
+    ]
+
+
+def test_a_text_the_server_may_have_rewritten_is_uncertain_not_a_difference():
+    expected = _catalog(
+        _table(
+            columns=[_column("size", generated="(LENGTH(content))"),
+                     _column("id", default="(uuid())")],
+            checks=[{"name": "no_at", "expression": "INSTR(name, '@') = 0", "column": None},
+                    {"name": None, "expression": "LENGTH(name) > 1", "column": None}],
+        ),
+        views=[{"name": "v", "definition": "SELECT id FROM t", "algorithm": None,
+                "security": None, "check_option": None}],
+    )
+    actual = _catalog(
+        _table(
+            columns=[_column("size", generated="(octet_length(`content`))"),
+                     _column("id", default="uuid()")],
+            checks=[{"name": "no_at", "expression": "locate('@',`name`) = 0", "column": None},
+                    {"name": "CONSTRAINT_1", "expression": "octet_length(`name`) > 1",
+                     "column": None}],
+        ),
+        views=[{"name": "v", "definition": "select `t`.`id` AS `id` from `t`",
+                "algorithm": "UNDEFINED", "security": "DEFINER", "check_option": None}],
+    )
+    diff = schema_diff.compare_catalogs(expected, actual)
+    assert differences(diff) == []
+    assert [(each["kind"], each["name"], each["part"], each["item"], each["member"])
+            for each in diff["uncertain"]] == [
+        ("tables", "t", "columns", "size", "generated"),
+        ("tables", "t", "checks", "no_at", "expression"),
+        ("tables", "t", "checks", "CONSTRAINT_1", "expression"),
+        ("views", "v", None, None, "definition"),
+    ]
+    assert diff["uncertain"][0]["expected"] == "(LENGTH(content))"
+    assert diff["uncertain"][0]["actual"] == "(octet_length(`content`))"
+
+    # A generated column that is none on the server is a difference for certain
+    del actual["tables"][0]["columns"][0]["generated"]
+    assert ("tables", "t", "columns", "size", "generated", "(LENGTH(content))", None) in differences(
+        schema_diff.compare_catalogs(expected, actual)
+    )
+
+
+def test_a_procedure_and_a_function_of_one_name_are_two_objects():
+    def routine(kind, body):
+        return {"name": "r", "kind": kind, "parameters": [], "returns": None, "body": body}
+
+    expected = _catalog(routines=[routine("procedure", "SELECT 1"), routine("function", "RETURN 1")])
+    actual = _catalog(routines=[routine("function", "RETURN 2")])
+    assert differences(schema_diff.compare_catalogs(expected, actual)) == [
+        ("procedures", "r", "dropped"),
+        ("functions", "r", "body", "RETURN 1", "RETURN 2"),
+    ]
+
+
+def test_a_body_compares_but_for_line_ends_and_trailing_spaces():
+    def trigger(body):
+        return {"name": "tr", "timing": "BEFORE", "events": "INSERT", "table": "t", "body": body}
+
+    expected = _catalog(triggers=[trigger("BEGIN\r\n  SET NEW.a = 1;  \r\nEND\n")])
+    actual = _catalog(triggers=[trigger("BEGIN\n  SET NEW.a = 1;\nEND")])
+    assert differences(schema_diff.compare_catalogs(expected, actual)) == []
+    actual["triggers"][0]["body"] = "BEGIN\n SET NEW.a = 1;\nEND"
+    assert [found[:3] for found in differences(schema_diff.compare_catalogs(expected, actual))] == [
+        ("triggers", "tr", "body")
+    ]
+
+
+def test_a_body_compares_without_the_qualifiers_of_its_own_schema():
+    def procedure(body):
+        return {"name": "p", "kind": "procedure", "parameters": [], "body": body}
+
+    # The live catalog, as an import, leaves `s`. out; a project may keep it
+    expected = _catalog(routines=[procedure("BEGIN INSERT INTO `s`.`log` VALUES (1); END")])
+    actual = _catalog(routines=[procedure("BEGIN INSERT INTO `log` VALUES (1); END")])
+    assert differences(schema_diff.compare_catalogs(expected, actual)) == []
+    actual["routines"][0]["body"] = "BEGIN INSERT INTO `other`.`log` VALUES (1); END"
+    assert [found[:3] for found in differences(schema_diff.compare_catalogs(expected, actual))] == [
+        ("procedures", "p", "body")
+    ]
+
+
+def test_utf8_compares_as_the_utf8mb3_the_server_writes():
+    expected = _catalog(_table(
+        options={"charset": "utf8", "collation": "utf8_general_ci"},
+        columns=[_column("a", type="VARCHAR(5)", column_type="varchar(5)", charset="utf8")],
+    ))
+    actual = _catalog(_table(
+        options={"charset": "utf8mb3", "collation": "utf8mb3_general_ci"},
+        columns=[_column("a", type="varchar(5)", column_type="varchar(5)", charset="utf8mb3")],
+    ))
+    assert differences(schema_diff.compare_catalogs(expected, actual)) == []
+
+
+def test_the_summary_names_what_differs():
+    expected = _catalog(_table(columns=[_column("a")]), _table(name="gone"))
+    actual = _catalog(_table(columns=[_column("a", type="BIGINT", column_type="bigint(20)")]))
+    result = {"schema": "s", "against": "deployed", "version": "1.0.0",
+              "diff": schema_diff.compare_catalogs(expected, actual)}
+    assert live_compare.summary_lines(result) == [
+        "The schema `s` (version 1.0.0) compared with the catalog its deployment left: "
+        "2 object(s) differ.",
+        "  table `gone`: missing on the server",
+        "  table `t`: column `a` type (INT -> BIGINT)",
+    ]
+    result["diff"] = schema_diff.compare_catalogs(expected, copy.deepcopy(expected))
+    result.update(against="release", expected_version="1.0.0", version=None)
+    assert live_compare.summary_lines(result) == [
+        "The schema `s` compared with release 1.0.0 of the project: no differences."
+    ]
+
+
+# -----------------------------------------------------------------------------
+# Against the sandbox
+
+
+@pytest.fixture(scope="module")
+def deployed(sandbox_session, tmp_path_factory):
+    """A project released as 1.0.0 and deployed on the sandbox: (session,
+    project path)."""
+    from msm_plugin.management import deploy_schema, generate_deployment_script, prepare_release
+
+    path = create_schema_project_folder(
+        schema_name=SCHEMA, target_path=str(tmp_path_factory.mktemp("compare")),
+        copyright_holder="Example Ltd.", license="MIT",
+    )
+    dev_file = management.get_schema_development_file_path(path)
+    management.set_section_sql_content("140", TABLES_SQL, dev_file)
+    management.set_section_sql_content("150", OBJECTS_SQL, dev_file)
+    prepare_release(schema_project_path=path, version="1.0.0", next_version="1.1.0")
+    generate_deployment_script(schema_project_path=path, version="1.0.0")
+    # The release moved the development script on to 1.1.0
+    modeling.update_schema_definition(path, LSP)
+    sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
+    deploy_schema(schema_project_path=path, version="1.0.0")
+    yield sandbox_session, path
+    sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
+
+
+def compare(session, against="deployed", **kwargs) -> dict:
+    return live_compare.compare_live_schema(session, SCHEMA, against, lsp_path=LSP, **kwargs)
+
+
+@needs_lsp
+def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
+    session, path = deployed
+    for against, options in (
+        ("deployed", {}),
+        ("project", {"schema_project_path": path}),
+        ("release", {"schema_project_path": path}),
+    ):
+        result = compare(session, against, **options)
+        assert differences(result["diff"]) == [], against
+        assert result["equal"] is True and result["version"] == "1.0.0"
+        assert "uncertain" not in result["diff"]
+        # Only the view's SELECT is a text the server rewrote beyond telling
+        assert [(each["kind"], each["name"], each["member"]) for each in result["uncertain"]] == [
+            ("views", "v", "definition")
+        ]
+        (warning,) = result["warnings"]
+        assert "1 view SELECT(s)" in warning
+    assert result["expected_version"] == "1.0.0"
+    assert compare(session, "project", schema_project_path=path)["snapshot_current"] is True
+
+
+@needs_lsp
+def test_a_stale_snapshot_is_told(deployed):
+    session, path = deployed
+    dev_file = management.get_schema_development_file_path(path)
+    before = management.get_file_section(dev_file, "140")["sql_content"]
+    helpers.write_section_unchecked(dev_file, "140", before + "\nCREATE TABLE `later` (id INT);\n")
+    try:
+        result = compare(session, "project", schema_project_path=path)
+    finally:
+        helpers.write_section_unchecked(dev_file, "140", before)
+    # The snapshot is compared as it is: the new table is not in it
+    assert result["snapshot_current"] is False and result["equal"] is True
+    assert any("snapshot is not current" in warning for warning in result["warnings"])
+
+
+@needs_lsp
+def test_the_live_catalog_has_the_servers_objects_but_msms_own(deployed):
+    session, _ = deployed
+    catalog, warnings = live_schema.live_catalog(session, SCHEMA, LSP)
+    assert warnings == [] and catalog["format"] == diagrams.CATALOG_FORMAT
+    assert sorted(table["name"] for table in catalog["tables"]) == ["child", "lonely", "parent", "t"]
+    assert [view["name"] for view in catalog["views"]] == ["v"]
+    assert sorted(routine["name"] for routine in catalog["routines"]) == ["f", "p"]
+    assert '"range"' not in str(catalog) and "DEFINER" not in str(catalog["routines"])
+    child = next(table for table in catalog["tables"] if table["name"] == "child")
+    assert len(child["foreign_keys"]) == 2
+
+
+# Each: what is done to the server by hand, what puts it back, and the
+# differences from what was deployed: exactly these
+DRIFT = {
+    "a column's type": (
+        ["ALTER TABLE `t` MODIFY `c` VARCHAR(20)"],
+        ["ALTER TABLE `t` MODIFY `c` VARCHAR(10)"],
+        [("tables", "t", "columns", "c", "type", "VARCHAR(10)", "varchar(20)")],
+    ),
+    "a column added": (
+        ["ALTER TABLE `t` ADD COLUMN `extra` INT DEFAULT 3"],
+        ["ALTER TABLE `t` DROP COLUMN `extra`"],
+        [("tables", "t", "columns", "extra", "added")],
+    ),
+    "a column dropped": (
+        ["ALTER TABLE `lonely` DROP COLUMN `v`"],
+        ["ALTER TABLE `lonely` ADD COLUMN `v` INT"],
+        [("tables", "lonely", "columns", "v", "dropped")],
+    ),
+    "a column's default and nullability": (
+        ["ALTER TABLE `lonely` MODIFY `v` INT NOT NULL DEFAULT 7"],
+        ["ALTER TABLE `lonely` MODIFY `v` INT"],
+        [("tables", "lonely", "columns", "v", "nullable", True, False),
+         ("tables", "lonely", "columns", "v", "default", None, "7")],
+    ),
+    "an index added": (
+        ["ALTER TABLE `t` ADD INDEX `by_hand` (`b`)"],
+        ["ALTER TABLE `t` DROP INDEX `by_hand`"],
+        [("tables", "t", "indexes", "by_hand", "added")],
+    ),
+    "a foreign key dropped": (
+        ["ALTER TABLE `child` DROP FOREIGN KEY `fk_child`, DROP INDEX `fk_child`"],
+        ["ALTER TABLE `child` ADD CONSTRAINT `fk_child` FOREIGN KEY (`a_id`) "
+         "REFERENCES `parent` (`id`) ON DELETE CASCADE"],
+        [("tables", "child", "foreign_keys", "fk_child", "dropped")],
+    ),
+    "a table's options": (
+        ["ALTER TABLE `child` ROW_FORMAT=COMPACT, COMMENT='by hand'"],
+        ["ALTER TABLE `child` ROW_FORMAT=DYNAMIC, COMMENT=''"],
+        [("tables", "child", "options", "row_format", "DYNAMIC", "COMPACT"),
+         ("tables", "child", "options", "comment", "", "by hand")],
+    ),
+    "a table dropped": (
+        ["DROP TABLE `lonely`"],
+        ["CREATE TABLE `lonely` (`id` INT PRIMARY KEY, `v` INT)"],
+        [("tables", "lonely", "dropped")],
+    ),
+    "a table added": (
+        ["CREATE TABLE `by_hand` (`id` INT)"],
+        ["DROP TABLE `by_hand`"],
+        [("tables", "by_hand", "added")],
+    ),
+    "a trigger's body": (
+        ["DROP TRIGGER `tr`",
+         "CREATE TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = 2"],
+        ["DROP TRIGGER `tr`",
+         "CREATE TRIGGER `tr` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = 1"],
+        [("triggers", "tr", "body", "SET NEW.a = 1", "SET NEW.a = 2")],
+    ),
+    "a routine dropped": (
+        ["DROP PROCEDURE `p`"],
+        [PROCEDURE_SQL],
+        [("procedures", "p", "dropped")],
+    ),
+    "a function's characteristics": (
+        ["ALTER FUNCTION `f` SQL SECURITY DEFINER COMMENT 'by hand'"],
+        ["ALTER FUNCTION `f` SQL SECURITY INVOKER COMMENT 'fc'"],
+        [("functions", "f", "security", "INVOKER", None),
+         ("functions", "f", "comment", "fc", "by hand")],
+    ),
+    "a view's algorithm": (
+        ["CREATE OR REPLACE ALGORITHM=TEMPTABLE VIEW `v` AS SELECT `id` FROM `t`"],
+        ["CREATE OR REPLACE VIEW `v` AS SELECT `id` FROM `t`"],
+        [("views", "v", "algorithm", None, "TEMPTABLE")],
+    ),
+    "an event disabled": (
+        ["ALTER EVENT `ev` DISABLE"],
+        ["ALTER EVENT `ev` ENABLE"],
+        [("events", "ev", "status", None, "DISABLE")],
+    ),
+    "a sequence's increment": (
+        ["ALTER SEQUENCE `numbers` INCREMENT BY 5"],
+        ["ALTER SEQUENCE `numbers` INCREMENT BY 1"],
+        [("sequences", "numbers", "increment", None, "5")],
+    ),
+}
+
+
+@needs_lsp
+@pytest.mark.parametrize("case", DRIFT)
+def test_what_was_changed_by_hand_is_found(deployed, case):
+    session, _ = deployed
+    change, undo, expected = DRIFT[case]
+    session.run_sql(f"USE `{SCHEMA}`")
+    try:
+        for sql in change:
+            session.run_sql(sql)
+        result = compare(session)
+        assert differences(result["diff"]) == expected
+        assert result["equal"] is False
+    finally:
+        for sql in undo:
+            session.run_sql(sql)
+    assert compare(session)["equal"] is True, "the undo of the case does not restore the schema"
+
+
+@needs_lsp
+def test_without_the_servers_type_names_types_compare_as_written(deployed, monkeypatch):
+    session, _ = deployed
+    outline = lsp.outline
+
+    def without_column_types(value):
+        if isinstance(value, dict):
+            return {key: without_column_types(member) for key, member in value.items()
+                    if key not in ("column_type", "returns_column_type")}
+        if isinstance(value, list):
+            return [without_column_types(member) for member in value]
+        return value
+
+    monkeypatch.setattr(lsp, "outline", lambda *args, **kwargs: without_column_types(
+        outline(*args, **kwargs)))
+    monkeypatch.setattr(live_schema, "_outline_features", lambda binary: frozenset())
+    session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` MODIFY `v` BIGINT")
+    try:
+        # The project's own catalog has the type names: compared with a release, read afresh
+        result = compare(session, "release", schema_project_path=deployed[1])
+    finally:
+        session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` MODIFY `v` INT")
+    assert any("compared as written" in warning for warning in result["warnings"])
+    found = differences(result["diff"])
+    # INT is int(11) on the server: no difference; BIGINT is one
+    assert ("tables", "lonely", "columns", "v", "type", "INT", "bigint(20)") in found
+    assert not any(each[:4] == ("tables", "parent", "columns", "id") for each in found)
+    # What only the server's spelling tells apart is reported
+    assert ("tables", "t", "columns", "d", "type", "BOOLEAN", "tinyint(1)") in found
+
+
+@needs_lsp
+def test_what_there_is_nothing_to_compare_with_is_refused(deployed, tmp_path):
+    session, path = deployed
+    with pytest.raises(ValueError, match="`against` must be one of deployed, project, release"):
+        compare(session, "server")
+    with pytest.raises(ValueError, match="needs the project"):
+        compare(session, "project")
+    with pytest.raises(ValueError, match="only given with `against` = `release`"):
+        compare(session, "deployed", version="1.0.0")
+    with pytest.raises(ValueError, match="has no release 9.9.9.*its releases: 1.0.0"):
+        compare(session, "release", schema_project_path=path, version="9.9.9")
+    # A version names a file of the project's releases only
+    with pytest.raises(ValueError, match="is three numbers"):
+        compare(session, "release", schema_project_path=path, version="1.0.0/../../../x")
+    with pytest.raises(ValueError, match="only given with `against` = `project` or `release`"):
+        compare(session, "deployed", substitutions={"x": "y"})
+    with pytest.raises(ValueError, match="has no schema `nowhere`"):
+        live_compare.compare_live_schema(session, "nowhere", lsp_path=LSP)
+
+    session.run_sql("CREATE SCHEMA IF NOT EXISTS `msm_compare_plain`")
+    try:
+        session.run_sql("CREATE TABLE `msm_compare_plain`.`x` (`id` INT)")
+        with pytest.raises(ValueError, match="it was not deployed by msm, or this account cannot read the view"):
+            live_compare.compare_live_schema(session, "msm_compare_plain", lsp_path=LSP)
+        with pytest.raises(ValueError, match="has no msm_schema_version"):
+            live_compare.compare_live_schema(
+                session, "msm_compare_plain", "release", schema_project_path=path, lsp_path=LSP
+            )
+        # A schema deployed by an msm that wrote the snapshot into the VIEW
+        session.run_sql(
+            "CREATE VIEW `msm_compare_plain`.`msm_schema_diagrams` (`name`, `format`, `document`) "
+            "AS SELECT 'schema_definition', 'msm-schema/1', '{}'"
+        )
+        with pytest.raises(ValueError, match="deployed by an msm from before it wrote one"):
+            live_compare.compare_live_schema(session, "msm_compare_plain", lsp_path=LSP)
+        # Compared with a project all the same: everything of it is missing
+        result = live_compare.compare_live_schema(
+            session, "msm_compare_plain", "project", schema_project_path=path, lsp_path=LSP
+        )
+        assert result["version"] is None and result["equal"] is False
+        assert result["diff"]["tables"]["added"] == ["x"]
+        assert sorted(result["diff"]["tables"]["dropped"]) == ["child", "lonely", "parent", "t"]
+    finally:
+        session.run_sql("DROP SCHEMA IF EXISTS `msm_compare_plain`")
+
+
+@needs_lsp
+def test_the_shell_function_returns_the_comparison(deployed):
+    from msm_plugin.modeling import compare_live_schema
+
+    session, path = deployed
+    result = compare_live_schema(SCHEMA, session=session, lsp_path=LSP)
+    assert result["against"] == "deployed" and result["equal"] is True
+    result = compare_live_schema(
+        SCHEMA, session=session, against="release", version="1.0.0", schema_project_path=path,
+        lsp_path=LSP,
+    )
+    assert result["expected_version"] == "1.0.0" and result["equal"] is True
