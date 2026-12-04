@@ -423,7 +423,8 @@ handling are in [connections.md](connections.md).
   msm_functions also holds the db-group-gated `msm.deploy_schema`, `msm.online_alter_table`
   and the live schema import (`msm.list_live_schema_objects`, `msm.import_live_schema` as a
   task; see msm_plugin's PROJECT_CONTEXT "Live schema import") and comparison
-  (`msm.compare_live_schema`, sync, read-only; "Live schema comparison" there).
+  (`msm.compare_schema`, sync, read-only; its project-only comparisons need no connection, but it is
+  registered with the db group as its default sides do; "Live schema comparison" there).
 
 ## Gotchas / things not to repeat
 

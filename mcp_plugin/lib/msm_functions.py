@@ -105,7 +105,7 @@ def register_msm_tools(server, function_groups=()) -> None:
     tool_registrar.serves_gui_only_tools). Those
     that need a database connection opened with db.connect
     (msm.deploy_schema, msm.online_alter_table, msm.list_live_schema_objects,
-    msm.compare_live_schema, msm.import_live_schema) are only registered when the db function group
+    msm.compare_schema, msm.import_live_schema) are only registered when the db function group
     is served as well - they would have no way to obtain a connection
     otherwise.
 
@@ -1536,23 +1536,28 @@ def register_msm_tools(server, function_groups=()) -> None:
 
             return await anyio.to_thread.run_sync(_list)
 
-        @tool(name="msm.compare_live_schema", read_only=True)
-        async def compare_live_schema(
+        @tool(name="msm.compare_schema", read_only=True)
+        async def compare_schema(
             ctx: Context,
-            connection_id: str,
-            schema: str,
-            against: str = "deployed",
-            version: Optional[str] = None,
+            connection_id: Optional[str] = None,
+            schema: Optional[str] = None,
+            expected: str = "deployed",
+            actual: str = "live",
             schema_project_path: Optional[str] = None,
             substitutions: Optional[dict] = None,
+            objects: Optional[dict] = None,
         ) -> dict:
-            """Compares a schema on a server with what it should be: its drift.
+            """Compares two versions of a schema: its drift on a server, or
+            what changed between two versions of its project.
 
-            The schema's objects are read from the server (SHOW CREATE) by
-            mariadb-lsp, as a project's are from its script, and compared
-            with one of three sources. Use it to see whether a deployed
-            schema was changed by hand, or how far a server is from a
-            project. Nothing is written, on the server or in the project.
+            The sides are read as catalogs by mariadb-lsp: a server's schema
+            from its SHOW CREATE output, a project's from its script. By
+            default the schema on the server is compared with the catalog
+            its deployment left: whether it was changed by hand. Compare it
+            with a project to see how far the server is from it, or two
+            versions of a project (the previous release and development, by
+            default the pair to read) without any server. Nothing is
+            written, on the server or in the project.
 
             Tables compare by their columns, indexes, foreign keys, checks
             and options; procedures, functions, triggers and events also by
@@ -1563,37 +1568,50 @@ def register_msm_tools(server, function_groups=()) -> None:
             foreign key. msm's own objects (msm_*) are left out.
 
             Args:
-                connection_id: The UUID returned by db.connect.
-                schema: The schema on the server.
-                against: What to compare with. deployed (the default): the
-                    catalog the deployment left in the schema's
-                    msm_schema_diagrams view, so what was changed on the
-                    server since; needs no project, and is refused for a
-                    schema msm did not deploy or deployed before it wrote
-                    a catalog. project: the project's development snapshot,
-                    so what the development script would make. release: a
-                    released version of the project.
-                version: With release, the version ("x.y.z"). Defaults to
-                    the version the server says the schema has.
-                schema_project_path: The project, for project and release.
-                    Defaults to the working directory.
-                substitutions: With project and release, the values the
-                    schema was deployed with for the project's
-                    substitutions, as msm.deploy_schema takes them.
-                    Defaults to their defaults.
+                connection_id: The UUID returned by db.connect; needed where
+                    a side is deployed, live or release.
+                schema: The schema on the server; needed with connection_id.
+                expected: What the schema should be. deployed (the default):
+                    the catalog the deployment left in the schema's
+                    msm_schema_diagrams view; refused for a schema msm did
+                    not deploy or deployed before it wrote a catalog.
+                    release: the released version the server says the schema
+                    has. development: the project's development snapshot.
+                    previous: the last release before the development
+                    version. Or a release's version, "x.y.z".
+                actual: What it is. live (the default): the schema on the
+                    server. development, or a release's version "x.y.z".
+                schema_project_path: The project, needed where a side is
+                    not deployed or live. Defaults to the working directory.
+                substitutions: Where a version of the project is compared
+                    with live or deployed, the values the schema was
+                    deployed with for the project's substitutions, as
+                    msm.deploy_schema takes them. Defaults to their
+                    defaults.
+                objects: Only these objects, on both sides: {tables, views,
+                    procedures, functions, triggers, events, sequences:
+                    [name]}, each kind optional; the tables bring their
+                    triggers without a triggers list. A name only one side
+                    has is added or dropped (an object renamed: both
+                    names), one neither has is left out. On the server only
+                    these are read. Defaults to all.
 
             Returns:
-                {schema, against, version: the version msm deployed of the
-                schema ("x.y.z") or null, expected_version: the release
-                compared with (release only), snapshot_current: whether the
-                project's snapshot matches its development script (project
-                only; when false, run msm.update_schema_definition first),
-                equal, diff, uncertain, warnings}.
+                {schema, expected, actual: the sides compared, a release by
+                its version ("x.y.z"; previous and release resolved),
+                version: the version msm deployed of the schema on the
+                server or null, expected_version: the release compared with
+                where expected is one, snapshot_current: whether the
+                project's snapshot matches its development script (where a
+                side is development; when false, run
+                msm.update_schema_definition first), partial: true where
+                objects was given (merge it into a full comparison by
+                object), equal, diff, uncertain, warnings}.
 
                 diff: {tables, views, procedures, functions, triggers,
                 events, sequences: {added: [name], dropped: [name],
-                changed: [...]}, equal}. added is what only the server has,
-                dropped what the server lacks. A changed table: {name,
+                changed: [...]}, equal}. added is what only the actual side
+                has, dropped what it lacks. A changed table: {name,
                 columns: {added, dropped, changed, reordered}, indexes,
                 foreign_keys, checks: {added, dropped, changed}, options:
                 [{member, expected, actual}]}, each part's changed a list of
@@ -1602,48 +1620,55 @@ def register_msm_tools(server, function_groups=()) -> None:
                 object of another kind: {name, changes: [{member, expected,
                 actual}]}.
 
-                uncertain: texts that are written differently on the server
-                and may only have been rewritten by it, which keeps only
-                its own form of a view's SELECT and of expressions: [{kind,
-                name, part, item, member, expected, actual}] with member
-                definition (a view), expression (a check), generated or
-                default (a column) or partitioning (a table). They are not
-                counted in equal: read expected and actual to judge them.
-                Where mariadb-lsp keys what the texts mean (its canonical
-                command), a rewrite that means the same is not listed and
-                one that means something else is a change in diff; what it
-                could not key stays here with its reason (syntax-error,
-                unknown-function, unknown-table, unresolved-column,
-                ambiguous-column, unsupported; no-key where it gave none)
-                and a detail. A partitioning stays where the binary does not
-                key PARTITION BY clauses.
+                uncertain: texts that are written differently and may still
+                mean the same (the server keeps only its own form of a
+                view's SELECT and of expressions; a project's may only have
+                been reformatted): [{kind, name, part, item, member,
+                expected, actual}] with member definition (a view),
+                expression (a check), generated or default (a column) or
+                partitioning (a table). They are not counted in equal: read
+                expected and actual to judge them. Where mariadb-lsp keys
+                what the texts mean (its canonical command), a pair that
+                means the same is not listed and one that means something
+                else is a change in diff; what it could not key stays here
+                with its reason (syntax-error, unknown-function,
+                unknown-table, unresolved-column, ambiguous-column,
+                unsupported; no-key where it gave none) and a detail. A
+                partitioning stays where the binary does not key PARTITION
+                BY clauses.
             """
             from msm_plugin.lib import live_compare as msm_live_compare
 
-            if against not in msm_live_compare.AGAINST:
+            on_server, of_project = msm_live_compare.needs(expected, actual)
+            if on_server and not connection_id:
                 raise tool_error(
-                    f"`against` must be one of {', '.join(msm_live_compare.AGAINST)}."
+                    "Comparing with deployed, live or release needs a `connection_id`."
+                )
+            if not of_project and schema_project_path is not None:
+                raise tool_error(
+                    "`schema_project_path` is only given where a side is development or a "
+                    "release."
                 )
             client = general.get_client_identity(ctx)
             lsp_path = _lsp_path()
 
-            def _compare(schema_project_path=None):
-                with db_functions.use_session(connection_id, client) as session:
-                    try:
-                        return msm_live_compare.compare_live_schema(
-                            session, schema, against, version=version,
-                            schema_project_path=schema_project_path, lsp_path=lsp_path,
-                            substitutions=substitutions,
-                        )
-                    except ValueError as error:
-                        raise tool_error(str(error)) from error
-
-            if against == "deployed":
-                if schema_project_path is not None or version is not None:
-                    raise tool_error(
-                        "`schema_project_path` and `version` are only given with "
-                        "`against` project or release."
+            def _run(session, path):
+                try:
+                    return msm_live_compare.compare_schema(
+                        session, schema, expected, actual, schema_project_path=path,
+                        lsp_path=lsp_path,
+                        substitutions=substitutions, objects=objects,
                     )
+                except ValueError as error:
+                    raise tool_error(str(error)) from error
+
+            def _compare(path=None):
+                if not on_server:
+                    return _run(None, path)
+                with db_functions.use_session(connection_id, client) as session:
+                    return _run(session, path)
+
+            if not of_project:
                 return await anyio.to_thread.run_sync(_compare)
             await _authorize_project(ctx, schema_project_path)
             return await _with_checked_includes(

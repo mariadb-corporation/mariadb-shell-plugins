@@ -20,9 +20,9 @@
 # You should have received a copy of the GNU General Public License
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 
-"""A schema on a server compared with what it should be: lib/schema_diff.py
-(two catalogs compared), live_schema.live_catalog (the server's catalog) and
-lib/live_compare.py (the three things to compare with).
+"""Two versions of a schema compared: lib/schema_diff.py (two catalogs
+compared), live_schema.live_catalog (the server's catalog) and
+lib/live_compare.py (the sides to compare).
 
 The tests against the sandbox need the mariadb-lsp binary, which reads both
 sides (MSM_TEST_LSP names one, the binary or its folder, else the binaries
@@ -390,7 +390,7 @@ def test_utf8_compares_as_the_utf8mb3_the_server_writes():
 def test_the_summary_names_what_differs():
     expected = _catalog(_table(columns=[_column("a")]), _table(name="gone"))
     actual = _catalog(_table(columns=[_column("a", type="BIGINT", column_type="bigint(20)")]))
-    result = {"schema": "s", "against": "deployed", "version": "1.0.0",
+    result = {"schema": "s", "expected": "deployed", "actual": "live", "version": "1.0.0",
               "diff": schema_diff.compare_catalogs(expected, actual)}
     assert live_compare.summary_lines(result) == [
         "The schema `s` (version 1.0.0) compared with the catalog its deployment left: "
@@ -399,9 +399,15 @@ def test_the_summary_names_what_differs():
         "  table `t`: column `a` type (INT -> BIGINT)",
     ]
     result["diff"] = schema_diff.compare_catalogs(expected, copy.deepcopy(expected))
-    result.update(against="release", expected_version="1.0.0", version=None)
+    result.update(expected="1.0.0", version=None)
     assert live_compare.summary_lines(result) == [
         "The schema `s` compared with release 1.0.0 of the project: no differences."
+    ]
+    result.update(diff=schema_diff.compare_catalogs(expected, actual), actual="development")
+    assert live_compare.summary_lines(result)[:2] == [
+        "The schema `s`: the project's development snapshot compared with release 1.0.0 of "
+        "the project: 2 object(s) differ.",
+        "  table `gone`: missing in the project's development snapshot",
     ]
 
 
@@ -522,6 +528,28 @@ def test_verdicts_settle_the_uncertain_texts():
     ]
 
 
+def test_a_catalog_restricted_to_some_objects():
+    catalog = _catalog(
+        _table(name="a"), _table(name="B"),
+        views=[{"name": "v", "reads": [{"kind": "table_or_view", "schema": None, "name": "w"}]},
+               {"name": "w", "reads": [{"kind": "table_or_view", "schema": "s", "name": "a"},
+                                       {"kind": "table_or_view", "schema": "other", "name": "x"}]}],
+        routines=[{"name": "f", "kind": "function"}, {"name": "f", "kind": "procedure"}],
+        triggers=[{"name": "tr", "table": "b"}, {"name": "tr2", "table": "a"}],
+    )
+    kept = schema_diff.restricted(catalog, {"tables": ["b", "gone"], "functions": ["F"]})
+    assert [table["name"] for table in kept["tables"]] == ["B"]
+    assert kept["views"] == [] and kept["routines"] == [{"name": "f", "kind": "function"}]
+    assert [trigger["name"] for trigger in kept["triggers"]] == ["tr"]
+    kept = schema_diff.restricted(catalog, {"tables": ["b"], "triggers": ["tr2"]})
+    assert [trigger["name"] for trigger in kept["triggers"]] == ["tr2"]
+    assert schema_diff.restricted(catalog, None) is catalog
+    # Through the view it reads, but not into another schema
+    assert schema_diff.view_reads(catalog["views"][:1], catalog) == {"w", "a"}
+    with pytest.raises(ValueError, match="`objects.tables` must be a list of names"):
+        schema_diff.checked_objects({"tables": "t"})
+
+
 def _keyed_diff(expected: dict, actual: dict) -> dict:
     """compare_catalogs with its uncertain texts keyed by the binary."""
     uncertain = schema_diff.compare_catalogs(expected, actual)["uncertain"]
@@ -591,20 +619,20 @@ def deployed(sandbox_session, tmp_path_factory):
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
 
 
-def compare(session, against="deployed", **kwargs) -> dict:
-    return live_compare.compare_live_schema(session, SCHEMA, against, lsp_path=LSP, **kwargs)
+def compare(session, expected="deployed", **kwargs) -> dict:
+    return live_compare.compare_schema(session, SCHEMA, expected, lsp_path=LSP, **kwargs)
 
 
 @needs_lsp
 def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
     session, path = deployed
-    for against, options in (
+    for expected, options in (
         ("deployed", {}),
-        ("project", {"schema_project_path": path}),
+        ("development", {"schema_project_path": path}),
         ("release", {"schema_project_path": path}),
     ):
-        result = compare(session, against, **options)
-        assert differences(result["diff"]) == [], against
+        result = compare(session, expected, **options)
+        assert differences(result["diff"]) == [], expected
         assert result["equal"] is True and result["version"] == "1.0.0"
         assert "uncertain" not in result["diff"]
         if KEYS:
@@ -617,8 +645,9 @@ def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
         ]
         (warning,) = result["warnings"]
         assert "1 view SELECT(s)" in warning and "`canonical` command" in warning
-    assert result["expected_version"] == "1.0.0"
-    assert compare(session, "project", schema_project_path=path)["snapshot_current"] is True
+    assert result["expected"] == result["expected_version"] == "1.0.0"
+    assert result["actual"] == "live" and "partial" not in result
+    assert compare(session, "development", schema_project_path=path)["snapshot_current"] is True
 
 
 @needs_keys
@@ -635,7 +664,7 @@ def test_a_failing_binary_leaves_the_texts_uncertain(deployed, monkeypatch):
         ("views", "v", "definition")
     ]
     keyed, summary = result["warnings"]
-    assert keyed.startswith("The texts the server may have rewritten could not be keyed: ")
+    assert keyed.startswith("The uncertain texts could not be keyed: ")
     assert summary.endswith("not counted as differences.")
 
 
@@ -678,7 +707,7 @@ def test_a_stale_snapshot_is_told(deployed):
     before = management.get_file_section(dev_file, "140")["sql_content"]
     helpers.write_section_unchecked(dev_file, "140", before + "\nCREATE TABLE `later` (id INT);\n")
     try:
-        result = compare(session, "project", schema_project_path=path)
+        result = compare(session, "development", schema_project_path=path)
     finally:
         helpers.write_section_unchecked(dev_file, "140", before)
     # The snapshot is compared as it is: the new table is not in it
@@ -866,29 +895,51 @@ def test_without_the_servers_type_names_types_compare_as_written(deployed, monke
 @needs_lsp
 def test_what_there_is_nothing_to_compare_with_is_refused(deployed, tmp_path):
     session, path = deployed
-    with pytest.raises(ValueError, match="`against` must be one of deployed, project, release"):
+    with pytest.raises(ValueError, match="`expected` must be one of deployed, release, "
+                                         "development, previous or a release's version"):
         compare(session, "server")
+    with pytest.raises(ValueError, match="`actual` must be one of live, development"):
+        compare(session, actual="deployed")
     with pytest.raises(ValueError, match="needs the project"):
-        compare(session, "project")
-    with pytest.raises(ValueError, match="only given with `against` = `release`"):
-        compare(session, "deployed", version="1.0.0")
+        compare(session, "development")
+    with pytest.raises(ValueError, match="are both `development`"):
+        compare(session, "development", actual="development", schema_project_path=path)
+    with pytest.raises(ValueError, match="are both `1.0.0`"):
+        compare(session, "release", actual="1.0.0", schema_project_path=path)
+    with pytest.raises(ValueError, match="needs a connection to the server"):
+        live_compare.compare_schema(None, None, schema_project_path=path, lsp_path=LSP)
     with pytest.raises(ValueError, match="has no release 9.9.9.*its releases: 1.0.0"):
-        compare(session, "release", schema_project_path=path, version="9.9.9")
+        compare(session, "9.9.9", schema_project_path=path)
     # A version names a file of the project's releases only
-    with pytest.raises(ValueError, match="is three numbers"):
-        compare(session, "release", schema_project_path=path, version="1.0.0/../../../x")
-    with pytest.raises(ValueError, match="only given with `against` = `project` or `release`"):
+    with pytest.raises(ValueError, match="must be one of"):
+        compare(session, "1.0.0/../../../x", schema_project_path=path)
+    with pytest.raises(ValueError, match="`substitutions` are only given where"):
         compare(session, "deployed", substitutions={"x": "y"})
+    with pytest.raises(ValueError, match="`substitutions` are only given where"):
+        live_compare.compare_schema(
+            expected="1.0.0", actual="development", schema_project_path=path,
+            substitutions={"x": "y"}, lsp_path=LSP,
+        )
+    with pytest.raises(ValueError, match="Unknown object kind `indexes`"):
+        compare(session, objects={"indexes": ["x"]})
     with pytest.raises(ValueError, match="has no schema `nowhere`"):
-        live_compare.compare_live_schema(session, "nowhere", lsp_path=LSP)
+        live_compare.compare_schema(session, "nowhere", lsp_path=LSP)
+    empty = create_schema_project_folder(
+        schema_name="msm_compare_empty", target_path=str(tmp_path),
+        copyright_holder="Example Ltd.", license="MIT",
+    )
+    with pytest.raises(ValueError, match="no release before its development version"):
+        live_compare.compare_schema(
+            expected="previous", actual="development", schema_project_path=empty, lsp_path=LSP
+        )
 
     session.run_sql("CREATE SCHEMA IF NOT EXISTS `msm_compare_plain`")
     try:
         session.run_sql("CREATE TABLE `msm_compare_plain`.`x` (`id` INT)")
         with pytest.raises(ValueError, match="it was not deployed by msm, or this account cannot read the view"):
-            live_compare.compare_live_schema(session, "msm_compare_plain", lsp_path=LSP)
+            live_compare.compare_schema(session, "msm_compare_plain", lsp_path=LSP)
         with pytest.raises(ValueError, match="has no msm_schema_version"):
-            live_compare.compare_live_schema(
+            live_compare.compare_schema(
                 session, "msm_compare_plain", "release", schema_project_path=path, lsp_path=LSP
             )
         # A schema deployed by an msm that wrote the snapshot into the VIEW
@@ -897,10 +948,10 @@ def test_what_there_is_nothing_to_compare_with_is_refused(deployed, tmp_path):
             "AS SELECT 'schema_definition', 'msm-schema/1', '{}'"
         )
         with pytest.raises(ValueError, match="deployed by an msm from before it wrote one"):
-            live_compare.compare_live_schema(session, "msm_compare_plain", lsp_path=LSP)
+            live_compare.compare_schema(session, "msm_compare_plain", lsp_path=LSP)
         # Compared with a project all the same: everything of it is missing
-        result = live_compare.compare_live_schema(
-            session, "msm_compare_plain", "project", schema_project_path=path, lsp_path=LSP
+        result = live_compare.compare_schema(
+            session, "msm_compare_plain", "development", schema_project_path=path, lsp_path=LSP
         )
         assert result["version"] is None and result["equal"] is False
         assert result["diff"]["tables"]["added"] == ["x"]
@@ -911,13 +962,129 @@ def test_what_there_is_nothing_to_compare_with_is_refused(deployed, tmp_path):
 
 @needs_lsp
 def test_the_shell_function_returns_the_comparison(deployed):
-    from msm_plugin.modeling import compare_live_schema
+    from msm_plugin.modeling import compare_schema
 
     session, path = deployed
-    result = compare_live_schema(SCHEMA, session=session, lsp_path=LSP)
-    assert result["against"] == "deployed" and result["equal"] is True
-    result = compare_live_schema(
-        SCHEMA, session=session, against="release", version="1.0.0", schema_project_path=path,
-        lsp_path=LSP,
+    result = compare_schema(SCHEMA, session=session, lsp_path=LSP)
+    assert result["expected"] == "deployed" and result["equal"] is True
+    result = compare_schema(
+        SCHEMA, session=session, expected="1.0.0", schema_project_path=path, lsp_path=LSP,
     )
     assert result["expected_version"] == "1.0.0" and result["equal"] is True
+    # No server side: no session is looked for
+    result = compare_schema(
+        expected="previous", actual="development", schema_project_path=path, lsp_path=LSP,
+    )
+    assert result["expected"] == "1.0.0" and result["schema"] == SCHEMA
+
+
+@needs_lsp
+def test_two_versions_of_the_project_compare_without_a_server(deployed):
+    _, path = deployed
+    result = live_compare.compare_schema(
+        expected="previous", actual="development", schema_project_path=path, lsp_path=LSP
+    )
+    # The release moved the development script on to 1.1.0 without a change
+    assert result["expected"] == "1.0.0" and result["actual"] == "development"
+    assert result["version"] is None and result["snapshot_current"] is True
+    assert result["equal"] is True and result["uncertain"] == []
+    dev_file = management.get_schema_development_file_path(path)
+    before = management.get_file_section(dev_file, "140")["sql_content"]
+    management.set_section_sql_content(
+        "140", before + "\nCREATE TABLE `later` (id INT);\n", dev_file
+    )
+    try:
+        modeling.update_schema_definition(path, LSP)
+        result = live_compare.compare_schema(
+            expected="1.0.0", actual="development", schema_project_path=path, lsp_path=LSP
+        )
+        assert differences(result["diff"]) == [("tables", "later", "added")]
+        lines = live_compare.summary_lines(result)
+        assert lines[1] == "  table `later`: only in the project's development snapshot"
+    finally:
+        management.set_section_sql_content("140", before, dev_file)
+        modeling.update_schema_definition(path, LSP)
+
+
+@needs_lsp
+def test_only_the_objects_named_are_compared(deployed):
+    session, _ = deployed
+    session.run_sql(f"USE `{SCHEMA}`")
+    session.run_sql("ALTER TABLE `t` MODIFY `c` VARCHAR(20)")
+    session.run_sql("ALTER TABLE `lonely` ADD COLUMN `extra` INT")
+    session.run_sql("CREATE TABLE `by_hand` (id INT)")
+    try:
+        result = compare(session, objects={"tables": ["lonely", "by_hand", "never_made"]})
+        assert result["partial"] is True and result["equal"] is False
+        assert differences(result["diff"]) == [
+            ("tables", "by_hand", "added"),
+            ("tables", "lonely", "columns", "extra", "added"),
+        ]
+        # A table brings its triggers, unless a triggers list is given
+        read = []
+        outline = lsp.outline
+
+        def counted(binary, script, *args, **kwargs):
+            read.append(script)
+            return outline(binary, script, *args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(lsp, "outline", counted)
+            result = compare(session, objects={"tables": ["t"]})
+        (script,) = read
+        assert "CREATE TRIGGER `tr`" in script and "`lonely`" not in script
+        assert differences(result["diff"]) == [
+            ("tables", "t", "columns", "c", "type", "VARCHAR(10)", "varchar(20)")
+        ]
+        result = compare(session, objects={"tables": ["t"], "triggers": []})
+        assert result["diff"]["triggers"] == {"added": [], "dropped": [], "changed": []}
+        assert compare(session, objects={"views": ["v"], "procedures": ["p"]})["equal"] is True
+    finally:
+        session.run_sql("ALTER TABLE `t` MODIFY `c` VARCHAR(10)")
+        session.run_sql("ALTER TABLE `lonely` DROP COLUMN `extra`")
+        session.run_sql("DROP TABLE `by_hand`")
+
+
+@needs_keys
+def test_a_view_compared_by_itself_is_keyed_with_what_it_reads(deployed, monkeypatch):
+    session, _ = deployed
+    read = []
+    live_catalog = live_schema.live_catalog
+
+    def recorded(session, schema, lsp_path=None, objects=None, listed=None):
+        read.append(objects)
+        return live_catalog(session, schema, lsp_path, objects, listed)
+
+    monkeypatch.setattr(live_schema, "live_catalog", recorded)
+    result = compare(session, objects={"views": ["v"]})
+    assert result["equal"] is True and result["uncertain"] == []
+    # The view, then the table it reads for the request, which is not compared
+    assert read == [{"views": ["v"]}, {"tables": ["t"], "views": ["t"], "triggers": []}]
+    assert result["diff"]["tables"] == {"added": [], "dropped": [], "changed": []}
+
+
+@needs_lsp
+def test_a_release_is_outlined_once_per_content(deployed, monkeypatch):
+    _, path = deployed
+    live_compare._RELEASE_CATALOGS.clear()
+    calls = []
+    outline = lsp.outline
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return outline(*args, **kwargs)
+
+    monkeypatch.setattr(lsp, "outline", counted)
+    for _ in range(2):
+        result = live_compare.compare_schema(
+            expected="1.0.0", actual="development", schema_project_path=path, lsp_path=LSP,
+            objects={"tables": ["t"]},
+        )
+        assert result["equal"] is True
+    assert len(calls) == 1
+    # One catalog, shared; the warnings a list of each call's own
+    first, warnings = live_compare._release_catalog(path, "1.0.0", LSP)
+    second, _ = live_compare._release_catalog(path, "1.0.0", LSP)
+    assert first is second and second["tables"] and len(calls) == 1
+    warnings.append("mine")
+    assert live_compare._release_catalog(path, "1.0.0", LSP)[1] == []

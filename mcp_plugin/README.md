@@ -313,7 +313,7 @@ keep its diagrams (the others are registered `gui_only`): `create_project`,
 `set_schema_statements`, `edit_schema`, the diagram tools `get_schema_diagrams` and
 `edit_schema_diagram`, `import_workbench_model`,
 `prepare_release`, `generate_deployment_script`, and, with the `db` group,
-`deploy_schema`, `list_live_schema_objects`, `compare_live_schema` and
+`deploy_schema`, `list_live_schema_objects`, `compare_schema` and
 `import_live_schema`. The
 others serve the MariaDB VS Code extension's views (project list, diagram
 pictures, settings, templates, online ALTER TABLE) and are
@@ -348,7 +348,7 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.dump_rest_sdk` | `dump_rest_sdk` (`msm_plugin/modeling.py`) |
 | `msm.list_live_schema_objects` | `lib/live_schema.list_schema_objects` (with the db group) |
 | `msm.import_live_schema` | `lib/modeling.create_project_from_live_schema` (with the db group) |
-| `msm.compare_live_schema` | `lib/live_compare.compare_live_schema`: a schema on a server compared with its deployed catalog, a project or a release (with the db group) |
+| `msm.compare_schema` | `lib/live_compare.compare_schema`: two versions of a schema compared (a server's, its deployed catalog, a project's development snapshot or a release), all objects or some (with the db group) |
 | `msm.get_online_alter_defaults` | `get_online_alter_defaults` |
 | `msm.get_online_alter_settings` | `get_online_alter_settings` |
 | `msm.set_project_settings` | `set_project_settings` |

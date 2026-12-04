@@ -186,7 +186,7 @@ def test_stdio_deploy_schema_requires_the_db_group():
     # A server without --gui: no gui_only tool (AGENT_TOOLS below)
     assert "msm.online_alter_table" not in with_db and "task.get" in with_db
     assert "msm.import_live_schema" in with_db and "msm.list_live_schema_objects" in with_db
-    assert "msm.compare_live_schema" in with_db and "msm.compare_live_schema" not in msm_only
+    assert "msm.compare_schema" in with_db and "msm.compare_schema" not in msm_only
     assert "msm.generate_deployment_script" in with_db
     assert "db.connect" in with_db
 
@@ -382,20 +382,38 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                 # changed by hand (needs mariadb-lsp, as the snapshot does)
                 if msm_lsp.find_lsp() is not None:
                     for arguments in (
-                        {"against": "deployed"},
-                        {"against": "project", "schema_project_path": project_path},
-                        {"against": "release", "schema_project_path": project_path},
+                        {"expected": "deployed"},
+                        {"expected": "development", "schema_project_path": project_path},
+                        {"expected": "release", "schema_project_path": project_path},
                     ):
                         compared = payload(
                             await call(
-                                "msm.compare_live_schema",
+                                "msm.compare_schema",
                                 {"connection_id": connection_id, "schema": SCHEMA_NAME,
                                  **arguments},
                             )
                         )
                         assert compared["equal"] is True, compared
                         assert compared["version"] == "0.0.1"
-                    assert compared["expected_version"] == "0.0.1"
+                    assert compared["expected"] == compared["expected_version"] == "0.0.1"
+                    # Only some objects, and nothing changed
+                    compared = payload(
+                        await call(
+                            "msm.compare_schema",
+                            {"connection_id": connection_id, "schema": SCHEMA_NAME,
+                             "objects": {"tables": ["mcp_pytest_table", "never_made"]}},
+                        )
+                    )
+                    assert compared["partial"] is True and compared["equal"] is True
+                    # Two versions of the project, with no connection at all
+                    compared = payload(
+                        await call(
+                            "msm.compare_schema",
+                            {"expected": "previous", "actual": "development",
+                             "schema_project_path": project_path},
+                        )
+                    )
+                    assert compared["expected"] == "0.0.1" and compared["version"] is None
                     payload(
                         await call(
                             "db.execute_sql",
@@ -408,7 +426,7 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                     )
                     compared = payload(
                         await call(
-                            "msm.compare_live_schema",
+                            "msm.compare_schema",
                             {"connection_id": connection_id, "schema": SCHEMA_NAME},
                         )
                     )
@@ -426,10 +444,9 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                         )
                     )
                     refused = await call(
-                        "msm.compare_live_schema",
+                        "msm.compare_schema",
                         {"connection_id": connection_id, "schema": SCHEMA_NAME,
-                         "against": "release", "schema_project_path": project_path,
-                         "version": "9.9.9"},
+                         "expected": "9.9.9", "schema_project_path": project_path},
                     )
                     assert refused.is_error is True
                     assert "has no release 9.9.9" in str(helpers.tool_payload(refused))
@@ -727,7 +744,7 @@ AGENT_TOOLS = {
     "msm.set_development_version", "msm.get_section_sql_content",
     "msm.set_section_sql_content", "msm.set_schema_statements", "msm.edit_schema",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
-    "msm.list_live_schema_objects", "msm.import_live_schema", "msm.compare_live_schema",
+    "msm.list_live_schema_objects", "msm.import_live_schema", "msm.compare_schema",
     "msm.get_schema_diagrams", "msm.edit_schema_diagram", "msm.import_workbench_model",
 }
 

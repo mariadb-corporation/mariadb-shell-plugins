@@ -415,6 +415,34 @@ The two ways that were weighed:
   deployed schema was changed by hand, ...") follow once a shell release
   has the tool.
 
+## PR 2b (msm_plugin + mcp_plugin): `compare_schema`, two sides and some objects
+
+Asked for by the extension for PR 3 and decided with the user on
+2026-12-04: one function, no new tool. `compare_live_schema` (unreleased)
+becomes `compare_schema` (shell `msm.compareSchema`, mcp
+`msm.compare_schema`), `against`/`version` give way to two sides:
+
+- `expected`: `deployed` (default) | `release` (the version the server's
+  `msm_schema_version` names; with a server) | `development` | `previous`
+  (the last release before the development version; no server) | `x.y.z`.
+- `actual`: `live` (default) | `development` | `x.y.z`.
+- `connection_id`/`schema` where a side is `deployed`, `live` or
+  `release`; `schema_project_path` where a side is of the project.
+  `substitutions` only where a side of the project meets `deployed` or
+  `live`: two versions of a project have the same placeholders.
+- `objects` `{kind: [names]}`: only these are compared, on both sides;
+  a table brings its triggers without a `triggers` list; a name only one
+  side has is added or dropped (a rename: both), one neither has is left
+  out. On the server only these are read (`live_catalog(objects=)`); the
+  canonical step reads afterwards only the tables and views the uncertain
+  views read, and lists the routines by name. The answer has `partial:
+  true`, and echoes the resolved `expected` and `actual`.
+- A release file's catalog is cached by its content, binary and schema
+  name: the viewer recomputes the drift of the objects each diagram edit
+  touches, by default previous release against development.
+- Between two versions of a project `uncertain` stays possible (a
+  reformatted SELECT), and is settled by the canonical keys as well.
+
 ## PR 3 (vscode-extension): drift in the viewer
 
 Read-only painting; generating the ALTERs to reconcile is out of scope.
@@ -428,11 +456,13 @@ Read-only painting; generating the ALTERs to reconcile is out of scope.
     model, remembered per project in workspace state) and compares
     `against: "project"`; the Drift bar offers "against release x.y.z"
     where the server reports a version.
-- Connections tree: a schema with drift shows a badge after a compare ran;
-  no automatic compare on expand (one `SHOW CREATE` per object is not a
-  tree-expansion cost).
-- `src/mcp/msmApi.ts`: `compareLiveSchema(connectionId, schema, against,
-  options)` → `IDriftReport` (the PR 2 answer, typed in
+- Drift runs only when the user asks for it; no Connections tree badge
+  (user's decision 2026-12-04). While it is shown, a diagram edit
+  recomputes it for the objects the edit touched (`objects`).
+- Project source without a server: two versions of the project, by
+  default the previous release against development (PR 2b).
+- `src/mcp/msmApi.ts`: `compareSchema(connectionId, schema, expected,
+  actual, options)` → `IDriftReport` (the PR 2 answer, typed in
   `src/modeler/modelFormat.ts` next to `ISchemaDefinition`). Its
   `uncertain` entries (a view's SELECT, an expression the server may only
   have rewritten) are painted apart from the differences, e.g. in a
@@ -477,7 +507,7 @@ Read-only painting; generating the ALTERs to reconcile is out of scope.
 - `webview/test/modeler/tableCard.test.tsx`: every painting case above on
   one fixture table.
 - `ui-test/tests/09-msm.test.ts`: optional e2e: deploy, ALTER, toggle
-  Drift, assert the badge.
+  Drift, assert the Drift bar.
 
 ## Sequence and dependencies
 
@@ -485,7 +515,8 @@ Read-only painting; generating the ALTERs to reconcile is out of scope.
 PR 0  extension accepts msm-catalog/1          (no dependency)
 PR 1  msm: snapshot file + catalog row         after PR 0 is released
 PR 2  msm + mcp: compare_live_schema           after PR 1 (reads the catalog row)
-PR 3  extension: drift painting                after PR 2's tool is in the shell build
+PR 2b msm + mcp: compare_schema                after PR 2 (and #176, canonical keys)
+PR 3  extension: drift painting                with PR 2b; shell and extension release together
 ```
 
 lsp-server needs no change for PR 0–3. Later improvements that make the

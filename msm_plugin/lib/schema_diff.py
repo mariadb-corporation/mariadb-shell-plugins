@@ -27,7 +27,9 @@ A catalog (diagrams.CATALOG_FORMAT) is what mariadb-lsp's outline reads from
 CREATE statements. compare_catalogs takes the one a project (or a release,
 or a deployment) states as `expected` and the one of a schema on a server
 (live_schema.live_catalog) as `actual`, and tells what the server has more,
-lacks, or has differently: the drift.
+lacks, or has differently: the drift. Two versions of a project compare
+the same way, the later one as `actual`; restricted() limits both to some
+objects.
 
 The two were written differently: the expected one by a person, the actual
 one by the server's SHOW CREATE, which spells types and expressions its own
@@ -845,6 +847,98 @@ def compare_catalogs(expected: dict, actual: dict, verdicts: Optional[dict] = No
     )
     result["uncertain"] = list(uncertain)
     return result
+
+
+# -----------------------------------------------------------------------------
+# Comparing only some objects
+
+def checked_objects(objects) -> Optional[dict]:
+    """`objects` as compare_schema takes it, checked: None (all objects), or
+    {kind of DIFF_KINDS: [name]}, each kind optional.
+
+    Raises:
+        ValueError: For something else, or an unknown kind.
+    """
+    if objects is None:
+        return None
+    if not isinstance(objects, dict):
+        raise ValueError("`objects` must be an object of lists of names, or null for all.")
+    unknown = set(objects) - set(DIFF_KINDS)
+    if unknown:
+        raise ValueError(
+            f"Unknown object kind `{sorted(unknown)[0]}`; the kinds are {', '.join(DIFF_KINDS)}."
+        )
+    for kind, names in objects.items():
+        # A kind given as null selects none of it, as an empty list does
+        if names is None:
+            continue
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValueError(f"`objects.{kind}` must be a list of names.")
+    return objects
+
+
+def wanted_names(objects: dict) -> dict:
+    """{kind: {lower-cased name}} of a checked `objects`, every kind there;
+    `triggers` None where objects has no triggers list, which stands for
+    the triggers of the wanted tables."""
+    wanted = {kind: {_lower(name) for name in objects.get(kind) or []} for kind in DIFF_KINDS}
+    if "triggers" not in objects:
+        wanted["triggers"] = None
+    return wanted
+
+
+def is_wanted(wanted: dict, kind: str, name: str, table: Optional[str] = None) -> bool:
+    """Whether wanted_names' result takes an object; `table` is a
+    trigger's table."""
+    if kind == "triggers" and wanted["triggers"] is None:
+        return _lower(table) in wanted["tables"]
+    return _lower(name) in wanted[kind]
+
+
+def restricted(catalog: dict, objects: Optional[dict]) -> dict:
+    """A catalog with only the objects a checked `objects` names (all for
+    None). A name the catalog lacks is no error: the comparison lists it
+    as added or dropped where the other side has it, and not at all where
+    neither has. Without a `triggers` list, the named tables bring their
+    triggers."""
+    if objects is None:
+        return catalog
+    wanted = wanted_names(objects)
+    result = dict(catalog)
+    for kind in ("tables", "views", "events", "sequences"):
+        result[kind] = [
+            item for item in catalog.get(kind) or [] if is_wanted(wanted, kind, item.get("name"))
+        ]
+    result["routines"] = [
+        routine for routine in catalog.get("routines") or []
+        if routine.get("kind") in ("procedure", "function")
+        and is_wanted(wanted, routine["kind"] + "s", routine.get("name"))
+    ]
+    result["triggers"] = [
+        trigger for trigger in catalog.get("triggers") or []
+        if is_wanted(wanted, "triggers", trigger.get("name"), trigger.get("table"))
+    ]
+    return result
+
+
+def view_reads(views: list, *catalogs: dict) -> set:
+    """The lower-cased names of the tables and views of the schema that the
+    given views (catalog views, with the outline's `reads`) read, directly
+    or through a view one of the catalogs has."""
+    by_name = {}
+    for catalog in catalogs:
+        for view in catalog.get("views") or []:
+            by_name.setdefault(_lower(view.get("name")), []).append(view)
+    schemas = {_lower(catalog.get("schema")) for catalog in catalogs} | {None}
+    found, todo = set(), list(views)
+    while todo:
+        for read in todo.pop().get("reads") or []:
+            name = _lower(read.get("name"))
+            if _lower(read.get("schema")) not in schemas or name in found:
+                continue
+            found.add(name)
+            todo += by_name.get(name, [])
+    return found
 
 
 # -----------------------------------------------------------------------------
