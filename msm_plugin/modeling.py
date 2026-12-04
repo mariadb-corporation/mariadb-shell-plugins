@@ -770,7 +770,8 @@ def compare_live_schema(schema: str, **kwargs) -> dict:
         kind of object (added: only on the server, dropped: missing on the server, changed: with
         the members that differ, expected and actual), whether the two are equal, the texts that
         could not be told changed from rewritten by the server (a view's SELECT, an expression;
-        uncertain), and warnings.
+        uncertain; with a mariadb-lsp that has the `canonical` command, only those it could not
+        key, each with its reason), and warnings.
     """
     session = lib.core.get_current_session(kwargs.get("session", None))
     against = kwargs.get("against") or "deployed"
