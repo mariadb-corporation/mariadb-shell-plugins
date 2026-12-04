@@ -35,6 +35,7 @@ deployed under any name), and a table's AUTO_INCREMENT counter. Data, users,
 roles and grants are not read.
 """
 
+import itertools
 import re
 import time
 from collections import Counter
@@ -102,14 +103,19 @@ def _rows(session, sql: str, params: list) -> list:
     return core.MsmDbExec(sql).exec(session, params).items
 
 
+def deployed_version(session, schema: str) -> Optional[str]:
+    """The version msm deployed of a schema, or None where it has none."""
+    try:
+        return core.convert_version_list_to_str(core.get_db_schema_version(session, schema))
+    except Exception:
+        return None
+
+
 def _schema_version(session, schema: str, left_out: list) -> Optional[str]:
     """The version msm deployed, where the schema has msm's version view."""
     if f"{MSM_PREFIX}schema_version" not in left_out:
         return None
-    try:
-        return "%d.%d.%d" % tuple(core.get_db_schema_version(session, schema))
-    except Exception:
-        return None
+    return deployed_version(session, schema)
 
 
 # The kinds a view reads, as the listing names them
@@ -582,14 +588,20 @@ _DELIMITED_KINDS = (
 
 def _delimiter(statements: list) -> str:
     """A delimiter none of the statements has in it."""
-    candidates = ["%%", "$$", "//"]
-    number = 0
-    while True:
-        for candidate in candidates:
-            if not any(candidate in statement for statement in statements):
-                return candidate
-        number += 1
-        candidates = [f"%%msm{number}%%"]
+    candidates = itertools.chain(("%%", "$$", "//"), (f"%%msm{n}%%" for n in itertools.count(1)))
+    return next(
+        candidate for candidate in candidates
+        if not any(candidate in statement for statement in statements)
+    )
+
+
+def _outline_features(binary: str) -> frozenset:
+    from msm_plugin.lib import lsp
+
+    try:
+        return lsp.outline_features(binary)
+    except lsp.LspError:
+        return frozenset()
 
 
 def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
@@ -607,7 +619,8 @@ def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
         (catalog, warnings): the document, its `source_hash` empty and
         without a REST part; a warning for each object the server gave no
         CREATE statement for or the parser could not read, which the
-        catalog then lacks.
+        catalog then lacks, and one where the binary does not tell the
+        server's spelling of a type (outline feature column_types).
 
     Raises:
         ValueError: For a schema the server does not have, or without the
@@ -618,6 +631,12 @@ def live_catalog(session, schema: str, lsp_path: Optional[str] = None) -> tuple:
     binary = lsp.require_lsp(lsp_path)
     listed, _ = _listed_objects(session, schema)
     warnings = []
+    if "column_types" not in _outline_features(binary):
+        warnings.append(
+            "This mariadb-lsp does not tell the server's spelling of a type (outline feature "
+            "column_types), so types are compared as written: a type the server spells "
+            "differently (BOOLEAN, SERIAL, ...) is reported as changed."
+        )
 
     def created(show: str, name: str) -> Optional[str]:
         sql = _show_create(session, show, schema, name)

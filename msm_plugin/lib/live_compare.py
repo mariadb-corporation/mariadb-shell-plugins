@@ -39,16 +39,17 @@ Nothing is written, on the server or in the project.
 """
 
 import os
+import re
 from typing import Optional
 
-from msm_plugin.lib import core, diagrams, live_schema, lsp, management, modeling, schema_diff
-from msm_plugin.lib import script_format, source
+from msm_plugin.lib import core, diagrams, live_schema, lsp, management, modeling, rest_removal
+from msm_plugin.lib import schema_diff, script_format, source
 from msm_plugin.lib.statements import quote_identifier
 
 AGAINST = ("deployed", "project", "release")
 
-# The members of a catalog msm's own objects are left out of, as
-# live_schema's listing leaves them out
+# The members of a catalog msm's own objects are left out of (the live
+# catalog has none: live_schema's listing leaves them out)
 _OWN_OBJECT_KINDS = ("views", "routines")
 
 
@@ -76,20 +77,6 @@ def _substituted(value, values: dict):
     return value
 
 
-def _project_substitutions(schema_project_path: str, substitutions: Optional[dict]) -> dict:
-    return management.resolve_substitutions(
-        management.get_project_settings(schema_project_path), substitutions
-    )
-
-
-def _server_version(session, schema: str) -> Optional[str]:
-    """The version msm deployed of a schema, or None where it has none."""
-    try:
-        return "%d.%d.%d" % tuple(core.get_db_schema_version(session, schema))
-    except Exception:
-        return None
-
-
 def _deployed_catalog(session, schema: str) -> dict:
     """The catalog a deployment left in the schema's diagrams VIEW.
 
@@ -105,8 +92,9 @@ def _deployed_catalog(session, schema: str) -> dict:
     except Exception as e:
         raise ValueError(
             f"The schema `{schema}` has no `{diagrams.DIAGRAMS_VIEW}` view that can be read "
-            f"({e}), so it holds no catalog to compare with: it was not deployed by msm. "
-            "Compare it with a project or one of its releases instead."
+            f"({e}), so it holds no catalog to compare with: it was not deployed by msm, or "
+            "this account cannot read the view. Compare it with a project or one of its "
+            "releases instead."
         ) from e
     document = next(
         (row["document"] for row in rows if row["format"] == diagrams.CATALOG_FORMAT), None
@@ -172,32 +160,31 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
             mariadb-lsp binary.
     """
     settings = management.get_project_settings(schema_project_path)
-    file_name = f"{settings.get('schemaFileName')}_{version}.sql"
-    path = os.path.join(schema_project_path, "releases", "versions", file_name)
-    if not os.path.isfile(path):
+    path = rest_removal.released_version_file(
+        schema_project_path, settings.get("schemaFileName"), version
+    )
+    if path is None:
         released = ", ".join(
-            "%d.%d.%d" % tuple(each) for each in management.get_released_versions(schema_project_path)
+            core.convert_version_list_to_str(each)
+            for each in management.get_released_versions(schema_project_path)
         )
         raise ValueError(
-            f"The project has no release {version} (`releases/versions/{file_name}`); "
+            f"The project has no release {version} (`releases/versions/"
+            f"{settings.get('schemaFileName')}_{version}.sql`); "
             f"its releases: {released or 'none'}."
         )
+    file_name = os.path.basename(path)
     binary = lsp.require_lsp(lsp_path)
     with open(path, "r", encoding="utf-8") as f:
         script = script_format.normalize_line_breaks(f.read())
-    section = script_format.get_script_sections(script).get(modeling.DIAGRAMS_SECTION_ID)
-    if section is not None:
-        start = section["start_position"] + section["sql_start"]
-        end = section["end_position"]
-        script = script[:start] + "\n" * script.count("\n", start, end) + script[end:]
+    script = modeling.blank_diagrams_section(script, script_format.get_script_sections(script))
     folder = os.path.dirname(path)
     # Expanded first, so every include is checked before the binary reads it
     source.expand_source_directives(script, folder)
     outlined = lsp.outline(binary, script, folder)
     warnings = [
         f"A statement of `{file_name}` was not read, so what it defines is not compared: "
-        + (note["message"] if "source" in note or "start" not in note
-           else f"line {note['start']['line'] + 1}: {note['message']}")
+        + diagrams.unread_note_text(note)
         for note in diagrams.unread_statements(outlined)
     ]
     document = diagrams.schema_document_from_outline(
@@ -245,7 +232,8 @@ def compare_live_schema(
 
     Raises:
         ValueError: For an unknown `against`, a schema the server does not
-            have, an expected side that is missing (no catalog on the
+            have, a `version` that is not three numbers, `substitutions`
+            with `deployed`, an expected side that is missing (no catalog on the
             server, no snapshot, no such release, no project given), or
             without the mariadb-lsp binary.
     """
@@ -255,10 +243,20 @@ def compare_live_schema(
         raise ValueError(f"Comparing with a {against} needs the project (schema_project_path).")
     if version is not None and against != "release":
         raise ValueError("A `version` is only given with `against` = `release`.")
+    if version is not None and not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError(f"A `version` is three numbers, as 1.0.0, not `{version}`.")
+    if substitutions and against == "deployed":
+        raise ValueError(
+            "`substitutions` are only given with `against` = `project` or `release`: the "
+            "deployed catalog already has the values the schema was deployed with."
+        )
     if not core.db_schema_exists(session, schema):
         raise ValueError(f"The server has no schema `{schema}`, or this account cannot see it.")
 
-    result = {"schema": schema, "against": against, "version": _server_version(session, schema)}
+    result = {
+        "schema": schema, "against": against,
+        "version": live_schema.deployed_version(session, schema),
+    }
     warnings = []
     if against == "deployed":
         expected = _deployed_catalog(session, schema)
@@ -284,20 +282,14 @@ def compare_live_schema(
         expected, warnings = _release_catalog(schema_project_path, version, lsp_path)
     if against != "deployed":
         # The server has the script with its placeholders replaced
-        expected = _substituted(
-            expected, _project_substitutions(schema_project_path, substitutions)
+        values = management.resolve_substitutions(
+            management.get_project_settings(schema_project_path), substitutions
         )
+        if values:
+            expected = _substituted(expected, values)
 
     actual, live_warnings = live_schema.live_catalog(session, schema, lsp_path)
-    binary = lsp.find_lsp(lsp_path)
-    if binary is not None and "column_types" not in _outline_features(binary):
-        warnings.append(
-            "This mariadb-lsp does not tell the server's spelling of a type (outline feature "
-            "column_types), so types are compared as written: a type the server spells "
-            "differently (BOOLEAN, SERIAL, ...) is reported as changed."
-        )
-    expected, actual = _without_own_objects(expected), _without_own_objects(actual)
-    diff = schema_diff.compare_catalogs(expected, actual)
+    diff = schema_diff.compare_catalogs(_without_own_objects(expected), actual)
     result["uncertain"] = diff.pop("uncertain")
     result["diff"] = diff
     result["equal"] = diff["equal"]
@@ -313,13 +305,6 @@ def compare_live_schema(
     return result
 
 
-def _outline_features(binary: str) -> frozenset:
-    try:
-        return lsp.outline_features(binary)
-    except lsp.LspError:
-        return frozenset()
-
-
 _AGAINST_TEXT = {
     "deployed": "the catalog its deployment left",
     "project": "the project's development snapshot",
@@ -329,6 +314,14 @@ _AGAINST_TEXT = {
 def _short(value) -> str:
     text = "nothing" if value is None else " ".join(str(value).split())
     return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _values(change: dict) -> str:
+    return f"({_short(change['expected'])} -> {_short(change['actual'])})"
+
+
+# What summary_lines calls one of a table's parts
+_PART_TEXT = {"columns": "column", "indexes": "index", "foreign_keys": "foreign key", "checks": "check"}
 
 
 def summary_lines(result: dict) -> list:
@@ -347,24 +340,18 @@ def summary_lines(result: dict) -> list:
         lines += [f"  {what} `{name}`: missing on the server" for name in diff[kind]["dropped"]]
         for changed in diff[kind]["changed"]:
             if kind != "tables":
-                parts = [
-                    f"{change['member']} ({_short(change['expected'])} -> {_short(change['actual'])})"
-                    for change in changed["changes"]
-                ]
+                parts = [f"{change['member']} {_values(change)}" for change in changed["changes"]]
             else:
                 parts = [
-                    f"option {change['member']} "
-                    f"({_short(change['expected'])} -> {_short(change['actual'])})"
-                    for change in changed["options"]
+                    f"option {change['member']} {_values(change)}" for change in changed["options"]
                 ]
                 for part in schema_diff.TABLE_PARTS:
-                    item = part[:-1].replace("_", " ").replace("indexe", "index")
+                    item = _PART_TEXT[part]
                     of_part = changed[part]
                     parts += [f"{item} `{name}` only on the server" for name in of_part["added"]]
                     parts += [f"{item} `{name}` missing on the server" for name in of_part["dropped"]]
                     parts += [
-                        f"{item} `{change['name']}` {change['member']} "
-                        f"({_short(change['expected'])} -> {_short(change['actual'])})"
+                        f"{item} `{change['name']}` {change['member']} {_values(change)}"
                         for change in of_part["changed"]
                     ]
                 if changed["columns"]["reordered"]:

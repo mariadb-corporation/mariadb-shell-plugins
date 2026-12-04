@@ -287,6 +287,12 @@ def _unescape(match) -> str:
     return _ESCAPES.get(following, following)
 
 
+def unescape_string(text: str) -> str:
+    """The contents of a single-quoted SQL string, its escapes read as the
+    server reads them."""
+    return _ESCAPE.sub(_unescape, text)
+
+
 def _string_literals(sql: str) -> list:
     """The string literals of a statement, in order, their contents unescaped.
 
@@ -299,7 +305,7 @@ def _string_literals(sql: str) -> list:
             raise ValueError("The diagrams VIEW holds a string that is not closed.")
         literal = match.group("literal")
         if literal is not None:
-            literals.append(_ESCAPE.sub(_unescape, literal))
+            literals.append(unescape_string(literal))
     return literals
 
 
@@ -593,6 +599,14 @@ def unread_statements(outline: dict) -> list:
         for note in outline.get("notes", [])
         if (not note["applied"] if "applied" in note else "not read" in note.get("message", ""))
     ]
+
+
+def unread_note_text(note: dict) -> str:
+    """A note of unread_statements as told: with its line, but for a note on
+    an included statement, whose message starts with its file and line."""
+    if "source" in note or "start" not in note:
+        return note["message"]
+    return f"line {note['start']['line'] + 1}: {note['message']}"
 
 
 # -----------------------------------------------------------------------------

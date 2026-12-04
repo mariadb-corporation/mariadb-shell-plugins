@@ -353,6 +353,32 @@ def test_a_body_compares_but_for_line_ends_and_trailing_spaces():
     ]
 
 
+def test_a_body_compares_without_the_qualifiers_of_its_own_schema():
+    def procedure(body):
+        return {"name": "p", "kind": "procedure", "parameters": [], "body": body}
+
+    # The live catalog, as an import, leaves `s`. out; a project may keep it
+    expected = _catalog(routines=[procedure("BEGIN INSERT INTO `s`.`log` VALUES (1); END")])
+    actual = _catalog(routines=[procedure("BEGIN INSERT INTO `log` VALUES (1); END")])
+    assert differences(schema_diff.compare_catalogs(expected, actual)) == []
+    actual["routines"][0]["body"] = "BEGIN INSERT INTO `other`.`log` VALUES (1); END"
+    assert [found[:3] for found in differences(schema_diff.compare_catalogs(expected, actual))] == [
+        ("procedures", "p", "body")
+    ]
+
+
+def test_utf8_compares_as_the_utf8mb3_the_server_writes():
+    expected = _catalog(_table(
+        options={"charset": "utf8", "collation": "utf8_general_ci"},
+        columns=[_column("a", type="VARCHAR(5)", column_type="varchar(5)", charset="utf8")],
+    ))
+    actual = _catalog(_table(
+        options={"charset": "utf8mb3", "collation": "utf8mb3_general_ci"},
+        columns=[_column("a", type="varchar(5)", column_type="varchar(5)", charset="utf8mb3")],
+    ))
+    assert differences(schema_diff.compare_catalogs(expected, actual)) == []
+
+
 def test_the_summary_names_what_differs():
     expected = _catalog(_table(columns=[_column("a")]), _table(name="gone"))
     actual = _catalog(_table(columns=[_column("a", type="BIGINT", column_type="bigint(20)")]))
@@ -572,7 +598,7 @@ def test_without_the_servers_type_names_types_compare_as_written(deployed, monke
 
     monkeypatch.setattr(lsp, "outline", lambda *args, **kwargs: without_column_types(
         outline(*args, **kwargs)))
-    monkeypatch.setattr(live_compare, "_outline_features", lambda binary: frozenset())
+    monkeypatch.setattr(live_schema, "_outline_features", lambda binary: frozenset())
     session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` MODIFY `v` BIGINT")
     try:
         # The project's own catalog has the type names: compared with a release, read afresh
@@ -599,13 +625,18 @@ def test_what_there_is_nothing_to_compare_with_is_refused(deployed, tmp_path):
         compare(session, "deployed", version="1.0.0")
     with pytest.raises(ValueError, match="has no release 9.9.9.*its releases: 1.0.0"):
         compare(session, "release", schema_project_path=path, version="9.9.9")
+    # A version names a file of the project's releases only
+    with pytest.raises(ValueError, match="is three numbers"):
+        compare(session, "release", schema_project_path=path, version="1.0.0/../../../x")
+    with pytest.raises(ValueError, match="only given with `against` = `project` or `release`"):
+        compare(session, "deployed", substitutions={"x": "y"})
     with pytest.raises(ValueError, match="has no schema `nowhere`"):
         live_compare.compare_live_schema(session, "nowhere", lsp_path=LSP)
 
     session.run_sql("CREATE SCHEMA IF NOT EXISTS `msm_compare_plain`")
     try:
         session.run_sql("CREATE TABLE `msm_compare_plain`.`x` (`id` INT)")
-        with pytest.raises(ValueError, match="it was not deployed by msm"):
+        with pytest.raises(ValueError, match="it was not deployed by msm, or this account cannot read the view"):
             live_compare.compare_live_schema(session, "msm_compare_plain", lsp_path=LSP)
         with pytest.raises(ValueError, match="has no msm_schema_version"):
             live_compare.compare_live_schema(

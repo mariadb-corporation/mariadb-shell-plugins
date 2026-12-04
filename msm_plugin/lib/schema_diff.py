@@ -58,11 +58,15 @@ two such texts still differ, nothing here can tell a rewrite from a change,
 so the difference is listed as `uncertain`, apart from the changes, and does
 not make the schemas unequal.
 
-This module has no shell imports.
+This module has no shell imports, nor do the modules it imports.
 """
 
 import re
 from typing import Callable, Optional
+
+from msm_plugin.lib.diagrams import unescape_string
+from msm_plugin.lib.script_format import normalize_line_breaks
+from msm_plugin.lib.statements import unqualified
 
 # The kinds of a comparison's result. A catalog has routines; here
 # procedures and functions are apart, as their names are on a server.
@@ -149,7 +153,7 @@ def _default_key(text: Optional[str]) -> Optional[str]:
     except ValueError:
         pass
     if quoted:
-        return "string:" + re.sub(r"\\(.)", r"\1", value.replace("''", "'"))
+        return "string:" + unescape_string(value)
     return key
 
 
@@ -174,11 +178,31 @@ def _same_type(expected: dict, actual: dict, typed: str, written: str) -> bool:
     return _written_type(expected.get(written)) == _written_type(actual.get(written))
 
 
-def _body(text: Optional[str]) -> str:
+def _own_unqualified(text: Optional[str], schemas: set) -> Optional[str]:
+    """A text without the schemas' own names in front of what they qualify:
+    an import, and the live catalog, leave them out, a project may not."""
+    for schema in schemas:
+        text = text if text is None else unqualified(text, schema)
+    return text
+
+
+def _body(text: Optional[str], schemas: set) -> str:
     """A routine, trigger or event body as it compares: as written, but for
-    line ends and the white space around it and at the end of its lines."""
-    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")
+    line ends, the white space around it and at the end of its lines, and
+    the qualifiers of the schemas' own names."""
+    lines = normalize_line_breaks(_own_unqualified(text, schemas) or "").strip().split("\n")
     return "\n".join(line.rstrip() for line in lines)
+
+
+def _charset_key(name):
+    """A character set or collation name as it compares: utf8 is utf8mb3,
+    the name the server writes for it."""
+    name = _lower(name)
+    if not isinstance(name, str):
+        return name
+    if name == "utf8" or name.startswith("utf8_"):
+        return "utf8mb3" + name[4:]
+    return name
 
 
 def _upper(value, default=None):
@@ -271,10 +295,10 @@ def _column_changes(expected: dict, actual: dict, expected_table: dict, actual_t
         stated, live = expected.get(member), actual.get(member)
         of_table = _option(actual_table, member)
         if stated:
-            if (live or of_table) and _lower(stated) != _lower(live or of_table):
+            if (live or of_table) and _charset_key(stated) != _charset_key(live or of_table):
                 changes.append(_change(member, stated, live or of_table))
         elif (
-            live and of_table and _lower(live) != _lower(of_table)
+            live and of_table and _charset_key(live) != _charset_key(of_table)
             and not _is_json(expected) and not expected.get("collation")
             and not expected.get("charset")
         ):
@@ -296,7 +320,7 @@ def _key_parts(index: dict) -> tuple:
     )
 
 
-def _index_changes(expected: dict, actual: dict, *_) -> list:
+def _index_changes(expected: dict, actual: dict) -> list:
     changes = _Changes()
     changes.compare("kind", expected.get("kind"), actual.get("kind"))
     if _key_parts(expected) != _key_parts(actual):
@@ -330,7 +354,7 @@ def _foreign_key_signature(foreign_key: dict, own_schemas: set) -> tuple:
 
 
 def _foreign_key_changes(own_schemas: set) -> Callable:
-    def changes_of(expected: dict, actual: dict, *_) -> list:
+    def changes_of(expected: dict, actual: dict) -> list:
         changes = _Changes()
         changes.compare(
             "columns", expected.get("columns"), actual.get("columns"),
@@ -349,7 +373,7 @@ def _foreign_key_changes(own_schemas: set) -> Callable:
     return changes_of
 
 
-def _check_changes(expected: dict, actual: dict, *_) -> list:
+def _check_changes(expected: dict, actual: dict) -> list:
     changes = _Changes()
     changes.compare_text("expression", expected.get("expression"), actual.get("expression"))
     return changes
@@ -372,6 +396,24 @@ def _matched(expected: list, actual: list, find: Callable) -> tuple:
             left.remove(other)
             pairs.append((item, other))
     return pairs, missing, left
+
+
+def _matched_by_name(expected: list, actual: list) -> tuple:
+    """_matched with _by_name, by a lookup instead of a scan per item: a
+    schema's tables or a table's columns can be many."""
+    named = {}
+    for other in actual:
+        named.setdefault(_lower(other.get("name")), []).append(other)
+    pairs, missing, taken = [], [], set()
+    for item in expected:
+        others = named.get(_lower(item.get("name")))
+        if others:
+            other = others.pop(0)
+            taken.add(id(other))
+            pairs.append((item, other))
+        else:
+            missing.append(item)
+    return pairs, missing, [other for other in actual if id(other) not in taken]
 
 
 def _by_name(item: dict, others: list) -> Optional[dict]:
@@ -453,16 +495,14 @@ def _name_of(item: dict, other: Optional[dict] = None):
 
 def _part_diff(
     pairs: list, missing: list, added: list, changes_of: Callable, uncertain: list, where: dict,
-    *tables,
 ) -> dict:
-    changed = [
-        {"name": _name_of(expected, actual), **change}
-        for expected, actual in pairs
-        for change in _sorted_out(
-            changes_of(expected, actual, *tables), uncertain,
-            **where, item=_name_of(expected, actual),
-        )
-    ]
+    changed = []
+    for expected, actual in pairs:
+        name = _name_of(expected, actual)
+        changed += [
+            {"name": name, **change}
+            for change in _sorted_out(changes_of(expected, actual), uncertain, **where, item=name)
+        ]
     return {
         "added": [_name_of(item) for item in added],
         "dropped": [_name_of(item) for item in missing],
@@ -479,7 +519,10 @@ def _table_option_changes(expected: dict, actual: dict) -> list:
             continue
         if name in _SERVER_FILLED_TABLE_OPTIONS and live.get(name) is None:
             continue
-        changes.compare(name, value, live.get(name), lambda option: _lower(str(option)) if option is not None else None)
+        key = _charset_key if name in _SERVER_FILLED_TABLE_OPTIONS else _lower
+        changes.compare(
+            name, value, live.get(name), lambda option: key(str(option)) if option is not None else None
+        )
     changes.compare("comment", stated.get("comment") or "", live.get("comment") or "")
     changes.compare_text("partitioning", expected.get("partitioning"), actual.get("partitioning"))
     changes.compare(
@@ -492,10 +535,11 @@ def _table_option_changes(expected: dict, actual: dict) -> list:
 _SERVER_NAMED_CHECK = re.compile(r"CONSTRAINT_\d+", re.IGNORECASE)
 
 
-def _pair_unnamed_checks(pairs: list, missing: list, added: list) -> tuple:
+def _pair_unnamed_checks(pairs: list, missing: list, added: list) -> None:
     """Pairs the checks the expected side leaves unnamed and that were not
     found by their expression with the ones the server named itself, in
-    order: the server may have rewritten the expression."""
+    order: the server may have rewritten the expression. Moves them from
+    `missing` and `added` to `pairs`."""
     unnamed = [check for check in missing if check.get("name") is None]
     server_named = [
         check for check in added
@@ -505,19 +549,20 @@ def _pair_unnamed_checks(pairs: list, missing: list, added: list) -> tuple:
         pairs.append((stated, live))
         missing.remove(stated)
         added.remove(live)
-    return pairs, missing, added
 
 
 def _table_diff(expected: dict, actual: dict, own_schemas: set, uncertain: list) -> Optional[dict]:
     """What a table on the server differs in from the expected one; None
     where nothing. What may only be rewritten goes to `uncertain`."""
-    tables = (expected, actual)
-
     def where(part):
         return {"kind": "tables", "name": expected["name"], "part": part}
 
-    pairs, missing, added = _matched(expected.get("columns", []), actual.get("columns", []), _by_name)
-    columns = _part_diff(pairs, missing, added, _column_changes, uncertain, where("columns"), *tables)
+    pairs, missing, added = _matched_by_name(expected.get("columns", []), actual.get("columns", []))
+    columns = _part_diff(
+        pairs, missing, added,
+        lambda stated, live: _column_changes(stated, live, expected, actual),
+        uncertain, where("columns"),
+    )
     common = [_lower(actual_column["name"]) for _, actual_column in pairs]
     columns["reordered"] = common != [
         _lower(column["name"]) for column in actual.get("columns", [])
@@ -538,7 +583,7 @@ def _table_diff(expected: dict, actual: dict, own_schemas: set, uncertain: list)
 
     pairs, missing, added = _matched(expected.get("checks", []), actual.get("checks", []), _find_check)
     added = [check for check in added if not _is_implied_check(check, expected)]
-    pairs, missing, added = _pair_unnamed_checks(pairs, missing, added)
+    _pair_unnamed_checks(pairs, missing, added)
     checks = _part_diff(pairs, missing, added, _check_changes, uncertain, where("checks"))
 
     diff = {
@@ -561,7 +606,7 @@ def _table_diff(expected: dict, actual: dict, own_schemas: set, uncertain: list)
 # -----------------------------------------------------------------------------
 # The other kinds
 
-def _view_changes(expected: dict, actual: dict) -> list:
+def _view_changes(expected: dict, actual: dict, schemas: set) -> list:
     changes = _Changes()
     changes.compare(
         "algorithm", expected.get("algorithm"), actual.get("algorithm"),
@@ -572,7 +617,10 @@ def _view_changes(expected: dict, actual: dict) -> list:
         lambda security: _upper(security, "DEFINER"),
     )
     changes.compare("check_option", expected.get("check_option"), actual.get("check_option"), _upper)
-    changes.compare_text("definition", expected.get("definition"), actual.get("definition"))
+    changes.compare_text(
+        "definition", _own_unqualified(expected.get("definition"), schemas),
+        _own_unqualified(actual.get("definition"), schemas),
+    )
     return changes
 
 
@@ -584,7 +632,7 @@ def _parameters_text(routine: dict) -> str:
     )
 
 
-def _routine_changes(expected: dict, actual: dict) -> list:
+def _routine_changes(expected: dict, actual: dict, schemas: set) -> list:
     changes = _Changes()
     stated, live = expected.get("parameters") or [], actual.get("parameters") or []
     same = len(stated) == len(live) and all(
@@ -597,7 +645,9 @@ def _routine_changes(expected: dict, actual: dict) -> list:
         changes.append(_change("parameters", _parameters_text(expected), _parameters_text(actual)))
     if not _same_type(expected, actual, "returns_column_type", "returns"):
         changes.append(_change("returns", expected.get("returns"), actual.get("returns")))
-    changes.compare("body", expected.get("body"), actual.get("body"), _body)
+    changes.compare(
+        "body", expected.get("body"), actual.get("body"), lambda body: _body(body, schemas)
+    )
     for member in ("deterministic", "aggregate"):
         changes.compare(member, bool(expected.get(member)), bool(actual.get(member)))
     changes.compare(
@@ -612,7 +662,7 @@ def _routine_changes(expected: dict, actual: dict) -> list:
     return changes
 
 
-def _trigger_changes(expected: dict, actual: dict) -> list:
+def _trigger_changes(expected: dict, actual: dict, schemas: set) -> list:
     changes = _Changes()
     for member in ("timing", "events"):
         changes.compare(member, expected.get(member), actual.get(member), _upper)
@@ -623,11 +673,13 @@ def _trigger_changes(expected: dict, actual: dict) -> list:
     )
     if expected.get("order") is not None:
         changes.compare("order", expected.get("order"), actual.get("order"), expression_key)
-    changes.compare("body", expected.get("body"), actual.get("body"), _body)
+    changes.compare(
+        "body", expected.get("body"), actual.get("body"), lambda body: _body(body, schemas)
+    )
     return changes
 
 
-def _event_changes(expected: dict, actual: dict) -> list:
+def _event_changes(expected: dict, actual: dict, schemas: set) -> list:
     changes = _Changes()
     stated = expression_key(expected.get("schedule")) or ""
     live = expression_key(actual.get("schedule")) or ""
@@ -645,11 +697,13 @@ def _event_changes(expected: dict, actual: dict) -> list:
         lambda status: _upper(status, "ENABLE"),
     )
     changes.compare("comment", expected.get("comment") or "", actual.get("comment") or "")
-    changes.compare("body", expected.get("body"), actual.get("body"), _body)
+    changes.compare(
+        "body", expected.get("body"), actual.get("body"), lambda body: _body(body, schemas)
+    )
     return changes
 
 
-def _sequence_changes(expected: dict, actual: dict) -> list:
+def _sequence_changes(expected: dict, actual: dict, _schemas: set) -> list:
     changes = _Changes()
     for member in ("type", "start", "increment", "minvalue", "maxvalue", "cache", "cycle"):
         # What a CREATE SEQUENCE leaves out the server fills in: with a default
@@ -707,11 +761,12 @@ def compare_catalogs(expected: dict, actual: dict) -> dict:
         `definition`, a check's `expression`, a column's `generated`
         expression or expression `default`, a table's `partitioning`.
     """
-    own_schemas = {_lower(expected.get("schema")), _lower(actual.get("schema"))} - {None}
+    schemas = {expected.get("schema"), actual.get("schema")} - {None}
+    own_schemas = {_lower(schema) for schema in schemas}
     result = {}
     uncertain = []
     for kind in DIFF_KINDS:
-        pairs, missing, added = _matched(_objects(expected, kind), _objects(actual, kind), _by_name)
+        pairs, missing, added = _matched_by_name(_objects(expected, kind), _objects(actual, kind))
         changed = []
         for stated, live in pairs:
             if kind == "tables":
@@ -720,7 +775,7 @@ def compare_catalogs(expected: dict, actual: dict) -> dict:
                     changed.append(diff)
             else:
                 changes = _sorted_out(
-                    _CHANGES_OF[kind](stated, live), uncertain,
+                    _CHANGES_OF[kind](stated, live, schemas), uncertain,
                     kind=kind, name=stated["name"], part=None, item=None,
                 )
                 if changes:

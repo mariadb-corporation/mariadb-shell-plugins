@@ -453,11 +453,25 @@ def _outline_input(project: _Project) -> tuple:
     script = hashed = project.script
     section = project.sections.get(DIAGRAMS_SECTION_ID)
     if section is not None:
-        start = section["start_position"] + section["sql_start"]
-        end = section["end_position"]
-        hashed = script[: section["start_position"]] + script[end + 1 :]
-        script = script[:start] + "\n" * script.count("\n", start, end) + script[end:]
-    return script, hashed
+        hashed = script[: section["start_position"]] + script[section["end_position"] + 1 :]
+    return blank_diagrams_section(script, project.sections), hashed
+
+
+def blank_diagrams_section(script: str, sections: dict) -> str:
+    """A script with the SQL of its Section 160 blanked, its lines kept so
+    that positions stay those of the file: the script as the snapshot (or a
+    release's catalog) reads it.
+
+    Args:
+        script: The script.
+        sections: Its sections, as script_format.get_script_sections gives them.
+    """
+    section = sections.get(DIAGRAMS_SECTION_ID)
+    if section is None:
+        return script
+    start = section["start_position"] + section["sql_start"]
+    end = section["end_position"]
+    return script[:start] + "\n" * script.count("\n", start, end) + script[end:]
 
 
 def _outline_files(project: _Project, outline: dict) -> list:
@@ -532,13 +546,7 @@ def _build_schema_definition(
     files = _outline_files(project, outline)
     unread = diagrams.unread_statements(outline)
     if unread:
-        # A note on an included statement is at that statement, in its file
-        # (newer binaries), and its message starts with the file and line.
-        details = "; ".join(
-            note["message"] if "source" in note
-            else f"line {note['start']['line'] + 1}: {note['message']}"
-            for note in unread[:10]
-        )
+        details = "; ".join(diagrams.unread_note_text(note) for note in unread[:10])
         raise ValueError(
             f"{len(unread)} statement(s) of `{script_name}` were not applied, so the "
             f"schema snapshot would miss what they define: {details}"
