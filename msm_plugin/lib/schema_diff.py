@@ -58,6 +58,14 @@ two such texts still differ, nothing here can tell a rewrite from a change,
 so the difference is listed as `uncertain`, apart from the changes, and does
 not make the schemas unequal.
 
+mariadb-lsp's `canonical` command (lsp-server docs/canonical-format.md)
+settles most of them: it keys both texts of a pair by what they mean, the
+server's rewrites folded. canonical_request asks for the keys of every
+uncertain pair in one request, verdicts reads the answer, and
+compare_catalogs, given the verdicts, drops a pair whose keys are equal and
+counts one whose keys differ as a change. A pair without both keys stays
+uncertain, with the binary's reason.
+
 This module has no shell imports, nor do the modules it imports.
 """
 
@@ -235,16 +243,47 @@ class _Changes(list):
         )
 
 
-def _sorted_out(changes: list, uncertain: list, **where) -> list:
-    """The changes that are certain; the uncertain ones go to `uncertain`,
-    each with where it is."""
-    certain = []
-    for change in changes:
-        if change.pop("uncertain", False):
-            uncertain.append({**where, **change})
-        else:
-            certain.append(change)
-    return certain
+# What a verdict says of an uncertain pair: one meaning, or two
+_SAME = "same"
+_DIFFERENT = "different"
+
+# The members of an uncertain entry that tell it from any other
+_UNCERTAIN_KEY = ("kind", "name", "part", "item", "member", "expected", "actual")
+
+
+def _uncertain_key(entry: dict) -> tuple:
+    """What a verdict on an uncertain entry is stored by."""
+    return tuple(entry.get(member) for member in _UNCERTAIN_KEY)
+
+
+class _Uncertain(list):
+    """The uncertain changes found so far, each with where it is, and the
+    verdicts that settle them (_uncertain_key -> _SAME, _DIFFERENT, or the
+    {reason, detail} of why there is none)."""
+
+    def __init__(self, verdicts: Optional[dict] = None):
+        super().__init__()
+        self.verdicts = verdicts or {}
+
+    def sorted_out(self, changes: list, **where) -> list:
+        """The changes that are certain, a settled one included; the
+        uncertain ones go here, a pair settled as the same nowhere."""
+        certain = []
+        for change in changes:
+            if not change.pop("uncertain", False):
+                certain.append(change)
+                continue
+            entry = {**where, **change}
+            verdict = self.verdicts.get(_uncertain_key(entry))
+            if verdict == _SAME:
+                continue
+            if verdict == _DIFFERENT:
+                certain.append(change)
+                continue
+            if isinstance(verdict, dict):
+                entry.update(verdict)
+            self.append(entry)
+        return certain
 
 
 # -----------------------------------------------------------------------------
@@ -494,14 +533,15 @@ def _name_of(item: dict, other: Optional[dict] = None):
 
 
 def _part_diff(
-    pairs: list, missing: list, added: list, changes_of: Callable, uncertain: list, where: dict,
+    pairs: list, missing: list, added: list, changes_of: Callable, uncertain: _Uncertain,
+    where: dict,
 ) -> dict:
     changed = []
     for expected, actual in pairs:
         name = _name_of(expected, actual)
         changed += [
             {"name": name, **change}
-            for change in _sorted_out(changes_of(expected, actual), uncertain, **where, item=name)
+            for change in uncertain.sorted_out(changes_of(expected, actual), **where, item=name)
         ]
     return {
         "added": [_name_of(item) for item in added],
@@ -539,7 +579,11 @@ def _pair_unnamed_checks(pairs: list, missing: list, added: list) -> None:
     """Pairs the checks the expected side leaves unnamed and that were not
     found by their expression with the ones the server named itself, in
     order: the server may have rewritten the expression. Moves them from
-    `missing` and `added` to `pairs`."""
+    `missing` and `added` to `pairs`.
+
+    Paired by order, not by meaning: where unnamed checks were both dropped
+    and added by hand, a pair may be the wrong two, and canonical keys then
+    report it as a changed expression."""
     unnamed = [check for check in missing if check.get("name") is None]
     server_named = [
         check for check in added
@@ -551,7 +595,9 @@ def _pair_unnamed_checks(pairs: list, missing: list, added: list) -> None:
         added.remove(live)
 
 
-def _table_diff(expected: dict, actual: dict, own_schemas: set, uncertain: list) -> Optional[dict]:
+def _table_diff(
+    expected: dict, actual: dict, own_schemas: set, uncertain: _Uncertain,
+) -> Optional[dict]:
     """What a table on the server differs in from the expected one; None
     where nothing. What may only be rewritten goes to `uncertain`."""
     def where(part):
@@ -592,8 +638,8 @@ def _table_diff(expected: dict, actual: dict, own_schemas: set, uncertain: list)
         "indexes": indexes,
         "foreign_keys": foreign_keys,
         "checks": checks,
-        "options": _sorted_out(
-            _table_option_changes(expected, actual), uncertain, **where("options"), item=None
+        "options": uncertain.sorted_out(
+            _table_option_changes(expected, actual), **where("options"), item=None
         ),
     }
     differs = (
@@ -738,9 +784,16 @@ def _objects(catalog: dict, kind: str) -> list:
     return catalog.get(kind, [])
 
 
-def compare_catalogs(expected: dict, actual: dict) -> dict:
+def compare_catalogs(expected: dict, actual: dict, verdicts: Optional[dict] = None) -> dict:
     """What a schema (actual, the catalog of a server's) differs in from
     the one expected (a project's, a release's or a deployment's catalog).
+
+    Args:
+        expected: The catalog the schema should have.
+        actual: The catalog of the schema on the server.
+        verdicts: What settles the uncertain texts, from verdicts() on the
+            answer to the canonical_request of this comparison's
+            `uncertain`; without, every such text is uncertain.
 
     Returns:
         {tables, views, procedures, functions, triggers, events, sequences:
@@ -759,12 +812,14 @@ def compare_catalogs(expected: dict, actual: dict) -> dict:
         {kind, name, part: the table's part or None, item: the column's,
         check's ... name or None, member, expected, actual}: a view's
         `definition`, a check's `expression`, a column's `generated`
-        expression or expression `default`, a table's `partitioning`.
+        expression or expression `default`, a table's `partitioning`. An
+        entry the verdicts have no verdict for also has the `reason` and
+        `detail` mariadb-lsp gave for a text it could not key.
     """
     schemas = {expected.get("schema"), actual.get("schema")} - {None}
     own_schemas = {_lower(schema) for schema in schemas}
     result = {}
-    uncertain = []
+    uncertain = _Uncertain(verdicts)
     for kind in DIFF_KINDS:
         pairs, missing, added = _matched_by_name(_objects(expected, kind), _objects(actual, kind))
         changed = []
@@ -774,8 +829,8 @@ def compare_catalogs(expected: dict, actual: dict) -> dict:
                 if diff is not None:
                     changed.append(diff)
             else:
-                changes = _sorted_out(
-                    _CHANGES_OF[kind](stated, live, schemas), uncertain,
+                changes = uncertain.sorted_out(
+                    _CHANGES_OF[kind](stated, live, schemas),
                     kind=kind, name=stated["name"], part=None, item=None,
                 )
                 if changes:
@@ -788,5 +843,136 @@ def compare_catalogs(expected: dict, actual: dict) -> dict:
     result["equal"] = not any(
         result[kind][member] for kind in DIFF_KINDS for member in ("added", "dropped", "changed")
     )
-    result["uncertain"] = uncertain
+    result["uncertain"] = list(uncertain)
+    return result
+
+
+# -----------------------------------------------------------------------------
+# Settling the uncertain texts with mariadb-lsp's canonical keys
+
+def _named(objects: list) -> dict:
+    return {_lower(item.get("name")): item for item in objects or []}
+
+
+def _merged(actual: list, expected: list) -> list:
+    """The server's objects, then the expected ones it lacks, paired by
+    name as the comparison pairs them."""
+    _, missing, _ = _matched_by_name(expected or [], actual or [])
+    return list(actual or []) + missing
+
+
+def _request_columns(columns: list) -> list:
+    return [
+        {"name": column["name"], "column_type": column["column_type"]}
+        if column.get("column_type") else {"name": column["name"]}
+        for column in columns
+    ]
+
+
+def _request_tables(expected: dict, actual: dict) -> list:
+    """The tables the texts of both sides name, with their columns: the
+    server's, and those only the expected side has, so a text of either
+    side resolves its names."""
+    pairs, missing, added = _matched_by_name(expected.get("tables") or [], actual.get("tables") or [])
+    tables = [
+        {"name": live["name"],
+         "columns": _request_columns(_merged(live.get("columns"), stated.get("columns")))}
+        for stated, live in pairs
+    ]
+    return tables + [
+        {"name": table["name"], "columns": _request_columns(table.get("columns") or [])}
+        for table in added + missing
+    ]
+
+
+def _query_item(text: str, view: Optional[dict]) -> dict:
+    item = {"kind": "query", "text": text}
+    if view and view.get("columns"):
+        item["columns"] = list(view["columns"])
+    return item
+
+
+def canonical_request(
+    uncertain: list, expected: dict, actual: dict, kinds: frozenset = frozenset(),
+) -> Optional[dict]:
+    """The mariadb-lsp `canonical` request (format 1) for the keys of the
+    texts of compare_catalogs' `uncertain`, both sides of every pair in the
+    one request, as keys compare only within one answer: items `<n>e` and
+    `<n>a`, the expected and the actual text of uncertain[n].
+
+    Args:
+        uncertain: compare_catalogs' `uncertain`.
+        expected: The catalog compare_catalogs was given as expected.
+        actual: The catalog it was given as actual.
+        kinds: The item kinds the binary keys besides query and expression
+            (lsp.canonical_kinds): a table's `partitioning`, a whole
+            PARTITION BY clause, is asked about only with `partitioning`.
+
+    Returns:
+        The request, or None where there is nothing to ask.
+    """
+    stated_views, live_views = _named(expected.get("views")), _named(actual.get("views"))
+    live_tables = _named(actual.get("tables"))
+    items = []
+    for number, entry in enumerate(uncertain):
+        # A table as the request's tables name it: the server's name where it has one
+        table = live_tables.get(_lower(entry["name"]), {}).get("name", entry["name"])
+        if entry["kind"] == "views":
+            name = _lower(entry["name"])
+            pair = (_query_item(entry["expected"], stated_views.get(name)),
+                    _query_item(entry["actual"], live_views.get(name)))
+        elif entry["member"] == "partitioning":
+            if "partitioning" not in kinds:
+                continue
+            pair = tuple(
+                {"kind": "partitioning", "table": table, "text": text}
+                for text in (entry["expected"], entry["actual"])
+            )
+        elif entry["kind"] == "tables":
+            column = {"column": entry["item"]} if entry["member"] == "default" else {}
+            pair = tuple(
+                {"kind": "expression", "table": table, "text": text, **column}
+                for text in (entry["expected"], entry["actual"])
+            )
+        else:
+            continue
+        items += [{"id": f"{number}{side}", **item} for side, item in zip("ea", pair)]
+    if not items:
+        return None
+    request = {
+        "format": 1,
+        "database": actual.get("schema") or expected.get("schema"),
+        "tables": _request_tables(expected, actual),
+        "views": [
+            {key: view.get(key) for key in ("name", "columns", "definition")}
+            for view in _merged(actual.get("views"), expected.get("views"))
+        ],
+        "routines": [
+            {"name": routine["name"], "kind": routine.get("kind")}
+            for routine in _merged(actual.get("routines"), expected.get("routines"))
+        ],
+        "items": items,
+    }
+    return request
+
+
+def verdicts(uncertain: list, answered: list) -> dict:
+    """The verdicts on the uncertain entries canonical_request asked about,
+    from the `items` of the binary's answer: same for equal keys, different
+    for two keys that differ, else {reason, detail} of the side without a
+    key. An entry not asked about has none."""
+    keys = {item.get("id"): item for item in answered if isinstance(item, dict)}
+    result = {}
+    for number, entry in enumerate(uncertain):
+        sides = [keys.get(f"{number}{side}") for side in "ea"]
+        if None in sides:
+            continue
+        if all(isinstance(side.get("key"), str) for side in sides):
+            same = sides[0]["key"] == sides[1]["key"]
+            result[_uncertain_key(entry)] = _SAME if same else _DIFFERENT
+            continue
+        keyless = next(side for side in sides if not isinstance(side.get("key"), str))
+        result[_uncertain_key(entry)] = {
+            "reason": keyless.get("reason") or "no-key", "detail": keyless.get("detail"),
+        }
     return result

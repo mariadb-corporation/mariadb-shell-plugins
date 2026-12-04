@@ -375,10 +375,25 @@ it).
 - mcp `test_msm.py`: the tool over the sandbox connection, all three
   sources, a column added by hand, an unknown release.
 
-### Open: views and expressions for certain
+### Settled: views and expressions by canonical keys
 
-`uncertain` is honest but leaves a hand-edited view undetected. Two ways
-to settle those texts, neither in this PR:
+Done after PR 2: mariadb-lsp's `canonical` command (lsp-server #70,
+docs/canonical-format.md) keys a view's query or an expression by what it
+means, the server's rewrites folded. `compare_live_schema` sends both
+texts of every `uncertain` pair in one request
+(`schema_diff.canonical_request`: the server's tables, views and functions
+plus those only the expected side has; a DEFAULT names its column, a view
+query the expected side's column list) and compares again with the
+verdicts: equal keys drop the pair, different keys make it a change, a
+missing key keeps it uncertain with the binary's `reason` and `detail`. A
+table's `partitioning` is a whole PARTITION BY clause, not one expression:
+it is sent as a `partitioning` item where the binary lists that kind in its
+`--help` line `canonical kinds:` (lsp-server #72, `lsp.canonical_kinds`),
+else left uncertain. lsp drops a partition's `ENGINE` from the key, so the
+table's engine is compared as a table option. Without the command the comparison is as before, and the
+warning says a newer mariadb-lsp settles most of them.
+
+The two ways that were weighed:
 
 - **In lsp-server** (preferred, user's direction 2026-12-03): compare the
   two SELECTs or expressions by parse tree, with the names resolved

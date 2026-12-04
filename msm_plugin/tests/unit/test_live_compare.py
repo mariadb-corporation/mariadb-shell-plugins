@@ -42,6 +42,14 @@ LSP = helpers.find_test_lsp(lambda binary: "column_types" in lsp.outline_feature
 needs_lsp = pytest.mark.skipif(
     LSP is None, reason="no mariadb-lsp binary that outlines column types (MSM_TEST_LSP names one)"
 )
+KEYS = LSP is not None and lsp.keys_canonically(LSP)
+needs_keys = pytest.mark.skipif(
+    not KEYS, reason="no mariadb-lsp binary with `canonical` (lsp-server #70; MSM_TEST_LSP names one)"
+)
+needs_partitioning_keys = pytest.mark.skipif(
+    not KEYS or "partitioning" not in lsp.canonical_kinds(LSP),
+    reason="no mariadb-lsp binary that keys PARTITION BY (lsp-server #72; MSM_TEST_LSP names one)",
+)
 
 SCHEMA = "msm_compare_test"
 
@@ -397,6 +405,165 @@ def test_the_summary_names_what_differs():
     ]
 
 
+def _rewritten_catalogs() -> tuple:
+    """(expected, actual): a project's texts and the server's rewrite of
+    each, which a text rule cannot tell apart from a change."""
+    columns = [_column("size", generated="(LENGTH(content))"),
+               _column("content", type="VARCHAR(20)", column_type="varchar(20)"),
+               _column("name", type="VARCHAR(20)", column_type="varchar(20)")]
+    expected = _catalog(
+        _table(
+            columns=copy.deepcopy(columns),
+            checks=[{"name": "no_at", "expression": "INSTR(name, '@') = 0", "column": None},
+                    {"name": None, "expression": "LENGTH(name) > 1", "column": None}],
+            partitioning="PARTITION BY HASH (LENGTH(name)) PARTITIONS 2",
+        ),
+        views=[{"name": "v", "columns": ["k"], "definition": "SELECT size FROM t",
+                "algorithm": None, "security": None, "check_option": None}],
+    )
+    columns[0]["generated"] = "(octet_length(`content`))"
+    actual = _catalog(
+        _table(
+            columns=columns,
+            checks=[{"name": "no_at", "expression": "locate('@',`name`) = 0", "column": None},
+                    {"name": "CONSTRAINT_1", "expression": "octet_length(`name`) > 1",
+                     "column": None}],
+            partitioning="PARTITION BY HASH (octet_length(`name`)) PARTITIONS 2",
+        ),
+        views=[{"name": "v", "columns": [], "definition": "select `t`.`size` AS `k` from `t`",
+                "algorithm": "UNDEFINED", "security": "DEFINER", "check_option": None}],
+    )
+    return expected, actual
+
+
+def test_the_canonical_request_asks_for_both_texts_of_each_pair():
+    expected, actual = _rewritten_catalogs()
+    expected["tables"][0]["columns"].append(_column("gone", default="(1 + 1)"))
+    actual["tables"][0]["columns"].append(_column("gone", default="2"))
+    uncertain = schema_diff.compare_catalogs(expected, actual)["uncertain"]
+    assert [each["member"] for each in uncertain] == [
+        "generated", "default", "expression", "expression", "partitioning", "definition"
+    ]
+    request = schema_diff.canonical_request(uncertain, expected, actual)
+    assert request["format"] == 1 and request["database"] == "s"
+    # The partitioning (4) is a whole clause, no expression to key
+    assert [item["id"] for item in request["items"]] == [
+        f"{number}{side}" for number in (0, 1, 2, 3, 5) for side in "ea"
+    ]
+    assert request["items"][0] == {
+        "id": "0e", "kind": "expression", "table": "t", "text": "(LENGTH(content))"
+    }
+    # A DEFAULT names its column, for the type a literal is stored in
+    assert request["items"][3] == {
+        "id": "1a", "kind": "expression", "table": "t", "column": "gone", "text": "2"
+    }
+    # The view's column list is only on the expected side
+    assert request["items"][8:] == [
+        {"id": "5e", "kind": "query", "text": "SELECT size FROM t", "columns": ["k"]},
+        {"id": "5a", "kind": "query", "text": "select `t`.`size` AS `k` from `t`"},
+    ]
+    assert [table["name"] for table in request["tables"]] == ["t"]
+    assert request["tables"][0]["columns"][1] == {"name": "content", "column_type": "varchar(20)"}
+    assert [view["name"] for view in request["views"]] == ["v"]
+
+    # A binary that keys PARTITION BY clauses is asked about the partitioning too
+    request = schema_diff.canonical_request(uncertain, expected, actual, frozenset({"partitioning"}))
+    assert request["items"][8:10] == [
+        {"id": "4e", "kind": "partitioning", "table": "t",
+         "text": "PARTITION BY HASH (LENGTH(name)) PARTITIONS 2"},
+        {"id": "4a", "kind": "partitioning", "table": "t",
+         "text": "PARTITION BY HASH (octet_length(`name`)) PARTITIONS 2"},
+    ]
+
+
+@pytest.mark.parametrize("help_text, kinds", [
+    ("  outline  ...\n", set()),
+    ("  canonical  keys of ...\n", {"query", "expression"}),
+    ("  canonical  keys of ...\n           canonical kinds: query expression partitioning\n",
+     {"query", "expression", "partitioning"}),
+])
+def test_the_kinds_a_binary_keys_are_read_from_its_help(monkeypatch, help_text, kinds):
+    monkeypatch.setattr(lsp, "_help", lambda binary: help_text)
+    assert lsp.canonical_kinds("mariadb-lsp") == kinds
+
+
+def test_a_table_or_column_only_the_project_has_is_in_the_request():
+    expected, actual = _rewritten_catalogs()
+    expected["tables"][0]["columns"].append(_column("planned"))
+    expected["tables"].append(_table(name="later", columns=[_column("x")]))
+    uncertain = schema_diff.compare_catalogs(expected, actual)["uncertain"]
+    request = schema_diff.canonical_request(uncertain, expected, actual)
+    tables = {table["name"]: [column["name"] for column in table["columns"]]
+              for table in request["tables"]}
+    assert tables == {"t": ["size", "content", "name", "planned"], "later": ["x"]}
+
+
+def test_verdicts_settle_the_uncertain_texts():
+    expected, actual = _rewritten_catalogs()
+    uncertain = schema_diff.compare_catalogs(expected, actual)["uncertain"]
+    answered = [
+        {"id": "0e", "key": "g", "reason": None}, {"id": "0a", "key": "g", "reason": None},
+        {"id": "1e", "key": "c1", "reason": None}, {"id": "1a", "key": "c2", "reason": None},
+        {"id": "2e", "key": None, "reason": "unknown-function", "detail": "x"},
+        {"id": "2a", "key": "c3", "reason": None},
+        {"id": "4e", "key": "q", "reason": None}, {"id": "4a", "key": "q", "reason": None},
+    ]
+    verdicts = schema_diff.verdicts(uncertain, answered)
+    diff = schema_diff.compare_catalogs(expected, actual, verdicts)
+    # Equal keys: gone; different keys: a change; no key: still uncertain, with why
+    assert differences(diff) == [
+        ("tables", "t", "checks", "no_at", "expression", "INSTR(name, '@') = 0",
+         "locate('@',`name`) = 0"),
+    ]
+    assert [(each["item"], each["member"], each.get("reason"), each.get("detail"))
+            for each in diff["uncertain"]] == [
+        ("CONSTRAINT_1", "expression", "unknown-function", "x"),
+        (None, "partitioning", None, None),
+    ]
+
+
+def _keyed_diff(expected: dict, actual: dict) -> dict:
+    """compare_catalogs with its uncertain texts keyed by the binary."""
+    uncertain = schema_diff.compare_catalogs(expected, actual)["uncertain"]
+    verdicts = live_compare._settled(uncertain, expected, actual, LSP, [])
+    return schema_diff.compare_catalogs(expected, actual, verdicts)
+
+
+@needs_keys
+def test_the_binary_settles_what_the_server_rewrote():
+    expected, actual = _rewritten_catalogs()
+    diff = _keyed_diff(expected, actual)
+    assert differences(diff) == []
+    # The partitioning stays uncertain where the binary does not key it
+    assert [each["member"] for each in diff["uncertain"]] == (
+        [] if "partitioning" in lsp.canonical_kinds(LSP) else ["partitioning"]
+    )
+
+    # What was changed is a change, for certain
+    expected["views"][0]["definition"] = "SELECT size + 1 FROM t"
+    expected["tables"][0]["checks"][0]["expression"] = "INSTR(name, '#') = 0"
+    assert differences(_keyed_diff(expected, actual)) == [
+        ("tables", "t", "checks", "no_at", "expression", "INSTR(name, '#') = 0",
+         "locate('@',`name`) = 0"),
+        ("views", "v", "definition", "SELECT size + 1 FROM t", "select `t`.`size` AS `k` from `t`"),
+    ]
+
+
+@needs_partitioning_keys
+def test_the_binary_settles_a_rewritten_partitioning():
+    expected, actual = _rewritten_catalogs()
+    expected["tables"][0]["partitioning"] = "PARTITION BY HASH (MOD(size, 7)) PARTITIONS 2"
+    actual["tables"][0]["partitioning"] = "PARTITION BY HASH (`size` MOD 7)\nPARTITIONS 2"
+    assert differences(_keyed_diff(expected, actual)) == []
+    assert _keyed_diff(expected, actual)["uncertain"] == []
+
+    actual["tables"][0]["partitioning"] = "PARTITION BY HASH (`size` MOD 5)\nPARTITIONS 2"
+    assert differences(_keyed_diff(expected, actual)) == [
+        ("tables", "t", "options", "partitioning", "PARTITION BY HASH (MOD(size, 7)) PARTITIONS 2",
+         "PARTITION BY HASH (`size` MOD 5)\nPARTITIONS 2"),
+    ]
+
+
 # -----------------------------------------------------------------------------
 # Against the sandbox
 
@@ -440,14 +607,68 @@ def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
         assert differences(result["diff"]) == [], against
         assert result["equal"] is True and result["version"] == "1.0.0"
         assert "uncertain" not in result["diff"]
+        if KEYS:
+            # The view's SELECT the server rewrote is keyed as the same
+            assert result["uncertain"] == [] and result["warnings"] == []
+            continue
         # Only the view's SELECT is a text the server rewrote beyond telling
         assert [(each["kind"], each["name"], each["member"]) for each in result["uncertain"]] == [
             ("views", "v", "definition")
         ]
         (warning,) = result["warnings"]
-        assert "1 view SELECT(s)" in warning
+        assert "1 view SELECT(s)" in warning and "`canonical` command" in warning
     assert result["expected_version"] == "1.0.0"
     assert compare(session, "project", schema_project_path=path)["snapshot_current"] is True
+
+
+@needs_keys
+def test_a_failing_binary_leaves_the_texts_uncertain(deployed, monkeypatch):
+    session, _ = deployed
+
+    def failing(*_):
+        raise lsp.LspError("`mariadb-lsp canonical` failed (exit 2): broken")
+
+    monkeypatch.setattr(lsp, "canonical_keys", failing)
+    result = compare(session)
+    assert result["equal"] is True
+    assert [(each["kind"], each["name"], each["member"]) for each in result["uncertain"]] == [
+        ("views", "v", "definition")
+    ]
+    keyed, summary = result["warnings"]
+    assert keyed.startswith("The texts the server may have rewritten could not be keyed: ")
+    assert summary.endswith("not counted as differences.")
+
+
+PARTITIONED_SQL = """CREATE TABLE `by_day` (
+    id INT NOT NULL,
+    d DATE NOT NULL,
+    PRIMARY KEY (id, d)
+) PARTITION BY RANGE (TO_DAYS(d)) (
+    PARTITION p0 VALUES LESS THAN (TO_DAYS('2020-01-01')),
+    PARTITION p1 VALUES LESS THAN MAXVALUE
+)"""
+
+
+@needs_partitioning_keys
+def test_a_partitioning_the_server_rewrote_is_settled(deployed):
+    session, _ = deployed
+    schema = "msm_compare_partitions"
+    session.run_sql(f"DROP SCHEMA IF EXISTS `{schema}`")
+    session.run_sql(f"CREATE SCHEMA `{schema}`")
+    try:
+        session.run_sql(f"USE `{schema}`")
+        session.run_sql(PARTITIONED_SQL)
+        actual, _ = live_schema.live_catalog(session, schema, LSP)
+        expected = diagrams.catalog_document(diagrams.schema_document_from_outline(
+            lsp.outline(LSP, f"USE `{schema}`;\n{PARTITIONED_SQL};\n"), schema, [], ""
+        ))
+    finally:
+        session.run_sql(f"DROP SCHEMA IF EXISTS `{schema}`")
+    # The server writes the computed bound, 737790, where the CREATE has TO_DAYS(...)
+    (pair,) = schema_diff.compare_catalogs(expected, actual)["uncertain"]
+    assert pair["member"] == "partitioning" and "737790" in pair["actual"]
+    diff = _keyed_diff(expected, actual)
+    assert differences(diff) == [] and diff["uncertain"] == []
 
 
 @needs_lsp
@@ -565,11 +786,39 @@ DRIFT = {
 }
 
 
+# Changes found only by the keys of what a text means: the server rewrites
+# each text, so a text rule cannot tell them from that rewrite
+KEYED_DRIFT = {
+    "a view's SELECT": (
+        ["CREATE OR REPLACE VIEW `v` AS SELECT `id` FROM `t` WHERE `id` > 0"],
+        ["CREATE OR REPLACE VIEW `v` AS SELECT `id` FROM `t`"],
+        [("views", "v", "definition", "SELECT id FROM t",
+          "select `t`.`id` AS `id` from `t` where `t`.`id` > 0")],
+    ),
+    "a generated column's expression": (
+        ["ALTER TABLE `t` MODIFY `j` INT AS (LENGTH(`c`))"],
+        ["ALTER TABLE `t` MODIFY `j` INT AS (`a` * 2)"],
+        [("tables", "t", "columns", "j", "generated", "(a * 2)", "(octet_length(`c`))")],
+    ),
+}
+
+
+@needs_keys
+@pytest.mark.parametrize("case", KEYED_DRIFT)
+def test_what_was_changed_in_a_rewritten_text_is_found(deployed, case):
+    _found(deployed, *KEYED_DRIFT[case])
+
+
 @needs_lsp
 @pytest.mark.parametrize("case", DRIFT)
 def test_what_was_changed_by_hand_is_found(deployed, case):
+    _found(deployed, *DRIFT[case])
+
+
+def _found(deployed, change: list, undo: list, expected: list) -> None:
+    """Asserts that a change by hand gives exactly the expected differences,
+    then undoes it."""
     session, _ = deployed
-    change, undo, expected = DRIFT[case]
     session.run_sql(f"USE `{SCHEMA}`")
     try:
         for sql in change:

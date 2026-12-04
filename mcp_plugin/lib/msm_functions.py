@@ -1609,6 +1609,14 @@ def register_msm_tools(server, function_groups=()) -> None:
                 definition (a view), expression (a check), generated or
                 default (a column) or partitioning (a table). They are not
                 counted in equal: read expected and actual to judge them.
+                Where mariadb-lsp keys what the texts mean (its canonical
+                command), a rewrite that means the same is not listed and
+                one that means something else is a change in diff; what it
+                could not key stays here with its reason (syntax-error,
+                unknown-function, unknown-table, unresolved-column,
+                ambiguous-column, unsupported; no-key where it gave none)
+                and a detail. A partitioning stays where the binary does not
+                key PARTITION BY clauses.
             """
             from msm_plugin.lib import live_compare as msm_live_compare
 

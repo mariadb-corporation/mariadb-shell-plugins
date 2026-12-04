@@ -193,6 +193,24 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
     return diagrams.catalog_document(document), warnings
 
 
+def _settled(
+    uncertain: list, expected: dict, actual: dict, binary: str, warnings: list,
+) -> Optional[dict]:
+    """The verdicts on the uncertain texts of a comparison, from the
+    canonical keys of both texts of each by the binary, which has the
+    command. None where it failed, which is told in `warnings`."""
+    request = schema_diff.canonical_request(
+        uncertain, expected, actual, lsp.canonical_kinds(binary)
+    )
+    if request is None:
+        return {}
+    try:
+        return schema_diff.verdicts(uncertain, lsp.canonical_keys(binary, request))
+    except lsp.LspError as e:
+        warnings.append(f"The texts the server may have rewritten could not be keyed: {e}")
+        return None
+
+
 def compare_live_schema(
     session,
     schema: str,
@@ -228,7 +246,10 @@ def compare_live_schema(
         `added` being what only the server has, equal: diff.equal,
         uncertain: the texts that may only be rewritten by the server (a
         view's SELECT, an expression), as compare_catalogs lists them,
-        warnings}.
+        warnings}. With a mariadb-lsp that keys texts (`canonical`), a
+        pair of texts that mean the same is no longer listed, one whose
+        meanings differ is a change in `diff`, and only those it could not
+        key stay `uncertain`, each with the binary's `reason`.
 
     Raises:
         ValueError: For an unknown `against`, a schema the server does not
@@ -289,7 +310,23 @@ def compare_live_schema(
             expected = _substituted(expected, values)
 
     actual, live_warnings = live_schema.live_catalog(session, schema, lsp_path)
-    diff = schema_diff.compare_catalogs(_without_own_objects(expected), actual)
+    expected = _without_own_objects(expected)
+    diff = schema_diff.compare_catalogs(expected, actual)
+    binary = lsp.require_lsp(lsp_path)
+    # How the warning on what stays uncertain ends
+    ending = (
+        ". A mariadb-lsp with the `canonical` command (lsp-server #70) settles most of them: "
+        "update it, or the MariaDB Shell, which comes with it."
+    )
+    if diff["uncertain"] and lsp.keys_canonically(binary):
+        verdicts = _settled(diff["uncertain"], expected, actual, binary, warnings)
+        if verdicts:
+            diff = schema_diff.compare_catalogs(expected, actual, verdicts)
+        # Only an entry the binary was asked about and could not key has a reason
+        ending = (
+            ", with mariadb-lsp's reason where it could not key one."
+            if any("reason" in entry for entry in diff["uncertain"]) else "."
+        )
     result["uncertain"] = diff.pop("uncertain")
     result["diff"] = diff
     result["equal"] = diff["equal"]
@@ -299,7 +336,8 @@ def compare_live_schema(
             f"{len(result['uncertain'])} text(s) are written differently on the server and "
             f"could not be told changed from rewritten ({views} view SELECT(s), "
             f"{len(result['uncertain']) - views} expression(s)): the server keeps only its "
-            "own form of them. They are listed as `uncertain` and not counted as differences."
+            "own form of them. They are listed as `uncertain` and not counted as differences"
+            + ending
         )
     result["warnings"] = warnings + live_warnings
     return result

@@ -448,15 +448,80 @@ def describe_statements(binary: str, statements: list) -> list:
     for index, sql in enumerate(statements):
         if not isinstance(sql, str):
             raise ValueError(f"Statement {index + 1} has to be SQL text.")
+    return _run_request(
+        binary, "describe", "--statements", statements, "statements", len(statements),
+        "did not describe each statement",
+    )
+
+
+def _run_request(
+    binary: str, command: str, option: str, request, member: str, count: int, failure: str,
+) -> list:
+    """Runs a command on a JSON request it reads from a file (`option`
+    FILE) and returns the list `member` of its answer, which has to have
+    `count` entries.
+
+    Raises:
+        LspError: Where it could not be run or the answer has no such list.
+    """
     with tempfile.TemporaryDirectory() as folder:
-        statements_file = os.path.join(folder, "statements.json")
-        with open(statements_file, "w", encoding="utf-8") as f:
-            json.dump(statements, f)
-        answer = _run_json(binary, ["describe", "--statements", statements_file], None)
-    described = answer.get("statements") if isinstance(answer, dict) else None
-    if not isinstance(described, list) or len(described) != len(statements):
-        raise LspError(f"`{LSP_BINARY_NAME} describe` did not describe each statement.")
-    return described
+        request_file = os.path.join(folder, "request.json")
+        with open(request_file, "w", encoding="utf-8") as f:
+            json.dump(request, f)
+        answer = _run_json(binary, [command, option, request_file], None)
+    entries = answer.get(member) if isinstance(answer, dict) else None
+    if not isinstance(entries, list) or len(entries) != count:
+        raise LspError(f"`{LSP_BINARY_NAME} {command}` {failure}.")
+    return entries
+
+
+def keys_canonically(binary: str) -> bool:
+    """Whether the binary has the ``canonical`` command (lsp-server #70),
+    as its --help lists it."""
+    return re.search(r"^  canonical ", _help(binary), re.MULTILINE) is not None
+
+
+# The item kinds of a `canonical` request a binary without the
+# `canonical kinds:` line in its --help keys
+CANONICAL_KINDS = frozenset({"query", "expression"})
+
+
+def canonical_kinds(binary: str) -> frozenset:
+    """The item kinds the binary's ``canonical`` command keys: its --help's
+    ``canonical kinds:`` line (lsp-server #72 added `partitioning`), else
+    those of the first binaries with the command; none without it."""
+    if not keys_canonically(binary):
+        return frozenset()
+    listed = re.search(r"^\s+canonical kinds:(.*)$", _help(binary), re.MULTILINE)
+    return frozenset(listed.group(1).split()) if listed else CANONICAL_KINDS
+
+
+def canonical_keys(binary: str, request: dict) -> list:
+    """The binary's canonical keys of the texts of a request.
+
+    Args:
+        binary: The binary, from find_lsp().
+        request: The request (lsp-server docs/canonical-format.md, format 1).
+
+    Returns:
+        The answer's items, one per item of the request, in its order:
+        {id, key, reason, detail?}; a null key with a reason where the
+        binary cannot key the text.
+
+    Raises:
+        LspError: For a binary without `canonical`, and where it could not
+            be run or did not answer as it should.
+    """
+    if not keys_canonically(binary):
+        raise LspError(
+            f"The MariaDB SQL language server's binary `{binary}` cannot key texts yet "
+            f"(lsp-server #70). Update {LSP_BINARY_NAME}, or the MariaDB Shell, which comes "
+            "with it."
+        )
+    return _run_request(
+        binary, "canonical", "--request", request, "items", len(request.get("items", [])),
+        "did not answer for each text",
+    )
 
 
 # Why describe's statuses are refused, beyond its own message
