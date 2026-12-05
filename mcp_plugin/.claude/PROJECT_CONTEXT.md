@@ -56,7 +56,8 @@ this table with it.
 | [`context/server.md`](context/server.md) | `mcp.startServer`: GUI mode, function groups, the two transports, the plugin's own uvicorn server, Host/Origin validation, the path guard and elicitation. |
 | [`context/connections.md`](context/connections.md) | The two connection lists, URI resolution, `use_session`, `session_opener` (extra in-process sessions of a connection), and every session safeguard: client binding, idle timeout, hard TTL, caps, audit log, locking. |
 | [`context/security-review.md`](context/security-review.md) | The numbered review behind most of that: S1..S8 and T1..T9, one entry each, with what was verified and which revert probe pinned it. |
-| [`context/db-tools.md`](context/db-tools.md) | `db.execute_sql` / `execute_sql_script` including the per-statement script results, the three introspection tools and their SQL. |
+| [`context/db-tools.md`](context/db-tools.md) | `db.execute_sql` / `execute_sql_script` including the per-statement script results. |
+| [`context/introspection.md`](context/introspection.md) | `db.list_schemas`, `db.list_objects`, `db.get_object_details`, `db.get_schema_columns`, their INFORMATION_SCHEMA SQL and its cost rules. |
 | [`context/source-includes.md`](context/source-includes.md) | MSM SOURCE directives in `db.execute_sql_script` and the `sql` tools: msm's shared `lib/source.py`, path resolution and allowed-path checks, line-break normalization, how statements and positions are placed back in the script or the included file. |
 | [`context/migrator.md`](context/migrator.md) | The migration tooling: the naming rule, the four `migrator.*` tools, the install, the Windows gate and the opt-in end-to-end test. |
 | [`context/setup.md`](context/setup.md) | `mcp.setup`: the three interactive modules, the shell's own prompt types, and the command-line option surface. |
