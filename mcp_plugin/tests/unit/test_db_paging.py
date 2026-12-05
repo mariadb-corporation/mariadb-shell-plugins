@@ -334,6 +334,62 @@ def test_a_name_prefix_is_text_not_a_pattern():
     assert params == ["s", "a!_b!%c!!d%", 10, 0]
 
 
+def test_names_and_a_tie_break_join_the_page():
+    """object_names are matched ignoring case; a tie-break column orders
+    after the name's bytes."""
+    sql, params = db_functions._paged_listing(
+        "SELECT 1 AS name", ["s"], ("name",), None, 0, tie_break=("type",), names=["A", "b"]
+    )
+    assert sql == (
+        "SELECT * FROM (SELECT 1 AS name) AS listing WHERE "
+        "LOWER(listing.name) IN (LOWER(?), LOWER(?)) "
+        "ORDER BY listing.name, CAST(listing.name AS BINARY), listing.type"
+    )
+    assert params == ["s", "A", "b"]
+    assert "WHERE FALSE" in db_functions._paged_listing(
+        "SELECT 1 AS name", [], ("name",), None, 0, names=[]
+    )[0]
+
+
+def test_every_listing_looks_the_schema_up_by_a_lookup_column():
+    """TRIGGER_SCHEMA would make the server read every schema's triggers."""
+    for object_type, sql in db_functions._LIST_OBJECTS_SQL.items():
+        assert "TRIGGER_SCHEMA" not in sql, object_type
+    combined = db_functions._list_typed_objects_sql(list(db_functions._OBJECT_SOURCES))
+    assert combined.count(" UNION ALL ") == len(db_functions._OBJECT_SOURCES) - 1
+    assert combined.endswith("ORDER BY name, CAST(name AS BINARY), type")
+
+
+@pytest.mark.parametrize(
+    "object_type, expected",
+    [
+        ("Table", "table"),
+        (" all ", list(db_functions._OBJECT_SOURCES)),
+        (["view", "TABLE", "view"], ["table", "view"]),
+        (["all", "view"], list(db_functions._OBJECT_SOURCES)),
+    ],
+)
+def test_the_listed_object_types(object_type, expected):
+    assert db_functions._listing_object_types(object_type) == expected
+
+
+@pytest.mark.parametrize("object_type", ["tables", [], ["table", 5], 5])
+def test_a_bad_listed_object_type_is_refused(object_type):
+    with pytest.raises(ToolError):
+        db_functions._listing_object_types(object_type)
+
+
+def test_a_typed_row_keeps_the_columns_of_its_type():
+    row = {"name": "n", "comment": None, "datatype": None}
+    assert db_functions._typed_object_row({**row, "type": "trigger"}) == {"name": "n", "type": "trigger"}
+    assert db_functions._typed_object_row({**row, "type": "view", "comment": ""}) == {
+        "name": "n", "type": "view", "comment": "",
+    }
+    assert db_functions._typed_object_row({**row, "type": "sequence", "datatype": "bigint"}) == {
+        "name": "n", "type": "sequence", "datatype": "bigint",
+    }
+
+
 def test_a_name_prefix_that_is_not_text_is_refused():
     with pytest.raises(ToolError):
         db_functions._paged_listing("SELECT 1 AS name", [], ("name",), None, 0, name_prefix=5)

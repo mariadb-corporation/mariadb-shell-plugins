@@ -668,6 +668,64 @@ async def _db_flow(uri, script_dir):
         assert await object_names(name_prefix="pai", limit=1, offset=1) == ["pair_refs"]
         assert await object_names(name_prefix="") == [row["name"] for row in default_tables]
 
+        # "all" lists every type in one call, each row with its type and the
+        # columns its type has, sorted by name in the server's collation (as
+        # `pairs` before `pair_refs`), then type.
+        every = await list_objects("all")
+        assert [(row["name"], row["type"]) for row in every] == [
+            ("answer", "function"),
+            ("counter", "sequence"),
+            ("items", "table"),
+            ("item_ids", "view"),
+            ("nightly", "event"),
+            ("noop", "procedure"),
+            ("noted", "table"),
+            ("noted_bi", "trigger"),
+            ("orders", "table"),
+            ("pairs", "table"),
+            ("pair_refs", "table"),
+            ("versioned", "table"),
+        ]
+        by_name = {row["name"]: row for row in every}
+        assert by_name["noted"] == {"name": "noted", "type": "table", "comment": "a noted table"}
+        assert by_name["answer"] == {"name": "answer", "type": "function"}
+        assert set(by_name["counter"]) == {"name", "type", "datatype"}
+        assert "bigint" in by_name["counter"]["datatype"].lower()
+        assert await list_objects("ALL") == every
+
+        # Pages, a prefix and names apply to the whole list.
+        assert await list_objects("all", limit=5) + await list_objects(
+            "all", limit=10, offset=5
+        ) == every
+        assert [row["name"] for row in await list_objects("all", name_prefix="no")] == [
+            "noop", "noted", "noted_bi",
+        ]
+        assert [
+            (row["name"], row["type"])
+            for row in await list_objects(
+                "all", object_names=["NOOP", "counter", "no_such_object"]
+            )
+        ] == [("counter", "sequence"), ("noop", "procedure")]
+        assert await list_objects("all", object_names=[]) == []
+
+        # A list of types lists just those, in the same shape.
+        assert await list_objects(["view", "sequence", "view"]) == [
+            by_name["counter"], by_name["item_ids"],
+        ]
+        # object_names works on one type too, in that type's shape.
+        assert await list_objects("function", object_names=["Answer"]) == [{"name": "answer"}]
+
+        for bad_types, words in (
+            (["table", "tables"], "is not a supported object type"),
+            ([], "non-empty list"),
+        ):
+            refused = await call(
+                "db.list_objects",
+                {"connection_id": connection_id, "schema_name": schema, "object_type": bad_types},
+            )
+            assert refused.is_error is True
+            assert words in helpers.tool_payload(refused)
+
         # A bad page is refused in the tool's own words (the cases are in
         # test_db_paging.py).
         refused = await call(

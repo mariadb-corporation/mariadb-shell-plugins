@@ -311,10 +311,25 @@ handling are in [connections.md](connections.md).
     as the I_S general_ci collation compares them: user's decision 2026-12-01), before the
     page and AND-ed with the system filter. The escape is `!`, not `\`: under
     NO_BACKSLASH_ESCAPES the literal `'\\'` is two characters and the query fails.
-  - `db.list_objects(connection_id, schema_name, object_type="table")` -> one query per
-    type in the `_LIST_OBJECTS_SQL` dict (table, view, function, procedure, sequence,
-    trigger, event), each taking the schema as its single `?`. Columns: `name`+`comment`
-    for table/view, `name`+`datatype` for sequence, `name` alone for the rest.
+  - `db.list_objects(connection_id, schema_name, object_type="table", limit, offset,
+    name_prefix, object_names)` -> one query per type in the `_LIST_OBJECTS_SQL` dict
+    (table, view, function, procedure, sequence, trigger, event), built with
+    `_list_objects_sql()` from `_OBJECT_SOURCES` (I_S table, name/comment/datatype
+    columns, condition); every `?` is the schema. Columns: `name`+`comment` for
+    table/view, `name`+`datatype` for sequence, `name` alone for the rest, sorted by
+    name. `object_type` "all" or a list of types (for mariadb-lsp's catalog, 2026-12-05)
+    -> ONE UNION ALL query (`_list_typed_objects_sql`), rows `{name, type, comment?
+    , datatype?}` (`_typed_object_row` keeps the columns of the row's type), sorted by
+    name, name bytes, then type (`tie_break` of `_paged_listing`); limit/offset/
+    name_prefix/object_names apply to the combined list. `object_names` (at most
+    `_LIST_OBJECTS_NAMES_MAX`) is `LOWER(name) IN (LOWER(?), ...)` in the wrapper. Every
+    source condition is an I_S lookup column (EXPLAIN "Scanned 1 database"): TRIGGERS
+    by `EVENT_OBJECT_SCHEMA`, as `TRIGGER_SCHEMA` scans every schema's .TRG files (all
+    trigger queries here and msm live_schema were switched); SEQUENCES opens every table
+    of the schema, so it is guarded by an uncorrelated EXISTS on I_S.TABLES
+    TABLE_TYPE='SEQUENCE' (no sequence -> "Impossible WHERE", nothing opened). An older
+    plugin refuses "all" with the tool error "'all' is not a supported object type.
+    Supported types are: table, view, ...".
   - `db.get_object_details(connection_id, schema_name, object_name, object_type="table")`
     -> `{"basic": {schema, name, type, comment}}` for every type, plus per type:
     table -> `columns`+`constraints`+`references`; view -> `columns` only;
@@ -413,7 +428,7 @@ handling are in [connections.md](connections.md).
   system-versioned table, a sequence, a trigger, an event, an `orders` table with an FK
   to `items`, and T9's `pairs`/`pair_refs` whose composite FK is declared out of table
   order) -> list_objects (all 7 types + default + case-insensitivity + bad type +
-  unknown schema) -> get_object_details (table both FK directions incl. the composite
+  unknown schema + "all"/type lists with pages, prefix and object_names) -> get_object_details (table both FK directions incl. the composite
   key's column order from both sides, view, function, procedure, sequence, trigger,
   event, plus not-found errors) -> DROP SCHEMA -> close. **The object script's statement
   count and the table-listing order are asserted, so adding a table to the flow means
