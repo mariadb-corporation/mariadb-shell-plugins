@@ -212,31 +212,27 @@ _LIST_SCHEMAS_SQL = """
 _LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 
 # Lists the objects of a schema. Each object type is read from one
-# INFORMATION_SCHEMA table, its _ObjectSource; types sharing a table (tables
-# and views, functions and procedures) are told apart by a kind column and
-# read together, so a listing reads each table once. A source holds the
-# table, its name column, the column it is looked up by schema with, its
-# kind column, its comment and data type columns (None where it has none:
-# tables and views carry a comment, sequences their value data type, the rest
-# just a name) and a guard, an extra condition taking the schema as its one ?.
+# INFORMATION_SCHEMA table, its _ObjectSource; types sharing a table (tables,
+# views and sequences, functions and procedures) are told apart by a kind
+# column and read together, so a listing reads each table once. A source
+# holds the table, its name column, the column it is looked up by schema
+# with, its kind column and its comment column (None where it has none).
 #
 # Every schema column is one the server can look the schema up by, so a
 # listing reads that schema alone, never every schema of the server: the
 # TRIGGERS table is looked up by EVENT_OBJECT_SCHEMA (the schema of the
 # trigger's table, which is always the trigger's own), as TRIGGER_SCHEMA makes
-# the server read the triggers of every table of every schema. The SEQUENCES
-# table opens every table of the schema to find its sequences, so its guard
-# reads it only when INFORMATION_SCHEMA.TABLES, which reads just their
-# definitions, finds one: without, the server sees an impossible WHERE and
-# opens nothing.
+# the server read the triggers of every table of every schema. Sequences are
+# listed from INFORMATION_SCHEMA.TABLES, not SEQUENCES: that table opens every
+# table of the schema to find its sequences, and servers before MariaDB 11.5
+# do not have it, which would fail the whole listing. Their data types are
+# looked up by name afterwards (_SEQUENCE_TYPES_SQL).
 class _ObjectSource(NamedTuple):
     table: str
     name: str
     schema: str
     kind: Optional[str] = None
     comment: Optional[str] = None
-    datatype: Optional[str] = None
-    guard: str = ""
 
 
 _TABLES_SOURCE = _ObjectSource(
@@ -258,15 +254,7 @@ _OBJECT_TYPES = {
     "view": (_TABLES_SOURCE, ("VIEW",)),
     "function": (_ROUTINES_SOURCE, ("FUNCTION",)),
     "procedure": (_ROUTINES_SOURCE, ("PROCEDURE",)),
-    "sequence": (
-        _ObjectSource(
-            "INFORMATION_SCHEMA.SEQUENCES", "SEQUENCE_NAME", "SEQUENCE_SCHEMA",
-            datatype="DATA_TYPE",
-            guard="EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES t "
-            "WHERE t.TABLE_SCHEMA = ? AND t.TABLE_TYPE = 'SEQUENCE')",
-        ),
-        (),
-    ),
+    "sequence": (_TABLES_SOURCE, ("SEQUENCE",)),
     "trigger": (_ObjectSource("INFORMATION_SCHEMA.TRIGGERS", "TRIGGER_NAME", "EVENT_OBJECT_SCHEMA"), ()),
     "event": (_ObjectSource("INFORMATION_SCHEMA.EVENTS", "EVENT_NAME", "EVENT_SCHEMA"), ()),
 }
@@ -274,9 +262,8 @@ _OBJECT_TYPES = {
 
 def _list_objects_sql(object_types: list, schema_name: str) -> tuple[str, list]:
     """The listing of one or more object types of a schema, in one query: a
-    UNION ALL with one SELECT per source, each row with its name, type,
-    comment and data type (NULL where the type has none), sorted by name,
-    then type.
+    UNION ALL with one SELECT per source, each row with its name, type and
+    comment (NULL where the source has none), sorted by name, then type.
 
     Returns:
         The query and its parameters.
@@ -293,9 +280,6 @@ def _list_objects_sql(object_types: list, schema_name: str) -> tuple[str, list]:
         if source.kind:
             kinds = [_sql_string(kind) for kinds in types.values() for kind in kinds]
             conditions.append(f"{source.kind} IN ({', '.join(kinds)})")
-        if source.guard:
-            conditions.append(source.guard)
-            params.append(schema_name)
 
         if len(types) == 1:
             type_column = _sql_string(next(iter(types)))
@@ -308,7 +292,7 @@ def _list_objects_sql(object_types: list, schema_name: str) -> tuple[str, list]:
             type_column = f"CASE {source.kind} {cases} END"
         branches.append(
             f"SELECT {source.name} AS name, {type_column} AS type, "
-            f"{source.comment or 'NULL'} AS comment, {source.datatype or 'NULL'} AS datatype "
+            f"{source.comment or 'NULL'} AS comment "
             f"FROM {source.table} WHERE {' AND '.join(conditions)}"
         )
     return " UNION ALL ".join(branches) + " ORDER BY name, CAST(name AS BINARY), type", params
@@ -326,6 +310,20 @@ def _sql_string(text: str) -> str:
 # one type.
 _LIST_OBJECTS_SORT = ("name",)
 _LIST_OBJECTS_TIE_BREAK = ("type",)
+
+# The types whose listed objects carry their comment.
+_COMMENTED_TYPES = ("table", "view")
+
+# The value data types of a schema's sequences, looked up by name: the server
+# then opens just those sequences. Takes the schema, then {names} placeholders
+# for the names. INFORMATION_SCHEMA.SEQUENCES came with MariaDB 11.5; before,
+# the query fails with _ER_UNKNOWN_TABLE and sequences have no data type.
+_SEQUENCE_TYPES_SQL = """
+    SELECT SEQUENCE_NAME AS name, DATA_TYPE AS datatype
+    FROM INFORMATION_SCHEMA.SEQUENCES
+    WHERE SEQUENCE_SCHEMA = ? AND SEQUENCE_NAME IN ({names})
+"""
+_ER_UNKNOWN_TABLE = 1109
 
 # The most names db.list_objects takes in object_names.
 _LIST_OBJECTS_NAMES_MAX = 1000
@@ -3392,17 +3390,33 @@ def _listing_object_types(object_type) -> tuple[list, bool]:
     return [name for name in _OBJECT_TYPES if name in wanted], typed
 
 
-def _object_row(row: dict, typed: bool) -> dict:
+def _sequence_types(session, schema_name: str, rows: list) -> dict:
+    """The value data types of the sequences among listed objects, by name;
+    empty when there are none or the server does not report them."""
+    names = [row["name"] for row in rows if row["type"] == "sequence"]
+    if not names:
+        return {}
+    sql = _SEQUENCE_TYPES_SQL.format(names=", ".join(["?"] * len(names)))
+    try:
+        found = _query_rows(session, sql, [schema_name, *names])
+    except Exception as error:
+        if getattr(error, "code", None) != _ER_UNKNOWN_TABLE:
+            raise
+        return {}
+    return {row["name"]: row["datatype"] for row in found}
+
+
+def _object_row(row: dict, typed: bool, sequence_types: dict) -> dict:
     """A listed object with the columns its type has: its name, its type when
-    asked for, the comment of a table or view, the data type of a sequence."""
-    source, _ = _OBJECT_TYPES[row["type"]]
+    asked for, the comment of a table or view, the data type of a sequence
+    where the server reports it."""
     shaped = {"name": row["name"]}
     if typed:
         shaped["type"] = row["type"]
-    if source.comment:
+    if row["type"] in _COMMENTED_TYPES:
         shaped["comment"] = row["comment"]
-    if source.datatype:
-        shaped["datatype"] = row["datatype"]
+    elif row["type"] == "sequence" and row["name"] in sequence_types:
+        shaped["datatype"] = sequence_types[row["name"]]
     return shaped
 
 
@@ -4229,15 +4243,14 @@ def register_db_tools(server, function_groups=()) -> None:
         Returns:
             A list with one dict per object, always holding its name (name).
             Tables and views additionally carry their comment (comment) and
-            sequences their value data type (datatype). One type is sorted by
+            sequences their value data type (datatype), on MariaDB 11.5 and
+            later. One type is sorted by
             name; "all" or a list of types adds each object's type (type,
             spelled as in object_type) and sorts by name, then type. Only the
             objects the connection's account has access to are listed; an
             unknown schema yields an empty list.
         """
         object_types, typed = _listing_object_types(object_type)
-        if object_names == []:
-            return []
         if object_names is not None and len(object_names) > _LIST_OBJECTS_NAMES_MAX:
             raise tool_error(
                 f"'object_names' holds {len(object_names)} names, more "
@@ -4255,9 +4268,14 @@ def register_db_tools(server, function_groups=()) -> None:
             tie_break=_LIST_OBJECTS_TIE_BREAK,
             names=object_names,
         )
+        # No names asked for lists none, once the page and prefix are checked.
+        if object_names == []:
+            return []
 
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            return [_object_row(row, typed) for row in _query_rows(session, sql, params)]
+            rows = _query_rows(session, sql, params)
+            sequence_types = _sequence_types(session, schema_name, rows)
+        return [_object_row(row, typed, sequence_types) for row in rows]
 
     @tool(name="db.get_object_details", read_only=True)
     def get_object_details(

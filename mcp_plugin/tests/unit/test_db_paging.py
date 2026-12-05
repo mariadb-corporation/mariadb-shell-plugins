@@ -358,8 +358,10 @@ def test_no_listing_looks_triggers_up_by_trigger_schema():
 def test_types_sharing_a_table_are_read_together():
     """One SELECT per INFORMATION_SCHEMA table, every ? the schema."""
     sql, params = db_functions._list_objects_sql(list(db_functions._OBJECT_TYPES), "s")
-    assert sql.count(" UNION ALL ") == 4
-    assert sql.count("FROM INFORMATION_SCHEMA.TABLES WHERE") == 1
+    assert sql.count(" UNION ALL ") == 3
+    assert sql.count("FROM INFORMATION_SCHEMA.TABLES") == 1
+    assert "INFORMATION_SCHEMA.SEQUENCES" not in sql
+    assert "WHEN 'SEQUENCE' THEN 'sequence'" in sql
     assert sql.count("FROM INFORMATION_SCHEMA.ROUTINES") == 1
     assert "WHEN 'VIEW' THEN 'view'" in sql
     assert sql.endswith("ORDER BY name, CAST(name AS BINARY), type")
@@ -391,14 +393,53 @@ def test_a_bad_listed_object_type_is_refused(object_type):
 
 
 def test_a_row_keeps_the_columns_of_its_type():
-    row = {"name": "n", "comment": None, "datatype": None}
-    assert db_functions._object_row({**row, "type": "trigger"}, True) == {"name": "n", "type": "trigger"}
-    assert db_functions._object_row({**row, "type": "view", "comment": ""}, False) == {
+    row = {"name": "n", "comment": None}
+    assert db_functions._object_row({**row, "type": "trigger"}, True, {}) == {"name": "n", "type": "trigger"}
+    assert db_functions._object_row({**row, "type": "view", "comment": ""}, False, {}) == {
         "name": "n", "comment": "",
     }
-    assert db_functions._object_row({**row, "type": "sequence", "datatype": "bigint"}, True) == {
+    assert db_functions._object_row({**row, "type": "sequence", "comment": ""}, True, {"n": "bigint"}) == {
         "name": "n", "type": "sequence", "datatype": "bigint",
     }
+    # A server without INFORMATION_SCHEMA.SEQUENCES reports no data type.
+    assert db_functions._object_row({**row, "type": "sequence"}, False, {}) == {"name": "n"}
+
+
+class _DBError(Exception):
+    def __init__(self, code):
+        super().__init__(f"error {code}")
+        self.code = code
+
+
+def test_sequence_types_are_looked_up_by_name_where_the_server_has_them(monkeypatch):
+    queries = []
+
+    def query_rows(session, sql, params):
+        queries.append((sql, params))
+        return [{"name": "sq", "datatype": "bigint"}]
+
+    monkeypatch.setattr(db_functions, "_query_rows", query_rows)
+    rows = [{"name": "t", "type": "table"}, {"name": "sq", "type": "sequence"}]
+    assert db_functions._sequence_types(None, "s", rows) == {"sq": "bigint"}
+    assert "SEQUENCE_NAME IN (?)" in queries[0][0]
+    assert queries[0][1] == ["s", "sq"]
+
+    # No sequence listed, no query.
+    assert db_functions._sequence_types(None, "s", rows[:1]) == {}
+    assert len(queries) == 1
+
+    def unknown_table(session, sql, params):
+        raise _DBError(db_functions._ER_UNKNOWN_TABLE)
+
+    monkeypatch.setattr(db_functions, "_query_rows", unknown_table)
+    assert db_functions._sequence_types(None, "s", rows) == {}
+
+    def other_error(session, sql, params):
+        raise _DBError(1142)
+
+    monkeypatch.setattr(db_functions, "_query_rows", other_error)
+    with pytest.raises(_DBError):
+        db_functions._sequence_types(None, "s", rows)
 
 
 def test_a_name_prefix_that_is_not_text_is_refused():
