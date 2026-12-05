@@ -142,7 +142,7 @@ import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
-from typing import Literal, NamedTuple, Optional
+from typing import Literal, NamedTuple, Optional, Union
 
 import mysqlsh
 
@@ -211,64 +211,122 @@ _LIST_SCHEMAS_SQL = """
 # that differ only in case compare equal in the column's collation.
 _LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 
-# Lists the objects of one type within a schema. Each query takes the schema
-# name as its single ? parameter. The columns returned depend on the object
-# type: tables and views carry a comment, sequences their value data type, the
-# remaining types just a name.
+# Lists the objects of a schema. Each object type is read from one
+# INFORMATION_SCHEMA table, its _ObjectSource; types sharing a table (tables,
+# views and sequences, functions and procedures) are told apart by a kind
+# column and read together, so a listing reads each table once. A source
+# holds the table, its name column, the column it is looked up by schema
+# with, its kind column and its comment column (None where it has none).
 #
-# Sequences and views have their own TABLE_TYPE in INFORMATION_SCHEMA.TABLES,
-# so they do not show up in the table listing; system-versioned tables do have
-# to be included there explicitly, as they are typed SYSTEM VERSIONED rather
+# Every schema column is one the server can look the schema up by, so a
+# listing reads that schema alone, never every schema of the server: the
+# TRIGGERS table is looked up by EVENT_OBJECT_SCHEMA (the schema of the
+# trigger's table, which is always the trigger's own), as TRIGGER_SCHEMA makes
+# the server read the triggers of every table of every schema. Sequences are
+# listed from INFORMATION_SCHEMA.TABLES, not SEQUENCES: that table opens every
+# table of the schema to find its sequences, and servers before MariaDB 11.5
+# do not have it, which would fail the whole listing. Their data types are
+# looked up by name afterwards (_SEQUENCE_TYPES_SQL).
+class _ObjectSource(NamedTuple):
+    table: str
+    name: str
+    schema: str
+    kind: Optional[str] = None
+    comment: Optional[str] = None
+
+
+_TABLES_SOURCE = _ObjectSource(
+    "INFORMATION_SCHEMA.TABLES", "TABLE_NAME", "TABLE_SCHEMA", "TABLE_TYPE", comment="TABLE_COMMENT"
+)
+_ROUTINES_SOURCE = _ObjectSource(
+    "INFORMATION_SCHEMA.ROUTINES", "ROUTINE_NAME", "ROUTINE_SCHEMA", "ROUTINE_TYPE"
+)
+
+# The object types, in the order a listing of several reads them: each with
+# its source and, for a source holding several types, its kind column's
+# values. Sequences and views have their own TABLE_TYPE, so they do not show
+# up as tables; system-versioned tables are typed SYSTEM VERSIONED rather
 # than BASE TABLE. _TABLE_TYPES lists the TABLE_TYPEs of a table.
-_TABLE_TYPES = "'BASE TABLE', 'SYSTEM VERSIONED'"
-_LIST_OBJECTS_SQL = {
-    "table": f"""
-        SELECT TABLE_NAME as name, TABLE_COMMENT as comment
-        FROM INFORMATION_SCHEMA.TABLES
-        WHERE TABLE_SCHEMA = ?
-            AND TABLE_TYPE IN ({_TABLE_TYPES})
-        ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
-    """,
-    "view": """
-        SELECT TABLE_NAME as name, TABLE_COMMENT as comment
-        FROM INFORMATION_SCHEMA.TABLES
-        WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'
-        ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
-    """,
-    "function": """
-        SELECT ROUTINE_NAME as name
-        FROM INFORMATION_SCHEMA.ROUTINES
-        WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'
-        ORDER BY ROUTINE_NAME, CAST(ROUTINE_NAME AS BINARY)
-    """,
-    "procedure": """
-        SELECT ROUTINE_NAME as name
-        FROM INFORMATION_SCHEMA.ROUTINES
-        WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'
-        ORDER BY ROUTINE_NAME, CAST(ROUTINE_NAME AS BINARY)
-    """,
-    "sequence": """
-        SELECT SEQUENCE_NAME as name, DATA_TYPE as datatype
-        FROM INFORMATION_SCHEMA.SEQUENCES
-        WHERE SEQUENCE_SCHEMA = ?
-        ORDER BY SEQUENCE_NAME, CAST(SEQUENCE_NAME AS BINARY)
-    """,
-    "trigger": """
-        SELECT TRIGGER_NAME as name
-        FROM INFORMATION_SCHEMA.TRIGGERS
-        WHERE TRIGGER_SCHEMA = ?
-        ORDER BY TRIGGER_NAME, CAST(TRIGGER_NAME AS BINARY)
-    """,
-    "event": """
-        SELECT EVENT_NAME as name
-        FROM INFORMATION_SCHEMA.EVENTS
-        WHERE EVENT_SCHEMA = ?
-        ORDER BY EVENT_NAME, CAST(EVENT_NAME AS BINARY)
-    """,
+_TABLE_KINDS = ("BASE TABLE", "SYSTEM VERSIONED")
+_TABLE_TYPES = ", ".join(f"'{kind}'" for kind in _TABLE_KINDS)
+_OBJECT_TYPES = {
+    "table": (_TABLES_SOURCE, _TABLE_KINDS),
+    "view": (_TABLES_SOURCE, ("VIEW",)),
+    "function": (_ROUTINES_SOURCE, ("FUNCTION",)),
+    "procedure": (_ROUTINES_SOURCE, ("PROCEDURE",)),
+    "sequence": (_TABLES_SOURCE, ("SEQUENCE",)),
+    "trigger": (_ObjectSource("INFORMATION_SCHEMA.TRIGGERS", "TRIGGER_NAME", "EVENT_OBJECT_SCHEMA"), ()),
+    "event": (_ObjectSource("INFORMATION_SCHEMA.EVENTS", "EVENT_NAME", "EVENT_SCHEMA"), ()),
 }
 
-# The ORDER BY of every _LIST_OBJECTS_SQL query, for its pages.
+
+def _list_objects_sql(object_types: list, schema_name: str) -> tuple[str, list]:
+    """The listing of one or more object types of a schema, in one query: a
+    UNION ALL with one SELECT per source, each row with its name, type and
+    comment (NULL where the source has none), sorted by name, then type.
+
+    Returns:
+        The query and its parameters.
+    """
+    sources = {}
+    for object_type in object_types:
+        source, kinds = _OBJECT_TYPES[object_type]
+        sources.setdefault(source, {})[object_type] = kinds
+
+    branches, params = [], []
+    for source, types in sources.items():
+        conditions = [f"{source.schema} = ?"]
+        params.append(schema_name)
+        if source.kind:
+            kinds = [_sql_string(kind) for kinds in types.values() for kind in kinds]
+            conditions.append(f"{source.kind} IN ({', '.join(kinds)})")
+
+        if len(types) == 1:
+            type_column = _sql_string(next(iter(types)))
+        else:
+            cases = " ".join(
+                f"WHEN {_sql_string(kind)} THEN {_sql_string(object_type)}"
+                for object_type, kinds in types.items()
+                for kind in kinds
+            )
+            type_column = f"CASE {source.kind} {cases} END"
+        branches.append(
+            f"SELECT {source.name} AS name, {type_column} AS type, "
+            f"{source.comment or 'NULL'} AS comment "
+            f"FROM {source.table} WHERE {' AND '.join(conditions)}"
+        )
+    return " UNION ALL ".join(branches) + " ORDER BY name, CAST(name AS BINARY), type", params
+
+
+def _sql_string(text: str) -> str:
+    """A constant of the object sources as a SQL string literal (they hold
+    no quotes)."""
+    return f"'{text}'"
+
+
+# The ORDER BY of every _list_objects_sql query, for its pages: what breaks a
+# tie of two names with the same bytes is the type, as a function and a
+# procedure, or a table and a trigger, may share a name, never two objects of
+# one type.
 _LIST_OBJECTS_SORT = ("name",)
+_LIST_OBJECTS_TIE_BREAK = ("type",)
+
+# The types whose listed objects carry their comment.
+_COMMENTED_TYPES = ("table", "view")
+
+# The value data types of a schema's sequences, looked up by name: the server
+# then opens just those sequences. Takes the schema, then {names} placeholders
+# for the names. INFORMATION_SCHEMA.SEQUENCES came with MariaDB 11.5; before,
+# the query fails with _ER_UNKNOWN_TABLE and sequences have no data type.
+_SEQUENCE_TYPES_SQL = """
+    SELECT SEQUENCE_NAME AS name, DATA_TYPE AS datatype
+    FROM INFORMATION_SCHEMA.SEQUENCES
+    WHERE SEQUENCE_SCHEMA = ? AND SEQUENCE_NAME IN ({names})
+"""
+_ER_UNKNOWN_TABLE = 1109
+
+# The most names db.list_objects takes in object_names.
+_LIST_OBJECTS_NAMES_MAX = 1000
 
 # Looks a single object up by schema and name, one query per object type. Takes
 # the schema and object name as its two ? parameters and yields the object's
@@ -306,7 +364,7 @@ _OBJECT_BASIC_SQL = {
     "trigger": """
         SELECT NULL as comment
         FROM INFORMATION_SCHEMA.TRIGGERS
-        WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?
+        WHERE EVENT_OBJECT_SCHEMA = ? AND TRIGGER_NAME = ?
     """,
     "event": """
         SELECT EVENT_COMMENT as comment
@@ -338,7 +396,7 @@ _OBJECT_DETAILS_SQL = {
             CREATED AS created,
             SQL_MODE AS sql_mode
         FROM INFORMATION_SCHEMA.TRIGGERS
-        WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?
+        WHERE EVENT_OBJECT_SCHEMA = ? AND TRIGGER_NAME = ?
     """,
     "event": """
         SELECT EVENT_TYPE AS event_type,
@@ -3227,6 +3285,8 @@ def _paged_listing(
     offset: int,
     condition: str = "",
     name_prefix: Optional[str] = None,
+    tie_break: tuple[str, ...] = (),
+    names: Optional[list] = None,
 ) -> tuple[str, list]:
     """A listing query, filtered and cut to one page when asked to.
 
@@ -3252,6 +3312,9 @@ def _paged_listing(
             `listing`), or "".
         name_prefix: Keep only names starting with this text; None or ""
             for all.
+        tie_break: The columns that order rows whose names have the same
+            bytes, after them.
+        names: Keep only these names, ignoring case; None or [] for all.
 
     Returns:
         The query and its parameters.
@@ -3267,36 +3330,94 @@ def _paged_listing(
     if name_prefix:
         conditions.append(f"LOWER({name}) LIKE LOWER(?) ESCAPE '{_PREFIX_ESCAPE}'")
         params.append(_like_prefix(name_prefix))
+    if names:
+        conditions.append(f"LOWER({name}) IN ({', '.join(['LOWER(?)'] * len(names))})")
+        params.extend(names)
     if limit is None and not conditions:
         return sql, params
 
     where = f"WHERE {' AND '.join(conditions)} " if conditions else ""
-    paged = (
-        f"SELECT * FROM ({sql}) AS listing {where}"
-        f"ORDER BY {', '.join(columns)}, CAST({name} AS BINARY)"
-    )
+    order = [*columns, f"CAST({name} AS BINARY)", *(f"listing.{column}" for column in tie_break)]
+    paged = f"SELECT * FROM ({sql}) AS listing {where}ORDER BY {', '.join(order)}"
     if limit is None:
         return paged, params
     return paged + " LIMIT ? OFFSET ?", params + [limit, offset]
 
 
-def _normalize_object_type(object_type: str) -> str:
+def _normalize_object_type(object_type: str, also: str = "") -> str:
     """Validates a database object type and normalizes it to lower case.
 
     Args:
         object_type (str): The object type to check, matched case-insensitively.
+        also (str): What the refusal adds to the supported types, such as
+            " or all".
 
     Returns:
         The normalized object type.
     """
     normalized = object_type.strip().lower()
-    if normalized not in _LIST_OBJECTS_SQL:
+    if normalized not in _OBJECT_TYPES:
         raise tool_error(
             f"'{object_type}' is not a supported object type. Supported "
-            f"types are: {', '.join(_LIST_OBJECTS_SQL)}."
+            f"types are: {', '.join(_OBJECT_TYPES)}{also}."
         )
 
     return normalized
+
+
+def _listing_object_types(object_type) -> tuple[list, bool]:
+    """The object types db.list_objects is asked for.
+
+    Args:
+        object_type: One type, "all", or a list of types (the SDK has
+            checked it is a text or a list of texts).
+
+    Returns:
+        The types in _OBJECT_TYPES order, without repeats, and whether the
+        rows carry their type: for "all" or a list, not for one type.
+    """
+    entries = [object_type] if isinstance(object_type, str) else object_type
+    if not entries:
+        raise tool_error("'object_type' must be an object type, \"all\" or a non-empty list of them.")
+
+    wanted = set()
+    for entry in entries:
+        if entry.strip().lower() == "all":
+            wanted.update(_OBJECT_TYPES)
+        else:
+            wanted.add(_normalize_object_type(entry, " or all"))
+    typed = not isinstance(object_type, str) or object_type.strip().lower() == "all"
+    return [name for name in _OBJECT_TYPES if name in wanted], typed
+
+
+def _sequence_types(session, schema_name: str, rows: list) -> dict:
+    """The value data types of the sequences among listed objects, by name;
+    empty when there are none or the server does not report them."""
+    names = [row["name"] for row in rows if row["type"] == "sequence"]
+    if not names:
+        return {}
+    sql = _SEQUENCE_TYPES_SQL.format(names=", ".join(["?"] * len(names)))
+    try:
+        found = _query_rows(session, sql, [schema_name, *names])
+    except Exception as error:
+        if getattr(error, "code", None) != _ER_UNKNOWN_TABLE:
+            raise
+        return {}
+    return {row["name"]: row["datatype"] for row in found}
+
+
+def _object_row(row: dict, typed: bool, sequence_types: dict) -> dict:
+    """A listed object with the columns its type has: its name, its type when
+    asked for, the comment of a table or view, the data type of a sequence
+    where the server reports it."""
+    shaped = {"name": row["name"]}
+    if typed:
+        shaped["type"] = row["type"]
+    if row["type"] in _COMMENTED_TYPES:
+        shaped["comment"] = row["comment"]
+    elif row["type"] == "sequence" and row["name"] in sequence_types:
+        shaped["datatype"] = sequence_types[row["name"]]
+    return shaped
 
 
 def _drop_connections_on(uri: str, kind: str, mcp_user_id=None) -> int:
@@ -4087,12 +4208,13 @@ def register_db_tools(server, function_groups=()) -> None:
         ctx: Context,
         connection_id: str,
         schema_name: str,
-        object_type: str = "table",
+        object_type: Union[str, list[str]] = "table",
         limit: Optional[int] = None,
         offset: int = 0,
         name_prefix: Optional[str] = None,
+        object_names: Optional[list[str]] = None,
     ) -> list:
-        """Lists the objects of one type within a database schema.
+        """Lists the objects of a database schema, of one type or of several.
 
         Args:
             connection_id: The UUID returned by db.connect.
@@ -4100,6 +4222,9 @@ def register_db_tools(server, function_groups=()) -> None:
                 db.list_schemas.
             object_type: The type of object to list: table, view, function,
                 procedure, sequence, trigger or event. Defaults to table.
+                "all", or a list of types such as ["table", "view"], lists
+                objects of all or of those types in one call, each row then
+                carrying its type.
             limit: Return at most this many objects (1 or more), for listing a
                 schema with many objects page by page. Leave it out for all.
             offset: Skip this many objects first (0 or more; needs limit).
@@ -4110,26 +4235,47 @@ def register_db_tools(server, function_groups=()) -> None:
                 compares them: "cafe" also finds café); % and _ are taken
                 literally, not as wildcards. Filtered before the limit applies. Leave it out, or
                 pass "", for all.
+            object_names: List only the objects with these names, ignoring
+                case, to learn which of them the schema holds (at most
+                1000 names). Filtered before the limit applies. Leave it out
+                for all.
 
         Returns:
-            A list with one dict per object, sorted by name, always holding
-            its name (name).
+            A list with one dict per object, always holding its name (name).
             Tables and views additionally carry their comment (comment) and
-            sequences their value data type (datatype). Only the objects the
-            connection's account has access to are listed; an unknown schema
-            yields an empty list.
+            sequences their value data type (datatype), on MariaDB 11.5 and
+            later. One type is sorted by
+            name; "all" or a list of types adds each object's type (type,
+            spelled as in object_type) and sorts by name, then type. Only the
+            objects the connection's account has access to are listed; an
+            unknown schema yields an empty list.
         """
+        object_types, typed = _listing_object_types(object_type)
+        if object_names is not None and len(object_names) > _LIST_OBJECTS_NAMES_MAX:
+            raise tool_error(
+                f"'object_names' holds {len(object_names)} names, more "
+                f"than the {_LIST_OBJECTS_NAMES_MAX} one call takes."
+            )
+
+        sql, params = _list_objects_sql(object_types, schema_name)
         sql, params = _paged_listing(
-            _LIST_OBJECTS_SQL[_normalize_object_type(object_type)],
-            [schema_name],
+            sql,
+            params,
             _LIST_OBJECTS_SORT,
             limit,
             offset,
             name_prefix=name_prefix,
+            tie_break=_LIST_OBJECTS_TIE_BREAK,
+            names=object_names,
         )
+        # No names asked for lists none, once the page and prefix are checked.
+        if object_names == []:
+            return []
 
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            return _query_rows(session, sql, params)
+            rows = _query_rows(session, sql, params)
+            sequence_types = _sequence_types(session, schema_name, rows)
+        return [_object_row(row, typed, sequence_types) for row in rows]
 
     @tool(name="db.get_object_details", read_only=True)
     def get_object_details(

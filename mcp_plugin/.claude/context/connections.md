@@ -314,7 +314,7 @@ produced most of this is in [security-review.md](security-review.md).
   `_ConnectionClosed` and the `closed` flag + `_CONNECTION_LOST_ERRORS`/
   `_is_connection_lost`); `_serialize_result` + `_unique_column_labels`;
   `_serialize_result`;
-  the introspection SQL constants (`_LIST_SCHEMAS_SQL`, `_LIST_OBJECTS_SQL`,
+  the introspection SQL constants (`_LIST_SCHEMAS_SQL`, `_OBJECT_TYPES` + `_list_objects_sql`,
   `_OBJECT_BASIC_SQL`, `_OBJECT_DETAILS_SQL`, `_ROUTINE_PARAMETERS_SQL`,
   `_OBJECT_COLUMNS_SQL`, and the key lookups `_table_relations` unions).
 

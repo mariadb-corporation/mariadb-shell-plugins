@@ -311,10 +311,28 @@ handling are in [connections.md](connections.md).
     as the I_S general_ci collation compares them: user's decision 2026-12-01), before the
     page and AND-ed with the system filter. The escape is `!`, not `\`: under
     NO_BACKSLASH_ESCAPES the literal `'\\'` is two characters and the query fails.
-  - `db.list_objects(connection_id, schema_name, object_type="table")` -> one query per
-    type in the `_LIST_OBJECTS_SQL` dict (table, view, function, procedure, sequence,
-    trigger, event), each taking the schema as its single `?`. Columns: `name`+`comment`
-    for table/view, `name`+`datatype` for sequence, `name` alone for the rest.
+  - `db.list_objects(connection_id, schema_name, object_type="table", limit, offset,
+    name_prefix, object_names)` -> ONE query for one type, "all" or a list of types (the
+    latter two for mariadb-lsp's catalog, 2026-12-05): `_list_objects_sql(types, schema)`
+    returns (sql, params), a UNION ALL with one SELECT per `_ObjectSource` (NamedTuple:
+    I_S table, name/schema/kind/comment columns). `_OBJECT_TYPES` maps each type to its
+    source + kind values, so table+view+sequence share one TABLES read (CASE
+    TABLE_TYPE) and function+procedure one ROUTINES read. Sequence data types come from
+    a second query, `_sequence_types()`: I_S.SEQUENCES by `SEQUENCE_NAME IN (...)` for
+    the sequences of the page only (opens just those; by schema alone it opens every
+    table of the schema), skipped on error 1109 (servers before 11.5 have no
+    I_S.SEQUENCES: a SEQUENCES branch in the UNION failed the whole "all" listing
+    there). `_object_row(row, typed, sequence_types)` keeps `name`, `type` (only for
+    "all"/a list), `comment` (table/view), `datatype` (sequence, where reported). Sorted by name, name bytes, then type (`tie_break` of `_paged_listing`);
+    limit/offset/name_prefix/object_names apply to the whole list. `object_names` (at
+    most `_LIST_OBJECTS_NAMES_MAX`, [] -> [] without a query) is `LOWER(name) IN
+    (LOWER(?), ...)` in the wrapper. Every source's schema column is an I_S lookup
+    column (EXPLAIN "Scanned 1 database"): TRIGGERS by `EVENT_OBJECT_SCHEMA`, as
+    `TRIGGER_SCHEMA` scans every schema's .TRG files (all trigger queries of the plugin
+    code here and in msm live_schema were switched; some msm test queries still use
+    it). Argument types are checked by the SDK's pydantic
+    model, not by hand. An older plugin refuses "all" with the tool error "'all' is not
+    a supported object type. Supported types are: table, view, ...".
   - `db.get_object_details(connection_id, schema_name, object_name, object_type="table")`
     -> `{"basic": {schema, name, type, comment}}` for every type, plus per type:
     table -> `columns`+`constraints`+`references`; view -> `columns` only;
@@ -336,7 +354,7 @@ handling are in [connections.md](connections.md).
     other schemas are deliberately left out (would need a lookup per schema);
     `include_incoming` is the agreed later extension.
   - Shared plumbing: `_query_rows` (run + return rows), `_normalize_object_type`
-    (case-insensitive validation against the `_LIST_OBJECTS_SQL` keys, used by BOTH
+    (case-insensitive validation against the `_OBJECT_TYPES` keys, used by BOTH
     list_objects and get_object_details), `_union_rows` (equality-filtered lookups as
     one UNION ALL round trip), `_name_key` (casefolded I_S name equality).
   - A table's `constraints`/`references` come from `_table_relations`: single-table
@@ -348,9 +366,10 @@ handling are in [connections.md](connections.md).
   - `table` listing uses `TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')` — system
     versioned tables have their OWN TABLE_TYPE and would otherwise vanish. Sequences and
     views have their own types, so they drop out by themselves.
-  - `INFORMATION_SCHEMA.SEQUENCES` is **MariaDB 11.5+**. No fallback for older servers
-    (would need I_S.TABLES `TABLE_TYPE='SEQUENCE'` + I_S.COLUMNS on
-    `next_not_cached_value`).
+  - `INFORMATION_SCHEMA.SEQUENCES` is **MariaDB 11.5+**. db.list_objects lists sequences
+    from I_S.TABLES and adds their data type only where SEQUENCES exists;
+    db.get_object_details of a sequence has no fallback for older servers (would need
+    I_S.COLUMNS on `next_not_cached_value`).
   - A routine's RETURNS clause is the `ORDINAL_POSITION = 0` row of I_S.PARAMETERS (no
     name, no mode) -> split into `returns`, excluded from `parameters`. Procedures have
     no such row, so `returns` is None. Return type comes from PARAMETERS, NOT from
@@ -413,7 +432,7 @@ handling are in [connections.md](connections.md).
   system-versioned table, a sequence, a trigger, an event, an `orders` table with an FK
   to `items`, and T9's `pairs`/`pair_refs` whose composite FK is declared out of table
   order) -> list_objects (all 7 types + default + case-insensitivity + bad type +
-  unknown schema) -> get_object_details (table both FK directions incl. the composite
+  unknown schema + "all"/type lists with pages, prefix and object_names) -> get_object_details (table both FK directions incl. the composite
   key's column order from both sides, view, function, procedure, sequence, trigger,
   event, plus not-found errors) -> DROP SCHEMA -> close. **The object script's statement
   count and the table-listing order are asserted, so adding a table to the flow means
