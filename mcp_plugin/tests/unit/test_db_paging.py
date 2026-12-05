@@ -295,7 +295,8 @@ def test_a_bad_limit_is_refused_before_anything_runs(tools):
 
 
 def test_a_listing_without_a_page_goes_out_unchanged():
-    for sql in [db_functions._LIST_SCHEMAS_SQL, *db_functions._LIST_OBJECTS_SQL.values()]:
+    listings = [db_functions._list_objects_sql([t], "s")[0] for t in db_functions._OBJECT_TYPES]
+    for sql in [db_functions._LIST_SCHEMAS_SQL, *listings]:
         for prefix in (None, ""):
             assert db_functions._paged_listing(sql, ["s"], ("name",), None, 0, name_prefix=prefix) == (sql, ["s"])
 
@@ -346,46 +347,56 @@ def test_names_and_a_tie_break_join_the_page():
         "ORDER BY listing.name, CAST(listing.name AS BINARY), listing.type"
     )
     assert params == ["s", "A", "b"]
-    assert "WHERE FALSE" in db_functions._paged_listing(
-        "SELECT 1 AS name", [], ("name",), None, 0, names=[]
-    )[0]
 
 
-def test_every_listing_looks_the_schema_up_by_a_lookup_column():
+def test_no_listing_looks_triggers_up_by_trigger_schema():
     """TRIGGER_SCHEMA would make the server read every schema's triggers."""
-    for object_type, sql in db_functions._LIST_OBJECTS_SQL.items():
-        assert "TRIGGER_SCHEMA" not in sql, object_type
-    combined = db_functions._list_typed_objects_sql(list(db_functions._OBJECT_SOURCES))
-    assert combined.count(" UNION ALL ") == len(db_functions._OBJECT_SOURCES) - 1
-    assert combined.endswith("ORDER BY name, CAST(name AS BINARY), type")
+    sql, _ = db_functions._list_objects_sql(list(db_functions._OBJECT_TYPES), "s")
+    assert "TRIGGER_SCHEMA" not in sql.replace("EVENT_OBJECT_SCHEMA", "")
+
+
+def test_types_sharing_a_table_are_read_together():
+    """One SELECT per INFORMATION_SCHEMA table, every ? the schema."""
+    sql, params = db_functions._list_objects_sql(list(db_functions._OBJECT_TYPES), "s")
+    assert sql.count(" UNION ALL ") == 4
+    assert sql.count("FROM INFORMATION_SCHEMA.TABLES WHERE") == 1
+    assert sql.count("FROM INFORMATION_SCHEMA.ROUTINES") == 1
+    assert "WHEN 'VIEW' THEN 'view'" in sql
+    assert sql.endswith("ORDER BY name, CAST(name AS BINARY), type")
+    assert params == ["s"] * sql.count("?")
+
+    sql, params = db_functions._list_objects_sql(["view", "procedure"], "s")
+    assert "'view' AS type" in sql and "TABLE_TYPE IN ('VIEW')" in sql
+    assert params == ["s", "s"]
 
 
 @pytest.mark.parametrize(
     "object_type, expected",
     [
-        ("Table", "table"),
-        (" all ", list(db_functions._OBJECT_SOURCES)),
-        (["view", "TABLE", "view"], ["table", "view"]),
-        (["all", "view"], list(db_functions._OBJECT_SOURCES)),
+        ("Table", (["table"], False)),
+        (" all ", (list(db_functions._OBJECT_TYPES), True)),
+        (["view", "TABLE", "view"], (["table", "view"], True)),
+        (["table"], (["table"], True)),
+        (["all", "view"], (list(db_functions._OBJECT_TYPES), True)),
     ],
 )
 def test_the_listed_object_types(object_type, expected):
     assert db_functions._listing_object_types(object_type) == expected
 
 
-@pytest.mark.parametrize("object_type", ["tables", [], ["table", 5], 5])
+@pytest.mark.parametrize("object_type", ["tables", [], ["table", "views"]])
 def test_a_bad_listed_object_type_is_refused(object_type):
     with pytest.raises(ToolError):
         db_functions._listing_object_types(object_type)
 
 
-def test_a_typed_row_keeps_the_columns_of_its_type():
+def test_a_row_keeps_the_columns_of_its_type():
     row = {"name": "n", "comment": None, "datatype": None}
-    assert db_functions._typed_object_row({**row, "type": "trigger"}) == {"name": "n", "type": "trigger"}
-    assert db_functions._typed_object_row({**row, "type": "view", "comment": ""}) == {
-        "name": "n", "type": "view", "comment": "",
+    assert db_functions._object_row({**row, "type": "trigger"}, True) == {"name": "n", "type": "trigger"}
+    assert db_functions._object_row({**row, "type": "view", "comment": ""}, False) == {
+        "name": "n", "comment": "",
     }
-    assert db_functions._typed_object_row({**row, "type": "sequence", "datatype": "bigint"}) == {
+    assert db_functions._object_row({**row, "type": "sequence", "datatype": "bigint"}, True) == {
         "name": "n", "type": "sequence", "datatype": "bigint",
     }
 

@@ -211,101 +211,121 @@ _LIST_SCHEMAS_SQL = """
 # that differ only in case compare equal in the column's collation.
 _LIST_SCHEMAS_SORT = ("schema_type", "schema_name")
 
-# Lists the objects of a schema: one source per object type, from which both
-# the listing of one type and the listing of several are built. Each source is
-# the INFORMATION_SCHEMA table it reads, its name column, its comment and data
-# type columns (None where the type has none: tables and views carry a
-# comment, sequences their value data type, the rest just a name) and its
-# condition, in which every ? stands for the schema name.
+# Lists the objects of a schema. Each object type is read from one
+# INFORMATION_SCHEMA table, its _ObjectSource; types sharing a table (tables
+# and views, functions and procedures) are told apart by a kind column and
+# read together, so a listing reads each table once. A source holds the
+# table, its name column, the column it is looked up by schema with, its
+# kind column, its comment and data type columns (None where it has none:
+# tables and views carry a comment, sequences their value data type, the rest
+# just a name) and a guard, an extra condition taking the schema as its one ?.
 #
-# Every condition is one the server can look the schema up by, so a listing
-# reads that schema's directory alone, never every schema of the server: the
+# Every schema column is one the server can look the schema up by, so a
+# listing reads that schema alone, never every schema of the server: the
 # TRIGGERS table is looked up by EVENT_OBJECT_SCHEMA (the schema of the
 # trigger's table, which is always the trigger's own), as TRIGGER_SCHEMA makes
 # the server read the triggers of every table of every schema. The SEQUENCES
-# table opens every table of the schema to find its sequences, so it is read
-# only when INFORMATION_SCHEMA.TABLES, which reads just their definitions,
-# finds one: without, the server sees an impossible WHERE and opens nothing.
-#
-# Sequences and views have their own TABLE_TYPE in INFORMATION_SCHEMA.TABLES,
-# so they do not show up in the table listing; system-versioned tables do have
-# to be included there explicitly, as they are typed SYSTEM VERSIONED rather
+# table opens every table of the schema to find its sequences, so its guard
+# reads it only when INFORMATION_SCHEMA.TABLES, which reads just their
+# definitions, finds one: without, the server sees an impossible WHERE and
+# opens nothing.
+class _ObjectSource(NamedTuple):
+    table: str
+    name: str
+    schema: str
+    kind: Optional[str] = None
+    comment: Optional[str] = None
+    datatype: Optional[str] = None
+    guard: str = ""
+
+
+_TABLES_SOURCE = _ObjectSource(
+    "INFORMATION_SCHEMA.TABLES", "TABLE_NAME", "TABLE_SCHEMA", "TABLE_TYPE", comment="TABLE_COMMENT"
+)
+_ROUTINES_SOURCE = _ObjectSource(
+    "INFORMATION_SCHEMA.ROUTINES", "ROUTINE_NAME", "ROUTINE_SCHEMA", "ROUTINE_TYPE"
+)
+
+# The object types, in the order a listing of several reads them: each with
+# its source and, for a source holding several types, its kind column's
+# values. Sequences and views have their own TABLE_TYPE, so they do not show
+# up as tables; system-versioned tables are typed SYSTEM VERSIONED rather
 # than BASE TABLE. _TABLE_TYPES lists the TABLE_TYPEs of a table.
-_TABLE_TYPES = "'BASE TABLE', 'SYSTEM VERSIONED'"
-_OBJECT_SOURCES = {
-    "table": (
-        "INFORMATION_SCHEMA.TABLES", "TABLE_NAME", "TABLE_COMMENT", None,
-        f"TABLE_SCHEMA = ? AND TABLE_TYPE IN ({_TABLE_TYPES})",
-    ),
-    "view": (
-        "INFORMATION_SCHEMA.TABLES", "TABLE_NAME", "TABLE_COMMENT", None,
-        "TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'",
-    ),
-    "function": (
-        "INFORMATION_SCHEMA.ROUTINES", "ROUTINE_NAME", None, None,
-        "ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'",
-    ),
-    "procedure": (
-        "INFORMATION_SCHEMA.ROUTINES", "ROUTINE_NAME", None, None,
-        "ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'",
-    ),
+_TABLE_KINDS = ("BASE TABLE", "SYSTEM VERSIONED")
+_TABLE_TYPES = ", ".join(f"'{kind}'" for kind in _TABLE_KINDS)
+_OBJECT_TYPES = {
+    "table": (_TABLES_SOURCE, _TABLE_KINDS),
+    "view": (_TABLES_SOURCE, ("VIEW",)),
+    "function": (_ROUTINES_SOURCE, ("FUNCTION",)),
+    "procedure": (_ROUTINES_SOURCE, ("PROCEDURE",)),
     "sequence": (
-        "INFORMATION_SCHEMA.SEQUENCES", "SEQUENCE_NAME", None, "DATA_TYPE",
-        "SEQUENCE_SCHEMA = ? AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES t "
-        "WHERE t.TABLE_SCHEMA = ? AND t.TABLE_TYPE = 'SEQUENCE')",
+        _ObjectSource(
+            "INFORMATION_SCHEMA.SEQUENCES", "SEQUENCE_NAME", "SEQUENCE_SCHEMA",
+            datatype="DATA_TYPE",
+            guard="EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES t "
+            "WHERE t.TABLE_SCHEMA = ? AND t.TABLE_TYPE = 'SEQUENCE')",
+        ),
+        (),
     ),
-    "trigger": (
-        "INFORMATION_SCHEMA.TRIGGERS", "TRIGGER_NAME", None, None,
-        "EVENT_OBJECT_SCHEMA = ?",
-    ),
-    "event": (
-        "INFORMATION_SCHEMA.EVENTS", "EVENT_NAME", None, None,
-        "EVENT_SCHEMA = ?",
-    ),
+    "trigger": (_ObjectSource("INFORMATION_SCHEMA.TRIGGERS", "TRIGGER_NAME", "EVENT_OBJECT_SCHEMA"), ()),
+    "event": (_ObjectSource("INFORMATION_SCHEMA.EVENTS", "EVENT_NAME", "EVENT_SCHEMA"), ()),
 }
 
 
-def _list_objects_sql(object_type: str) -> str:
-    """The listing of one object type: its name, and its comment or data
-    type where the type has one, sorted by name."""
-    source, name, comment, datatype, condition = _OBJECT_SOURCES[object_type]
-    columns = [f"{name} as name"]
-    if comment:
-        columns.append(f"{comment} as comment")
-    if datatype:
-        columns.append(f"{datatype} as datatype")
-    return (
-        f"SELECT {', '.join(columns)} FROM {source} WHERE {condition} "
-        f"ORDER BY {name}, CAST({name} AS BINARY)"
-    )
+def _list_objects_sql(object_types: list, schema_name: str) -> tuple[str, list]:
+    """The listing of one or more object types of a schema, in one query: a
+    UNION ALL with one SELECT per source, each row with its name, type,
+    comment and data type (NULL where the type has none), sorted by name,
+    then type.
 
-
-# The listing of each object type, each taking the schema name for every ?.
-_LIST_OBJECTS_SQL = {object_type: _list_objects_sql(object_type) for object_type in _OBJECT_SOURCES}
-
-# The ORDER BY of every _LIST_OBJECTS_SQL query, for its pages.
-_LIST_OBJECTS_SORT = ("name",)
-
-
-def _list_typed_objects_sql(object_types: list) -> str:
-    """The listing of several object types in one query: a UNION ALL of their
-    sources, each row with its name, type, comment and data type (NULL where
-    the type has none), sorted by name, then type."""
-    branches = []
+    Returns:
+        The query and its parameters.
+    """
+    sources = {}
     for object_type in object_types:
-        source, name, comment, datatype, condition = _OBJECT_SOURCES[object_type]
+        source, kinds = _OBJECT_TYPES[object_type]
+        sources.setdefault(source, {})[object_type] = kinds
+
+    branches, params = [], []
+    for source, types in sources.items():
+        conditions = [f"{source.schema} = ?"]
+        params.append(schema_name)
+        if source.kind:
+            kinds = [_sql_string(kind) for kinds in types.values() for kind in kinds]
+            conditions.append(f"{source.kind} IN ({', '.join(kinds)})")
+        if source.guard:
+            conditions.append(source.guard)
+            params.append(schema_name)
+
+        if len(types) == 1:
+            type_column = _sql_string(next(iter(types)))
+        else:
+            cases = " ".join(
+                f"WHEN {_sql_string(kind)} THEN {_sql_string(object_type)}"
+                for object_type, kinds in types.items()
+                for kind in kinds
+            )
+            type_column = f"CASE {source.kind} {cases} END"
         branches.append(
-            f"SELECT {name} AS name, '{object_type}' AS type, "
-            f"{comment or 'NULL'} AS comment, {datatype or 'NULL'} AS datatype "
-            f"FROM {source} WHERE {condition}"
+            f"SELECT {source.name} AS name, {type_column} AS type, "
+            f"{source.comment or 'NULL'} AS comment, {source.datatype or 'NULL'} AS datatype "
+            f"FROM {source.table} WHERE {' AND '.join(conditions)}"
         )
-    return " UNION ALL ".join(branches) + " ORDER BY name, CAST(name AS BINARY), type"
+    return " UNION ALL ".join(branches) + " ORDER BY name, CAST(name AS BINARY), type", params
 
 
-# What breaks a tie of two names with the same bytes in such a listing: a
-# function and a procedure, or a table and a trigger, may share a name, never
-# two objects of one type.
-_LIST_TYPED_OBJECTS_TIE_BREAK = ("type",)
+def _sql_string(text: str) -> str:
+    """A constant of the object sources as a SQL string literal (they hold
+    no quotes)."""
+    return f"'{text}'"
+
+
+# The ORDER BY of every _list_objects_sql query, for its pages: what breaks a
+# tie of two names with the same bytes is the type, as a function and a
+# procedure, or a table and a trigger, may share a name, never two objects of
+# one type.
+_LIST_OBJECTS_SORT = ("name",)
+_LIST_OBJECTS_TIE_BREAK = ("type",)
 
 # The most names db.list_objects takes in object_names.
 _LIST_OBJECTS_NAMES_MAX = 1000
@@ -3296,7 +3316,7 @@ def _paged_listing(
             for all.
         tie_break: The columns that order rows whose names have the same
             bytes, after them.
-        names: Keep only these names, ignoring case; None for all.
+        names: Keep only these names, ignoring case; None or [] for all.
 
     Returns:
         The query and its parameters.
@@ -3312,13 +3332,9 @@ def _paged_listing(
     if name_prefix:
         conditions.append(f"LOWER({name}) LIKE LOWER(?) ESCAPE '{_PREFIX_ESCAPE}'")
         params.append(_like_prefix(name_prefix))
-    if names is not None:
-        if not names:
-            conditions.append("FALSE")
-        else:
-            placeholders = ", ".join(["LOWER(?)"] * len(names))
-            conditions.append(f"LOWER({name}) IN ({placeholders})")
-            params.extend(names)
+    if names:
+        conditions.append(f"LOWER({name}) IN ({', '.join(['LOWER(?)'] * len(names))})")
+        params.extend(names)
     if limit is None and not conditions:
         return sql, params
 
@@ -3342,57 +3358,52 @@ def _normalize_object_type(object_type: str, also: str = "") -> str:
         The normalized object type.
     """
     normalized = object_type.strip().lower()
-    if normalized not in _LIST_OBJECTS_SQL:
+    if normalized not in _OBJECT_TYPES:
         raise tool_error(
             f"'{object_type}' is not a supported object type. Supported "
-            f"types are: {', '.join(_LIST_OBJECTS_SQL)}{also}."
+            f"types are: {', '.join(_OBJECT_TYPES)}{also}."
         )
 
     return normalized
 
 
-def _listing_object_types(object_type) -> Union[str, list]:
+def _listing_object_types(object_type) -> tuple[list, bool]:
     """The object types db.list_objects is asked for.
 
     Args:
-        object_type: One type, "all", or a list of types.
+        object_type: One type, "all", or a list of types (the SDK has
+            checked it is a text or a list of texts).
 
     Returns:
-        The one type, normalized, for a listing of one type; a list of the
-        types in _OBJECT_SOURCES order, without repeats, for "all" or a list.
+        The types in _OBJECT_TYPES order, without repeats, and whether the
+        rows carry their type: for "all" or a list, not for one type.
     """
-    if isinstance(object_type, str):
-        if object_type.strip().lower() == "all":
-            return list(_OBJECT_SOURCES)
-        return _normalize_object_type(object_type, " or all")
-    if not isinstance(object_type, list) or not object_type:
-        raise tool_error(
-            "'object_type' must be an object type, \"all\" or a non-empty "
-            "list of object types."
-        )
+    entries = [object_type] if isinstance(object_type, str) else object_type
+    if not entries:
+        raise tool_error("'object_type' must be an object type, \"all\" or a non-empty list of them.")
 
     wanted = set()
-    for entry in object_type:
-        if not isinstance(entry, str):
-            raise tool_error(f"{entry!r} is not an object type.")
+    for entry in entries:
         if entry.strip().lower() == "all":
-            wanted.update(_OBJECT_SOURCES)
+            wanted.update(_OBJECT_TYPES)
         else:
             wanted.add(_normalize_object_type(entry, " or all"))
-    return [name for name in _OBJECT_SOURCES if name in wanted]
+    typed = not isinstance(object_type, str) or object_type.strip().lower() == "all"
+    return [name for name in _OBJECT_TYPES if name in wanted], typed
 
 
-def _typed_object_row(row: dict) -> dict:
-    """A row of a listing of several object types, with the columns its type
-    has: name and type, the comment of a table or view, the data type of a
-    sequence."""
-    _, _, comment, datatype, _ = _OBJECT_SOURCES[row["type"]]
-    typed = {"name": row["name"], "type": row["type"]}
-    if comment:
-        typed["comment"] = row["comment"]
-    if datatype:
-        typed["datatype"] = row["datatype"]
-    return typed
+def _object_row(row: dict, typed: bool) -> dict:
+    """A listed object with the columns its type has: its name, its type when
+    asked for, the comment of a table or view, the data type of a sequence."""
+    source, _ = _OBJECT_TYPES[row["type"]]
+    shaped = {"name": row["name"]}
+    if typed:
+        shaped["type"] = row["type"]
+    if source.comment:
+        shaped["comment"] = row["comment"]
+    if source.datatype:
+        shaped["datatype"] = row["datatype"]
+    return shaped
 
 
 def _drop_connections_on(uri: str, kind: str, mcp_user_id=None) -> int:
@@ -4224,39 +4235,29 @@ def register_db_tools(server, function_groups=()) -> None:
             objects the connection's account has access to are listed; an
             unknown schema yields an empty list.
         """
-        object_types = _listing_object_types(object_type)
-        if object_names is not None:
-            if not isinstance(object_names, list) or not all(
-                isinstance(name, str) for name in object_names
-            ):
-                raise tool_error("'object_names' must be a list of names.")
-            if len(object_names) > _LIST_OBJECTS_NAMES_MAX:
-                raise tool_error(
-                    f"'object_names' holds {len(object_names)} names, more "
-                    f"than the {_LIST_OBJECTS_NAMES_MAX} one call takes."
-                )
+        object_types, typed = _listing_object_types(object_type)
+        if object_names == []:
+            return []
+        if object_names is not None and len(object_names) > _LIST_OBJECTS_NAMES_MAX:
+            raise tool_error(
+                f"'object_names' holds {len(object_names)} names, more "
+                f"than the {_LIST_OBJECTS_NAMES_MAX} one call takes."
+            )
 
-        if isinstance(object_types, str):
-            sql, sort, tie_break = _LIST_OBJECTS_SQL[object_types], _LIST_OBJECTS_SORT, ()
-        else:
-            sql = _list_typed_objects_sql(object_types)
-            sort, tie_break = _LIST_OBJECTS_SORT, _LIST_TYPED_OBJECTS_TIE_BREAK
+        sql, params = _list_objects_sql(object_types, schema_name)
         sql, params = _paged_listing(
             sql,
-            [schema_name] * sql.count("?"),
-            sort,
+            params,
+            _LIST_OBJECTS_SORT,
             limit,
             offset,
             name_prefix=name_prefix,
-            tie_break=tie_break,
+            tie_break=_LIST_OBJECTS_TIE_BREAK,
             names=object_names,
         )
 
         with use_session(connection_id, general.get_client_identity(ctx)) as session:
-            rows = _query_rows(session, sql, params)
-        if isinstance(object_types, str):
-            return rows
-        return [_typed_object_row(row) for row in rows]
+            return [_object_row(row, typed) for row in _query_rows(session, sql, params)]
 
     @tool(name="db.get_object_details", read_only=True)
     def get_object_details(

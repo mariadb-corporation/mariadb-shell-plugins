@@ -312,24 +312,24 @@ handling are in [connections.md](connections.md).
     page and AND-ed with the system filter. The escape is `!`, not `\`: under
     NO_BACKSLASH_ESCAPES the literal `'\\'` is two characters and the query fails.
   - `db.list_objects(connection_id, schema_name, object_type="table", limit, offset,
-    name_prefix, object_names)` -> one query per type in the `_LIST_OBJECTS_SQL` dict
-    (table, view, function, procedure, sequence, trigger, event), built with
-    `_list_objects_sql()` from `_OBJECT_SOURCES` (I_S table, name/comment/datatype
-    columns, condition); every `?` is the schema. Columns: `name`+`comment` for
-    table/view, `name`+`datatype` for sequence, `name` alone for the rest, sorted by
-    name. `object_type` "all" or a list of types (for mariadb-lsp's catalog, 2026-12-05)
-    -> ONE UNION ALL query (`_list_typed_objects_sql`), rows `{name, type, comment?
-    , datatype?}` (`_typed_object_row` keeps the columns of the row's type), sorted by
-    name, name bytes, then type (`tie_break` of `_paged_listing`); limit/offset/
-    name_prefix/object_names apply to the combined list. `object_names` (at most
-    `_LIST_OBJECTS_NAMES_MAX`) is `LOWER(name) IN (LOWER(?), ...)` in the wrapper. Every
-    source condition is an I_S lookup column (EXPLAIN "Scanned 1 database"): TRIGGERS
-    by `EVENT_OBJECT_SCHEMA`, as `TRIGGER_SCHEMA` scans every schema's .TRG files (all
-    trigger queries here and msm live_schema were switched); SEQUENCES opens every table
-    of the schema, so it is guarded by an uncorrelated EXISTS on I_S.TABLES
-    TABLE_TYPE='SEQUENCE' (no sequence -> "Impossible WHERE", nothing opened). An older
-    plugin refuses "all" with the tool error "'all' is not a supported object type.
-    Supported types are: table, view, ...".
+    name_prefix, object_names)` -> ONE query for one type, "all" or a list of types (the
+    latter two for mariadb-lsp's catalog, 2026-12-05): `_list_objects_sql(types, schema)`
+    returns (sql, params), a UNION ALL with one SELECT per `_ObjectSource` (NamedTuple:
+    I_S table, name/schema/kind/comment/datatype columns, guard). `_OBJECT_TYPES` maps
+    each type to its source + kind values, so table+view share one TABLES read (CASE
+    TABLE_TYPE) and function+procedure one ROUTINES read. `_object_row(row, typed)`
+    keeps `name`, `type` (only for "all"/a list), `comment` (table/view), `datatype`
+    (sequence). Sorted by name, name bytes, then type (`tie_break` of `_paged_listing`);
+    limit/offset/name_prefix/object_names apply to the whole list. `object_names` (at
+    most `_LIST_OBJECTS_NAMES_MAX`, [] -> [] without a query) is `LOWER(name) IN
+    (LOWER(?), ...)` in the wrapper. Every source's schema column is an I_S lookup
+    column (EXPLAIN "Scanned 1 database"): TRIGGERS by `EVENT_OBJECT_SCHEMA`, as
+    `TRIGGER_SCHEMA` scans every schema's .TRG files (all trigger queries here and msm
+    live_schema were switched); SEQUENCES opens every table of the schema, so its guard
+    is an uncorrelated EXISTS on I_S.TABLES TABLE_TYPE='SEQUENCE' (no sequence ->
+    "Impossible WHERE", nothing opened). Argument types are checked by the SDK's pydantic
+    model, not by hand. An older plugin refuses "all" with the tool error "'all' is not
+    a supported object type. Supported types are: table, view, ...".
   - `db.get_object_details(connection_id, schema_name, object_name, object_type="table")`
     -> `{"basic": {schema, name, type, comment}}` for every type, plus per type:
     table -> `columns`+`constraints`+`references`; view -> `columns` only;
@@ -351,7 +351,7 @@ handling are in [connections.md](connections.md).
     other schemas are deliberately left out (would need a lookup per schema);
     `include_incoming` is the agreed later extension.
   - Shared plumbing: `_query_rows` (run + return rows), `_normalize_object_type`
-    (case-insensitive validation against the `_LIST_OBJECTS_SQL` keys, used by BOTH
+    (case-insensitive validation against the `_OBJECT_TYPES` keys, used by BOTH
     list_objects and get_object_details), `_union_rows` (equality-filtered lookups as
     one UNION ALL round trip), `_name_key` (casefolded I_S name equality).
   - A table's `constraints`/`references` come from `_table_relations`: single-table
