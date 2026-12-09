@@ -60,9 +60,10 @@ session machinery the db tools sit on is in
     `["destructive"]` through.
   - `tool_registrar.serves_gui_only_tools()`: a tool registered with `gui_only=True` is
     left unregistered without `--gui`, as every tool counts against a client's limit
-    (GitHub Copilot in VS Code: 128 per request). msm marks its 13 tools for the
+    (GitHub Copilot in VS Code: 128 per request). msm marks its 15 tools for the
     extension's views so (project list add/update/remove, `get_schema_diagram_image`,
     `update_schema_definition`, `split_sections`, `get_object_templates`,
+    `get_object_script`, `get_object_script_templates`,
     `dump_rest_sdk`, `rename_schema`, the online-ALTER
     settings/defaults, `set_project_settings`, `online_alter_table`); an agent gets the
     others, `edit_schema` among them since agents edit diagrams and columns too, and
