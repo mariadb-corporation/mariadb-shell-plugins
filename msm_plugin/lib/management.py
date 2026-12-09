@@ -359,6 +359,19 @@ def convert_string_to_valid_filename(name: str) -> str:
     return file_name
 
 
+# Why a name with a character outside the BMP is refused: the server keeps
+# names in utf8mb3 and fails the statement with error 1300
+OUTSIDE_BMP_PROBLEM = (
+    "MariaDB names take no character outside the Basic Multilingual Plane, such as an emoji"
+)
+
+
+def outside_bmp(name: str) -> bool:
+    """Whether a name holds a character outside the BMP, which no MariaDB
+    name can hold."""
+    return any(ord(character) > 0xFFFF for character in name)
+
+
 def check_mysql_identifier(identifier: str, must_be_usable_when_unquoted: bool = True):
     """Checks if the given identifier is valid
 
@@ -370,11 +383,13 @@ def check_mysql_identifier(identifier: str, must_be_usable_when_unquoted: bool =
             characters are allowed, which takes any identifier.
 
     Raises:
-        ValueError: Where it is missing or empty, or has to be usable without
-            quotes and is not.
+        ValueError: Where it is missing or empty, holds a character outside
+            the BMP, or has to be usable without quotes and is not.
     """
     if not identifier:
         raise ValueError("A schema name has to be given.")
+    if outside_bmp(identifier):
+        raise ValueError(f"`{identifier}` cannot be a schema name: {OUTSIDE_BMP_PROBLEM}.")
     if must_be_usable_when_unquoted:
         if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_$]*$", identifier):
             raise ValueError(

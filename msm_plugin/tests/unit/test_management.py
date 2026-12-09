@@ -264,10 +264,17 @@ def test_check_mysql_identifier():
             lib.management.check_mysql_identifier(name)
     for name in ("shop", "Shop_2", "_x", "a$b", "a_b$1", "9lives"):
         lib.management.check_mysql_identifier(name)
-    for name in ("123", "my schema", "a-b"):
+    for name in ("123", "my schema", "a-b", "größe"):
         lib.management.check_mysql_identifier(
             name, must_be_usable_when_unquoted=False
         )
+    # No MariaDB name holds a character outside the BMP (error 1300)
+    for name in ("shop😀", "\U00020000"):
+        for unquoted in (True, False):
+            with pytest.raises(ValueError, match="Basic Multilingual Plane"):
+                lib.management.check_mysql_identifier(
+                    name, must_be_usable_when_unquoted=unquoted
+                )
 
 
 def test_render_copyright_notices():

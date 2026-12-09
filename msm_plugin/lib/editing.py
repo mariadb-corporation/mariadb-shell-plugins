@@ -917,12 +917,8 @@ def object_name_problem(name, what: str = "", allow_backtick: bool = False) -> O
             f"`{name}` cannot be a {noun}: at most 64 characters,{backtick} no NUL, "
             "no space at its end."
         )
-    if any(ord(character) > 0xFFFF for character in name):
-        # The server keeps names in utf8mb3 and fails with error 1300
-        return (
-            f"`{name}` cannot be a {noun}: MariaDB names take no character outside the "
-            "Basic Multilingual Plane, such as an emoji."
-        )
+    if management.outside_bmp(name):
+        return f"`{name}` cannot be a {noun}: {management.OUTSIDE_BMP_PROBLEM}."
     return None
 
 
