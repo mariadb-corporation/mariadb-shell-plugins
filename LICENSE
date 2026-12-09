@@ -10,7 +10,7 @@ Introduction
    third-party software which may be included in this distribution of
    MariaDB Shell.
 
-   Last updated: November 2026
+   Last updated: December 2026
 
 Licensing Information
 
@@ -32,15 +32,19 @@ Licensing Information
    Copyright (c) 1997, 2026, Oracle and/or its affiliates.
    Copyright (c) 2026, MariaDB plc.
 
+   MariaDB Shell includes mariadb-lsp, the MariaDB SQL language server,
+   which is MariaDB plc's own work, licensed under the same terms as
+   MariaDB Shell.
+
 Election of GPLv2
 
    For the avoidance of doubt, except that if any license choice other
-   than GPL or LGPL is available it will apply instead, Oracle elects to
-   use only the General Public License version 2 (GPLv2) at this time for
-   any software where a choice of GPL license versions is made available
-   with the language indicating that GPLv2 or any later version may be
-   used, or where a choice of which version of the GPL is applied is
-   otherwise unspecified.
+   than GPL or LGPL is available it will apply instead, Oracle and
+   MariaDB plc elect to use only the General Public License version 2
+   (GPLv2) at this time for any software where a choice of GPL license
+   versions is made available with the language indicating that GPLv2 or
+   any later version may be used, or where a choice of which version of
+   the GPL is applied is otherwise unspecified.
 
 GNU General Public License Version 2.0, June 1991
 
@@ -454,6 +458,155 @@ covered by the following copyright and permission notice:
   WARRANTY.  IN PARTICULAR, NEITHER THE AUTHOR NOR LUCENT MAKES ANY
   REPRESENTATION OR WARRANTY OF ANY KIND CONCERNING THE MERCHANTABILITY
   OF THIS SOFTWARE OR ITS FITNESS FOR ANY PARTICULAR PURPOSE.
+
+The client authentication plugins MariaDB Shell bundles (dialog,
+mysql_clear_password, client_ed25519, parsec, caching_sha2_password,
+sha256_password, auth_gssapi_client) are part of MariaDB Connector/C
+and licensed as above; the Ed25519 implementation they use (ref10) is
+in the public domain.
+
+   ======================================================================
+   ======================================================================
+
+MariaDB Server libraries
+
+MariaDB Shell is statically linked with the mysys, mysys_ssl, strings
+and dbug libraries of MariaDB Server, which are licensed under the GNU
+General Public License version 2 (see the GPLv2 above):
+
+Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+Copyright (c) 2009, 2026, MariaDB plc and others.
+
+Some files of these libraries are licensed under the terms below.
+
+strings and mysys: BSD 2-Clause License
+
+The following files of the strings and mysys libraries (bchange.c,
+bmove_upp.c, int2str.c, is_prefix.c, llstr.c, longlong2str.c,
+my_strtoll10.c, strappend.c, strcend.c, strcont.c, strend.c,
+strfill.c, strnlen.c, strnmov.c, strxmov.c and strxnmov.c of strings;
+queues.c and ma_dyncol.c of mysys) are:
+
+Copyright (c) 2000, 2003 TXT DataKonsult Ab
+Copyright (c) 2000-2013 Monty Program Ab
+Copyright (c) 2011, 2017 MariaDB Corporation
+Copyright (c) 2011, 2012 Oleksandr Byelkin
+Copyright Richard A. O'Keefe
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must the following disclaimer in
+  the documentation and/or other materials provided with the
+  distribution.
+
+THIS SOFTWARE IS PROVIDED BY <COPYRIGHT HOLDER> ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF
+USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+mysys: CRC-32 for x86 (crc32_x86.c)
+
+Copyright (c) 2009-2018, Intel Corporation
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of Intel Corporation nor the names of its contributors
+      may be used to endorse or promote products derived from this software
+      without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+mysys: CRC-32C (crc32c.cc), from LevelDB
+
+Copyright (c) 2011 The LevelDB Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+strings: dtoa.c
+
+The strings library includes the dtoa code by David M. Gay, whose
+copyright and permission notice is given in the MariaDB Connector/C
+section above.
+
+dbug: Fred Fish's Dbug Library
+
+ *
+ *				   N O T I C E				      *
+ *									      *
+ *		      Copyright Abandoned, 1987, Fred Fish		      *
+ *									      *
+ *									      *
+ *	This previously copyrighted work has been placed into the  public     *
+ *	domain	by  the  author  and  may be freely used for any purpose,     *
+ *	private or commercial.						      *
+ *									      *
+ *	Because of the number of inquiries I was receiving about the  use     *
+ *	of this product in commercially developed works I have decided to     *
+ *	simply make it public domain to further its unrestricted use.	I     *
+ *	specifically  would  be  most happy to see this material become a     *
+ *	part of the standard Unix distributions by AT&T and the  Berkeley     *
+ *	Computer  Science  Research Group, and a standard part of the GNU     *
+ *	system from the Free Software Foundation.			      *
+ *									      *
+ *	I would appreciate it, as a courtesy, if this notice is  left  in     *
+ *	all copies and derivative works.  Thank you.			      *
+ *									      *
+ *	The author makes no warranty of any kind  with	respect  to  this     *
+ *	product  and  explicitly disclaims any implied warranties of mer-     *
+ *	chantability or fitness for any particular purpose.		      *
+ *
 
    ======================================================================
    ======================================================================
