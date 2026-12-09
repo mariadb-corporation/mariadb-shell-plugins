@@ -1222,7 +1222,6 @@ def test_the_object_templates_are_plain_create_statements():
     assert editing.get_object_templates()["templates"]["view"] != "x"
 
 
-
 @pytest.mark.parametrize("name", ["größe😀", "\U00020000"])
 def test_a_name_outside_the_bmp_is_refused(name):
     """The server keeps names in utf8mb3 and refuses them (error 1300)."""
@@ -1236,6 +1235,7 @@ def test_a_name_outside_the_bmp_is_refused(name):
     # A backtick only where the caller allows one
     assert "no backtick" in editing.object_name_problem("a`b")
     assert editing.object_name_problem("a`b", "view", allow_backtick=True) is None
+
 
 @needs_outline_objects
 @needs_edit_ops("add_view", "add_routine", "add_trigger", "add_event", "add_sequence")

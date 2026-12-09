@@ -240,7 +240,19 @@ def test_a_line_comment_ending_the_query_does_not_hide_the_delimiter(query, writ
 
 
 @needs_lsp
-@pytest.mark.parametrize("query", ["SELECT 1; SELECT 2", "-- nothing\n", "   "])
+def test_a_delimiter_line_between_the_query_and_a_comment_is_left_out():
+    result = script("view", query="SELECT a FROM t;\nDELIMITER //\n-- the orders")
+    assert "AS\nSELECT a FROM t\n-- the orders\n;\n" in result["sql"]
+    assert "DELIMITER" not in result["sql"]
+    assert result["cursor"] == result["selection_end"] == at(2, len("-- the orders"))
+
+
+@needs_lsp
+@pytest.mark.parametrize("query", [
+    "SELECT 1; SELECT 2", "-- nothing\n", "   ",
+    # One statement under //, two once the template's ; is back
+    "DELIMITER //\nSELECT 1; DROP TABLE t//",
+])
 def test_a_query_is_one_statement(query):
     with pytest.raises(ValueError, match="one SELECT statement|must be a SELECT"):
         script("view", query=query)

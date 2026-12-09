@@ -183,15 +183,23 @@ def _query_text(query, lsp_path: Optional[str]) -> str:
     if [statement["kind"] for statement in statements].count("sql") != 1:
         raise ValueError("The query of the view must be one SELECT statement.")
     # From the first statement (a DELIMITER line before it is no statement)
-    # to the end of the last one's body, each delimiter cut out
+    # to the end of the last one's body, each delimiter cut out. What lies
+    # between two statements and is not blank is a DELIMITER line, which
+    # stays out too
     pieces, start = [], statements[0]["begin"]
     for statement in statements:
-        pieces.append(raw[start:statement["body_end"]])
+        gap = raw[start:statement["begin"]]
+        pieces.append(b"\n" if gap.strip() else gap)
+        pieces.append(raw[statement["begin"]:statement["body_end"]])
         start = statement["end"]
     text = b"".join(pieces).decode("utf-8").strip()
 
     closed = _statements(binary, text + ";")
-    if not closed or closed[-1]["kind"] != "sql" or closed[-1]["delimiter"] != ";":
+    # A body read under another delimiter can hold a `;` that splits it
+    # once the template's `;` delimiter is back
+    if [statement["kind"] for statement in closed].count("sql") != 1:
+        raise ValueError("The query of the view must be one SELECT statement.")
+    if closed[-1]["kind"] != "sql" or closed[-1]["delimiter"] != ";":
         text += "\n"
     return text
 

@@ -1083,7 +1083,6 @@ def test_the_online_alter_defaults_need_no_project():
                         "nboLock": None, "maxLockedBytes": None, "lockWait": 5, "maxRetries": 10}
 
 
-
 def test_an_object_script_needs_no_project_or_connection():
     """What the extension's "+" items on a live schema ask for."""
     from mcp.server.mcpserver.exceptions import ToolError
@@ -1099,6 +1098,7 @@ def test_an_object_script_needs_no_project_or_connection():
     assert set(templates["templates"]) == set(templates["placeholders"]) == {
         "view", "procedure", "function", "trigger", "event", "sequence"
     }
+
 
 def test_project_settings_are_changed_through_the_tool(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
