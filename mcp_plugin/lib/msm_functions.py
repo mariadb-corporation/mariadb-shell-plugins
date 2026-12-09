@@ -745,6 +745,78 @@ def register_msm_tools(server, function_groups=()) -> None:
         """
         return msm_modeling.get_object_templates()
 
+    @tool(name="msm.get_object_script_templates", gui_only=True, read_only=True)
+    def get_object_script_templates() -> dict:
+        """Returns msm's templates of the scripts msm.get_object_script fills.
+
+        Scripts run on a server as they are (CREATE OR REPLACE, names
+        schema-qualified, DELIMITER where a body needs one, statements that
+        try the object out), not msm.get_object_templates' statements for a
+        schema project.
+
+        Returns:
+            {templates: {kind: {language: the script}}, placeholders: {kind:
+            the placeholders it takes}}. Kinds: view, procedure, function,
+            trigger, event, sequence; language: SQL. A template is a
+            string.Template ($$ is a $): ${schema}, ${name}, ${table} (a
+            trigger), ${query} (a view), and the marks ${cursor} and
+            ${cursor_end}, which expand to nothing.
+        """
+        return msm_modeling.get_object_script_templates()
+
+    @tool(name="msm.get_object_script", gui_only=True, read_only=True)
+    def get_object_script(
+        object_type: Literal["view", "procedure", "function", "trigger", "event", "sequence"],
+        schema_name: str,
+        object_name: str,
+        language: str = "SQL",
+        table_name: Optional[str] = None,
+        query: Optional[str] = None,
+        template: Optional[str] = None,
+    ) -> dict:
+        """Returns the SQL script a new schema object on a server is started from.
+
+        msm's template of the kind and language
+        (msm.get_object_script_templates), or the one given, filled with the
+        names, each between backticks, a backtick in it doubled; a name
+        with a character MariaDB names cannot hold (an emoji) is refused.
+        Needs no connection.
+
+        Args:
+            object_type: The kind of object.
+            schema_name: The schema the object goes into.
+            object_name: The name of the object.
+            language: The language of the object's body: SQL, the only one
+                so far (JavaScript is refused as not supported yet).
+            table_name: The table of a trigger: needed for a trigger, refused
+                for the other kinds.
+            query: For a view only, the SELECT it is of; its trailing
+                delimiter is left out. Defaults to SELECT 1.
+            template: The template to fill in place of msm's: a
+                string.Template taking the placeholders
+                msm.get_object_script_templates lists for the kind. A
+                placeholder the kind does not take, or a stray $, is refused.
+
+        Returns:
+            {sql, cursor: {line, column}, selection_end: {line, column}}:
+            the cursor at the start of the sample body, selection_end at its
+            end, so the first key typed replaces it. Lines and columns count
+            from 0, a column in UTF-16 units, lines broken at \\r\\n, \\n or a
+            lone \\r. With a query given, the cursor is after it and nothing
+            is selected; a template without ${cursor} puts the cursor at its
+            end.
+        """
+        return msm_modeling.get_object_script(
+            object_type,
+            schema_name,
+            object_name,
+            language,
+            table_name=table_name,
+            query=query,
+            template=template,
+            lsp_path=_lsp_path(),
+        )
+
     @tool(name="msm.dump_rest_sdk", gui_only=True)
     async def dump_rest_sdk(
         ctx: Context,

@@ -1083,6 +1083,23 @@ def test_the_online_alter_defaults_need_no_project():
                         "nboLock": None, "maxLockedBytes": None, "lockWait": 5, "maxRetries": 10}
 
 
+def test_an_object_script_needs_no_project_or_connection():
+    """What the extension's "+" items on a live schema ask for."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    tools = helpers.msm_tools()
+    result = tools["msm.get_object_script"]("trigger", "shop", "tr`1", table_name="orders")
+    assert result["sql"].startswith("DELIMITER //\nCREATE OR REPLACE TRIGGER `shop`.`tr``1`\n")
+    assert result["cursor"] == {"line": 5, "column": 4}
+    assert result["selection_end"]["line"] == 5
+    with pytest.raises(ToolError, match="not supported yet"):
+        tools["msm.get_object_script"]("procedure", "shop", "p", language="JavaScript")
+    templates = tools["msm.get_object_script_templates"]()
+    assert set(templates["templates"]) == set(templates["placeholders"]) == {
+        "view", "procedure", "function", "trigger", "event", "sequence"
+    }
+
+
 def test_project_settings_are_changed_through_the_tool(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)

@@ -344,6 +344,8 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.deploy_schema` | `deploy_schema` |
 | `msm.online_alter_table` | `online_alter_table` (as a task; with the db group) |
 | `msm.get_object_templates` | `get_object_templates` (`msm_plugin/modeling.py`) |
+| `msm.get_object_script` | `get_object_script` (`msm_plugin/modeling.py`, `lib/object_scripts.py`): the script a new object on a server is started from, with the cursor's place |
+| `msm.get_object_script_templates` | `get_object_script_templates` (`msm_plugin/modeling.py`) |
 | `msm.set_schema_statements` | `set_schema_statements` (`msm_plugin/modeling.py`) |
 | `msm.dump_rest_sdk` | `dump_rest_sdk` (`msm_plugin/modeling.py`) |
 | `msm.list_live_schema_objects` | `lib/live_schema.list_schema_objects` (with the db group) |
