@@ -2866,7 +2866,6 @@ def deploy_schema(
                     [schema_name],
                     f"file://{backup_directory}",
                     options={
-                        "skipUpgradeChecks": True,
                         "showProgress": False,
                     },
                 )

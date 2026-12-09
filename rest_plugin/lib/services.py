@@ -609,7 +609,6 @@ def store_project(
                 [schema_data["name"]],
                 f"file://{schema_target}",
                 options={
-                    "skipUpgradeChecks": True,
                     "showProgress": False,
                 },
             )
