@@ -259,7 +259,7 @@ def test_check_mysql_identifier():
     for name in ("a-b", "my schema", "$shop", "café"):
         with pytest.raises(ValueError, match="basic Latin letters"):
             lib.management.check_mysql_identifier(name)
-    for name in (None, ""):
+    for name in (None, "", 123):
         with pytest.raises(ValueError, match="has to be given"):
             lib.management.check_mysql_identifier(name)
     for name in ("shop", "Shop_2", "_x", "a$b", "a_b$1", "9lives"):

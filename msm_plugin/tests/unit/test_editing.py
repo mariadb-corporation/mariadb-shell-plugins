@@ -1234,6 +1234,8 @@ def test_a_name_outside_the_bmp_is_refused(name):
     assert editing.object_name_problem("größe") is None
     # A backtick only where the caller allows one
     assert "no backtick" in editing.object_name_problem("a`b")
+    # A name breaking several rules hears of all of them at once
+    assert "no space at its end" in editing.object_name_problem("a" * 64 + " ")
     assert editing.object_name_problem("a`b", "view", allow_backtick=True) is None
 
 

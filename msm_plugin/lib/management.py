@@ -396,7 +396,7 @@ def check_mysql_identifier(identifier: str, must_be_usable_when_unquoted: bool =
             outside the BMP, ends in a space, or has to be usable without
             quotes and is not.
     """
-    if not identifier:
+    if not isinstance(identifier, str) or not identifier:
         raise ValueError("A schema name has to be given.")
     problem = server_name_problem(identifier, "schema name")
     if problem:

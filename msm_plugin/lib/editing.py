@@ -909,8 +909,12 @@ def object_name_problem(name, what: str = "", allow_backtick: bool = False) -> O
     if not isinstance(name, str) or not name:
         return f"A {noun} is needed."
     if len(name) > 64 or ("`" in name and not allow_backtick):
-        backtick = "" if allow_backtick else ", no backtick"
-        return f"`{name}` cannot be a {noun}: at most 64 characters{backtick}."
+        # Every rule named, so a name breaking several is not refused twice
+        backtick = "" if allow_backtick else " no backtick,"
+        return (
+            f"`{name}` cannot be a {noun}: at most 64 characters,{backtick} no NUL, "
+            "no space at its end."
+        )
     return management.server_name_problem(name, noun)
 
 
