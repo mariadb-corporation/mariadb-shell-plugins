@@ -908,22 +908,14 @@ def object_name_problem(name, what: str = "", allow_backtick: bool = False) -> O
     noun = f"{what} name" if what else "name"
     if not isinstance(name, str) or not name:
         return f"A {noun} is needed."
-    if (
-        len(name) > 64 or name.endswith(" ") or "\0" in name
-        or ("`" in name and not allow_backtick)
-    ):
+    if len(name) > 64 or ("`" in name and not allow_backtick):
+        # Every rule named, so a name breaking several is not refused twice
         backtick = "" if allow_backtick else " no backtick,"
         return (
             f"`{name}` cannot be a {noun}: at most 64 characters,{backtick} no NUL, "
             "no space at its end."
         )
-    if any(ord(character) > 0xFFFF for character in name):
-        # The server keeps names in utf8mb3 and fails with error 1300
-        return (
-            f"`{name}` cannot be a {noun}: MariaDB names take no character outside the "
-            "Basic Multilingual Plane, such as an emoji."
-        )
-    return None
+    return management.server_name_problem(name, noun)
 
 
 STATEMENT_KINDS = ("table", "sequence", "view", "procedure", "function", "trigger", "event")

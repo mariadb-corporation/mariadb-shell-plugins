@@ -33,6 +33,7 @@ import shutil
 from string import Template
 from datetime import date
 from textwrap import indent
+from typing import Optional
 import mysqlsh
 
 from msm_plugin.lib import online_alter as online_alter_lib
@@ -359,6 +360,27 @@ def convert_string_to_valid_filename(name: str) -> str:
     return file_name
 
 
+def server_name_problem(name: str, noun: str = "name") -> Optional[str]:
+    """Why no MariaDB server takes a name, by the rules every name shares,
+    or None: a NUL, a space at its end, a character outside the BMP (the
+    server keeps names in utf8mb3 and fails with error 1300). An empty name
+    and the length are the callers' to check (a schema name's length only
+    once its placeholders are substituted).
+
+    Args:
+        name: The name, not empty.
+        noun: What it is, for the message ("schema name").
+    """
+    if "\0" in name or name.endswith(" "):
+        return f"`{name}` cannot be a {noun}: no NUL, no space at its end."
+    if any(ord(character) > 0xFFFF for character in name):
+        return (
+            f"`{name}` cannot be a {noun}: MariaDB names take no character outside the "
+            "Basic Multilingual Plane, such as an emoji."
+        )
+    return None
+
+
 def check_mysql_identifier(identifier: str, must_be_usable_when_unquoted: bool = True):
     """Checks if the given identifier is valid
 
@@ -370,11 +392,15 @@ def check_mysql_identifier(identifier: str, must_be_usable_when_unquoted: bool =
             characters are allowed, which takes any identifier.
 
     Raises:
-        ValueError: Where it is missing or empty, or has to be usable without
+        ValueError: Where it is missing or empty, holds a NUL or a character
+            outside the BMP, ends in a space, or has to be usable without
             quotes and is not.
     """
-    if not identifier:
+    if not isinstance(identifier, str) or not identifier:
         raise ValueError("A schema name has to be given.")
+    problem = server_name_problem(identifier, "schema name")
+    if problem:
+        raise ValueError(problem)
     if must_be_usable_when_unquoted:
         if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_$]*$", identifier):
             raise ValueError(

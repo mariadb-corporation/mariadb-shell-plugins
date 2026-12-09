@@ -259,15 +259,28 @@ def test_check_mysql_identifier():
     for name in ("a-b", "my schema", "$shop", "café"):
         with pytest.raises(ValueError, match="basic Latin letters"):
             lib.management.check_mysql_identifier(name)
-    for name in (None, ""):
+    for name in (None, "", 123):
         with pytest.raises(ValueError, match="has to be given"):
             lib.management.check_mysql_identifier(name)
     for name in ("shop", "Shop_2", "_x", "a$b", "a_b$1", "9lives"):
         lib.management.check_mysql_identifier(name)
-    for name in ("123", "my schema", "a-b"):
+    for name in ("123", "my schema", "a-b", "größe"):
         lib.management.check_mysql_identifier(
             name, must_be_usable_when_unquoted=False
         )
+
+
+@pytest.mark.parametrize("unquoted", [True, False])
+@pytest.mark.parametrize("name, refused", [
+    ("shop ", "no NUL, no space at its end"),
+    ("sh\0op", "no NUL, no space at its end"),
+    # utf8mb3 names (error 1300)
+    ("shop😀", "Basic Multilingual Plane"),
+    ("\U00020000", "Basic Multilingual Plane"),
+])
+def test_a_schema_name_no_server_takes_is_refused(name, refused, unquoted):
+    with pytest.raises(ValueError, match=refused):
+        lib.management.check_mysql_identifier(name, must_be_usable_when_unquoted=unquoted)
 
 
 def test_render_copyright_notices():
