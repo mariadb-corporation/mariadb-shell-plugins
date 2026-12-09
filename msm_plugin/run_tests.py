@@ -331,7 +331,7 @@ if args.verbose is not None or args.debug is not None:
     LOGS = "-sv"
 
 if args.only is not None:
-    PATTERN = f"-k {args.only}"
+    PATTERN = f"-k {shlex.quote(args.only)}"
 
 with pushd(paths.source.plugin):
     env = os.environ.copy()
