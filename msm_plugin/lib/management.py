@@ -383,11 +383,16 @@ def check_mysql_identifier(identifier: str, must_be_usable_when_unquoted: bool =
             characters are allowed, which takes any identifier.
 
     Raises:
-        ValueError: Where it is missing or empty, holds a character outside
-            the BMP, or has to be usable without quotes and is not.
+        ValueError: Where it is missing or empty, holds a NUL or a character
+            outside the BMP, ends in a space, or has to be usable without
+            quotes and is not.
     """
     if not identifier:
         raise ValueError("A schema name has to be given.")
+    if "\0" in identifier or identifier.endswith(" "):
+        raise ValueError(
+            f"`{identifier}` cannot be a schema name: no NUL, no space at its end."
+        )
     if outside_bmp(identifier):
         raise ValueError(f"`{identifier}` cannot be a schema name: {OUTSIDE_BMP_PROBLEM}.")
     if must_be_usable_when_unquoted:

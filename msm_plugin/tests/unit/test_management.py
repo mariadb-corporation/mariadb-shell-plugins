@@ -268,6 +268,13 @@ def test_check_mysql_identifier():
         lib.management.check_mysql_identifier(
             name, must_be_usable_when_unquoted=False
         )
+    # Names the server refuses, special characters allowed or not
+    for name in ("shop ", "sh\0op"):
+        for unquoted in (True, False):
+            with pytest.raises(ValueError, match="no NUL, no space at its end"):
+                lib.management.check_mysql_identifier(
+                    name, must_be_usable_when_unquoted=unquoted
+                )
     # No MariaDB name holds a character outside the BMP (error 1300)
     for name in ("shop😀", "\U00020000"):
         for unquoted in (True, False):
