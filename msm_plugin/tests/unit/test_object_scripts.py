@@ -48,6 +48,11 @@ def at(line, column):
     return {"line": line, "column": column}
 
 
+def syntax_errors(sql):
+    notes = lsp.outline(LSP, sql).get("notes", [])
+    return [note for note in notes if note.get("kind") == "syntax-error"]
+
+
 # -----------------------------------------------------------------------------
 # The templates
 
@@ -85,8 +90,7 @@ def test_msms_template_is_filled_as_string_template_would(kind):
 @needs_lsp
 @pytest.mark.parametrize("kind", KINDS)
 def test_msms_scripts_are_mariadb_sql(kind):
-    outlined = lsp.outline(LSP, script(kind)["sql"])
-    assert [n for n in outlined.get("notes", []) if n.get("kind") == "syntax-error"] == []
+    assert syntax_errors(script(kind)["sql"]) == []
 
 
 # -----------------------------------------------------------------------------
@@ -232,8 +236,7 @@ def test_a_line_comment_ending_the_query_does_not_hide_the_delimiter(query, writ
     assert f"AS\n{written}\n;\n\nSELECT * FROM" in result["sql"]
     # At the end of the comment, before the line break
     assert result["cursor"] == result["selection_end"] == at(1, len(written))
-    outlined = lsp.outline(LSP, result["sql"])
-    assert [n for n in outlined.get("notes", []) if n.get("kind") == "syntax-error"] == []
+    assert syntax_errors(result["sql"]) == []
 
 
 @needs_lsp

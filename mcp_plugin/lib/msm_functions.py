@@ -811,9 +811,10 @@ def register_msm_tools(server, function_groups=()) -> None:
             schema_name,
             object_name,
             language,
-            **_kwargs(
-                table_name=table_name, query=query, template=template, lsp_path=_lsp_path()
-            ),
+            table_name=table_name,
+            query=query,
+            template=template,
+            lsp_path=_lsp_path(),
         )
 
     @tool(name="msm.dump_rest_sdk", gui_only=True)

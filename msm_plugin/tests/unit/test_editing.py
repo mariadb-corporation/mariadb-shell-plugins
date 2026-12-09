@@ -1226,13 +1226,16 @@ def test_the_object_templates_are_plain_create_statements():
 @pytest.mark.parametrize("name", ["größe😀", "\U00020000"])
 def test_a_name_outside_the_bmp_is_refused(name):
     """The server keeps names in utf8mb3 and refuses them (error 1300)."""
-    assert "Basic Multilingual Plane" in editing._object_name_problem(name)
+    assert "Basic Multilingual Plane" in editing.object_name_problem(name)
     with pytest.raises(ValueError, match="expect 1: .*Basic Multilingual Plane"):
         editing._check_expect([{"kind": "view", "name": name}], 1)
     with pytest.raises(ValueError, match="Basic Multilingual Plane"):
         editing.schema_drop_edit("view", name)
     # A name inside it is taken
-    assert editing._object_name_problem("größe") is None
+    assert editing.object_name_problem("größe") is None
+    # A backtick only where the caller allows one
+    assert "no backtick" in editing.object_name_problem("a`b")
+    assert editing.object_name_problem("a`b", "view", allow_backtick=True) is None
 
 @needs_outline_objects
 @needs_edit_ops("add_view", "add_routine", "add_trigger", "add_event", "add_sequence")

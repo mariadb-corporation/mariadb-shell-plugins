@@ -896,26 +896,33 @@ def get_object_templates() -> dict:
     }
 
 
-# Why a name with a character outside the BMP is refused: the server keeps
-# names in utf8mb3 and fails the statement with error 1300
-OUTSIDE_BMP_PROBLEM = (
-    "MariaDB names take no character outside the Basic Multilingual Plane, such as an emoji"
-)
+def object_name_problem(name, what: str = "", allow_backtick: bool = False) -> Optional[str]:
+    """Why a name cannot be an object's, or None.
 
-
-def outside_bmp(name: str) -> bool:
-    """Whether a name holds a character outside the BMP, which no MariaDB
-    name can hold."""
-    return any(ord(character) > 0xFFFF for character in name)
-
-
-def _object_name_problem(name) -> Optional[str]:
+    Args:
+        name: The name.
+        what: What it names, for the message ("schema" -> "a schema name").
+        allow_backtick: Whether it may hold a backtick (object_scripts
+            writes names between backticks, a backtick doubled).
+    """
+    noun = f"{what} name" if what else "name"
     if not isinstance(name, str) or not name:
-        return "A name is needed."
-    if len(name) > 64 or name.endswith(" ") or "\0" in name or "`" in name:
-        return f"`{name}` cannot be a name: at most 64 characters, no backtick, no NUL, no space at its end."
-    if outside_bmp(name):
-        return f"`{name}` cannot be a name: {OUTSIDE_BMP_PROBLEM}."
+        return f"A {noun} is needed."
+    if (
+        len(name) > 64 or name.endswith(" ") or "\0" in name
+        or ("`" in name and not allow_backtick)
+    ):
+        backtick = "" if allow_backtick else " no backtick,"
+        return (
+            f"`{name}` cannot be a {noun}: at most 64 characters,{backtick} no NUL, "
+            "no space at its end."
+        )
+    if any(ord(character) > 0xFFFF for character in name):
+        # The server keeps names in utf8mb3 and fails with error 1300
+        return (
+            f"`{name}` cannot be a {noun}: MariaDB names take no character outside the "
+            "Basic Multilingual Plane, such as an emoji."
+        )
     return None
 
 
@@ -997,7 +1004,7 @@ def _check_kind_and_name(kind, name, kinds) -> None:
     """Refuses a kind not among kinds, and a name no object can have."""
     if kind not in kinds:
         raise ValueError(f"Unknown kind `{kind}`; the kinds are {', '.join(kinds)}.")
-    problem = _object_name_problem(name)
+    problem = object_name_problem(name)
     if problem:
         raise ValueError(problem)
 
@@ -1017,7 +1024,7 @@ def _check_expect(expect, count: int) -> list:
             raise ValueError(
                 f"expect {index + 1} has to name its kind: one of {', '.join(STATEMENT_KINDS)}."
             )
-        problem = _object_name_problem(wanted.get("name"))
+        problem = object_name_problem(wanted.get("name"))
         if problem:
             raise ValueError(f"expect {index + 1}: {problem}")
         checked.append(dict(wanted))

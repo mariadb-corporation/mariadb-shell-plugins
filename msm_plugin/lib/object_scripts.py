@@ -43,7 +43,7 @@ the first key typed replaces the sample body. Both expand to nothing.
 from string import Template
 from typing import Optional
 
-from msm_plugin.lib import editing, lsp
+from msm_plugin.lib import editing, lsp, script_format
 
 SCRIPT_LANGUAGES = ("SQL",)
 # The languages a routine will be written in once msm has their templates
@@ -150,22 +150,6 @@ def get_object_script_templates() -> dict:
     }
 
 
-def _name_problem(what: str, name) -> Optional[str]:
-    """editing._object_name_problem's rules, a backtick allowed: the
-    templates write a name between backticks, a backtick in it doubled.
-    A character outside the BMP is refused, as the server refuses it."""
-    if not isinstance(name, str) or not name:
-        return f"A {what} name is needed."
-    if len(name) > 64 or name.endswith(" ") or "\0" in name:
-        return (
-            f"`{name}` cannot be a {what} name: at most 64 characters, no NUL, "
-            "no space at its end."
-        )
-    if editing.outside_bmp(name):
-        return f"`{name}` cannot be a {what} name: {editing.OUTSIDE_BMP_PROBLEM}."
-    return None
-
-
 def _in_backticks(name: str) -> str:
     """A name as it stands between the backticks a template writes."""
     return name.replace("`", "``")
@@ -174,7 +158,7 @@ def _in_backticks(name: str) -> str:
 def _position(text: str) -> dict:
     """Where a text ends, as an editor counts: {line, column}, both from 0,
     lines broken at \\r\\n, \\n or a lone \\r, the column in UTF-16 units."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = script_format.normalize_line_breaks(text).split("\n")
     return {"line": len(lines) - 1, "column": len(lines[-1].encode("utf-16-le")) // 2}
 
 
@@ -213,20 +197,17 @@ def _query_text(query, lsp_path: Optional[str]) -> str:
 
 
 def _fill(template: str, kind: str, values: dict) -> tuple:
-    """A template filled: (the text, {mark: its offset in the text}, the
-    offset the first query ends at or None).
+    """A template filled: (the text, {mark: its offset in the text}). The
+    marks are cursor, cursor_end and query_end, where the first query ends
+    (before the line break that closes a line comment ending it); the
+    first of each counts.
 
     string.Template's rules, so `$$` is a `$`; a placeholder the kind does
     not take, or a `$` that starts none, is refused, naming the line and
     the placeholders the kind takes.
     """
     allowed = SCRIPT_PLACEHOLDERS[kind]
-    parts, length, marks, query_end, last = [], 0, {}, None, 0
-
-    def put(text: str) -> None:
-        nonlocal length
-        parts.append(text)
-        length += len(text)
+    filled, marks, last = "", {}, 0
 
     def refuse(match, what: str) -> None:
         line = _position(template[:match.start()])["line"] + 1
@@ -237,10 +218,10 @@ def _fill(template: str, kind: str, values: dict) -> tuple:
         )
 
     for match in Template.pattern.finditer(template):
-        put(template[last:match.start()])
+        filled += template[last:match.start()]
         last = match.end()
         if match.group("escaped") is not None:
-            put("$")
+            filled += "$"
             continue
         placeholder = match.group("named") or match.group("braced")
         if placeholder is None:
@@ -248,14 +229,13 @@ def _fill(template: str, kind: str, values: dict) -> tuple:
         if placeholder not in allowed:
             refuse(match, f"${{{placeholder}}}, which a {kind} does not take")
         if placeholder in _MARKS:
-            # The first of each counts
-            marks.setdefault(placeholder, length)
+            marks.setdefault(placeholder, len(filled))
             continue
-        put(values[placeholder])
-        if placeholder == "query" and query_end is None:
-            query_end = length
-    put(template[last:])
-    return "".join(parts), marks, query_end
+        value = values[placeholder]
+        if placeholder == "query":
+            marks.setdefault("query_end", len(filled) + len(value.rstrip("\n")))
+        filled += value
+    return filled + template[last:], marks
 
 
 def get_object_script(
@@ -308,12 +288,12 @@ def get_object_script(
         raise ValueError(f"`{language}` is no language of a {kind} script: SQL is the only one.")
 
     for what, name in (("schema", schema_name), (kind, object_name)):
-        problem = _name_problem(what, name)
+        problem = editing.object_name_problem(name, what, allow_backtick=True)
         if problem:
             raise ValueError(problem)
     values = {"schema": _in_backticks(schema_name), "name": _in_backticks(object_name)}
     if kind == "trigger":
-        problem = _name_problem("table", table_name)
+        problem = editing.object_name_problem(table_name, "table", allow_backtick=True)
         if problem:
             raise ValueError("A trigger is on a table. " + problem)
         values["table"] = _in_backticks(table_name)
@@ -329,13 +309,12 @@ def get_object_script(
     elif not isinstance(template, str) or not template.strip():
         raise ValueError("The template is empty.")
 
-    sql, marks, query_end = _fill(template, kind, values)
+    sql, marks = _fill(template, kind, values)
     cursor = marks.get("cursor", len(sql))
     end = max(marks.get("cursor_end", cursor), cursor)
-    if query is not None and query_end is not None:
-        # The user's own query is not to be typed over; before the line
-        # break that closes a line comment ending it
-        cursor = end = query_end - (1 if values["query"].endswith("\n") else 0)
+    if query is not None and "query_end" in marks:
+        # The user's own query is not to be typed over
+        cursor = end = marks["query_end"]
     return {
         "sql": sql,
         "cursor": _position(sql[:cursor]),
