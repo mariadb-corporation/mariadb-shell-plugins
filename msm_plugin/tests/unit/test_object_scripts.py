@@ -107,13 +107,13 @@ def test_the_sample_body_is_selected(kind, cursor, selection_end):
 
 
 def test_columns_count_utf16_units():
-    # ö is one UTF-16 unit, 😀 two
+    # ö is one UTF-16 unit; 😀, which no name can hold, two
     result = script(
-        "procedure", name="Größe😀",
-        template="CALL `${schema}`.`${name}`(${cursor}1${cursor_end});",
+        "procedure", name="Größe",
+        template="CALL `${schema}`.`${name}`(/* 😀 */ ${cursor}1${cursor_end});",
     )
-    assert result["sql"] == "CALL `shop`.`Größe😀`(1);"
-    start = len("CALL `shop`.`Größe") + 2 + len("`(")
+    assert result["sql"] == "CALL `shop`.`Größe`(/* 😀 */ 1);"
+    start = len("CALL `shop`.`Größe`(/* ") + 2 + len(" */ ")
     assert result["cursor"] == at(0, start) and result["selection_end"] == at(0, start + 1)
 
 
@@ -160,6 +160,14 @@ def test_a_name_that_cannot_be_is_refused(name):
         script("view", name=name)
     with pytest.raises(ValueError, match="schema name"):
         script("view", schema=name)
+
+
+@pytest.mark.parametrize("name", ["größe😀", "\U00020000"])
+def test_a_name_outside_the_bmp_is_refused(name):
+    """The server keeps names in utf8mb3 and refuses them (error 1300)."""
+    for kwargs in ({"name": name}, {"schema": name}, {"kind": "trigger", "table_name": name}):
+        with pytest.raises(ValueError, match="Basic Multilingual Plane"):
+            script(**kwargs)
 
 
 def test_a_trigger_needs_a_table_and_only_a_trigger_takes_one():

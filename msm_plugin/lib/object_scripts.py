@@ -152,13 +152,20 @@ def get_object_script_templates() -> dict:
 
 def _name_problem(what: str, name) -> Optional[str]:
     """editing._object_name_problem's rules, a backtick allowed: the
-    templates write a name between backticks, a backtick in it doubled."""
+    templates write a name between backticks, a backtick in it doubled.
+    A character outside the BMP is refused, as the server refuses it."""
     if not isinstance(name, str) or not name:
         return f"A {what} name is needed."
     if len(name) > 64 or name.endswith(" ") or "\0" in name:
         return (
             f"`{name}` cannot be a {what} name: at most 64 characters, no NUL, "
             "no space at its end."
+        )
+    if any(ord(character) > 0xFFFF for character in name):
+        # The server keeps names in utf8mb3 (error 1300 otherwise)
+        return (
+            f"`{name}` cannot be a {what} name: MariaDB names take no character outside "
+            "the Basic Multilingual Plane, such as an emoji."
         )
     return None
 

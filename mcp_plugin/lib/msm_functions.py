@@ -778,8 +778,9 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         msm's template of the kind and language
         (msm.get_object_script_templates), or the one given, filled with the
-        names, each between backticks, a backtick in it doubled. Needs no
-        connection.
+        names, each between backticks, a backtick in it doubled; a name
+        with a character MariaDB names cannot hold (an emoji) is refused.
+        Needs no connection.
 
         Args:
             object_type: The kind of object.

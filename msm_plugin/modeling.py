@@ -304,8 +304,9 @@ def get_object_script(
     """Returns the SQL script a new view, routine, trigger, event or sequence is started from
 
     msm's template of the kind and language (msm.get.objectScriptTemplates), or the one given,
-    filled with the names, each written between backticks with a backtick in it doubled. Needs
-    no connection.
+    filled with the names, each written between backticks with a backtick in it doubled. A name
+    with a character MariaDB names cannot hold (outside the Basic Multilingual Plane, such as an
+    emoji) is refused. Needs no connection.
 
     Args:
         object_type (str): view, procedure, function, trigger, event or sequence.
