@@ -896,11 +896,26 @@ def get_object_templates() -> dict:
     }
 
 
+# Why a name with a character outside the BMP is refused: the server keeps
+# names in utf8mb3 and fails the statement with error 1300
+OUTSIDE_BMP_PROBLEM = (
+    "MariaDB names take no character outside the Basic Multilingual Plane, such as an emoji"
+)
+
+
+def outside_bmp(name: str) -> bool:
+    """Whether a name holds a character outside the BMP, which no MariaDB
+    name can hold."""
+    return any(ord(character) > 0xFFFF for character in name)
+
+
 def _object_name_problem(name) -> Optional[str]:
     if not isinstance(name, str) or not name:
         return "A name is needed."
     if len(name) > 64 or name.endswith(" ") or "\0" in name or "`" in name:
         return f"`{name}` cannot be a name: at most 64 characters, no backtick, no NUL, no space at its end."
+    if outside_bmp(name):
+        return f"`{name}` cannot be a name: {OUTSIDE_BMP_PROBLEM}."
     return None
 
 

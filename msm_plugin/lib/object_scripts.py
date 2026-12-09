@@ -43,7 +43,7 @@ the first key typed replaces the sample body. Both expand to nothing.
 from string import Template
 from typing import Optional
 
-from msm_plugin.lib import lsp
+from msm_plugin.lib import editing, lsp
 
 SCRIPT_LANGUAGES = ("SQL",)
 # The languages a routine will be written in once msm has their templates
@@ -161,12 +161,8 @@ def _name_problem(what: str, name) -> Optional[str]:
             f"`{name}` cannot be a {what} name: at most 64 characters, no NUL, "
             "no space at its end."
         )
-    if any(ord(character) > 0xFFFF for character in name):
-        # The server keeps names in utf8mb3 (error 1300 otherwise)
-        return (
-            f"`{name}` cannot be a {what} name: MariaDB names take no character outside "
-            "the Basic Multilingual Plane, such as an emoji."
-        )
+    if editing.outside_bmp(name):
+        return f"`{name}` cannot be a {what} name: {editing.OUTSIDE_BMP_PROBLEM}."
     return None
 
 
