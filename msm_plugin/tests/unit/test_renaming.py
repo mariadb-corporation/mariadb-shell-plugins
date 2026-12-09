@@ -186,13 +186,13 @@ def test_a_name_with_quotes_is_allowed_when_asked_for(project):
     assert answer["project_path"].endswith("my_shop.msm.project")
 
 
-
 @needs_rename_lsp
 def test_a_name_outside_the_bmp_is_refused_even_with_special_chars(project):
     """The server keeps names in utf8mb3 and refuses them (error 1300)."""
     answer = rename(project, "shop😀", dry_run=True, allow_special_chars=True)
     assert (answer["allowed"], answer["reason"]) == (False, renaming.REASON_INVALID_NAME)
     assert "Basic Multilingual Plane" in answer["message"]
+
 
 @needs_rename_lsp
 def test_an_existing_folder_of_the_new_name_is_refused(project):

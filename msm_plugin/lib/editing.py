@@ -908,18 +908,10 @@ def object_name_problem(name, what: str = "", allow_backtick: bool = False) -> O
     noun = f"{what} name" if what else "name"
     if not isinstance(name, str) or not name:
         return f"A {noun} is needed."
-    if (
-        len(name) > 64 or name.endswith(" ") or "\0" in name
-        or ("`" in name and not allow_backtick)
-    ):
-        backtick = "" if allow_backtick else " no backtick,"
-        return (
-            f"`{name}` cannot be a {noun}: at most 64 characters,{backtick} no NUL, "
-            "no space at its end."
-        )
-    if management.outside_bmp(name):
-        return f"`{name}` cannot be a {noun}: {management.OUTSIDE_BMP_PROBLEM}."
-    return None
+    if len(name) > 64 or ("`" in name and not allow_backtick):
+        backtick = "" if allow_backtick else ", no backtick"
+        return f"`{name}` cannot be a {noun}: at most 64 characters{backtick}."
+    return management.server_name_problem(name, noun)
 
 
 STATEMENT_KINDS = ("table", "sequence", "view", "procedure", "function", "trigger", "event")

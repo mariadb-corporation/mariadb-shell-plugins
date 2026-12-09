@@ -268,20 +268,19 @@ def test_check_mysql_identifier():
         lib.management.check_mysql_identifier(
             name, must_be_usable_when_unquoted=False
         )
-    # Names the server refuses, special characters allowed or not
-    for name in ("shop ", "sh\0op"):
-        for unquoted in (True, False):
-            with pytest.raises(ValueError, match="no NUL, no space at its end"):
-                lib.management.check_mysql_identifier(
-                    name, must_be_usable_when_unquoted=unquoted
-                )
-    # No MariaDB name holds a character outside the BMP (error 1300)
-    for name in ("shop😀", "\U00020000"):
-        for unquoted in (True, False):
-            with pytest.raises(ValueError, match="Basic Multilingual Plane"):
-                lib.management.check_mysql_identifier(
-                    name, must_be_usable_when_unquoted=unquoted
-                )
+
+
+@pytest.mark.parametrize("unquoted", [True, False])
+@pytest.mark.parametrize("name, refused", [
+    ("shop ", "no NUL, no space at its end"),
+    ("sh\0op", "no NUL, no space at its end"),
+    # utf8mb3 names (error 1300)
+    ("shop😀", "Basic Multilingual Plane"),
+    ("\U00020000", "Basic Multilingual Plane"),
+])
+def test_a_schema_name_no_server_takes_is_refused(name, refused, unquoted):
+    with pytest.raises(ValueError, match=refused):
+        lib.management.check_mysql_identifier(name, must_be_usable_when_unquoted=unquoted)
 
 
 def test_render_copyright_notices():
