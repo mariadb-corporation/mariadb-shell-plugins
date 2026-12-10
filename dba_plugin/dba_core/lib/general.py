@@ -17,7 +17,7 @@
 
 # cSpell:ignore mysqlsh MariaDB
 
-VERSION = "26.12.0"
+VERSION = "26.12.1"
 
 
 class DbaError(Exception):
