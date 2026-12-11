@@ -25,7 +25,12 @@ folders of their own, get the same fixtures and options.
   puts them back afterwards.
 * ``live_api_key(vendor)`` - the API key a live test runs with, from
   ``DBA_TEST_<VENDOR>_API_KEY``; such tests are marked ``live`` and run
-  only with ``--live``.
+  only with ``--live``. They only read.
+* Tests that deploy real objects take their key the same way and delete
+  what they created, also when they fail. Those the vendor does not bill
+  (a serverless service) are marked ``deploy_free`` and run with
+  ``--deploy-free``; the others are marked ``deploy``. ``--deploy`` runs
+  both.
 """
 
 # cSpell:ignore mysqlsh MariaDB httpx
@@ -46,6 +51,19 @@ def pytest_addoption(parser):
         default=False,
         help="Also run the tests marked 'live', against the vendors' real APIs.",
     )
+    parser.addoption(
+        "--deploy-free",
+        action="store_true",
+        default=False,
+        help="Also run the tests marked 'deploy_free', which create objects the vendors do not bill.",
+    )
+    parser.addoption(
+        "--deploy",
+        action="store_true",
+        default=False,
+        help="Also run every test deploying objects at the vendors, billed ones too "
+        "('deploy' and 'deploy_free').",
+    )
 
 
 def pytest_configure(config):
@@ -53,15 +71,30 @@ def pytest_configure(config):
         "markers",
         "live: test against a vendor's real API. Skipped unless --live is given.",
     )
+    config.addinivalue_line(
+        "markers",
+        "deploy_free: test creating objects a vendor does not bill. "
+        "Skipped unless --deploy-free or --deploy is given.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "deploy: test creating billed objects at a vendor. Skipped unless --deploy is given.",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
-    if config.getoption("--live"):
-        return
-    skip = pytest.mark.skip(reason="a live API test: pass --live to run it")
-    for item in items:
-        if "live" in item.keywords:
-            item.add_marker(skip)
+    for marker, options, reason in (
+        ("live", ("--live",), "a live API test: pass --live to run it"),
+        ("deploy_free", ("--deploy-free", "--deploy"),
+         "a test deploying objects the vendor does not bill: pass --deploy-free to run it"),
+        ("deploy", ("--deploy",), "a test deploying billed objects: pass --deploy to run it"),
+    ):
+        if any(config.getoption(option) for option in options):
+            continue
+        skip = pytest.mark.skip(reason=reason)
+        for item in items:
+            if marker in item.keywords:
+                item.add_marker(skip)
 
 
 class MockApi:
@@ -189,12 +222,16 @@ def clean_api_keys():
         shell.store_secret(name, value)
 
 
+def env_api_key(vendor_name: str) -> str:
+    """The API key live and deploy tests run with, from ``DBA_TEST_<VENDOR>_API_KEY``;
+    the test is skipped without one."""
+    variable = f"DBA_TEST_{vendor_name.upper()}_API_KEY"
+    key = os.environ.get(variable)
+    if not key:
+        pytest.skip(f"{variable} is not set")
+    return key
+
+
 @pytest.fixture
 def live_api_key():
-    def _key(vendor_name):
-        key = os.environ.get(f"DBA_TEST_{vendor_name.upper()}_API_KEY")
-        if not key:
-            pytest.skip(f"DBA_TEST_{vendor_name.upper()}_API_KEY is not set")
-        return key
-
-    return _key
+    return env_api_key

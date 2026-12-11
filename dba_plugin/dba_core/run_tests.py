@@ -179,6 +179,15 @@ def main() -> int:
         "--live", action="store_true", default=False,
         help="Also run the tests against the vendors' real APIs.",
     )
+    parser.add_argument(
+        "--deploy-free", action="store_true", default=False,
+        help="Also run the tests that deploy objects the vendors do not bill, and delete them again.",
+    )
+    parser.add_argument(
+        "--deploy", action="store_true", default=False,
+        help="Also run every test that deploys objects at the vendors, billed ones too, "
+        "and deletes them again.",
+    )
     args = parser.parse_args()
 
     assert args.shell, "Could not find the MariaDB Shell binary. Set MARIADB_SHELL or pass --shell."
@@ -232,10 +241,14 @@ def main() -> int:
         for directory in [plugin_dir, *vendor_dirs]
     )
     pattern = f"-k {shlex.quote(args.only)}" if args.only else ""
-    live = "--live" if args.live else ""
+    opt_in = " ".join(
+        flag
+        for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy))
+        if given
+    )
     command = (
         f"{shell} --pym pytest -c {plugin_dir / 'pytest-coverage.ini'} -p dba_plugin.dba_core.tests.fixtures "
-        f"--rootdir={plugins_dir} {covered} -vv {test_dirs} {pattern} {live} "
+        f"--rootdir={plugins_dir} {covered} -vv {test_dirs} {pattern} {opt_in} "
         f"-W ignore::DeprecationWarning"
     )
     print(command)
