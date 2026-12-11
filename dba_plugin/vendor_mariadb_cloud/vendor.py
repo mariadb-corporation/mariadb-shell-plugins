@@ -40,6 +40,7 @@ an agent's transcript. The user reads them in the portal.
 # cSpell:ignore mysqlsh MariaDB skysql maxscale nlb privatelink privateconnect
 
 import datetime
+import functools
 import ipaddress
 import re
 import urllib.parse
@@ -114,6 +115,19 @@ def _amount(text) -> float:
     """The number in a size's cpu or ram text, e.g. 8 for '8 GB'; unknown sorts last."""
     match = re.search(r"\d+(?:\.\d+)?", str(text or ""))
     return float(match.group()) if match else float("inf")
+
+
+def _offered(size) -> bool:
+    """Whether a size of a listing can be chosen: it has a name and is not inactive."""
+    return isinstance(size, dict) and bool(size.get("name")) and size.get("is_active") is not False
+
+
+def _or_none(call):
+    """A lookup's answer, or None where the API refused it."""
+    try:
+        return call()
+    except rest_client.VendorApiError:
+        return None
 
 
 def _tags(tags) -> dict:
@@ -279,9 +293,6 @@ class MariadbCloud(v.Vendor):
         answer = self.client.get(f"{PROVISIONING}/topologies/{urllib.parse.quote(topology, safe='')}/{kind}")
         return answer[0] if isinstance(answer, list) and answer and isinstance(answer[0], dict) else {}
 
-    def _default_nodes(self, topology: str):
-        return self._topology_options(topology, "nodes").get("default_nodes")
-
     def _default_storage(self, topology: str):
         sizes = [size for size in self._topology_options(topology, "storage-sizes").get("storage_sizes") or ()
                  if isinstance(size, int)]
@@ -292,10 +303,7 @@ class MariadbCloud(v.Vendor):
         query = {"type": "server", "topology": topology, "provider": provider}
         if architecture:
             query["architecture"] = architecture
-        sizes = [
-            size for size in self._get_all(f"{PROVISIONING}/sizes", query)
-            if isinstance(size, dict) and size.get("name") and size.get("is_active") is not False
-        ]
+        sizes = [size for size in self._get_all(f"{PROVISIONING}/sizes", query) if _offered(size)]
         smallest = min(sizes, key=lambda size: (_amount(size.get("ram")), _amount(size.get("cpu"))), default=None)
         return smallest["name"] if smallest else None
 
@@ -310,19 +318,12 @@ class MariadbCloud(v.Vendor):
             return {}
         topology = body["topology"]
         lookups = {
-            "nodes": lambda: self._default_nodes(topology),
+            "nodes": lambda: self._topology_options(topology, "nodes").get("default_nodes"),
             "storage": lambda: self._default_storage(topology),
             "size": lambda: self._default_size(topology, body["provider"], body.get("architecture")),
         }
-        missing = [key for key in lookups if body.get(key) in (None, "")]
-
-        def best_effort(key):
-            try:
-                return lookups[key]()
-            except rest_client.VendorApiError:
-                return None
-
-        found = v.parallel(*[lambda key=key: best_effort(key) for key in missing])
+        missing = {key: lookup for key, lookup in lookups.items() if _value(body.get(key)) is None}
+        found = v.parallel(*(functools.partial(_or_none, lookup) for lookup in missing.values()))
         return {key: value for key, value in zip(missing, found) if value is not None}
 
     @staticmethod
@@ -381,7 +382,7 @@ class MariadbCloud(v.Vendor):
 
         sizes = {}
         for size in size_list:
-            if size.get("is_active") is False or not size.get("name"):
+            if not _offered(size):
                 continue
             entry = sizes.setdefault(
                 size["name"],

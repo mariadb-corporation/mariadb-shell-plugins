@@ -51,7 +51,9 @@ tier for the topology: its default number of nodes, its smallest storage size
 (e.g. 100 GB) and the size with the least memory on the provider (for the
 architecture `vendor_settings` names, if any). Where it offers nothing - Galera
 is not offered to every tier - the field stays out and MariaDB Cloud's answer
-names it. Storage only takes the sizes MariaDB Cloud lists for the topology. SSL is on unless `vendor_settings` says otherwise;
+names it. Storage only takes the sizes MariaDB Cloud lists for the topology.
+
+SSL is on unless `vendor_settings` says otherwise;
 `vendor_settings` is merged into the request body as is, for example
 `{"architecture": "arm64"}`, `{"maxscale_nodes": 2, "maxscale_size": "sky-2x8"}`
 or `{"project_id": "<MariaDB Cloud project id>"}`.
