@@ -55,9 +55,14 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 - **Create, update and delete start a task** owned by the client
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.
-- **Server instructions** get a rule when dba is served and
+- **Server instructions** get rules when dba is served and
   `setup_dba.is_available()`: never ask for a vendor API key; point to
-  `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin`.
+  `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin`;
+  create/delete only free objects unless the user runs
+  `--allowDbaBilledObjects=true` (never the agent); and, only where `db` is
+  served (it names `db.connect`), that a created server is a stored
+  connection. `_check_dba_combination` refuses every dba option - keys and the
+  switch - in multi-tenant mode with one message.
 - **`mcp setup`** (`lib/setup_dba.py`, `lib/setup_cli.py`):
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`; menu entries "Add/Delete a cloud
@@ -137,6 +142,11 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 
 ## Next steps
 
+- The ai-plugins CLI guard (`hooks/mariadb-cli-guard.sh` and its Pi, OpenCode
+  and Hermes mirrors) must map the shell's `dba` CLI calls to the dba tools:
+  `mariadb-shell -- dba create vendor object` uses the extension's keys
+  without the free-only limit, so an agent could otherwise get around it.
+- The VS Code extension's settings UI for `--allowDbaBilledObjects`.
 - The vscode-extension moves to the `task.*` tools: `src/mcp/utilApi.ts`
   (`util.get_task` etc.), `src/util/taskMonitor.ts`, their tests, the
   task_type in the Tasks view, its minimum shell version. No `util.*` fallback.

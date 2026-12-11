@@ -152,11 +152,15 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   - Free objects (user decision 2026-12-11): `Vendor.is_free_to_create(type,
     checked settings)` / `is_free(type, obj)` via `_free_to_create_<type>` /
     `_free_<type>`, billed (False) without one. MariaDB Cloud: free when the
-    topology's service type (`_service_type`, one `/topologies` GET) or the
-    service's `service_type` is `transactional_serverless`; Hetzner/UpCloud
-    have none (billed). `operations.create_object(free_only=)` /
-    `delete_object(free_only=)` raise `BilledObjectError` (a `DbaError`) for a
-    billed object before any task starts (delete finds the object first). The
+    topology's service type as MariaDB Cloud lists it (`_service_type(topology,
+    {})`, one `/topologies` GET; a `vendor_settings.service_type` counts for
+    nothing, so an unlisted topology is billed), or the service's
+    `service_type`, is `transactional_serverless`; a `vendor_settings.topology`
+    other than the checked one is billed (it reaches the request over it).
+    Hetzner/UpCloud have none (billed). `operations.create_object(free_only=)` /
+    `delete_object(free_only=)` raise `BilledObjectError` (a `DbaError`, via
+    `_refuse_billed`) for a billed object before any task starts; delete's
+    check finds the object, and the task deletes that one. The
     MCP plugin passes it for agents unless `mcp setup
     --allowDbaBilledObjects=true`.
   - `allowed_ips` defaults to `0.0.0.0/0` (`DEFAULT_ALLOWED_IPS`) for every
@@ -249,6 +253,9 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
+7. Unverified: whether MariaDB Cloud bills a serverless service differently
+   when `vendor_settings` passes `size`, `nodes` or `storage`; the free check
+   does not look at them.
 
 ## Gotchas / things not to repeat
 
