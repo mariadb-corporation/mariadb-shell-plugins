@@ -444,6 +444,17 @@ def _wait(task, vendor, describe, poll, done, timeout):
         task.sleep(POLL_INTERVAL)
 
 
+def _after(task, describe, hook, vendor, object_type, obj):
+    """Runs a caller's hook once a task's work is done; a failure is only a warning."""
+    if hook is None:
+        return None
+    try:
+        return hook(vendor, object_type, obj)
+    except Exception as e:  # noqa: BLE001 - the object is done either way
+        task.message(f"{describe} is done, but what follows failed: {e}", "warning")
+        return None
+
+
 def create_object(
     vendor_name: str,
     object_type: str,
@@ -451,6 +462,7 @@ def create_object(
     project=None,
     context=api_keys.CONTEXT_GUI,
     owner=None,
+    on_ready=None,
 ) -> dict:
     """Starts a task creating one object, which ends once the object is ready.
 
@@ -466,6 +478,11 @@ def create_object(
         context (str): Whose API keys to use.
         owner: Who starts the task, as the task manager compares owners;
             None for the shell's own tasks.
+        on_ready: Called in the task as ``on_ready(vendor, object_type, obj)``
+            once the object is ready - or stopped - such as to store a
+            connection to it. What it returns, a dict, is added to the task's
+            result; a failure is reported as a warning of the task, which the
+            object outlives.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is the object,
@@ -487,7 +504,8 @@ def create_object(
             f"{vendor.display_name} accepted the {object_type} '{name}' (id {created['id']})."
         )
         task.stage_finished("Creating")
-        return _wait_ready(task, vendor, object_type, describe, created, CREATE_TIMEOUT)
+        ready = _wait_ready(task, vendor, object_type, describe, created, CREATE_TIMEOUT)
+        return {**ready, **(_after(task, describe, on_ready, vendor, object_type, ready) or {})}
 
     return _start_task(
         "create_object",
@@ -562,6 +580,7 @@ def delete_object(
     project=None,
     context=api_keys.CONTEXT_GUI,
     owner=None,
+    on_deleted=None,
 ) -> dict:
     """Starts a task deleting one object, by name or id, which ends once it is gone.
 
@@ -573,6 +592,10 @@ def delete_object(
         context (str): Whose API keys to use.
         owner: Who starts the task, as the task manager compares owners;
             None for the shell's own tasks.
+        on_deleted: Called in the task as ``on_deleted(vendor, object_type,
+            obj)``, with the object as it was, once it is gone - such as to
+            drop the connection to it; a failure is reported as a warning of
+            the task.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is ``deleted``
@@ -605,6 +628,7 @@ def delete_object(
         )
         task.message(f"{describe} is gone.")
         task.stage_finished("Waiting until it is gone")
+        _after(task, describe, on_deleted, vendor, object_type, found)
         return deleted
 
     return _start_task(

@@ -32,9 +32,11 @@ as openapi.json there). What this plugin relies on:
 * Errors are ``{"code": <status>, "errors": [{"error", "message", "type"}]}``,
   which the shared REST client already reads.
 
-The default database credentials of a new service are deliberately never
-fetched (``/security/credentials``): what a function returns may end up in
-an agent's transcript. The user reads them in the portal.
+A service's default database credentials (``/security/credentials``) are
+read only by :meth:`connection_credentials`, for code in this process that
+stores the password in the secret store - the MCP plugin, storing a
+connection to a service it created. No function returns them: what a function
+returns may end up in an agent's transcript.
 """
 
 # cSpell:ignore mysqlsh MariaDB skysql maxscale nlb privatelink privateconnect
@@ -69,6 +71,10 @@ SERVICE_TYPES = (DEFAULT_SERVICE_TYPE, SERVERLESS_SERVICE_TYPE)
 
 # A service in this status is gone; the API may still list it for a while.
 RETIRED = "retired"
+
+# Who may connect to a service created without allowed_ips: anyone, the
+# password guarding it. An empty allowed_ips lets nobody connect.
+DEFAULT_ALLOWED_IPS = ["0.0.0.0/0"]
 
 
 def _iso_time(epoch):
@@ -209,8 +215,11 @@ class MariadbCloud(v.Vendor):
             },
             "allowed_ips": {
                 "is_updatable": True,
+                "default": DEFAULT_ALLOWED_IPS,
                 "description": "The IP addresses or CIDR ranges allowed to connect: a bare "
-                "address is a /32 (or /128) range. An entry may also be {ip, comment}.",
+                "address is a /32 (or /128) range. An entry may also be {ip, comment}. "
+                "Without it, anyone may connect (0.0.0.0/0), the password guarding the "
+                "service; an empty list lets nobody connect.",
                 "item_fields": {
                     "ip": sf.field("Address", "The IP address or CIDR range.",
                                    format=sf.FORMAT_IP_OR_CIDR, required=True),
@@ -554,8 +563,8 @@ class MariadbCloud(v.Vendor):
             body["nodes"] = settings["nodes"]
         if settings.get("storage_gb") is not None:
             body["storage"] = settings["storage_gb"]
-        if settings.get("allowed_ips") not in (None, "", []):
-            body["allow_list"] = _allow_list(settings["allowed_ips"])
+        allowed_ips = settings.get("allowed_ips")
+        body["allow_list"] = _allow_list(DEFAULT_ALLOWED_IPS if allowed_ips in (None, "") else allowed_ips)
         vendor_settings.pop("service_type", None)
         vendor_tags = vendor_settings.pop("tags", None) or {}
         body.update(vendor_settings)
@@ -593,6 +602,24 @@ class MariadbCloud(v.Vendor):
         # for a while before it starts
         scaling = any(key in settings for key in ("size", "nodes", "storage_gb"))
         return {**obj, "status": "pending_scale"} if scaling else obj
+
+    @staticmethod
+    def _address_managed_mariadb_services(obj: dict):
+        """The service's host and its read-write port, or None before it has them."""
+        properties = obj.get("properties") or {}
+        for endpoint in properties.get("endpoints") or []:
+            host = endpoint.get("fqdn") or properties.get("fqdn")
+            ports = endpoint.get("ports") or {}
+            port = ports.get("readwrite") or next(iter(ports.values()), None)
+            if host and port:
+                return {"host": host, "port": port}
+        return None
+
+    def _credentials_managed_mariadb_services(self, obj: dict):
+        answer = self.client.get(f"{PROVISIONING}/services/{obj['id']}/security/credentials")
+        if not isinstance(answer, dict) or not answer.get("username") or answer.get("password") is None:
+            return None
+        return {"user": answer["username"], "password": answer["password"]}
 
     def _status_managed_mariadb_services(self, obj: dict) -> dict:
         return self._service(self.client.get(f"{PROVISIONING}/services/{obj['id']}"))

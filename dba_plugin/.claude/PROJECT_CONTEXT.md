@@ -149,6 +149,19 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     service's own topology; one no longer offered rules no value out, since
     `validate_settings` fills the choices of what the object has too). A failed options lookup offers nothing, so
     validation then refuses any value for that topology.
+  - `allowed_ips` defaults to `0.0.0.0/0` (`DEFAULT_ALLOWED_IPS`) for every
+    topology: without it a service is created with an allow list of anyone,
+    `[]` sends an empty one (nobody). User decision 2026-12-11.
+  - `connection_address` / `connection_credentials` (`lib/vendor.py`,
+    `_address_<type>` / `_credentials_<type>`): where to connect to a MariaDB
+    server an object is (MariaDB Cloud: the endpoint's fqdn and `readwrite`
+    port) and its account (`/security/credentials` `username`, `password`).
+    Credentials are only for in-process callers storing the password in the
+    secret store - never returned by a function, task result or message.
+    `operations.create_object(on_ready=)` and `delete_object(on_deleted=)`
+    run a caller's hook in the task once the object is ready / gone (a
+    failure is a task warning); the MCP plugin uses them to store and drop the
+    connection (`mcp_plugin/.claude/context/dba.md`).
   - The API description (`apidocs.skysql.com/openapi.json`) is not reliable on
     required fields: it says `nodes` does not apply to es-single.
 

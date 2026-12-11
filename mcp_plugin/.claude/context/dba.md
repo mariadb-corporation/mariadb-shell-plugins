@@ -29,6 +29,17 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `dba.delete_vendor_object`,
   with the `GUI:` keys. Names: `dba.<verb>_<rest>` (`dba.list.vendor.objects`
   -> `dba.list_vendor_objects`).
+- **A created MariaDB server becomes a connection** (plan agreed
+  2026-12-11): `dba.create_vendor_object` passes
+  `on_ready=store_connection(kind)` - the `GUI` kind with `--gui` (the user
+  grants agents access in the extension), else `MCP` - which asks the vendor's
+  `connection_address` and `connection_credentials`, stores
+  `mariadb://<user>@<host>:<port>` with the password in the secret store,
+  filed in `/<vendor display name>` with the object's name as caption, and adds
+  only `connection` (the URI) to the task result. `dba.delete_vendor_object`
+  passes `on_deleted=drop_connections`, which drops every stored connection of
+  any kind at that host and port once the object is gone - not when the delete
+  fails. Objects without an address (VMs) get none.
 - **Create, update and delete start a task** owned by the client
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.

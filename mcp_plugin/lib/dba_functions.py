@@ -29,6 +29,14 @@ dba plugin is installed. What a client gets depends on who it is:
   ``mcp setup --setDbaApiKey`` stores. An agent can neither store a key nor
   create, update or delete anything that costs money or holds data.
 
+A MariaDB server created - a MariaDB Cloud service - becomes a configured
+connection once it is ready, so that ``db.connect`` opens it at once: its
+password goes from the vendor straight into the secret store, and the task's
+result names only the connection's URI. It is stored for the client that
+created it - an agent's in the shared MCP list, the extension's in its own,
+where the user may grant agents access - and filed in a folder named after
+the vendor. Deleting the server drops every connection to it, once it is gone.
+
 A multi-tenant server does not serve this group (see
 ``general.MULTI_TENANT_FUNCTION_GROUPS``): the keys are the server's, not a
 user's, so every user would reach the same vendor accounts.
@@ -36,10 +44,55 @@ user's, so every user would reach the same vendor accounts.
 
 # cSpell:ignore mysqlsh MariaDB
 
+import urllib.parse
 from typing import Optional, Union
 
-from mcp_plugin.lib import general, tasks
+from mcp_plugin.lib import config, general, tasks
 from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+
+
+def _connection_uri(user: str, address: dict) -> str:
+    """The URI of a connection to a created server's account."""
+    return (
+        f"{config.DEFAULT_CONNECTION_SCHEME}://{urllib.parse.quote(str(user), safe='')}"
+        f"@{address['host']}:{address['port']}"
+    )
+
+
+def store_connection(kind: str):
+    """A create task's ``on_ready``: stores the connection to the server created, of the kind given.
+
+    The password goes from the vendor into the secret store and nowhere
+    else; the task's result gets the URI as ``connection``. Nothing for an
+    object that is no MariaDB server, or whose vendor gives no account.
+    """
+
+    def on_ready(vendor, object_type, obj) -> Optional[dict]:
+        address = vendor.connection_address(object_type, obj)
+        credentials = address and vendor.connection_credentials(object_type, obj)
+        if not credentials:
+            return None
+        uri = _connection_uri(credentials["user"], address)
+        config.store_connection(
+            uri, credentials["password"], kind, path=f"/{vendor.display_name}", caption=obj.get("name")
+        )
+        config.drop_superseded_spellings(uri, kind)
+        return {"connection": uri}
+
+    return on_ready
+
+
+def drop_connections(vendor, object_type, obj) -> None:
+    """A delete task's ``on_deleted``: drops every stored connection to the server deleted, of any kind."""
+    address = vendor.connection_address(object_type, obj)
+    if not address:
+        return
+    host, port = str(address["host"]).lower(), int(address["port"])
+    for kind in config.SUPPORTED_CONNECTION_KINDS:
+        for uri in config.list_stored_connection_uris(kind):
+            parsed = config.parse_connection_uri(uri) or {}
+            if str(parsed.get("host") or "").lower() == host and int(parsed.get("port") or 0) == port:
+                config.delete_connection(uri, kind)
 
 
 def register_dba_tools(server, function_groups=()) -> None:
@@ -266,13 +319,17 @@ def register_dba_tools(server, function_groups=()) -> None:
             The task_id and status of the task. Follow it with task.get: it
             reports the vendor's status of the object as it changes, and
             ends once the object is ready to use, with the object as its
-            result. Cancelling it with task.cancel stops the waiting, not
-            the vendor.
+            result. For a MariaDB server, such as a MariaDB Cloud service,
+            the result's connection is the URI of the connection stored for
+            it, which db.connect opens; its password is never shown.
+            Cancelling it with task.cancel stops the waiting, not the
+            vendor.
         """
         owner = tasks.owner(general.get_client_identity(ctx))
         return _run(
             lambda: operations.create_object(
-                vendor_name, object_type, settings, project, context, owner
+                vendor_name, object_type, settings, project, context, owner,
+                on_ready=store_connection(config.CONNECTION_KIND_GUI if gui else config.CONNECTION_KIND_MCP),
             )
         )
 
@@ -328,11 +385,14 @@ def register_dba_tools(server, function_groups=()) -> None:
             The task_id and status of the task. Follow it with task.get: it
             ends once the vendor no longer lists the object, with the object
             as it was and what the vendor reported as its result. Deleting a
-            VM keeps the volumes attached to it.
+            VM keeps the volumes attached to it. Deleting a MariaDB server,
+            such as a MariaDB Cloud service, drops the connections stored
+            for it once it is gone.
         """
         owner = tasks.owner(general.get_client_identity(ctx))
         return _run(
             lambda: operations.delete_object(
-                vendor_name, object_type, object_name, project, context, owner
+                vendor_name, object_type, object_name, project, context, owner,
+                on_deleted=drop_connections,
             )
         )

@@ -23,6 +23,7 @@ registered with the dba plugin for the test, so nothing reaches a network.
 
 # cSpell:ignore mysqlsh MariaDB mcpserver
 
+import json
 import sys
 import time
 from types import SimpleNamespace
@@ -40,7 +41,7 @@ from dba_plugin.dba_core.lib import api_keys, object_types, operations, vendor a
 
 from mysqlsh import task_manager
 
-from mcp_plugin.lib import dba_functions, general, server, setup_cli, tasks
+from mcp_plugin.lib import config, dba_functions, general, server, setup_cli, tasks
 import mcp_plugin.tests.unit.helpers as helpers
 
 READ_TOOLS = {
@@ -83,6 +84,9 @@ class StubVendor(vendor_lib.Vendor):
     opened_with = []
     deployed = []
     gone = []
+    # where a vm's MariaDB server listens, for the connection tests; None for none
+    address = None
+    credentials = {"user": "app@admin", "password": "s3cret-pw"}
     settings_fields = {"vms": {"labels": {"is_updatable": True}}}
 
     def __init__(self, api_key=None, project=None):
@@ -111,6 +115,14 @@ class StubVendor(vendor_lib.Vendor):
         StubVendor.gone.append(obj["id"])
         return {"status": "deleting"}
 
+    def _address_vms(self, obj):
+        return StubVendor.address
+
+    def _credentials_vms(self, obj):
+        if isinstance(StubVendor.credentials, Exception):
+            raise StubVendor.credentials
+        return StubVendor.credentials
+
 
 @pytest.fixture
 def stub_vendor(monkeypatch):
@@ -121,6 +133,8 @@ def stub_vendor(monkeypatch):
     StubVendor.opened_with = []
     StubVendor.deployed = []
     StubVendor.gone = []
+    StubVendor.address = None
+    StubVendor.credentials = {"user": "app@admin", "password": "s3cret-pw"}
     task_manager.clear()
     operations.close_vendors()
 
@@ -255,6 +269,111 @@ def test_the_instructions_tell_an_agent_not_to_ask_for_a_key():
     assert "Never ask the user for a cloud vendor's API key" in instructions
     assert "--setDbaApiKey=<vendor>" in instructions
     assert "API key" not in server.server_instructions(["db"])
+
+
+# --- the connection to a MariaDB server created ------------------------------
+
+ADDRESS = {"host": "db2.stub.example", "port": 3306}
+URI = "mariadb://app%40admin@db2.stub.example:3306"
+
+
+@pytest.fixture
+def no_connections():
+    """No stored connections for the test; those there were come back after it."""
+    saved = helpers.backup_connections()
+    helpers.clear_connections()
+    try:
+        yield
+    finally:
+        helpers.clear_connections()
+        helpers.restore_connections(saved)
+
+
+def _stored(kind):
+    return {
+        uri: (config.get_connection_password(uri, kind), config.get_connection_details(uri, kind))
+        for uri in config.list_stored_connection_uris(kind)
+    }
+
+
+def test_a_server_created_by_the_extension_is_stored_as_its_connection(stub_vendor, gui_mode, no_connections):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    stub_vendor.address = ADDRESS
+    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+
+    assert ended["status"] == "completed"
+    assert ended["result"]["connection"] == URI
+    # the password goes into the secret store, and nowhere the client could read it
+    assert "s3cret-pw" not in json.dumps(ended, default=str)
+    stored = _stored(config.CONNECTION_KIND_GUI)
+    assert list(stored) == [URI]
+    password, details = stored[URI]
+    assert password == "s3cret-pw"
+    assert (details.get("path"), details.get("caption")) == ("/Stub Cloud", "db2")
+    # the user grants agents access to it in the extension
+    assert _stored(config.CONNECTION_KIND_MCP) == {}
+
+
+def test_a_server_created_for_an_agent_is_stored_in_the_mcp_list(stub_vendor, no_connections):
+    api_keys.store_api_key("stubcloud", "mcp-key", context=api_keys.CONTEXT_MCP)
+    stub_vendor.address = ADDRESS
+    started = operations.create_object(
+        "stubcloud", "vms", {"name": "db2"}, context=api_keys.CONTEXT_MCP,
+        owner=tasks.owner(general.get_client_identity(STDIO)),
+        on_ready=dba_functions.store_connection(config.CONNECTION_KIND_MCP),
+    )
+    assert _ended(started)["result"]["connection"] == URI
+    assert config.get_connection_password(URI, config.CONNECTION_KIND_MCP) == "s3cret-pw"
+
+
+def test_no_connection_for_an_object_that_is_no_server(stub_vendor, gui_mode, no_connections):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    assert ended["status"] == "completed" and "connection" not in ended["result"]
+    assert _stored(config.CONNECTION_KIND_GUI) == {}
+
+
+def test_a_connection_that_cannot_be_stored_only_warns(stub_vendor, gui_mode, no_connections):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    stub_vendor.address = ADDRESS
+    stub_vendor.credentials = vendor_lib.DbaError("HTTP 403 (error): forbidden")
+    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+
+    assert ended["status"] == "completed" and "connection" not in ended["result"]
+    assert "HTTP 403 (error): forbidden" in json.dumps(ended, default=str)
+    assert _stored(config.CONNECTION_KIND_GUI) == {}
+
+
+def test_deleting_a_server_drops_its_connections(stub_vendor, gui_mode, no_connections):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    stub_vendor.address = {"host": "DB2.stub.example", "port": 3306}
+    config.store_connection(URI, "pw", config.CONNECTION_KIND_GUI)
+    config.store_connection("mariadb://admin@db2.stub.example:3306", "pw", config.CONNECTION_KIND_MCP)
+    config.store_connection("mariadb://admin@db2.stub.example:3307", "pw", config.CONNECTION_KIND_MCP)
+    config.store_connection("mariadb://admin@other.example:3306", "pw", config.CONNECTION_KIND_MCP)
+
+    ended = _ended(_tools()["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))
+
+    assert ended["status"] == "completed"
+    assert _stored(config.CONNECTION_KIND_GUI) == {}
+    assert sorted(_stored(config.CONNECTION_KIND_MCP)) == [
+        "mariadb://admin@db2.stub.example:3307", "mariadb://admin@other.example:3306",
+    ]
+
+
+def test_a_failed_delete_keeps_the_connections(stub_vendor, gui_mode, no_connections, monkeypatch):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    stub_vendor.address = ADDRESS
+    config.store_connection(URI, "pw", config.CONNECTION_KIND_GUI)
+
+    def refuse(self, obj):
+        raise vendor_lib.DbaError("Stub Cloud refuses")
+
+    monkeypatch.setattr(StubVendor, "_delete_vms", refuse)
+    ended = _ended(_tools()["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))
+
+    assert ended["status"] == "failed"
+    assert list(_stored(config.CONNECTION_KIND_GUI)) == [URI]
 
 
 # --- mcp setup ----------------------------------------------------------------

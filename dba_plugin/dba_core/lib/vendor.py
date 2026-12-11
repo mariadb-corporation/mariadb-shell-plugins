@@ -1161,6 +1161,26 @@ class Vendor:
             return labels
         return {**(labels or {}), PROJECT_LABEL: self.project}
 
+    def connection_address(self, object_type: str, obj: dict) -> Optional[dict]:
+        """Where to connect to the MariaDB server an object is: ``host`` and ``port``.
+
+        None for an object that is no MariaDB server - a VM - or that does
+        not say yet. See ``_address_<type>``. Asks the vendor nothing.
+        """
+        method = getattr(self, f"_address_{types.check_object_type(object_type)}", None)
+        return method(obj) if callable(method) else None
+
+    def connection_credentials(self, object_type: str, obj: dict) -> Optional[dict]:
+        """The account to connect to the MariaDB server an object is with: ``user`` and ``password``.
+
+        Only for code in this process that puts the password straight into
+        the secret store: no plugin function, MCP tool, task result, task
+        message or log may report it. None where the vendor has no account
+        to give. See ``_credentials_<type>``.
+        """
+        method = getattr(self, f"_credentials_{types.check_object_type(object_type)}", None)
+        return method(obj) if callable(method) else None
+
     def current_status(self, object_type: str, obj: dict) -> dict:
         """The current status of an object found or created before, by its id.
 
