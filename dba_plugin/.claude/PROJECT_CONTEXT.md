@@ -149,14 +149,21 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     service's own topology; one no longer offered rules no value out, since
     `validate_settings` fills the choices of what the object has too). A failed options lookup offers nothing, so
     validation then refuses any value for that topology.
-  - Free objects (user decision 2026-12-11): `Vendor.is_free_to_create(type,
+  - "Free" objects (user decision 2026-12-11) are pay-per-use at their smallest,
+    with no fixed charge - not free of cost: `Vendor.is_free_to_create(type,
     checked settings)` / `is_free(type, obj)` via `_free_to_create_<type>` /
     `_free_<type>`, billed (False) without one. MariaDB Cloud: free when the
     topology's service type as MariaDB Cloud lists it (`_service_type(topology,
     {})`, one `/topologies` GET; a `vendor_settings.service_type` counts for
     nothing, so an unlisted topology is billed), or the service's
     `service_type`, is `transactional_serverless`; a `vendor_settings.topology`
-    other than the checked one is billed (it reaches the request over it).
+    other than the checked one is billed (it reaches the request over it), and
+    so is a create given `storage_gb` other than the topology's smallest listed
+    size (`_default_storage`) or `size`, `nodes` or `storage` in
+    `vendor_settings`. The billing API (`/billing/v1/offerings/{id}/prices`,
+    needs `provider` and `region`) shows why: serverless bills compute in
+    MCU-hours past a monthly free allowance ($25 commit beyond it) and storage
+    per GB-hour from the first GB; size and nodes are no serverless meters.
     Hetzner/UpCloud have none (billed). `operations.create_object(free_only=)` /
     `delete_object(free_only=)` raise `BilledObjectError` (a `DbaError`, via
     `_refuse_billed`) for a billed object before any task starts; delete's
@@ -189,10 +196,13 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   group's `__init__.py`, links to `dba_core` and the chosen vendors), so
   `--vendors` keeps the others out of the shell.
 - Deployment tests: `--deploy-free` runs the tests marked `deploy_free`
-  (objects the vendor does not bill), `--deploy` those and the `deploy` ones
+  (pay-per-use objects at their smallest), `--deploy` those and the `deploy` ones
   (billed); without either they are skipped. MariaDB Cloud's suite
   (`vendor_mariadb_cloud/tests/unit/test_mariadb_cloud_deploy.py`) creates one
-  service at a time through the operations' tasks: serverless (`deploy_free`);
+  service at a time through the operations' tasks: serverless (`deploy_free`;
+  created and deleted with the MCP tools' hooks when `mcp_plugin` is on the
+  plugins path: a session opens on the stored MCP connection, which the delete
+  drops - the run's own config home keeps it out of the user's connections);
   es-single with all defaults, allow list replaced, storage grown to the next
   listed size; es-replica; galera, skipped where the tier is offered no Galera
   size. Cleanup: labels `dba_test_run` / `dba_test_started` + project
@@ -253,9 +263,6 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
-7. Unverified: whether MariaDB Cloud bills a serverless service differently
-   when `vendor_settings` passes `size`, `nodes` or `storage`; the free check
-   does not look at them.
 
 ## Gotchas / things not to repeat
 

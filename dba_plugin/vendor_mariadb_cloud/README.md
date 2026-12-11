@@ -95,10 +95,13 @@ dba.set.api_key("mariadb_cloud", "<key>")
 (`dba.set.apiKey('mariadb_cloud', key)` in JavaScript mode.) For an MCP server
 run `mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaApiKeyStdin`.
 
-An agent talking to that MCP server may create and delete serverless services, which
-MariaDB Cloud does not bill (a topology of the service type `transactional_serverless`).
-Dedicated services are billed: an agent gets them only once the user allowed billed
-objects with `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`.
+An agent talking to that MCP server may create and delete serverless services (a
+topology of the service type `transactional_serverless`) at their smallest: the smallest
+storage size the topology lists, or none given, and no `size`, `nodes` or `storage` in
+`vendor_settings`. They are pay-per-use, not free: MariaDB Cloud's billing API lists
+compute by the MCU-hour beyond a monthly free allowance (then with a monthly commit), and
+storage by the GB-hour from the first GB. Dedicated services, and larger serverless ones,
+need the user's consent: `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`.
 
 ## Database credentials
 

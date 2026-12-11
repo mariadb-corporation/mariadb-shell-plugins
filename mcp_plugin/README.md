@@ -116,7 +116,7 @@ nothing else. Run `mariadb-shell -- mcp setup --help` for the generated list.
 | `--dbaProject=<name>` | The project the key of `--setDbaApiKey` or `--deleteDbaApiKey` is for (default `default`). |
 | `--dbaApiKeyEnv=<VARNAME>` | Read the API key from the *named* environment variable. |
 | `--dbaApiKeyStdin` | Read the API key from the first line of stdin. |
-| `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects the vendors bill, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only free ones, such as a MariaDB Cloud serverless service. A running server follows from its next call. |
+| `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
 | `--extensionGroups=<list>` | The [extension groups](#tools-of-other-shell-plugins-extension-groups) a server serves when started without `--functionGroups`. Empty serves none. |
 | `--nonInteractive` | Never prompt; a missing password is an error, not a question. |
 | `--show` | Print the configuration and do nothing else. |

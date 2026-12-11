@@ -1162,7 +1162,8 @@ class Vendor:
         return {**(labels or {}), PROJECT_LABEL: self.project}
 
     def is_free_to_create(self, object_type: str, settings: dict) -> bool:
-        """Whether the vendor bills nothing for an object created with these settings.
+        """Whether an object created with these settings needs no consent to costs:
+        pay-per-use at its smallest, with no fixed charge.
 
         ``_free_to_create_<type>(settings)`` decides, given the settings as
         :meth:`check_create_settings` returns them; without one an object is
@@ -1172,7 +1173,7 @@ class Vendor:
         return bool(method(settings)) if callable(method) else False
 
     def is_free(self, object_type: str, obj: dict) -> bool:
-        """Whether the vendor bills nothing for an object deployed.
+        """Whether an object deployed is pay-per-use, with no fixed charge.
 
         ``_free_<type>(obj)`` decides; without one an object is billed.
         """

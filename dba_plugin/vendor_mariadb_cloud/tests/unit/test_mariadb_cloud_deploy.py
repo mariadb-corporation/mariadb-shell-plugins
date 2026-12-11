@@ -15,8 +15,8 @@
 
 """Real deployments at MariaDB Cloud.
 
-The serverless service, which MariaDB Cloud does not bill, is deployed with
---deploy-free; every service, the billed ones too, with --deploy:
+The serverless service, pay-per-use at its smallest, is deployed with
+--deploy-free; every service, those with fixed costs too, with --deploy:
 
     DBA_TEST_MARIADB_CLOUD_API_KEY="$(cat <key file>)" \\
         mariadb-shell --py -f run_tests.py --vendors=mariadb_cloud --deploy-free -k deploy
@@ -49,6 +49,7 @@ service but the serverless one (HTTP 402 without one).
 # cSpell:ignore mysqlsh MariaDB
 
 import atexit
+import functools
 import os
 import time
 import uuid
@@ -273,13 +274,13 @@ def _settings(offer: dict, name: str, topology: str, **more) -> dict:
     }
 
 
-def _create(settings: dict) -> dict:
+def _create(settings: dict, on_ready=None) -> dict:
     """Validates the settings, then creates the service and waits until it is ready."""
     checked = operations.validate_settings(VENDOR, TYPE, settings, PROJECT)
     assert checked["valid"], checked["errors"]
     _log(f"creating '{settings['name']}' ({settings['topology']})")
     started = time.monotonic()
-    service = _completed(operations.create_object(VENDOR, TYPE, settings, PROJECT))
+    service = _completed(operations.create_object(VENDOR, TYPE, settings, PROJECT, on_ready=on_ready))
     _log(f"'{settings['name']}' is ready after {time.monotonic() - started:.0f} s")
     assert service["state"] == v.STATE_READY
     assert service["name"] == settings["name"]
@@ -289,9 +290,9 @@ def _create(settings: dict) -> dict:
     return service
 
 
-def _delete(name: str) -> None:
+def _delete(name: str, on_deleted=None) -> None:
     """Deletes the service through the delete task and checks it is gone."""
-    result = _completed(operations.delete_object(VENDOR, TYPE, name, PROJECT))
+    result = _completed(operations.delete_object(VENDOR, TYPE, name, PROJECT, on_deleted=on_deleted))
     assert result["deleted"]["name"] == name
     assert name not in [s["name"] for s in operations.list_objects(VENDOR, TYPE, project=PROJECT)]
     _log(f"'{name}' is gone")
@@ -313,15 +314,42 @@ def _found(name: str) -> dict:
 @pytest.mark.deploy_free
 def test_deploy_a_serverless_service(cloud, deployment, offer):
     """The cheapest service: its topology alone makes it serverless, and it takes no size.
-    Given no allowed_ips, anyone may connect - with the account the API gives for it."""
+    Given no allowed_ips, anyone may connect - with the account the API gives for it.
+
+    Created and deleted with the hooks the MCP tools pass, as an agent would: the
+    create stores an MCP connection a session opens on, the delete drops it."""
+    dba_functions = pytest.importorskip("mcp_plugin.lib.dba_functions", reason="the mcp plugin is not on the plugins path")
+    from mcp_plugin.lib import config
+
+    kind = config.CONNECTION_KIND_MCP
     name = deployment("sls")
-    service = _create(_settings(offer, name, "serverless-standalone"))
+    service = _create(
+        _settings(offer, name, "serverless-standalone"),
+        on_ready=functools.partial(dba_functions.store_connection, kind),
+    )
     assert _prop(service, "service_type") == "transactional_serverless"
+    uri = service.get("connection")
+    assert uri, f"the create stored no connection: {sorted(service)}"
+    assert uri in config.list_stored_connection_uris(kind)
     found = _found(name)
     assert _prop(found, "service_type") == "transactional_serverless"
     assert "0.0.0.0/0" in [ip for endpoint in _prop(found, "endpoints") for ip in endpoint.get("allowed_ips") or ()]
     _connects(cloud, found)
-    _delete(name)
+    _connects_stored(uri, kind)
+    _delete(name, on_deleted=dba_functions.drop_connections)
+    assert uri not in config.list_stored_connection_uris(kind), "the delete left the connection stored"
+
+
+def _connects_stored(uri: str, kind: str) -> None:
+    """A session opens on the stored connection, with the password from the secret store; it is never shown."""
+    from mysqlsh.globals import shell
+    from mcp_plugin.lib import config
+
+    session = shell.open_session(uri, config.get_connection_password(uri, kind))
+    try:
+        assert session.run_sql("SELECT 1").fetch_one()[0] == 1
+    finally:
+        session.close()
 
 
 def _connects(cloud, found: dict) -> None:

@@ -24,10 +24,10 @@ dba plugin is installed. What a client gets depends on who it is:
   offerings, the settings to create objects with and their validation,
   deployed objects and their status - and creating and deleting, with the
   MCP API keys that ``mcp setup --setDbaApiKey`` stores. An agent creates and
-  deletes only objects the vendor does not bill (``Vendor.is_free_to_create``,
-  ``Vendor.is_free``), such as a MariaDB Cloud serverless service, unless
-  the user allowed billed ones with ``mcp setup
-  --allowDbaBilledObjects=true``. It can neither store a key nor change an
+  deletes only objects that are pay-per-use at their smallest
+  (``Vendor.is_free_to_create``, ``Vendor.is_free``), such as a MariaDB Cloud
+  serverless service, unless the user allowed ones with fixed or larger costs
+  with ``mcp setup --allowDbaBilledObjects=true``. It can neither store a key nor change an
   object.
 
 Creating, updating and deleting start a background task of the client and
@@ -60,7 +60,7 @@ from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
 
 # What an agent refused a billed object is told: the user's switch, not the agent's.
 BILLED_HINT = (
-    "The user can let agents create and delete billed objects with "
+    "The user can let agents create and delete objects with fixed or larger costs with "
     "`mariadb-shell -- mcp setup --allowDbaBilledObjects=true`; do not run it yourself."
 )
 
@@ -315,8 +315,10 @@ def register_dba_tools(server, function_groups=()) -> None:
     ) -> dict:
         """Starts creating an object, such as a VM, at a vendor, as a background task.
 
-        An agent may create only objects the vendor does not bill, such as a
-        MariaDB Cloud serverless service, unless the user allowed billed ones.
+        An agent may create only pay-per-use objects at their smallest, with no
+        fixed charge, such as a MariaDB Cloud serverless service with the smallest
+        storage size (it costs what it uses beyond the vendor's free allowance),
+        unless the user allowed objects with fixed or larger costs.
 
         Args:
             vendor_name: The vendor.
@@ -356,8 +358,9 @@ def register_dba_tools(server, function_groups=()) -> None:
     ) -> dict:
         """Starts deleting an object, such as a VM, at a vendor, as a background task.
 
-        An agent may delete only objects the vendor does not bill, such as a
-        MariaDB Cloud serverless service, unless the user allowed billed ones.
+        An agent may delete only pay-per-use objects, such as a MariaDB Cloud
+        serverless service, unless the user allowed objects with fixed or larger
+        costs.
 
         Args:
             vendor_name: The vendor.

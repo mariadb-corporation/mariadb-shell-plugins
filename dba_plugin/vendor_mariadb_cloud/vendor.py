@@ -604,17 +604,25 @@ class MariadbCloud(v.Vendor):
         return {**obj, "status": "pending_scale"} if scaling else obj
 
     def _free_to_create_managed_mariadb_services(self, settings: dict) -> bool:
-        """A serverless service is free: its topology's service type, as MariaDB Cloud
-        lists it, says so. A service_type given in vendor_settings counts for nothing
-        here, so that a topology not listed is billed whatever it claims. Nor may
-        vendor_settings name another topology: it is passed into the request over
-        the checked one, so the service would get that topology instead."""
+        """A serverless service at its smallest needs no consent to costs: it is
+        pay-per-use - compute beyond MariaDB Cloud's monthly free allowance, storage
+        by the GB-hour - with no fixed charge. Its topology's service type, as
+        MariaDB Cloud lists it, must say serverless: a service_type given in
+        vendor_settings counts for nothing here, so a topology not listed is billed
+        whatever it claims. Its storage must be the smallest the topology lists (or
+        left to MariaDB Cloud), since storage is billed by the GB. And
+        vendor_settings, passed into the request over the checked settings, may not
+        name another topology, nor a size, nodes or storage."""
         topology = str(settings["topology"])
-        given = (settings.get("vendor_settings") or {}).get("topology")
-        if given is not None and str(given).lower() != topology.lower():
+        given = settings.get("vendor_settings") or {}
+        if given.get("topology") is not None and str(given["topology"]).lower() != topology.lower():
             return False
-        service_type = self._service_type(topology, {})
-        return str(service_type).lower() == SERVERLESS_SERVICE_TYPE
+        if any(key in given for key in ("size", "nodes", "storage")):
+            return False
+        if str(self._service_type(topology, {})).lower() != SERVERLESS_SERVICE_TYPE:
+            return False
+        storage = settings.get("storage_gb")
+        return storage is None or storage == self._default_storage(topology)
 
     @staticmethod
     def _free_managed_mariadb_services(obj: dict) -> bool:

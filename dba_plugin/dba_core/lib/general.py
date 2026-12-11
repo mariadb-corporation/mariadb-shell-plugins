@@ -30,7 +30,7 @@ class DbaError(Exception):
 
 
 class BilledObjectError(DbaError):
-    """An object the vendor bills, where only objects it does not bill may be created or deleted.
+    """An object with fixed or larger costs, where only pay-per-use objects at their smallest may be created or deleted.
 
     The MCP server's agents get it unless the user allowed them billed
     objects (``mcp setup --allowDbaBilledObjects``).
