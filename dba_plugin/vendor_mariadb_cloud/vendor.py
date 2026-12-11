@@ -40,7 +40,10 @@ an agent's transcript. The user reads them in the portal.
 # cSpell:ignore mysqlsh MariaDB skysql maxscale nlb privatelink privateconnect
 
 import datetime
+import functools
 import ipaddress
+import re
+import urllib.parse
 
 from dba_plugin.dba_core.lib import object_types as types, rest_client, vendor as v, vendors
 from dba_plugin.dba_core.lib import settings_fields as sf
@@ -61,7 +64,8 @@ DEFAULT_SERVICE_TYPE = "transactional"
 # service type, and a new service gets the one of its topology. The API
 # refuses a service_type filter with an underscore, so the topologies are
 # listed unfiltered and kept by this. Serverless services have no sizes.
-SERVICE_TYPES = (DEFAULT_SERVICE_TYPE, "transactional_serverless")
+SERVERLESS_SERVICE_TYPE = "transactional_serverless"
+SERVICE_TYPES = (DEFAULT_SERVICE_TYPE, SERVERLESS_SERVICE_TYPE)
 
 # A service in this status is gone; the API may still list it for a while.
 RETIRED = "retired"
@@ -105,6 +109,25 @@ def _endpoints(service: dict) -> list:
         }
         compact.append({key: value for key, value in entry.items() if _value(value) is not None})
     return compact
+
+
+def _amount(text) -> float:
+    """The number in a size's cpu or ram text, e.g. 8 for '8 GB'; unknown sorts last."""
+    match = re.search(r"\d+(?:\.\d+)?", str(text or ""))
+    return float(match.group()) if match else float("inf")
+
+
+def _offered(size) -> bool:
+    """Whether a size of a listing can be chosen: it has a name and is not inactive."""
+    return isinstance(size, dict) and bool(size.get("name")) and size.get("is_active") is not False
+
+
+def _or_none(call):
+    """A lookup's answer, or None where the API refused it."""
+    try:
+        return call()
+    except rest_client.VendorApiError:
+        return None
 
 
 def _tags(tags) -> dict:
@@ -161,8 +184,9 @@ class MariadbCloud(v.Vendor):
             "size": {"is_updatable": True},
             "nodes": {"is_updatable": True},
             "storage_gb": {"is_updatable": True,
-                           "description": "The storage size in GB, within the provider's "
-                           "storage_gb_min and storage_gb_max."},
+                           "description": "The storage size in GB: one of the sizes MariaDB Cloud "
+                           "lists for the topology, within the provider's storage_gb_min and "
+                           "storage_gb_max."},
             "allowed_ips": {
                 "is_updatable": True,
                 "description": "The IP addresses or CIDR ranges allowed to connect: a bare "
@@ -265,6 +289,47 @@ class MariadbCloud(v.Vendor):
             )
         return listed or given or DEFAULT_SERVICE_TYPE
 
+    def _topology_options(self, topology: str, kind: str) -> dict:
+        """A topology's ``nodes`` or ``storage-sizes`` options for the organization's tier, or {}."""
+        answer = self.client.get(f"{PROVISIONING}/topologies/{urllib.parse.quote(topology, safe='')}/{kind}")
+        return answer[0] if isinstance(answer, list) and answer and isinstance(answer[0], dict) else {}
+
+    def _default_storage(self, topology: str):
+        listed = self._topology_options(topology, "storage-sizes").get("storage_sizes")
+        if not isinstance(listed, list):
+            return None
+        sizes = [size for size in listed if isinstance(size, int) and not isinstance(size, bool)]
+        return min(sizes) if sizes else None
+
+    def _default_size(self, topology: str, provider: str, architecture=None):
+        """The active size with the least memory, then CPUs, for a topology on a provider."""
+        query = {"type": "server", "topology": topology, "provider": provider}
+        if architecture:
+            query["architecture"] = architecture
+        sizes = [size for size in self._get_all(f"{PROVISIONING}/sizes", query) if _offered(size)]
+        smallest = min(sizes, key=lambda size: (_amount(size.get("ram")), _amount(size.get("cpu"))), default=None)
+        return smallest["name"] if smallest else None
+
+    def _defaults(self, body: dict) -> dict:
+        """What a dedicated service needs that the request leaves out: the topology's
+        default nodes, its smallest storage size and the smallest size offered.
+
+        Serverless services need none of them. The lookups run side by side; one
+        that finds nothing, or fails, leaves its field out for the API to answer.
+        """
+        if str(body["service_type"]).lower() == SERVERLESS_SERVICE_TYPE:
+            return {}
+        # MariaDB Cloud names its topologies in lower case; the setting ignores case
+        topology = str(body["topology"]).lower()
+        lookups = {
+            "nodes": lambda: self._topology_options(topology, "nodes").get("default_nodes"),
+            "storage": lambda: self._default_storage(topology),
+            "size": lambda: self._default_size(topology, body["provider"], body.get("architecture")),
+        }
+        missing = {key: lookup for key, lookup in lookups.items() if _value(body.get(key)) is None}
+        found = v.parallel(*(functools.partial(_or_none, lookup) for lookup in missing.values()))
+        return {key: value for key, value in zip(missing, found) if value is not None}
+
     @staticmethod
     def _service(service: dict) -> dict:
         """A service as a dba object. It carries no credentials."""
@@ -321,7 +386,7 @@ class MariadbCloud(v.Vendor):
 
         sizes = {}
         for size in size_list:
-            if size.get("is_active") is False or not size.get("name"):
+            if not _offered(size):
                 continue
             entry = sizes.setdefault(
                 size["name"],
@@ -414,7 +479,8 @@ class MariadbCloud(v.Vendor):
     def _create_managed_mariadb_services(self, settings) -> dict:
         """Requests a new service and returns it as the API accepted it,
         typically ``pending_create``; it does not wait for it to be ready.
-        Its service type is its topology's (see ``_service_type``)."""
+        Its service type is its topology's (see ``_service_type``); a dedicated
+        one gets the nodes, storage and size it was not given (see ``_defaults``)."""
         settings = self.check_create_settings(types.MANAGED_MARIADB_SERVICES, settings)
         vendor_settings = dict(settings["vendor_settings"])
 
@@ -444,6 +510,7 @@ class MariadbCloud(v.Vendor):
         tags = {**_tags(vendor_tags), **_tags(settings["labels"])}
         if tags:
             body["tags"] = tags
+        body.update(self._defaults(body))
 
         created = self.client.post(f"{PROVISIONING}/services", json=body)
         if not isinstance(created, dict) or not created.get("id"):

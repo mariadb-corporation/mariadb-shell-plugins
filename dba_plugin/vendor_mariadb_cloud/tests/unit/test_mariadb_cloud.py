@@ -319,6 +319,7 @@ def test_a_creation_maps_the_standard_settings(mock_api):
 
 
 def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
+    # no route for the default lookups: they find nothing, so nothing is added
     mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
     cloud.create_object(TYPE, {"name": "small", "provider": "gcp", "location": "us-central1", "topology": "es-single"})
     [request] = mock_api.requests_to("POST", SERVICES)
@@ -330,6 +331,85 @@ def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
         "topology": "es-single",
         "ssl_enabled": True,
     }
+
+
+def _default_routes(mock_api, topology="es-single", nodes=(1,), storage=(100, 200), sizes=None):
+    """MariaDB Cloud's options for a topology, as it lists them for the organization's tier."""
+    mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/nodes",
+                 json=[{"topology": topology, "nodes": list(nodes), "default_nodes": nodes[0]}] if nodes else [])
+    mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/storage-sizes",
+                 json=[{"topology": topology, "storage_sizes": list(storage)}] if storage else [])
+    mock_api.add("GET", "/provisioning/v1/sizes", json=sizes if sizes is not None else [
+        {"name": "sky-4x16", "cpu": "4 vCPU", "ram": "16 GB", "topology": topology},
+        {"name": "sky-2x8", "cpu": "2 vCPU", "ram": "8 GB", "topology": topology},
+        {"name": "sky-2x4", "cpu": "2 vCPU", "ram": "4 GB", "topology": topology, "is_active": False},
+    ])
+
+
+def test_a_dedicated_service_gets_the_nodes_storage_and_size_it_was_not_given(mock_api, cloud):
+    _default_routes(mock_api)
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
+    cloud.create_object(
+        TYPE, {"name": "small", "provider": "gcp", "location": "us-central1", "topology": "es-single",
+               "vendor_settings": {"architecture": "arm64"}},
+    )
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert {key: request["json"].get(key) for key in ("nodes", "storage", "size")} == {
+        "nodes": 1, "storage": 100, "size": "sky-2x8"
+    }
+    [sizes] = mock_api.requests_to("GET", "/provisioning/v1/sizes")
+    assert sizes["params"] == {"type": "server", "topology": "es-single", "provider": "gcp",
+                               "architecture": "arm64", "page_size": "100"}
+
+
+def test_what_was_given_is_not_looked_up(mock_api, cloud):
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "orders"), status=202)
+    cloud.create_object(
+        TYPE, {"name": "orders", "provider": "gcp", "location": "us-central1", "topology": "es-replica",
+               "size": "sky-4x16", "nodes": 2, "vendor_settings": {"storage": 300}},
+    )
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert {key: request["json"][key] for key in ("nodes", "storage", "size")} == {
+        "nodes": 2, "storage": 300, "size": "sky-4x16"
+    }
+    assert mock_api.requests_to("GET", r"/provisioning/v1/(sizes|topologies/.+)") == []
+
+
+def test_a_serverless_service_gets_no_defaults(mock_api, cloud):
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "lean"), status=202)
+    cloud.create_object(
+        TYPE, {"name": "lean", "provider": "gcp", "location": "us-central1", "topology": "serverless-standalone"},
+    )
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert not {"nodes", "storage", "size"} & set(request["json"])
+    assert mock_api.requests_to("GET", r"/provisioning/v1/(sizes|topologies/.+)") == []
+
+
+def test_the_defaults_ignore_case(mock_api, cloud):
+    _default_routes(mock_api)
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
+    cloud.create_object(TYPE, {"name": "small", "provider": "gcp", "location": "x", "topology": "ES-Single"})
+    cloud.create_object(
+        TYPE, {"name": "lean", "provider": "gcp", "location": "x", "topology": "future",
+               "vendor_settings": {"service_type": "Transactional_Serverless"}},
+    )
+    first, second = (r["json"] for r in mock_api.requests_to("POST", SERVICES))
+    assert {key: first.get(key) for key in ("nodes", "storage", "size")} == {
+        "nodes": 1, "storage": 100, "size": "sky-2x8"
+    }
+    assert not {"nodes", "storage", "size"} & set(second)
+
+
+def test_a_topology_without_options_leaves_the_api_to_answer(mock_api, cloud):
+    # galera, where the organization's tier is offered no sizes, nodes or storage sizes
+    _default_routes(mock_api, "galera", nodes=(), storage=(), sizes=[])
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "cluster"), status=202)
+    cloud.create_object(
+        TYPE, {"name": "cluster", "provider": "gcp", "location": "us-central1", "topology": "galera", "nodes": 3},
+    )
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert request["json"]["nodes"] == 3
+    assert not {"storage", "size"} & set(request["json"])
 
 
 @pytest.mark.parametrize(
