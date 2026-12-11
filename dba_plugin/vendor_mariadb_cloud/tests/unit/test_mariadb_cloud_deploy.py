@@ -146,9 +146,11 @@ def _services_of_runs(vendor: MariadbCloud, run=None) -> list:
     ]
 
 
-def _delete_services(vendor: MariadbCloud, services: list) -> list:
-    """Deletes services side by side; returns those that could not be deleted."""
-    deleted = v.parallel(*[lambda service=service: _ensure_deleted(vendor, service) for service in services])
+def _delete_services(vendor: MariadbCloud, services: list, side_by_side: bool = True) -> list:
+    """Deletes services side by side - one after the other at exit, where no
+    thread pool takes work any more; returns those that could not be deleted."""
+    calls = [lambda service=service: _ensure_deleted(vendor, service) for service in services]
+    deleted = v.parallel(*calls) if side_by_side else [call() for call in calls]
     return [service for service, done in zip(services, deleted) if not done]
 
 
@@ -185,13 +187,14 @@ def cloud():
         _log(f"deleting {len(left)} service(s) earlier runs left behind: {[s['name'] for s in left]}")
         _delete_services(vendor, left)
 
-    def sweep():
-        failed = _delete_services(vendor, _services_of_runs(vendor, RUN))
+    def sweep(side_by_side=True):
+        failed = _delete_services(vendor, _services_of_runs(vendor, RUN), side_by_side)
         for service in failed:
             _log(f"LEFT BEHIND, delete it in the portal: '{service['name']}' ({service['id']})")
         return failed
 
-    atexit.register(sweep)
+    # at exit, the thread pools no longer take work: delete one after the other
+    atexit.register(sweep, False)
     operations.set_api_key(VENDOR, key)
     try:
         yield vendor
@@ -348,10 +351,11 @@ def test_deploy_a_single_node_and_change_it(deployment, offer):
         PROJECT,
     ))
     found = _found(name)
-    allowed = sorted(ip for endpoint in _prop(found, "endpoints") for ip in endpoint.get("allowed_ips") or ())
+    allowed = sorted(ip for endpoint in _prop(found, "endpoints") or () for ip in endpoint.get("allowed_ips") or ())
     assert allowed == ["198.51.100.0/24", "203.0.113.9/32"]
 
     storage = _prop(found, "storage_gb")
+    assert storage, f"'{name}' reports no storage_gb"
     _completed(operations.update_object(VENDOR, TYPE, name, {"storage_gb": storage + 10}, PROJECT))
     assert _prop(_found(name), "storage_gb") == storage + 10
 
