@@ -189,6 +189,13 @@ def _topology_route(mock_api):
     )
 
 
+@pytest.fixture(autouse=True)
+def _topologies_listed(request):
+    """Every test with the mock API gets the topologies: a creation reads them too."""
+    if "mock_api" in request.fixturenames:
+        _topology_route(request.getfixturevalue("mock_api"))
+
+
 def _info_routes(mock_api):
     mock_api.add(
         "GET",
@@ -217,7 +224,6 @@ def _info_routes(mock_api):
             {"name": "11.4.5-3", "display_name": "11.4.5", "product": "server", "topology": "galera"},
         ],
     )
-    _topology_route(mock_api)
     mock_api.add(
         "GET",
         "/provisioning/v1/providers",
@@ -270,7 +276,6 @@ def test_the_info_lists_what_can_be_created(mock_api, cloud):
 
 def test_a_creation_maps_the_standard_settings(mock_api):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "orders", status="pending_create"), status=202)
-    _topology_route(mock_api)
 
     vendor = MariadbCloud(api_key=KEY, project="shop")
     created = vendor.create_object(
@@ -315,7 +320,6 @@ def test_a_creation_maps_the_standard_settings(mock_api):
 
 def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
-    _topology_route(mock_api)
     cloud.create_object(TYPE, {"name": "small", "provider": "gcp", "location": "us-central1", "topology": "es-single"})
     [request] = mock_api.requests_to("POST", SERVICES)
     assert request["json"] == {
@@ -396,7 +400,6 @@ def test_a_size_is_validated_with_the_provider_and_topology_chosen(mock_api, clo
 
 def test_the_vendors_own_settings_reach_the_request(mock_api):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "orders", status="pending_create"), status=202)
-    _topology_route(mock_api)
     MariadbCloud(api_key=KEY).create_object(
         TYPE,
         {"name": "orders", "provider": "aws", "location": "us-east-1", "topology": "es-single",
@@ -428,7 +431,6 @@ def test_a_serverless_topology_takes_no_size(mock_api, cloud):
 
 @pytest.mark.parametrize("vendor_settings", [{}, {"service_type": "transactional_serverless"}])
 def test_a_service_gets_the_service_type_of_its_topology(mock_api, cloud, vendor_settings):
-    _topology_route(mock_api)
     mock_api.add("POST", SERVICES, json=_service("dbnew", "lean", status="pending_create"), status=202)
     cloud.create_object(
         TYPE,
@@ -441,7 +443,6 @@ def test_a_service_gets_the_service_type_of_its_topology(mock_api, cloud, vendor
 
 
 def test_a_service_type_contradicting_the_topology_is_refused(mock_api, cloud):
-    _topology_route(mock_api)
     with pytest.raises(DbaError, match="'serverless-standalone' is of the service type 'transactional_serverless'"):
         cloud.create_object(
             TYPE,
@@ -452,7 +453,6 @@ def test_a_service_type_contradicting_the_topology_is_refused(mock_api, cloud):
 
 
 def test_an_unlisted_topology_keeps_the_service_type_given(mock_api, cloud):
-    _topology_route(mock_api)
     mock_api.add("POST", SERVICES, json=_service("dbnew", "new"), status=202)
     cloud.create_object(TYPE, {"name": "new", "provider": "aws", "location": "x", "topology": "future"})
     cloud.create_object(
@@ -467,7 +467,6 @@ def test_an_unlisted_topology_keeps_the_service_type_given(mock_api, cloud):
 
 def test_a_creation_the_api_does_not_report_is_refused(mock_api, cloud):
     mock_api.add("POST", SERVICES, json=None, status=202)
-    _topology_route(mock_api)
     with pytest.raises(DbaError, match="did not report it"):
         cloud.create_object(TYPE, {"name": "a", "provider": "aws", "location": "x", "topology": "t"})
 
@@ -516,7 +515,6 @@ def test_the_status_is_read_fresh(mock_api, cloud):
 )
 def test_the_apis_errors_are_reported(mock_api, cloud, status, body, expected):
     mock_api.add("POST", SERVICES, json=body, status=status)
-    _topology_route(mock_api)
     with pytest.raises(VendorApiError) as error:
         cloud.create_object(TYPE, {"name": "a", "provider": "aws", "location": "x", "topology": "t"})
     assert str(error.value) == f"The MariaDB Cloud API refused POST {SERVICES} with {expected}"

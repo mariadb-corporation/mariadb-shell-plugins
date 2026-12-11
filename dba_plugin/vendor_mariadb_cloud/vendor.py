@@ -235,13 +235,12 @@ class MariadbCloud(v.Vendor):
 
     def _topologies(self) -> list:
         """The topologies of the service types offered, each naming its service_type."""
-        return [
+        topologies = [
             {**topology, "service_type": topology.get("service_type") or DEFAULT_SERVICE_TYPE}
             for topology in self._get_all(f"{PROVISIONING}/topologies")
-            if isinstance(topology, dict)
-            and topology.get("name")
-            and (topology.get("service_type") or DEFAULT_SERVICE_TYPE) in SERVICE_TYPES
+            if isinstance(topology, dict) and topology.get("name")
         ]
+        return [topology for topology in topologies if topology["service_type"] in SERVICE_TYPES]
 
     def _service_type(self, topology: str, vendor_settings: dict) -> str:
         """The service type of a new service: its topology's.
@@ -250,17 +249,15 @@ class MariadbCloud(v.Vendor):
         Cloud does not list the topology, and refused where it contradicts
         the topology's.
         """
-        given = vendor_settings.get("service_type")
-        listed = next(
-            (item["service_type"] for item in self._topologies() if item["name"] == topology), None
-        )
-        if given not in (None, "") and listed and str(given) != listed:
+        given = _value(str(vendor_settings.get("service_type") or ""))
+        listed = {item["name"]: item["service_type"] for item in self._topologies()}.get(topology)
+        if given and listed and given != listed:
             raise SettingError(
                 f"The topology '{topology}' is of the service type '{listed}', not '{given}': "
                 "leave service_type out of vendor_settings, or choose a topology of that type.",
                 ["topology", "vendor_settings"],
             )
-        return listed or (str(given) if given not in (None, "") else DEFAULT_SERVICE_TYPE)
+        return listed or given or DEFAULT_SERVICE_TYPE
 
     @staticmethod
     def _service(service: dict) -> dict:
