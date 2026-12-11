@@ -196,6 +196,21 @@ def _topologies_listed(request):
         _topology_route(request.getfixturevalue("mock_api"))
 
 
+def _option_routes(mock_api):
+    """The node counts and storage sizes of the mock topologies; galera is offered none."""
+    for topology, nodes, default, storage in (
+        ("es-single", [1], 1, [100, 200]),
+        ("serverless-standalone", [], None, [10, 100]),
+    ):
+        mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/nodes",
+                     json=[{"topology": topology, "nodes": nodes, "default_nodes": default}] if nodes else [])
+        mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/storage-sizes",
+                     json=[{"topology": topology, "storage_sizes": storage}])
+    mock_api.add("GET", "/provisioning/v1/topologies/galera/nodes",
+                 json=[{"topology": "galera", "nodes": [3, 5], "default_nodes": 3}])
+    mock_api.add("GET", "/provisioning/v1/topologies/galera/storage-sizes", json=[])
+
+
 def _info_routes(mock_api):
     mock_api.add(
         "GET",
@@ -245,6 +260,7 @@ def _info_routes(mock_api):
 
 def test_the_info_lists_what_can_be_created(mock_api, cloud):
     _info_routes(mock_api)
+    _option_routes(mock_api)
     info = cloud.object_info(TYPE)
 
     assert info["sizes"] == [
@@ -261,6 +277,16 @@ def test_the_info_lists_what_can_be_created(mock_api, cloud):
         ("es-single", "transactional"),
         ("galera", "transactional"),
         ("serverless-standalone", "transactional_serverless"),
+    ]
+    assert info["node_counts"] == [
+        {"name": 1, "description": "1 node", "topologies": ["es-single"], "default_for": ["es-single"]},
+        {"name": 3, "description": "3 nodes", "topologies": ["galera"], "default_for": ["galera"]},
+        {"name": 5, "description": "5 nodes", "topologies": ["galera"], "default_for": []},
+    ]
+    assert info["storage_sizes"] == [
+        {"name": 10, "description": "10 GB", "topologies": ["serverless-standalone"]},
+        {"name": 100, "description": "100 GB", "topologies": ["es-single", "serverless-standalone"]},
+        {"name": 200, "description": "200 GB", "topologies": ["es-single"]},
     ]
     assert info["providers"] == [
         {"name": "aws", "description": "AWS", "default": True, "storage_gb_min": 10, "storage_gb_max": 16000}
@@ -478,6 +504,41 @@ def test_a_size_is_validated_with_the_provider_and_topology_chosen(mock_api, clo
     assert refused["errors"] == [{"settings": ["allowed_ips"], "message": "The setting allowed_ips[0] needs ip."}]
 
 
+def test_nodes_and_storage_are_validated_with_the_topology(mock_api, cloud):
+    _info_routes(mock_api)
+    _option_routes(mock_api)
+    base = {"name": "orders", "provider": "aws", "location": "us-east-1", "topology": "es-single"}
+    assert cloud.validate_settings(TYPE, {**base, "nodes": 1, "storage_gb": 200})["valid"] is True
+
+    result = cloud.validate_settings(TYPE, {**base, "nodes": 3, "storage_gb": 150})
+    assert result["errors"] == [
+        {"settings": ["nodes", "topology"],
+         "message": "MariaDB Cloud does not offer the nodes '3' with topology 'es-single'."},
+        {"settings": ["storage_gb"],
+         "message": "MariaDB Cloud does not offer the storage_gb '150'. Choose one of: 100, 200."},
+    ]
+
+
+def test_a_storage_change_is_validated_with_the_services_topology(mock_api, cloud):
+    mock_api.add("GET", SERVICES, json=[_service("dbpgf1", "orders", topology="es-single")])
+    _info_routes(mock_api)
+    _option_routes(mock_api)
+    assert cloud.validate_settings(TYPE, {"storage_gb": 200}, object_name="orders")["valid"] is True
+    refused = cloud.validate_settings(TYPE, {"storage_gb": 10}, object_name="orders")
+    assert refused["errors"] == [
+        {"settings": ["storage_gb", "topology"],
+         "message": "MariaDB Cloud does not offer the storage_gb '10' with topology 'es-single'."}
+    ]
+
+
+def test_a_dialog_is_offered_the_topologys_nodes_and_storage(mock_api, cloud):
+    _info_routes(mock_api)
+    _option_routes(mock_api)
+    settings = cloud.settings_info(TYPE)["settings"]
+    assert [c["value"] for c in v.applying_choices(settings, "storage_gb", {"topology": "es-single"})] == [100, 200]
+    assert [c["value"] for c in v.applying_choices(settings, "nodes", {"topology": "galera"})] == [3, 5]
+
+
 def test_the_vendors_own_settings_reach_the_request(mock_api):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "orders", status="pending_create"), status=202)
     MariadbCloud(api_key=KEY).create_object(
@@ -683,7 +744,9 @@ def test_live_listing_and_info(live_api_key):
             assert service["object_type"] == TYPE and service["id"]
 
         info = vendor.object_info(TYPE)
-        assert set(info) == {"sizes", "versions", "topologies", "providers", "locations"}
+        assert set(info) == {
+            "sizes", "versions", "topologies", "node_counts", "storage_sizes", "providers", "locations"
+        }
         assert info["providers"] and info["locations"] and info["topologies"]
     finally:
         vendor.close()

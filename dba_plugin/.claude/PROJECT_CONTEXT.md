@@ -141,6 +141,13 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     `/topologies/{t}/storage-sizes` (100 GB; storage takes only listed sizes,
     not the provider's 8 GB minimum), the least-memory `_offered` size from
     `/sizes?type=server&topology&provider[&architecture]`. Serverless gets none.
+  - `objectInfo` lists `node_counts` and `storage_sizes` from every offered
+    topology's `/nodes` and `/storage-sizes` (`_topology_choices`), each value
+    naming its `topologies` (a node count also `default_for`). `nodes` and
+    `storage_gb` take them as strict choices filtered by topology, so the
+    dialog offers and validation checks only listed values (a change: the
+    service's own topology). A failed options lookup offers nothing, so
+    validation then refuses any value for that topology.
   - The API description (`apidocs.skysql.com/openapi.json`) is not reliable on
     required fields: it says `nodes` does not apply to es-single.
 
@@ -213,10 +220,7 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
    create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
    on an account with a payment method); how Galera is sized on a tier that
    offers it.
-6. MariaDB Cloud in `objectInfo`: each topology's storage sizes and node
-   options, as choices for `storage_gb` and `nodes` filtered by topology, so
-   the dialog offers and validation checks only values the API takes.
-7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
+6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
 
