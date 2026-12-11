@@ -124,6 +124,25 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   deletes with `storages=1`, so it detaches every disk but the system one first
   (`_system_disk`: `boot_disk` "1", else `part_of_plan` "yes", else the first
   on the bus - UpCloud reports `boot_disk` "0" on the system disk).
+- **MariaDB Cloud service type and create defaults** (`vendor_mariadb_cloud/vendor.py`):
+  - Topologies are listed unfiltered (`_topologies`) and kept for
+    `SERVICE_TYPES` (`transactional`, `transactional_serverless`), each with
+    its `service_type`: the API refuses a `service_type` filter with an
+    underscore (HTTP 400), on `/topologies` and `/sizes` alike.
+  - A new service gets its topology's service type (`_service_type`, one
+    `/topologies` GET per create, matched ignoring case); a contradicting
+    `vendor_settings.service_type` fails the create. `validate_settings` cannot
+    see that rule (no per-vendor validation hook in the core).
+  - A dedicated service needs `nodes`, `storage` and `size`, which the dba
+    settings do not require (es-single: nodes + storage; es-replica: storage;
+    galera: size + storage, else HTTP 400). `_defaults` fills what is missing
+    from the tier's offer for the topology, side by side, best effort:
+    `/topologies/{t}/nodes` `default_nodes`, the smallest of
+    `/topologies/{t}/storage-sizes` (100 GB; storage takes only listed sizes,
+    not the provider's 8 GB minimum), the least-memory `_offered` size from
+    `/sizes?type=server&topology&provider[&architecture]`. Serverless gets none.
+  - The API description (`apidocs.skysql.com/openapi.json`) is not reliable on
+    required fields: it says `nodes` does not apply to es-single.
 
 ## Current state
 
@@ -134,14 +153,29 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   `plugins/dba_plugin/` in its config home as a real folder (a copy of the
   group's `__init__.py`, links to `dba_core` and the chosen vendors), so
   `--vendors` keeps the others out of the shell.
+- Deployment tests: `--deploy-free` runs the tests marked `deploy_free`
+  (objects the vendor does not bill), `--deploy` those and the `deploy` ones
+  (billed); without either they are skipped. MariaDB Cloud's suite
+  (`vendor_mariadb_cloud/tests/unit/test_mariadb_cloud_deploy.py`) creates one
+  service at a time through the operations' tasks: serverless (`deploy_free`);
+  es-single with all defaults, allow list replaced, storage grown to the next
+  listed size; es-replica; galera, skipped where the tier is offered no Galera
+  size. Cleanup: labels `dba_test_run` / `dba_test_started` + project
+  `dba-test-<run>`; the `deployment` fixture deletes each test's service,
+  retrying while it is still being created; module teardown and an `atexit`
+  hook (one by one: thread pools are gone at exit) delete the rest of the run;
+  a run first deletes other runs' services started over 2 h ago.
 - Verified live:
   - Hetzner: every read; create and delete of SSH key, network, firewall, VM,
     volume (the detach and firewall-removal paths), also as tasks.
   - UpCloud: every read; network, VM, volume, load balancer, object storage;
     the VM delete that keeps its volumes.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
-    created and deleted. Dedicated services need a payment method on the
-    account (HTTP 402 without one).
+    created from its topology alone and deleted, by the deploy suite (ready
+    in about 1 s, gone in about 2-3 min). Dedicated services need a payment
+    method on the account (HTTP 402 without one); with the create defaults the
+    requests get 402, no longer 400 for blank fields. The foundation tier is
+    offered no Galera nodes, storage sizes or sizes.
 
 ## Files that matter
 
@@ -156,7 +190,8 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 - `lib/api_keys.py`, `lib/vendors.py` (discovery of the group's `vendor_*`),
   `lib/rest_client.py`, `functions.py`, `init.py`.
 - `run_tests.py`, `tests/fixtures.py` (`MockApi`, `mock_api`, `--live`,
-  `DBA_TEST_<VENDOR>_API_KEY`), `tests/unit/test_core.py`.
+  `--deploy-free`, `--deploy`, `env_api_key` for `DBA_TEST_<VENDOR>_API_KEY`),
+  `tests/unit/test_core.py`.
 - `../vendor_<name>/vendor.py`, `plugin.json` + `tests/unit/test_<name>.py`.
 - `../__init__.py`: the group package. `tools/update_version/update_version.py`
   (repo root) lists the group's `general.py` and `package.json` paths.
@@ -174,8 +209,16 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 4. Label filters on UpCloud load balancers and object storage and on MariaDB
    Cloud services, once their syntax is verified against objects that carry
    labels (their APIs accept `label` / `tags` parameters without an error).
-5. Unverified: UpCloud monthly price = hourly x 672; MariaDB Cloud required
-   create fields beyond the serverless case; Hetzner load balancer create live.
+5. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
+   create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
+   on an account with a payment method); how Galera is sized on a tier that
+   offers it.
+6. MariaDB Cloud in `objectInfo`: each topology's storage sizes and node
+   options, as choices for `storage_gb` and `nodes` filtered by topology, so
+   the dialog offers and validation checks only values the API takes.
+7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
+   offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
+   are reported before a create task starts.
 
 ## Gotchas / things not to repeat
 
@@ -183,6 +226,16 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   a command line: keep them outside the repository, readable only by the
   user, and pass them as `DBA_TEST_<VENDOR>_API_KEY="$(cat <file>)"`. Ask
   before any live create that costs money; use a throwaway vendor project.
+  A key stored with `mcp setup` (`MCP:DBA_API_KEY:<vendor>:default`) can feed
+  the variable straight from the secret store with `mariadb-shell --py -e`
+  writing `shell.read_secret(...)` to stdout inside `$(...)`; the test runner
+  uses its own isolated secret store, so it never sees stored keys.
+- With `MARIADB_SHELL_PLUGINS_PATH` set the shell loads plugins only from
+  there, not from the runner's config home: a test run of another checkout (a
+  worktree) must point that variable at it, or it tests the other copy.
+- MariaDB Cloud's `created` time is not reliable (a new serverless service
+  reported one days back): judge a test run's age by its `dba_test_started`
+  label, never by `created`.
 - A first `_system_disk` that trusted `boot_disk` alone orphaned an UpCloud
   system disk: after any live UpCloud VM test, list the private storages and
   delete strays.
