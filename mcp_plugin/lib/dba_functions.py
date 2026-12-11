@@ -44,6 +44,7 @@ user's, so every user would reach the same vendor accounts.
 
 # cSpell:ignore mysqlsh MariaDB
 
+import contextlib
 import functools
 import urllib.parse
 from typing import Optional, Union
@@ -72,6 +73,8 @@ def store_connection(kind: str, vendor, object_type: str, obj: dict) -> Optional
         f"{config.DEFAULT_CONNECTION_SCHEME}://{urllib.parse.quote(str(credentials['user']), safe='')}"
         f"@{address['host']}:{address['port']}"
     )
+    if uri is None:
+        return None
     config.store_connection(
         uri, credentials["password"], kind, path=f"/{vendor.display_name}", caption=obj.get("name")
     )
@@ -94,7 +97,9 @@ def drop_connections(vendor, object_type: str, obj: dict) -> None:
             # normalized first: a stored URI may leave out the default port
             parsed = config.parse_connection_uri(config.normalize_connection_uri(uri)) or {}
             if str(parsed.get("host") or "").lower() == host and int(parsed.get("port") or 0) == port:
-                config.delete_connection(uri, kind)
+                # one that cannot be deleted - gone meanwhile - must not keep the others
+                with contextlib.suppress(Exception):
+                    config.delete_connection(uri, kind)
                 db_functions._drop_connections_on(uri, kind)
 
 

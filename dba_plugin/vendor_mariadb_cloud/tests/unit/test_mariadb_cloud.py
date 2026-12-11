@@ -378,6 +378,13 @@ def test_a_service_is_connected_to_at_its_read_write_port(cloud):
     assert cloud.connection_address(TYPE, service) == {"host": "dbpgf1.mdb0002.db.skysql.com", "port": 3306}
     pending = MariadbCloud._service(_service("dbpgf1", "orders", status="pending_create", endpoints=[]))
     assert cloud.connection_address(TYPE, pending) is None
+    # a private endpoint is reachable only from the peered network
+    private = {"name": "private", "fqdn": "dbpgf1.private.example", "visibility": "private",
+               "ports": [{"name": "readwrite", "port": 3306}]}
+    public = {"name": "primary", "fqdn": "dbpgf1.public.example", "visibility": "public",
+              "ports": [{"name": "readwrite", "port": 3307}]}
+    both = MariadbCloud._service(_service("dbpgf1", "orders", endpoints=[private, public]))
+    assert cloud.connection_address(TYPE, both) == {"host": "dbpgf1.public.example", "port": 3307}
 
 
 def test_the_credentials_are_read_only_when_asked_for(mock_api, cloud):

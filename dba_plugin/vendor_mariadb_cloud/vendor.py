@@ -218,7 +218,7 @@ class MariadbCloud(v.Vendor):
                 "default": DEFAULT_ALLOWED_IPS,
                 "description": "The IP addresses or CIDR ranges allowed to connect: a bare "
                 "address is a /32 (or /128) range. An entry may also be {ip, comment}. "
-                f"Without it, anyone may connect ({', '.join(DEFAULT_ALLOWED_IPS)}), the "
+                f"Not given at creation, anyone may connect ({', '.join(DEFAULT_ALLOWED_IPS)}), the "
                 "password guarding the service; an empty list lets nobody connect.",
                 "item_fields": {
                     "ip": sf.field("Address", "The IP address or CIDR range.",
@@ -607,7 +607,10 @@ class MariadbCloud(v.Vendor):
     def _address_managed_mariadb_services(obj: dict):
         """The service's host and its read-write port, or None before it has them."""
         properties = obj.get("properties") or {}
-        for endpoint in properties.get("endpoints") or []:
+        endpoints = properties.get("endpoints") or []
+        # a public endpoint first: a private one is reachable only from the peered network
+        endpoints = sorted(endpoints, key=lambda endpoint: endpoint.get("visibility") not in (None, "public"))
+        for endpoint in endpoints:
             host = endpoint.get("fqdn") or properties.get("fqdn")
             ports = endpoint.get("ports") or {}
             port = ports.get("readwrite") or next(iter(ports.values()), None)
