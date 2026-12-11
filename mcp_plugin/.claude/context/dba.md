@@ -146,7 +146,6 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   and Hermes mirrors) must map the shell's `dba` CLI calls to the dba tools:
   `mariadb-shell -- dba create vendor object` uses the extension's keys
   without the free-only limit, so an agent could otherwise get around it.
-- The VS Code extension's settings UI for `--allowDbaBilledObjects`.
 - The vscode-extension moves to the `task.*` tools: `src/mcp/utilApi.ts`
   (`util.get_task` etc.), `src/util/taskMonitor.ts`, their tests, the
   task_type in the Tasks view, its minimum shell version. No `util.*` fallback.
