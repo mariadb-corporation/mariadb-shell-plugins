@@ -122,6 +122,13 @@ def _offered(size) -> bool:
     return isinstance(size, dict) and bool(size.get("name")) and size.get("is_active") is not False
 
 
+def _whole_numbers(listed) -> list:
+    """The whole numbers of an options answer's list; anything else, none."""
+    if not isinstance(listed, list):
+        return []
+    return [item for item in listed if isinstance(item, int) and not isinstance(item, bool)]
+
+
 def _or_none(call):
     """A lookup's answer, or None where the API refused it."""
     try:
@@ -182,11 +189,24 @@ class MariadbCloud(v.Vendor):
     settings_fields = {
         types.MANAGED_MARIADB_SERVICES: {
             "size": {"is_updatable": True},
-            "nodes": {"is_updatable": True},
-            "storage_gb": {"is_updatable": True,
-                           "description": "The storage size in GB: one of the sizes MariaDB Cloud "
-                           "lists for the topology, within the provider's storage_gb_min and "
-                           "storage_gb_max."},
+            # MariaDB Cloud takes only the node counts and storage sizes it
+            # lists for the topology (object_info node_counts, storage_sizes)
+            "nodes": {
+                "is_updatable": True,
+                "description": "The number of nodes: one of the counts MariaDB Cloud offers "
+                "for the topology (see object_info 'node_counts').",
+                "choices_from": {"info": "node_counts"},
+                "strict": True,
+                "filter": [{"setting": "topology", "detail": "topologies"}],
+            },
+            "storage_gb": {
+                "is_updatable": True,
+                "description": "The storage size in GB: one of the sizes MariaDB Cloud lists "
+                "for the topology (see object_info 'storage_sizes').",
+                "choices_from": {"info": "storage_sizes"},
+                "strict": True,
+                "filter": [{"setting": "topology", "detail": "topologies"}],
+            },
             "allowed_ips": {
                 "is_updatable": True,
                 "description": "The IP addresses or CIDR ranges allowed to connect: a bare "
@@ -294,11 +314,39 @@ class MariadbCloud(v.Vendor):
         answer = self.client.get(f"{PROVISIONING}/topologies/{urllib.parse.quote(topology, safe='')}/{kind}")
         return answer[0] if isinstance(answer, list) and answer and isinstance(answer[0], dict) else {}
 
+    def _topology_choices(self, names: list) -> tuple:
+        """The node counts and storage sizes the named topologies are offered, each naming
+        the topologies that take it - a node count also those it is the default of.
+
+        Every topology's two option lists are asked for side by side; one that fails
+        offers nothing.
+        """
+        answers = v.parallel(*(
+            functools.partial(_or_none, functools.partial(self._topology_options, name, kind))
+            for name in names for kind in ("nodes", "storage-sizes")
+        ))
+        node_counts, storage_sizes = {}, {}
+        for name, nodes, storage in zip(names, answers[0::2], answers[1::2]):
+            nodes, storage = nodes or {}, storage or {}
+            for count in _whole_numbers(nodes.get("nodes")):
+                entry = node_counts.setdefault(count, {
+                    "name": count, "description": f"{count} node{'s' if count > 1 else ''}",
+                    "topologies": [], "default_for": [],
+                })
+                entry["topologies"].append(name)
+                if nodes.get("default_nodes") == count:
+                    entry["default_for"].append(name)
+            for gb in _whole_numbers(storage.get("storage_sizes")):
+                storage_sizes.setdefault(
+                    gb, {"name": gb, "description": f"{gb} GB", "topologies": []}
+                )["topologies"].append(name)
+        return (
+            [node_counts[count] for count in sorted(node_counts)],
+            [storage_sizes[gb] for gb in sorted(storage_sizes)],
+        )
+
     def _default_storage(self, topology: str):
-        listed = self._topology_options(topology, "storage-sizes").get("storage_sizes")
-        if not isinstance(listed, list):
-            return None
-        sizes = [size for size in listed if isinstance(size, int) and not isinstance(size, bool)]
+        sizes = _whole_numbers(self._topology_options(topology, "storage-sizes").get("storage_sizes"))
         return min(sizes) if sizes else None
 
     def _default_size(self, topology: str, provider: str, architecture=None):
@@ -372,14 +420,21 @@ class MariadbCloud(v.Vendor):
 
     def _info_managed_mariadb_services(self) -> dict:
         """What can be created. MariaDB Cloud prices by billing offering,
-        not by size, so no prices are reported here."""
-        # five independent listings, asked for side by side
-        size_list, version_list, topology_list, provider_list, region_list = v.parallel(
+        not by size, so no prices are reported here. The node counts and
+        storage sizes are asked for per topology, once the topologies are known."""
+
+        def topologies_and_choices():
+            listed = sorted(self._topologies(), key=lambda topology: topology.get("order") or 0)
+            return listed, self._topology_choices([topology.get("name") for topology in listed])
+
+        # five independent listings, asked for side by side; the topologies'
+        # node counts and storage sizes follow theirs without waiting for the rest
+        size_list, version_list, (topology_list, (node_counts, storage_sizes)), provider_list, region_list = v.parallel(
             lambda: self._get_all(
                 f"{PROVISIONING}/sizes", {"type": "server", "service_type": DEFAULT_SERVICE_TYPE}
             ),
             lambda: self._get_all(f"{PROVISIONING}/versions"),
-            self._topologies,
+            topologies_and_choices,
             lambda: self.client.get(f"{PROVISIONING}/providers") or [],
             lambda: self._get_all(f"{PROVISIONING}/regions"),
         )
@@ -436,10 +491,7 @@ class MariadbCloud(v.Vendor):
                 "service_type": topology["service_type"],
                 "default": bool(topology.get("is_default")),
             }
-            for topology in sorted(
-                topology_list,
-                key=lambda topology: topology.get("order") or 0,
-            )
+            for topology in topology_list
         ]
 
         providers = [
@@ -472,6 +524,8 @@ class MariadbCloud(v.Vendor):
             "sizes": list(sizes.values()),
             "versions": list(versions.values()),
             "topologies": topologies,
+            "node_counts": node_counts,
+            "storage_sizes": storage_sizes,
             "providers": providers,
             "locations": locations,
         }
