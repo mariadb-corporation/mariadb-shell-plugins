@@ -172,6 +172,23 @@ def test_a_listing_is_filtered_by_tags_and_by_the_project_label(mock_api):
     vendor.close()
 
 
+def _topology_route(mock_api):
+    """The topologies, as MariaDB Cloud lists them unfiltered: of every service type."""
+    mock_api.add(
+        "GET",
+        "/provisioning/v1/topologies",
+        json=[
+            {"name": "galera", "display_name": "Galera Cluster", "order": 2, "database": "server",
+             "service_type": "transactional"},
+            {"name": "serverless-standalone", "display_name": "Serverless Standalone Topology", "order": 7,
+             "service_type": "transactional_serverless"},
+            {"name": "csdw", "display_name": "ColumnStore Data Warehouse", "order": 9,
+             "service_type": "analytical"},
+            {"name": "es-single", "display_name": "Single node", "order": 1, "is_default": True},
+        ],
+    )
+
+
 def _info_routes(mock_api):
     mock_api.add(
         "GET",
@@ -200,14 +217,7 @@ def _info_routes(mock_api):
             {"name": "11.4.5-3", "display_name": "11.4.5", "product": "server", "topology": "galera"},
         ],
     )
-    mock_api.add(
-        "GET",
-        "/provisioning/v1/topologies",
-        json=[
-            {"name": "galera", "display_name": "Galera Cluster", "order": 2, "database": "server"},
-            {"name": "es-single", "display_name": "Single node", "order": 1, "is_default": True},
-        ],
-    )
+    _topology_route(mock_api)
     mock_api.add(
         "GET",
         "/provisioning/v1/providers",
@@ -241,7 +251,11 @@ def test_the_info_lists_what_can_be_created(mock_api, cloud):
         {"name": "11.4.5-3", "description": "11.4.5", "product": "server", "default": True,
          "topologies": ["es-single", "galera"]},
     ]
-    assert [t["name"] for t in info["topologies"]] == ["es-single", "galera"]
+    assert [(t["name"], t["service_type"]) for t in info["topologies"]] == [
+        ("es-single", "transactional"),
+        ("galera", "transactional"),
+        ("serverless-standalone", "transactional_serverless"),
+    ]
     assert info["providers"] == [
         {"name": "aws", "description": "AWS", "default": True, "storage_gb_min": 10, "storage_gb_max": 16000}
     ]
@@ -250,11 +264,13 @@ def test_the_info_lists_what_can_be_created(mock_api, cloud):
     ]
     [first_sizes, _] = mock_api.requests_to("GET", "/provisioning/v1/sizes")
     assert first_sizes["params"]["type"] == "server"
-    assert mock_api.requests_to("GET", "/provisioning/v1/topologies")[0]["params"]["service_type"] == "transactional"
+    # MariaDB Cloud refuses a service_type filter with an underscore
+    assert "service_type" not in mock_api.requests_to("GET", "/provisioning/v1/topologies")[0]["params"]
 
 
 def test_a_creation_maps_the_standard_settings(mock_api):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "orders", status="pending_create"), status=202)
+    _topology_route(mock_api)
 
     vendor = MariadbCloud(api_key=KEY, project="shop")
     created = vendor.create_object(
@@ -299,6 +315,7 @@ def test_a_creation_maps_the_standard_settings(mock_api):
 
 def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
+    _topology_route(mock_api)
     cloud.create_object(TYPE, {"name": "small", "provider": "gcp", "location": "us-central1", "topology": "es-single"})
     [request] = mock_api.requests_to("POST", SERVICES)
     assert request["json"] == {
@@ -379,6 +396,7 @@ def test_a_size_is_validated_with_the_provider_and_topology_chosen(mock_api, clo
 
 def test_the_vendors_own_settings_reach_the_request(mock_api):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "orders", status="pending_create"), status=202)
+    _topology_route(mock_api)
     MariadbCloud(api_key=KEY).create_object(
         TYPE,
         {"name": "orders", "provider": "aws", "location": "us-east-1", "topology": "es-single",
@@ -388,8 +406,68 @@ def test_the_vendors_own_settings_reach_the_request(mock_api):
     assert request["json"]["ssl_enabled"] is False
 
 
+def test_a_serverless_topology_is_validated_without_a_size(mock_api, cloud):
+    _info_routes(mock_api)
+    base = {"name": "orders", "provider": "aws", "location": "us-east-1", "topology": "serverless-standalone"}
+    assert cloud.validate_settings(TYPE, base) == {"valid": True, "errors": [], "warnings": []}
+
+
+def test_a_serverless_topology_takes_no_size(mock_api, cloud):
+    _info_routes(mock_api)
+    result = cloud.validate_settings(
+        TYPE,
+        {"name": "orders", "provider": "aws", "location": "us-east-1", "topology": "serverless-standalone",
+         "size": "sky-2x8"},
+    )
+    assert result["errors"] == [
+        {"settings": ["size", "provider", "topology"],
+         "message": "MariaDB Cloud does not offer the size 'sky-2x8' with provider 'aws' "
+                    "and topology 'serverless-standalone'."}
+    ]
+
+
+@pytest.mark.parametrize("vendor_settings", [{}, {"service_type": "transactional_serverless"}])
+def test_a_service_gets_the_service_type_of_its_topology(mock_api, cloud, vendor_settings):
+    _topology_route(mock_api)
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "lean", status="pending_create"), status=202)
+    cloud.create_object(
+        TYPE,
+        {"name": "lean", "provider": "aws", "location": "us-east-1", "topology": "serverless-standalone",
+         "vendor_settings": vendor_settings},
+    )
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert request["json"]["service_type"] == "transactional_serverless"
+    assert request["json"]["topology"] == "serverless-standalone"
+
+
+def test_a_service_type_contradicting_the_topology_is_refused(mock_api, cloud):
+    _topology_route(mock_api)
+    with pytest.raises(DbaError, match="'serverless-standalone' is of the service type 'transactional_serverless'"):
+        cloud.create_object(
+            TYPE,
+            {"name": "lean", "provider": "aws", "location": "us-east-1", "topology": "serverless-standalone",
+             "vendor_settings": {"service_type": "transactional"}},
+        )
+    assert mock_api.requests_to("POST", SERVICES) == []
+
+
+def test_an_unlisted_topology_keeps_the_service_type_given(mock_api, cloud):
+    _topology_route(mock_api)
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "new"), status=202)
+    cloud.create_object(TYPE, {"name": "new", "provider": "aws", "location": "x", "topology": "future"})
+    cloud.create_object(
+        TYPE,
+        {"name": "new", "provider": "aws", "location": "x", "topology": "future",
+         "vendor_settings": {"service_type": "analytical"}},
+    )
+    assert [r["json"]["service_type"] for r in mock_api.requests_to("POST", SERVICES)] == [
+        "transactional", "analytical"
+    ]
+
+
 def test_a_creation_the_api_does_not_report_is_refused(mock_api, cloud):
     mock_api.add("POST", SERVICES, json=None, status=202)
+    _topology_route(mock_api)
     with pytest.raises(DbaError, match="did not report it"):
         cloud.create_object(TYPE, {"name": "a", "provider": "aws", "location": "x", "topology": "t"})
 
@@ -438,6 +516,7 @@ def test_the_status_is_read_fresh(mock_api, cloud):
 )
 def test_the_apis_errors_are_reported(mock_api, cloud, status, body, expected):
     mock_api.add("POST", SERVICES, json=body, status=status)
+    _topology_route(mock_api)
     with pytest.raises(VendorApiError) as error:
         cloud.create_object(TYPE, {"name": "a", "provider": "aws", "location": "x", "topology": "t"})
     assert str(error.value) == f"The MariaDB Cloud API refused POST {SERVICES} with {expected}"

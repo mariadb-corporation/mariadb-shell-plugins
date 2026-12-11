@@ -39,9 +39,12 @@ Feature set: `ManagedService`.
 | `allowed_ips`  | `allow_list`        | IP addresses or CIDR ranges; a bare IP becomes a /32. |
 | `labels`       | `tags`              |                                                  |
 
-The service type is `transactional` and SSL is on unless `vendor_settings`
-says otherwise; `vendor_settings` is merged into the request body as is, for
-example `{"service_type": "transactional_serverless"}`,
+The service type is the topology's, as `objectInfo` lists it with each
+topology: `serverless-standalone` makes a `transactional_serverless` service,
+which takes no size. A `service_type` in `vendor_settings` that contradicts
+the topology's is refused; for a topology MariaDB Cloud does not list it is
+taken as given, and without it the service is `transactional`. SSL is on unless `vendor_settings` says otherwise;
+`vendor_settings` is merged into the request body as is, for example
 `{"architecture": "arm64"}`, `{"maxscale_nodes": 2, "maxscale_size": "sky-2x8"}`
 or `{"project_id": "<MariaDB Cloud project id>"}`.
 
