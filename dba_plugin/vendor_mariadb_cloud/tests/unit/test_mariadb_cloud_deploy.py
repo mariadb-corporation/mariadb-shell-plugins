@@ -328,7 +328,8 @@ def test_deploy_a_single_node_and_change_it(cloud, deployment, offer):
     then its allow list replaced and its storage grown to the next size offered."""
     name = deployment("single")
     storage_sizes = [
-        entry["name"] for entry in cloud.object_info(TYPE)["storage_sizes"] if "es-single" in entry["topologies"]
+        choice["value"]
+        for choice in v.applying_choices(cloud.settings_info(TYPE)["settings"], "storage_gb", {"topology": "es-single"})
     ]
     assert len(storage_sizes) > 1, f"MariaDB Cloud lists no storage size to grow es-single to: {storage_sizes}"
     size = cloud._default_size("es-single", offer["provider"])

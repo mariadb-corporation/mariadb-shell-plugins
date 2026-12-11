@@ -196,19 +196,22 @@ def _topologies_listed(request):
         _topology_route(request.getfixturevalue("mock_api"))
 
 
+def _topology_option_routes(mock_api, topology, nodes, storage):
+    """A topology's node counts (the first its default) and storage sizes; empty ones are not offered."""
+    mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/nodes",
+                 json=[{"topology": topology, "nodes": list(nodes), "default_nodes": nodes[0]}] if nodes else [])
+    mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/storage-sizes",
+                 json=[{"topology": topology, "storage_sizes": list(storage)}] if storage else [])
+
+
 def _option_routes(mock_api):
-    """The node counts and storage sizes of the mock topologies; galera is offered none."""
-    for topology, nodes, default, storage in (
-        ("es-single", [1], 1, [100, 200]),
-        ("serverless-standalone", [], None, [10, 100]),
+    """The node counts and storage sizes of the mock topologies; galera is offered no storage."""
+    for topology, nodes, storage in (
+        ("es-single", [1], [100, 200]),
+        ("galera", [3, 5], []),
+        ("serverless-standalone", [], [10, 100]),
     ):
-        mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/nodes",
-                     json=[{"topology": topology, "nodes": nodes, "default_nodes": default}] if nodes else [])
-        mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/storage-sizes",
-                     json=[{"topology": topology, "storage_sizes": storage}])
-    mock_api.add("GET", "/provisioning/v1/topologies/galera/nodes",
-                 json=[{"topology": "galera", "nodes": [3, 5], "default_nodes": 3}])
-    mock_api.add("GET", "/provisioning/v1/topologies/galera/storage-sizes", json=[])
+        _topology_option_routes(mock_api, topology, nodes, storage)
 
 
 def _info_routes(mock_api):
@@ -361,10 +364,7 @@ def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
 
 def _default_routes(mock_api, topology="es-single", nodes=(1,), storage=(100, 200), sizes=None):
     """MariaDB Cloud's options for a topology, as it lists them for the organization's tier."""
-    mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/nodes",
-                 json=[{"topology": topology, "nodes": list(nodes), "default_nodes": nodes[0]}] if nodes else [])
-    mock_api.add("GET", f"/provisioning/v1/topologies/{topology}/storage-sizes",
-                 json=[{"topology": topology, "storage_sizes": list(storage)}] if storage else [])
+    _topology_option_routes(mock_api, topology, nodes, storage)
     mock_api.add("GET", "/provisioning/v1/sizes", json=sizes if sizes is not None else [
         {"name": "sky-4x16", "cpu": "4 vCPU", "ram": "16 GB", "topology": topology},
         {"name": "sky-2x8", "cpu": "2 vCPU", "ram": "8 GB", "topology": topology},
