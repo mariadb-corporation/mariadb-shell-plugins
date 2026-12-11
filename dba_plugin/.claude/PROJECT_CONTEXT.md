@@ -203,7 +203,9 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     the VM delete that keeps its volumes.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
     created from its topology alone and deleted, by the deploy suite (ready
-    in about 1 s, gone in about 2-3 min). Dedicated services need a payment
+    in about 1 s, gone in about 2-3 min). The API takes the default
+    `0.0.0.0/0` allow list, and a session opens on `connection_address` with
+    `connection_credentials` (`SELECT 1`, no explicit SSL mode needed). Dedicated services need a payment
     method on the account (HTTP 402 without one); with the create defaults the
     requests get 402, no longer 400 for blank fields. The foundation tier is
     offered no Galera nodes, storage sizes or sizes.
@@ -260,7 +262,11 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   uses its own isolated secret store, so it never sees stored keys.
 - With `MARIADB_SHELL_PLUGINS_PATH` set the shell loads plugins only from
   there, not from the runner's config home: a test run of another checkout (a
-  worktree) must point that variable at it, or it tests the other copy.
+  worktree) must point that variable at it, or it tests the other copy. Keep
+  the shell's own `python/plugins` folder in the list too (`<worktree>:<shell
+  source>/python/plugins`) where builtin plugins are disabled: without it the
+  `task` and `sandbox` plugins are missing, and the dba and mcp suites fail
+  with `AttributeError: task` / `cannot import name 'sandbox'`.
 - MariaDB Cloud's `created` time is not reliable (a new serverless service
   reported one days back): judge a test run's age by its `dba_test_started`
   label, never by `created`.

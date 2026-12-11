@@ -125,6 +125,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   its tasks at exit.
 - The `--gui` server's `owner` for stdio is `ClientIdentity(None, None, None)`
   normalized - not None - which is what keeps the exit wait away from it.
+- `drop_connections` deliberately drops the connections of both kinds, also
+  when an agent deletes the server: they point at a server that is gone. Do not
+  limit it to `config.usable_connection_kinds()` (the user's decision).
+- The connection hooks run in the task's thread, after the vendor's work: a
+  failure there is only a task warning (`operations._after`), never a failed
+  create or delete - the object exists, or is gone, either way.
 - Ctrl+C on the HTTP server prints `ERROR: KeyboardInterrupt ...` and exits 1:
   uvicorn's doing, not the shell's command-line interrupt handler (the same
   without it).
