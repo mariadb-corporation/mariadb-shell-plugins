@@ -241,14 +241,14 @@ def main() -> int:
         for directory in [plugin_dir, *vendor_dirs]
     )
     pattern = f"-k {shlex.quote(args.only)}" if args.only else ""
-    live = " ".join(
+    opt_in = " ".join(
         flag
         for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy))
         if given
     )
     command = (
         f"{shell} --pym pytest -c {plugin_dir / 'pytest-coverage.ini'} -p dba_plugin.dba_core.tests.fixtures "
-        f"--rootdir={plugins_dir} {covered} -vv {test_dirs} {pattern} {live} "
+        f"--rootdir={plugins_dir} {covered} -vv {test_dirs} {pattern} {opt_in} "
         f"-W ignore::DeprecationWarning"
     )
     print(command)

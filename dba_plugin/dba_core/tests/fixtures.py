@@ -222,12 +222,16 @@ def clean_api_keys():
         shell.store_secret(name, value)
 
 
+def env_api_key(vendor_name: str) -> str:
+    """The API key live and deploy tests run with, from ``DBA_TEST_<VENDOR>_API_KEY``;
+    the test is skipped without one."""
+    variable = f"DBA_TEST_{vendor_name.upper()}_API_KEY"
+    key = os.environ.get(variable)
+    if not key:
+        pytest.skip(f"{variable} is not set")
+    return key
+
+
 @pytest.fixture
 def live_api_key():
-    def _key(vendor_name):
-        key = os.environ.get(f"DBA_TEST_{vendor_name.upper()}_API_KEY")
-        if not key:
-            pytest.skip(f"DBA_TEST_{vendor_name.upper()}_API_KEY is not set")
-        return key
-
-    return _key
+    return env_api_key

@@ -59,8 +59,9 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import api_keys, object_types as types, operations, vendor as v
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
+from dba_plugin.dba_core.tests.fixtures import env_api_key
 
-from dba_plugin.vendor_mariadb_cloud.vendor import MariadbCloud
+from dba_plugin.vendor_mariadb_cloud.vendor import RETIRED, MariadbCloud
 
 VENDOR = "mariadb_cloud"
 TYPE = types.MANAGED_MARIADB_SERVICES
@@ -78,9 +79,6 @@ CLEANUP_RETRY = 30
 # A service of another run older than this was left behind by it.
 STALE_AFTER = 2 * 3600
 
-# The statuses of a service whose deletion runs or is done: billing ends.
-GONE_STATUSES = ("retired", "deleted")
-
 
 def _name(kind: str) -> str:
     return f"dbt-{RUN}-{kind}"
@@ -90,30 +88,34 @@ def _log(message: str) -> None:
     print(f"[mariadb_cloud deploy {RUN}] {message}", flush=True)
 
 
+def _prop(service: dict, key: str):
+    return v.current_value(service, key)
+
+
+def _cancel_tasks() -> None:
+    """Stops waiting for whatever the tests started: the cleanup deletes the services."""
+    for task in task_manager.list_tasks():
+        if task.status not in task_manager.FINISHED_STATES:
+            task.cancel()
+
+
 # --- Cleaning up --------------------------------------------------------------
 
 
 def _deleting(status) -> bool:
-    status = str(status or "").lower()
-    return status in GONE_STATUSES or "delet" in status
+    """Whether a service's deletion runs or is done: billing ends."""
+    return status == RETIRED or v.state_of(status) == v.STATE_DELETING
 
 
-def _ensure_deleted(vendor: MariadbCloud, service: dict, timeout=CLEANUP_TIMEOUT) -> bool:
+def _ensure_deleted(vendor: MariadbCloud, service: dict) -> bool:
     """Deletes a service, retrying while MariaDB Cloud refuses, until its deletion runs.
 
     Returns:
         bool: Whether the service is gone or being deleted.
     """
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + CLEANUP_TIMEOUT
+    current = service
     while True:
-        try:
-            current = vendor.current_status(TYPE, service)
-        except v.ObjectNotFound:
-            return True
-        except VendorApiError as e:
-            if e.status == 404:
-                return True
-            current = service
         if _deleting(current.get("status")):
             return True
         try:
@@ -128,23 +130,26 @@ def _ensure_deleted(vendor: MariadbCloud, service: dict, timeout=CLEANUP_TIMEOUT
                 return False
             _log(f"'{current.get('name')}' cannot be deleted yet ({e}); retrying")
             time.sleep(CLEANUP_RETRY)
+        try:
+            current = vendor.current_status(TYPE, current)
+        except v.ObjectNotFound:
+            return True
+        except VendorApiError:
+            pass  # asked again after the next delete
 
 
-def _services_of_runs(vendor: MariadbCloud) -> list:
-    """Every service a test run created that is not being deleted, of any run."""
+def _services_of_runs(vendor: MariadbCloud, run=None) -> list:
+    """The services of a test run - of any run without one - that are not being deleted."""
     return [
-        service for service in vendor.list_objects(TYPE)
-        if RUN_LABEL in (service.get("labels") or {}) and not _deleting(service.get("status"))
+        service for service in vendor.list_objects(TYPE, {RUN_LABEL: run})
+        if not _deleting(service.get("status"))
     ]
 
 
-def _delete_services(vendor: MariadbCloud, keep=lambda service: False) -> list:
-    """Deletes the test runs' services ``keep`` does not keep; returns those that failed."""
-    failed = []
-    for service in _services_of_runs(vendor):
-        if not keep(service) and not _ensure_deleted(vendor, service):
-            failed.append(service)
-    return failed
+def _delete_services(vendor: MariadbCloud, services: list) -> list:
+    """Deletes services side by side; returns those that could not be deleted."""
+    deleted = v.parallel(*[lambda service=service: _ensure_deleted(vendor, service) for service in services])
+    return [service for service, done in zip(services, deleted) if not done]
 
 
 def _stale(service: dict) -> bool:
@@ -161,34 +166,27 @@ def _stale(service: dict) -> bool:
     return time.time() - started > STALE_AFTER
 
 
-def _prop(service: dict, key: str):
-    """A vendor property of a service, as make_object keeps it."""
-    return (service.get("properties") or {}).get(key)
-
-
 # --- Fixtures -------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
-def cloud(request):
+def cloud():
     """MariaDB Cloud with the test key, for the operations and for checks.
 
     Stores the key as the default one in the test run's own secret store,
     and deletes every service of this run when the module ends - or, when
     the run is interrupted, when the process exits.
     """
-    key = os.environ.get("DBA_TEST_MARIADB_CLOUD_API_KEY")
-    if not key:
-        pytest.skip("DBA_TEST_MARIADB_CLOUD_API_KEY is not set")
+    key = env_api_key(VENDOR)
     vendor = MariadbCloud(api_key=key)
 
-    left = [s for s in _services_of_runs(vendor) if _stale(s)]
+    left = [service for service in _services_of_runs(vendor) if _stale(service)]
     if left:
         _log(f"deleting {len(left)} service(s) earlier runs left behind: {[s['name'] for s in left]}")
-        _delete_services(vendor, keep=lambda service: not _stale(service))
+        _delete_services(vendor, left)
 
     def sweep():
-        failed = _delete_services(vendor, keep=lambda s: s["labels"].get(RUN_LABEL) != RUN)
+        failed = _delete_services(vendor, _services_of_runs(vendor, RUN))
         for service in failed:
             _log(f"LEFT BEHIND, delete it in the portal: '{service['name']}' ({service['id']})")
         return failed
@@ -198,9 +196,7 @@ def cloud(request):
     try:
         yield vendor
     finally:
-        for task in task_manager.list_tasks():
-            if task.status not in task_manager.FINISHED_STATES:
-                task.cancel()
+        _cancel_tasks()
         failed = sweep()
         atexit.unregister(sweep)
         api_keys.delete_api_key(VENDOR)
@@ -209,16 +205,34 @@ def cloud(request):
         assert not failed, f"services left behind: {[s['name'] for s in failed]}"
 
 
+@pytest.fixture
+def deployment(cloud):
+    """Names the service of a test, and deletes it after the test, whatever happened."""
+    names = []
+
+    def name(kind: str) -> str:
+        names.append(_name(kind))
+        return names[-1]
+
+    yield name
+    _cancel_tasks()
+    for service in _services_of_runs(cloud, RUN):
+        if service["name"] in names:
+            assert _ensure_deleted(cloud, service), f"'{service['name']}' could not be deleted"
+
+
+def _default(items: list) -> str:
+    """The name of the item marked default, else of the first."""
+    return next((item["name"] for item in items if item["default"]), items[0]["name"])
+
+
 @pytest.fixture(scope="module")
 def offer(cloud):
     """Where the services go, and what MariaDB Cloud offers there."""
     info = cloud.object_info(TYPE)
-    provider = os.environ.get("DBA_TEST_MARIADB_CLOUD_PROVIDER") or next(
-        (p["name"] for p in info["providers"] if p["default"]), info["providers"][0]["name"]
-    )
-    locations = [loc for loc in info["locations"] if loc["provider"] == provider]
-    location = os.environ.get("DBA_TEST_MARIADB_CLOUD_LOCATION") or next(
-        (loc["name"] for loc in locations if loc["default"]), locations[0]["name"]
+    provider = os.environ.get("DBA_TEST_MARIADB_CLOUD_PROVIDER") or _default(info["providers"])
+    location = os.environ.get("DBA_TEST_MARIADB_CLOUD_LOCATION") or _default(
+        [loc for loc in info["locations"] if loc["provider"] == provider]
     )
     _log(f"deploying on {provider} in {location}")
     return {"info": info, "provider": provider, "location": location}
@@ -250,7 +264,7 @@ def _ended(answer: dict) -> dict:
         task.wait_for_change(task.version, 30)
     snapshot = task.snapshot()
     for message in snapshot.get("messages") or ():
-        _log(f"  {message.get('text') if isinstance(message, dict) else message}")
+        _log(f"  {message['text']}")
     return snapshot
 
 
@@ -279,7 +293,7 @@ def _create(settings: dict) -> dict:
     started = time.monotonic()
     service = _completed(operations.create_object(VENDOR, TYPE, settings, PROJECT))
     _log(f"'{settings['name']}' is ready after {time.monotonic() - started:.0f} s")
-    assert service["state"] == "ready"
+    assert service["state"] == v.STATE_READY
     assert service["name"] == settings["name"]
     assert _prop(service, "topology") == settings["topology"]
     assert service["labels"][RUN_LABEL] == RUN
@@ -287,7 +301,7 @@ def _create(settings: dict) -> dict:
     return service
 
 
-def _delete(cloud: MariadbCloud, name: str) -> None:
+def _delete(name: str) -> None:
     """Deletes the service through the delete task and checks it is gone."""
     result = _completed(operations.delete_object(VENDOR, TYPE, name, PROJECT))
     assert result["deleted"]["name"] == name
@@ -295,23 +309,13 @@ def _delete(cloud: MariadbCloud, name: str) -> None:
     _log(f"'{name}' is gone")
 
 
-def _cleanup(cloud: MariadbCloud, name: str) -> None:
-    """After a test, whatever happened: its service is deleted."""
-    for task in task_manager.list_tasks():
-        if task.status not in task_manager.FINISHED_STATES:
-            task.cancel()
-    for service in _services_of_runs(cloud):
-        if service["name"] == name and service["labels"].get(RUN_LABEL) == RUN:
-            assert _ensure_deleted(cloud, service), f"'{name}' could not be deleted"
-
-
 def _found(name: str) -> dict:
-    """The service as the project lists it, and its status, which must agree."""
+    """The service as the project lists it - by the run's label too - and its status, which must agree."""
     [listed] = [s for s in operations.list_objects(VENDOR, TYPE, project=PROJECT) if s["name"] == name]
     tagged = operations.list_objects(VENDOR, TYPE, tags={RUN_LABEL: RUN}, project=PROJECT)
     assert name in [s["name"] for s in tagged]
     status = operations.object_status(VENDOR, TYPE, name, PROJECT)
-    assert (status["id"], status["state"]) == (listed["id"], "ready")
+    assert (status["id"], status["state"]) == (listed["id"], v.STATE_READY)
     return status
 
 
@@ -319,71 +323,60 @@ def _found(name: str) -> dict:
 
 
 @pytest.mark.deploy_free
-def test_deploy_a_serverless_service(cloud, offer):
+def test_deploy_a_serverless_service(deployment, offer):
     """The cheapest service: its topology alone makes it serverless, and it takes no size."""
-    name = _name("sls")
-    try:
-        service = _create(_settings(offer, name, "serverless-standalone"))
-        assert _prop(service, "service_type") == "transactional_serverless"
-        found = _found(name)
-        assert _prop(found, "service_type") == "transactional_serverless"
-        assert _prop(found, "fqdn") or _prop(found, "endpoints")
-        _delete(cloud, name)
-    finally:
-        _cleanup(cloud, name)
+    name = deployment("sls")
+    service = _create(_settings(offer, name, "serverless-standalone"))
+    assert _prop(service, "service_type") == "transactional_serverless"
+    found = _found(name)
+    assert _prop(found, "service_type") == "transactional_serverless"
+    assert _prop(found, "fqdn") or _prop(found, "endpoints")
+    _delete(name)
 
 
 @pytest.mark.deploy
-def test_deploy_a_single_node_and_change_it(cloud, offer):
+def test_deploy_a_single_node_and_change_it(deployment, offer):
     """A single node of the smallest size: its allow list replaced, its storage grown."""
-    name = _name("single")
+    name = deployment("single")
     size = _smallest_size(offer, "es-single")
     assert size, f"no size for es-single on {offer['provider']}"
-    try:
-        service = _create(_settings(offer, name, "es-single", size=size, allowed_ips=["203.0.113.7"]))
-        assert [_prop(service, key) for key in ("service_type", "size", "nodes")] == ["transactional", size, 1]
+    service = _create(_settings(offer, name, "es-single", size=size, allowed_ips=["203.0.113.7"]))
+    assert [_prop(service, key) for key in ("service_type", "size", "nodes")] == ["transactional", size, 1]
 
-        _completed(operations.update_object(
-            VENDOR, TYPE, name, {"allowed_ips": ["198.51.100.0/24", {"ip": "203.0.113.9", "comment": "dba test"}]},
-            PROJECT,
-        ))
-        allowed = sorted(ip for endpoint in _prop(_found(name), "endpoints") for ip in endpoint.get("allowed_ips") or ())
-        assert allowed == ["198.51.100.0/24", "203.0.113.9/32"]
+    _completed(operations.update_object(
+        VENDOR, TYPE, name, {"allowed_ips": ["198.51.100.0/24", {"ip": "203.0.113.9", "comment": "dba test"}]},
+        PROJECT,
+    ))
+    found = _found(name)
+    allowed = sorted(ip for endpoint in _prop(found, "endpoints") for ip in endpoint.get("allowed_ips") or ())
+    assert allowed == ["198.51.100.0/24", "203.0.113.9/32"]
 
-        storage = _prop(_found(name), "storage_gb")
-        _completed(operations.update_object(VENDOR, TYPE, name, {"storage_gb": storage + 10}, PROJECT))
-        assert _prop(_found(name), "storage_gb") == storage + 10
+    storage = _prop(found, "storage_gb")
+    _completed(operations.update_object(VENDOR, TYPE, name, {"storage_gb": storage + 10}, PROJECT))
+    assert _prop(_found(name), "storage_gb") == storage + 10
 
-        _delete(cloud, name)
-    finally:
-        _cleanup(cloud, name)
+    _delete(name)
 
 
 @pytest.mark.deploy
-def test_deploy_a_primary_with_a_replica(cloud, offer):
+def test_deploy_a_primary_with_a_replica(deployment, offer):
     """Two nodes, replicating: both reported, and reachable through an endpoint."""
-    name = _name("replica")
+    name = deployment("replica")
     size = _smallest_size(offer, "es-replica")
     assert size, f"no size for es-replica on {offer['provider']}"
-    try:
-        service = _create(_settings(offer, name, "es-replica", size=size, nodes=2))
-        assert _prop(service, "nodes") == 2
-        assert _prop(_found(name), "endpoints")
-        _delete(cloud, name)
-    finally:
-        _cleanup(cloud, name)
+    service = _create(_settings(offer, name, "es-replica", size=size, nodes=2))
+    assert _prop(service, "nodes") == 2
+    assert _prop(_found(name), "endpoints")
+    _delete(name)
 
 
 @pytest.mark.deploy
-def test_deploy_a_galera_cluster(cloud, offer):
+def test_deploy_a_galera_cluster(deployment, offer):
     """Three Galera nodes. MariaDB Cloud lists no size for galera, so none is given
     unless one is offered: the test shows whether it takes the service so."""
-    name = _name("galera")
+    name = deployment("galera")
     size = _smallest_size(offer, "galera")
-    try:
-        service = _create(_settings(offer, name, "galera", nodes=3, **({"size": size} if size else {})))
-        assert _prop(service, "nodes") == 3
-        assert _prop(_found(name), "topology") == "galera"
-        _delete(cloud, name)
-    finally:
-        _cleanup(cloud, name)
+    service = _create(_settings(offer, name, "galera", nodes=3, **({"size": size} if size else {})))
+    assert _prop(service, "nodes") == 3
+    assert _prop(_found(name), "topology") == "galera"
+    _delete(name)
