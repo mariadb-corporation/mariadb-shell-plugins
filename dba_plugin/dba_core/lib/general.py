@@ -29,6 +29,14 @@ class DbaError(Exception):
     """
 
 
+class BilledObjectError(DbaError):
+    """An object the vendor bills, where only objects it does not bill may be created or deleted.
+
+    The MCP server's agents get it unless the user allowed them billed
+    objects (``mcp setup --allowDbaBilledObjects``).
+    """
+
+
 class SettingError(DbaError):
     """A setting to create an object with that is not valid, naming the settings it is about.
 

@@ -202,6 +202,10 @@ _LSP_PATH_SETTING = "lspPath"
 # The extension groups served by default (see get_extension_groups).
 _EXTENSION_GROUPS_SETTING = "extensionGroups"
 
+# Key used in settings.json for whether agents may create and delete the cloud
+# objects the vendors bill with the dba tools (mcp setup --allowDbaBilledObjects).
+_DBA_BILLED_OBJECTS_SETTING = "dbaAllowBilledObjects"
+
 # Name of the file inside the plugin data directory that holds the details of
 # the stored connections (see get_connection_details).
 CONNECTIONS_FILE_NAME = "connections.json"
@@ -1544,6 +1548,27 @@ def set_extension_groups(groups) -> list:
     save_settings(settings)
 
     return stored
+
+
+def get_dba_allow_billed_objects() -> bool:
+    """Returns whether agents may create and delete cloud objects the vendors bill.
+
+    Off by default: an agent's dba tools then create and delete only free
+    objects, such as a MariaDB Cloud serverless service. ``mcp setup
+    --allowDbaBilledObjects=true`` turns it on. Read at every call, so a
+    running server follows a change from its next call.
+    """
+    return get_settings().get(_DBA_BILLED_OBJECTS_SETTING) is True
+
+
+def set_dba_allow_billed_objects(allowed: bool) -> None:
+    """Persists whether agents may create and delete cloud objects the vendors bill."""
+    settings = get_settings()
+    if allowed:
+        settings[_DBA_BILLED_OBJECTS_SETTING] = True
+    else:
+        settings.pop(_DBA_BILLED_OBJECTS_SETTING, None)
+    save_settings(settings)
 
 
 def save_settings(settings: dict) -> None:

@@ -149,6 +149,20 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     service's own topology; one no longer offered rules no value out, since
     `validate_settings` fills the choices of what the object has too). A failed options lookup offers nothing, so
     validation then refuses any value for that topology.
+  - Free objects (user decision 2026-12-11): `Vendor.is_free_to_create(type,
+    checked settings)` / `is_free(type, obj)` via `_free_to_create_<type>` /
+    `_free_<type>`, billed (False) without one. MariaDB Cloud: free when the
+    topology's service type as MariaDB Cloud lists it (`_service_type(topology,
+    {})`, one `/topologies` GET; a `vendor_settings.service_type` counts for
+    nothing, so an unlisted topology is billed), or the service's
+    `service_type`, is `transactional_serverless`; a `vendor_settings.topology`
+    other than the checked one is billed (it reaches the request over it).
+    Hetzner/UpCloud have none (billed). `operations.create_object(free_only=)` /
+    `delete_object(free_only=)` raise `BilledObjectError` (a `DbaError`, via
+    `_refuse_billed`) for a billed object before any task starts; delete's
+    check finds the object, and the task deletes that one. The
+    MCP plugin passes it for agents unless `mcp setup
+    --allowDbaBilledObjects=true`.
   - `allowed_ips` defaults to `0.0.0.0/0` (`DEFAULT_ALLOWED_IPS`) for every
     topology: without it a service is created with an allow list of anyone,
     `[]` sends an empty one (nobody). User decision 2026-12-11.
@@ -193,7 +207,9 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     the VM delete that keeps its volumes.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
     created from its topology alone and deleted, by the deploy suite (ready
-    in about 1 s, gone in about 2-3 min). Dedicated services need a payment
+    in about 1 s, gone in about 2-3 min). The API takes the default
+    `0.0.0.0/0` allow list, and a session opens on `connection_address` with
+    `connection_credentials` (`SELECT 1`, no explicit SSL mode needed). Dedicated services need a payment
     method on the account (HTTP 402 without one); with the create defaults the
     requests get 402, no longer 400 for blank fields. The foundation tier is
     offered no Galera nodes, storage sizes or sizes.
@@ -237,6 +253,9 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
+7. Unverified: whether MariaDB Cloud bills a serverless service differently
+   when `vendor_settings` passes `size`, `nodes` or `storage`; the free check
+   does not look at them.
 
 ## Gotchas / things not to repeat
 
@@ -250,7 +269,11 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   uses its own isolated secret store, so it never sees stored keys.
 - With `MARIADB_SHELL_PLUGINS_PATH` set the shell loads plugins only from
   there, not from the runner's config home: a test run of another checkout (a
-  worktree) must point that variable at it, or it tests the other copy.
+  worktree) must point that variable at it, or it tests the other copy. Keep
+  the shell's own `python/plugins` folder in the list too (`<worktree>:<shell
+  source>/python/plugins`) where builtin plugins are disabled: without it the
+  `task` and `sandbox` plugins are missing, and the dba and mcp suites fail
+  with `AttributeError: task` / `cannot import name 'sandbox'`.
 - MariaDB Cloud's `created` time is not reliable (a new serverless service
   reported one days back): judge a test run's age by its `dba_test_started`
   label, never by `created`.

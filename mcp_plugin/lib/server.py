@@ -249,6 +249,20 @@ def server_instructions(
             "`mariadb-shell -- mcp setup --setDbaApiKey=<vendor> "
             "--dbaApiKeyStdin`."
         )
+        rules.append(
+            f"- {name('dba', 'create_vendor_object')} and "
+            f"{name('dba', 'delete_vendor_object')} work only on objects the "
+            "vendor does not bill, such as a MariaDB Cloud serverless service, "
+            "unless the user allowed billed ones with `mariadb-shell -- mcp setup "
+            "--allowDbaBilledObjects=true`; never run that yourself."
+        )
+        if serves_db:
+            rules.append(
+                "- A MariaDB server created with "
+                f"{name('dba', 'create_vendor_object')} is stored as a connection: "
+                "the finished task's result names it as connection, which "
+                f"{name('db', 'connect')} opens without asking for a password."
+            )
 
     if scratch_dir and groups:
         rules.append(

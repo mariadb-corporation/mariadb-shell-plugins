@@ -54,11 +54,13 @@ READ_TOOLS = {
     "dba.list_vendor_objects",
     "dba.get_vendor_object_status",
 }
-GUI_TOOLS = READ_TOOLS | {
-    "dba.set_api_key",
+AGENT_TOOLS = READ_TOOLS | {
     "dba.create_vendor_object",
-    "dba.update_vendor_object",
     "dba.delete_vendor_object",
+}
+GUI_TOOLS = AGENT_TOOLS | {
+    "dba.set_api_key",
+    "dba.update_vendor_object",
 }
 
 
@@ -102,6 +104,7 @@ class StubVendor(vendor_lib.Vendor):
         return [o for o in listed if o["id"] not in StubVendor.gone] + [
             vendor_lib.make_object("vms", 2, d["name"], "running", labels=d["labels"])
             for d in StubVendor.deployed
+            if "2" not in StubVendor.gone
         ]
 
     def _create_vms(self, settings):
@@ -115,6 +118,13 @@ class StubVendor(vendor_lib.Vendor):
     def _delete_vms(self, obj):
         StubVendor.gone.append(obj["id"])
         return {"status": "deleting"}
+
+    # A vm whose name starts with "free" is one the stub does not bill.
+    def _free_to_create_vms(self, settings):
+        return str(settings["name"]).startswith("free")
+
+    def _free_vms(self, obj):
+        return str(obj["name"]).startswith("free")
 
     def _address_vms(self, obj):
         return StubVendor.address
@@ -162,8 +172,8 @@ def _tools():
     return recorder.tools
 
 
-def test_an_agent_gets_only_the_tools_that_read(stub_vendor):
-    assert set(_tools()) == READ_TOOLS
+def test_an_agent_gets_the_tools_that_read_create_and_delete(stub_vendor):
+    assert set(_tools()) == AGENT_TOOLS
 
 
 def test_the_extension_gets_every_tool(stub_vendor, gui_mode):
@@ -370,7 +380,85 @@ def test_a_failed_delete_keeps_the_connections(stub_vendor, gui_mode, no_connect
     assert list(_stored(config.CONNECTION_KIND_GUI)) == [URI]
 
 
+# --- what an agent may create and delete --------------------------------------
+
+
+@pytest.fixture
+def agent_keys(stub_vendor, saved_settings):
+    """An agent's key for the stub vendor, billed objects not allowed."""
+    api_keys.store_api_key("stubcloud", "mcp-key", context=api_keys.CONTEXT_MCP)
+    config.set_dba_allow_billed_objects(False)
+    return stub_vendor
+
+
+def test_an_agent_creates_and_deletes_a_free_object(agent_keys, no_connections):
+    agent_keys.address = ADDRESS
+    tools = _tools()
+
+    created = _ended(tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "free-db"}))
+    assert created["status"] == "completed"
+    assert created["result"]["connection"] == URI
+    assert list(_stored(config.CONNECTION_KIND_MCP)) == [URI]
+
+    deleted = _ended(tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "free-db"))
+    assert deleted["status"] == "completed"
+    assert _stored(config.CONNECTION_KIND_MCP) == {}
+
+
+def test_an_agent_is_refused_a_billed_object(agent_keys):
+    tools = _tools()
+
+    with pytest.raises(ToolError, match=r"Stub Cloud bills the vms 'db2'.*--allowDbaBilledObjects=true"):
+        tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"})
+    with pytest.raises(ToolError, match=r"Stub Cloud bills the vms 'db1'.*--allowDbaBilledObjects=true"):
+        tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1")
+
+    assert agent_keys.deployed == [] and agent_keys.gone == []
+    assert tasks.list_for(general.get_client_identity(STDIO), "dba") == []
+
+
+def test_an_agent_may_create_and_delete_billed_objects_once_allowed(agent_keys):
+    config.set_dba_allow_billed_objects(True)
+    tools = _tools()
+
+    created = _ended(tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    assert created["status"] == "completed"
+    assert _ended(tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))["status"] == "completed"
+    assert agent_keys.gone == ["1"]
+
+
+def test_the_extension_creates_billed_objects_without_the_switch(stub_vendor, gui_mode, saved_settings):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    config.set_dba_allow_billed_objects(False)
+    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    assert ended["status"] == "completed", ended
+
+
+def test_the_instructions_say_what_an_agent_may_create():
+    instructions = server.server_instructions(["dba"])
+    assert "--allowDbaBilledObjects=true" in instructions
+    assert "MariaDB Cloud serverless" in instructions
+
+
 # --- mcp setup ----------------------------------------------------------------
+
+
+def test_setup_allows_billed_objects_and_takes_it_back(stub_vendor, saved_settings, capsys):
+    setup_cli.apply({"allow_dba_billed_objects": "true"})
+    assert "Agents may now create and delete cloud objects the vendors bill" in capsys.readouterr().out
+    assert config.get_dba_allow_billed_objects() is True
+    assert setup_cli.configuration()["dba_allow_billed_objects"] is True
+
+    setup_cli.apply({"allow_dba_billed_objects": "false"})
+    assert "only cloud objects the vendors do not bill" in capsys.readouterr().out
+    assert config.get_dba_allow_billed_objects() is False
+    assert setup_cli.configuration()["dba_allow_billed_objects"] is False
+
+
+def test_setup_refuses_billed_objects_in_multi_tenant_mode(stub_vendor, saved_settings):
+    with pytest.raises(mysqlsh.Error, match="--allowDbaBilledObjects: cloud vendor options are not available in multi-tenant"):
+        setup_cli.apply({"allow_dba_billed_objects": True, "multi_tenant": True})
+    assert config.get_dba_allow_billed_objects() is False
 
 
 def test_setup_stores_an_mcp_key_from_the_environment(stub_vendor, monkeypatch, capsys):

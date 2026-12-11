@@ -20,14 +20,23 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   imports the group package and raises `ImportError` without it (-> False).
   `run_tests.py` links the whole group folder into the config home's
   `plugins/`, so the real vendor plugins load next to the tests' stub vendor.
-- **Who gets what:** without `--gui` (an agent) only the reading tools -
+- **Who gets what:** without `--gui` (an agent) the reading tools -
   `dba.list_vendors`, `dba.list_vendor_object_support`,
   `dba.get_vendor_object_info`, `dba.get_vendor_object_settings_info`,
   `dba.validate_vendor_object_settings` (creates nothing), `dba.list_vendor_objects`,
-  `dba.get_vendor_object_status` - with the `MCP:` keys. With `--gui` also
-  `dba.set_api_key`, `dba.create_vendor_object`, `dba.update_vendor_object`,
-  `dba.delete_vendor_object`,
-  with the `GUI:` keys. Names: `dba.<verb>_<rest>` (`dba.list.vendor.objects`
+  `dba.get_vendor_object_status` - and `dba.create_vendor_object`,
+  `dba.delete_vendor_object`, with the `MCP:` keys. With `--gui` also
+  `dba.set_api_key` and `dba.update_vendor_object`, with the `GUI:` keys.
+- **Agents create and delete only free objects** (user decision
+  2026-12-11): the tools pass `free_only=not gui and not
+  config.get_dba_allow_billed_objects()` to `operations.create_object` /
+  `delete_object`, which refuse a billed object (`Vendor.is_free_to_create` /
+  `is_free`) with `BilledObjectError` before any task starts; `_run` adds
+  `BILLED_HINT` (the user's `mcp setup --allowDbaBilledObjects=true`, not the
+  agent's). The setting `dbaAllowBilledObjects` in settings.json (stored only
+  when true) is read at every call. The extension (`--gui`) is never limited.
+  Since create/delete are task tools, an agent now gets the `task.*` tools
+  with the dba group. Names: `dba.<verb>_<rest>` (`dba.list.vendor.objects`
   -> `dba.list_vendor_objects`).
 - **A created MariaDB server becomes a connection** (plan agreed
   2026-12-11): `dba.create_vendor_object` passes
@@ -46,14 +55,23 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 - **Create, update and delete start a task** owned by the client
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.
-- **Server instructions** get a rule when dba is served and
+- **Server instructions** get rules when dba is served and
   `setup_dba.is_available()`: never ask for a vendor API key; point to
-  `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin`.
+  `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin`;
+  create/delete only free objects unless the user runs
+  `--allowDbaBilledObjects=true` (never the agent); and, only where `db` is
+  served (it names `db.connect`), that a created server is a stored
+  connection. `_check_dba_combination` refuses every dba option - keys and the
+  switch - in multi-tenant mode with one message.
 - **`mcp setup`** (`lib/setup_dba.py`, `lib/setup_cli.py`):
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`; menu entries "Add/Delete a cloud
   vendor API key" (after the paths, before the migrator). The key sources reuse
   `_password_from_stdin` / `_password_from_env` with the option name passed.
+  `--allowDbaBilledObjects=true|false` (a presence action, `_as_bool`;
+  refused in multi-tenant mode and without the dba plugin;
+  `setup_dba.set_allow_billed_objects`) and a menu entry toggling it;
+  `configuration()["dba_allow_billed_objects"]` (None without the plugin).
   Refused in multi-tenant mode. `configuration()["dba_api_keys"]` lists
   vendor/project, never keys (None without the plugin).
 - **Task tools** (`lib/task_functions.py`): `task.get(task_id, since, wait_ms)`,
@@ -61,8 +79,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `build_mcp_server` once, when a registered tool starts tasks: each such
   tool is registered with `tool(..., starts_tasks=True)` and
   `tool_registrar.starts_tasks(server)` says so afterwards (util's tools,
-  dba's create/update/delete - `--gui` only, so an agent with the reading dba
-  tools gets no task tools -, `msm.online_alter_table`,
+  dba's create and delete - an agent's too - and update (`--gui` only),
+  `msm.online_alter_table`,
   `msm.import_live_schema`, extension task tools) - not a group of their own.
   `TASK_FUNCTION_GROUPS` / `general.serves_tasks` are gone (2026-11-12).
   There are no `util.*` task
@@ -96,7 +114,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 
 - `lib/dba_functions.py`, `lib/task_functions.py`, `lib/tasks.py`,
   `lib/setup_dba.py`; `lib/setup_cli.py` (`DBA_API_KEY_OPTIONS`,
-  `_check_dba_api_key_combination`, `_resolve_dba_api_key`).
+  `_check_dba_combination`, `_resolve_dba_api_key`).
 - `tests/unit/test_dba.py` (stub vendor `stubcloud`, a stdio `SimpleNamespace`
   ctx, `_ended()` waits for a task), `tests/unit/test_util.py` (of the
   registry only what the MCP side adds: client ownership, the cap and a
@@ -112,12 +130,23 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   its tasks at exit.
 - The `--gui` server's `owner` for stdio is `ClientIdentity(None, None, None)`
   normalized - not None - which is what keeps the exit wait away from it.
+- `drop_connections` deliberately drops the connections of both kinds, also
+  when an agent deletes the server: they point at a server that is gone. Do not
+  limit it to `config.usable_connection_kinds()` (the user's decision).
+- The connection hooks run in the task's thread, after the vendor's work: a
+  failure there is only a task warning (`operations._after`), never a failed
+  create or delete - the object exists, or is gone, either way.
 - Ctrl+C on the HTTP server prints `ERROR: KeyboardInterrupt ...` and exits 1:
   uvicorn's doing, not the shell's command-line interrupt handler (the same
   without it).
 
 ## Next steps
 
+- The ai-plugins CLI guard (`hooks/mariadb-cli-guard.sh` and its Pi, OpenCode
+  and Hermes mirrors) must map the shell's `dba` CLI calls to the dba tools:
+  `mariadb-shell -- dba create vendor object` uses the extension's keys
+  without the free-only limit, so an agent could otherwise get around it.
+- The VS Code extension's settings UI for `--allowDbaBilledObjects`.
 - The vscode-extension moves to the `task.*` tools: `src/mcp/utilApi.ts`
   (`util.get_task` etc.), `src/util/taskMonitor.ts`, their tests, the
   task_type in the Tasks view, its minimum shell version. No `util.*` fallback.

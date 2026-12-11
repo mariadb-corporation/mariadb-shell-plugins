@@ -1161,6 +1161,24 @@ class Vendor:
             return labels
         return {**(labels or {}), PROJECT_LABEL: self.project}
 
+    def is_free_to_create(self, object_type: str, settings: dict) -> bool:
+        """Whether the vendor bills nothing for an object created with these settings.
+
+        ``_free_to_create_<type>(settings)`` decides, given the settings as
+        :meth:`check_create_settings` returns them; without one an object is
+        billed, which is the safe answer.
+        """
+        method = getattr(self, f"_free_to_create_{types.check_object_type(object_type)}", None)
+        return bool(method(settings)) if callable(method) else False
+
+    def is_free(self, object_type: str, obj: dict) -> bool:
+        """Whether the vendor bills nothing for an object deployed.
+
+        ``_free_<type>(obj)`` decides; without one an object is billed.
+        """
+        method = getattr(self, f"_free_{types.check_object_type(object_type)}", None)
+        return bool(method(obj)) if callable(method) else False
+
     def connection_address(self, object_type: str, obj: dict) -> Optional[dict]:
         """Where to connect to the MariaDB server an object is: ``host`` and ``port``.
 

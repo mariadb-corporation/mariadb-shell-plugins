@@ -373,6 +373,20 @@ def test_an_empty_allow_list_lets_nobody_connect(mock_api, cloud):
     assert request["json"]["allow_list"] == []
 
 
+def test_only_a_serverless_service_is_free(mock_api, cloud):
+    serverless = {"name": "s", "topology": "serverless-standalone", "vendor_settings": {}}
+    assert cloud.is_free_to_create(TYPE, serverless) is True
+    assert cloud.is_free_to_create(TYPE, {**serverless, "topology": "es-single"}) is False
+    # a topology not listed is billed, whatever service type the settings claim
+    claimed = {"vendor_settings": {"service_type": "transactional_serverless"}}
+    assert cloud.is_free_to_create(TYPE, {**serverless, **claimed, "topology": "unlisted"}) is False
+    # vendor_settings goes into the request over the checked topology
+    overridden = {**serverless, "vendor_settings": {"topology": "es-single"}}
+    assert cloud.is_free_to_create(TYPE, overridden) is False
+    assert cloud.is_free(TYPE, MariadbCloud._service(_service("dbs", "s", service_type="transactional_serverless")))
+    assert not cloud.is_free(TYPE, MariadbCloud._service(_service("dbe", "e")))
+
+
 def test_a_service_is_connected_to_at_its_read_write_port(cloud):
     service = MariadbCloud._service(_service("dbpgf1", "orders"))
     assert cloud.connection_address(TYPE, service) == {"host": "dbpgf1.mdb0002.db.skysql.com", "port": 3306}

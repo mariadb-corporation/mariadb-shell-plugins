@@ -603,6 +603,23 @@ class MariadbCloud(v.Vendor):
         scaling = any(key in settings for key in ("size", "nodes", "storage_gb"))
         return {**obj, "status": "pending_scale"} if scaling else obj
 
+    def _free_to_create_managed_mariadb_services(self, settings: dict) -> bool:
+        """A serverless service is free: its topology's service type, as MariaDB Cloud
+        lists it, says so. A service_type given in vendor_settings counts for nothing
+        here, so that a topology not listed is billed whatever it claims. Nor may
+        vendor_settings name another topology: it is passed into the request over
+        the checked one, so the service would get that topology instead."""
+        topology = str(settings["topology"])
+        given = (settings.get("vendor_settings") or {}).get("topology")
+        if given is not None and str(given).lower() != topology.lower():
+            return False
+        service_type = self._service_type(topology, {})
+        return str(service_type).lower() == SERVERLESS_SERVICE_TYPE
+
+    @staticmethod
+    def _free_managed_mariadb_services(obj: dict) -> bool:
+        return str((obj.get("properties") or {}).get("service_type") or "").lower() == SERVERLESS_SERVICE_TYPE
+
     @staticmethod
     def _address_managed_mariadb_services(obj: dict):
         """The service's host and its read-write port, or None before it has them."""
