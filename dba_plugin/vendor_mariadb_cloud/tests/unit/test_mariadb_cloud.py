@@ -452,6 +452,25 @@ def test_a_service_type_contradicting_the_topology_is_refused(mock_api, cloud):
     assert mock_api.requests_to("POST", SERVICES) == []
 
 
+def test_a_listed_topology_not_offered_still_gets_its_service_type(mock_api, cloud):
+    """csdw is analytical: left out of the info, but not created as transactional."""
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "dw"), status=202)
+    cloud.create_object(TYPE, {"name": "dw", "provider": "aws", "location": "x", "topology": "csdw"})
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert request["json"]["service_type"] == "analytical"
+
+
+def test_the_service_type_lookup_ignores_case(mock_api, cloud):
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "lean"), status=202)
+    cloud.create_object(
+        TYPE,
+        {"name": "lean", "provider": "aws", "location": "x", "topology": "Serverless-Standalone",
+         "vendor_settings": {"service_type": "Transactional_Serverless"}},
+    )
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert request["json"]["service_type"] == "transactional_serverless"
+
+
 def test_an_unlisted_topology_keeps_the_service_type_given(mock_api, cloud):
     mock_api.add("POST", SERVICES, json=_service("dbnew", "new"), status=202)
     cloud.create_object(TYPE, {"name": "new", "provider": "aws", "location": "x", "topology": "future"})

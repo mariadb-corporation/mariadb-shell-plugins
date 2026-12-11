@@ -233,13 +233,16 @@ class MariadbCloud(v.Vendor):
 
         return v.paginate(page)
 
-    def _topologies(self) -> list:
-        """The topologies of the service types offered, each naming its service_type."""
+    def _topologies(self, offered_only: bool = True) -> list:
+        """The topologies, each naming its service_type: of the service types
+        offered, or - without ``offered_only`` - every one MariaDB Cloud lists."""
         topologies = [
             {**topology, "service_type": topology.get("service_type") or DEFAULT_SERVICE_TYPE}
             for topology in self._get_all(f"{PROVISIONING}/topologies")
             if isinstance(topology, dict) and topology.get("name")
         ]
+        if not offered_only:
+            return topologies
         return [topology for topology in topologies if topology["service_type"] in SERVICE_TYPES]
 
     def _service_type(self, topology: str, vendor_settings: dict) -> str:
@@ -247,11 +250,14 @@ class MariadbCloud(v.Vendor):
 
         A service_type in vendor_settings is taken as given where MariaDB
         Cloud does not list the topology, and refused where it contradicts
-        the topology's.
+        the topology's. Topologies and service types are compared ignoring
+        case, as the topology setting is checked.
         """
         given = _value(str(vendor_settings.get("service_type") or ""))
-        listed = {item["name"]: item["service_type"] for item in self._topologies()}.get(topology)
-        if given and listed and given != listed:
+        listed = {
+            str(item["name"]).lower(): item["service_type"] for item in self._topologies(offered_only=False)
+        }.get(topology.lower())
+        if given and listed and given.lower() != str(listed).lower():
             raise SettingError(
                 f"The topology '{topology}' is of the service type '{listed}', not '{given}': "
                 "leave service_type out of vendor_settings, or choose a topology of that type.",
