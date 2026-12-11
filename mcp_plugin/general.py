@@ -171,6 +171,11 @@ def setup(**options) -> None:
             the API key for set_dba_api_key.
         dba_api_key_stdin (bool): Read the API key for set_dba_api_key from
             the first line of stdin.
+        allow_dba_billed_objects (bool): Whether agents may create and
+            delete cloud objects the vendors bill, such as a dedicated
+            MariaDB Cloud service, with the dba tools. Off by default: they
+            create and delete only free ones, such as a MariaDB Cloud
+            serverless service. Needs the dba plugin.
 
     Returns:
         None

@@ -39,7 +39,7 @@ import time
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import api_keys, object_types as types, vendor as vendor_lib, vendors
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.general import BilledObjectError, DbaError
 
 TASK_TYPE = "dba"
 # How many dba tasks one owner may have running at once: a cluster takes a few
@@ -463,6 +463,7 @@ def create_object(
     context=api_keys.CONTEXT_GUI,
     owner=None,
     on_ready=None,
+    free_only=False,
 ) -> dict:
     """Starts a task creating one object, which ends once the object is ready.
 
@@ -483,16 +484,24 @@ def create_object(
             connection to it. What it returns, a dict, is added to the task's
             result; a failure is reported as a warning of the task, which the
             object outlives.
+        free_only: Refuse an object the vendor bills (``Vendor.is_free_to_create``),
+            before any task starts, with a :class:`BilledObjectError`.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is the object,
         ready to use - or stopped, where it was created not to start.
     """
     object_type = types.check_object_type(object_type)
-    vendor = _open_for(
-        "create", vendor_name, object_type, project, context,
-        lambda v: v.check_create_settings(object_type, settings),
-    )
+
+    def check(v):
+        checked = v.check_create_settings(object_type, settings)
+        if free_only and not v.is_free_to_create(object_type, checked):
+            raise BilledObjectError(
+                f"{v.display_name} bills the {object_type} '{checked['name']}' as given: "
+                f"only {object_type} it does not bill may be created here."
+            )
+
+    vendor = _open_for("create", vendor_name, object_type, project, context, check)
     name = str(settings["name"])
     describe = f"The {object_type} '{name}'"
 
@@ -581,6 +590,7 @@ def delete_object(
     context=api_keys.CONTEXT_GUI,
     owner=None,
     on_deleted=None,
+    free_only=False,
 ) -> dict:
     """Starts a task deleting one object, by name or id, which ends once it is gone.
 
@@ -596,6 +606,8 @@ def delete_object(
             obj)``, with the object as it was, once it is gone - such as to
             drop the connection to it; a failure is reported as a warning of
             the task.
+        free_only: Refuse an object the vendor bills (``Vendor.is_free``),
+            before any task starts, with a :class:`BilledObjectError`.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is ``deleted``
@@ -604,7 +616,14 @@ def delete_object(
     if object_name in (None, ""):
         raise DbaError("object_name is empty.")
     object_type = types.check_object_type(object_type)
-    vendor = _open_for("delete", vendor_name, object_type, project, context)
+    def check(v):
+        if free_only and not v.is_free(object_type, v.find_object(object_type, object_name)):
+            raise BilledObjectError(
+                f"{v.display_name} bills the {object_type} '{object_name}': "
+                f"only {object_type} it does not bill may be deleted here."
+            )
+
+    vendor = _open_for("delete", vendor_name, object_type, project, context, check)
     describe = f"The {object_type} '{object_name}'"
 
     def work(task, claim):

@@ -95,6 +95,11 @@ dba.set.api_key("mariadb_cloud", "<key>")
 (`dba.set.apiKey('mariadb_cloud', key)` in JavaScript mode.) For an MCP server
 run `mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaApiKeyStdin`.
 
+An agent talking to that MCP server may create and delete serverless services, which
+MariaDB Cloud does not bill (a topology of the service type `transactional_serverless`).
+Dedicated services are billed: an agent gets them only once the user allowed billed
+objects with `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`.
+
 ## Database credentials
 
 No plugin function returns the default database credentials of a service,

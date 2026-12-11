@@ -30,7 +30,7 @@ import importlib.util
 
 import mysqlsh
 
-from mcp_plugin.lib import setup_prompts as prompts
+from mcp_plugin.lib import config, setup_prompts as prompts
 
 
 def is_available() -> bool:
@@ -108,6 +108,33 @@ def list_api_keys():
     return api_keys.list_api_keys(api_keys.CONTEXT_MCP)
 
 
+def set_allow_billed_objects(allowed: bool) -> str:
+    """Sets whether agents may create and delete cloud objects the vendors bill.
+
+    Returns:
+        str: What was set, for the user.
+
+    Raises:
+        mysqlsh.Error: The dba plugin is not installed.
+    """
+    _dba()
+    config.set_dba_allow_billed_objects(bool(allowed))
+    if allowed:
+        return (
+            "Agents may now create and delete cloud objects the vendors bill, such as a "
+            "dedicated MariaDB Cloud service. A running server follows from its next call."
+        )
+    return (
+        "Agents may create and delete only cloud objects the vendors do not bill, such as "
+        "a MariaDB Cloud serverless service. A running server follows from its next call."
+    )
+
+
+def allows_billed_objects():
+    """Whether agents may create and delete billed cloud objects, or None without the dba plugin."""
+    return config.get_dba_allow_billed_objects() if is_available() else None
+
+
 # --- The interactive menu ----------------------------------------------------
 
 
@@ -115,9 +142,15 @@ def menu_entries() -> list:
     """The management menu's entries for the API keys, if the plugin is there."""
     if not is_available():
         return []
+    allowed = config.get_dba_allow_billed_objects()
     return [
         ("Add a cloud vendor API key", add_api_key),
         ("Delete a cloud vendor API key", delete_api_key_prompt),
+        (
+            "Let agents create and delete only free cloud objects" if allowed
+            else "Let agents create and delete billed cloud objects too",
+            lambda: print(set_allow_billed_objects(not allowed)),
+        ),
     ]
 
 

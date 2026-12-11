@@ -20,14 +20,23 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   imports the group package and raises `ImportError` without it (-> False).
   `run_tests.py` links the whole group folder into the config home's
   `plugins/`, so the real vendor plugins load next to the tests' stub vendor.
-- **Who gets what:** without `--gui` (an agent) only the reading tools -
+- **Who gets what:** without `--gui` (an agent) the reading tools -
   `dba.list_vendors`, `dba.list_vendor_object_support`,
   `dba.get_vendor_object_info`, `dba.get_vendor_object_settings_info`,
   `dba.validate_vendor_object_settings` (creates nothing), `dba.list_vendor_objects`,
-  `dba.get_vendor_object_status` - with the `MCP:` keys. With `--gui` also
-  `dba.set_api_key`, `dba.create_vendor_object`, `dba.update_vendor_object`,
-  `dba.delete_vendor_object`,
-  with the `GUI:` keys. Names: `dba.<verb>_<rest>` (`dba.list.vendor.objects`
+  `dba.get_vendor_object_status` - and `dba.create_vendor_object`,
+  `dba.delete_vendor_object`, with the `MCP:` keys. With `--gui` also
+  `dba.set_api_key` and `dba.update_vendor_object`, with the `GUI:` keys.
+- **Agents create and delete only free objects** (user decision
+  2026-12-11): the tools pass `free_only=not gui and not
+  config.get_dba_allow_billed_objects()` to `operations.create_object` /
+  `delete_object`, which refuse a billed object (`Vendor.is_free_to_create` /
+  `is_free`) with `BilledObjectError` before any task starts; `_run` adds
+  `BILLED_HINT` (the user's `mcp setup --allowDbaBilledObjects=true`, not the
+  agent's). The setting `dbaAllowBilledObjects` in settings.json (stored only
+  when true) is read at every call. The extension (`--gui`) is never limited.
+  Since create/delete are task tools, an agent now gets the `task.*` tools
+  with the dba group. Names: `dba.<verb>_<rest>` (`dba.list.vendor.objects`
   -> `dba.list_vendor_objects`).
 - **A created MariaDB server becomes a connection** (plan agreed
   2026-12-11): `dba.create_vendor_object` passes
@@ -54,6 +63,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`; menu entries "Add/Delete a cloud
   vendor API key" (after the paths, before the migrator). The key sources reuse
   `_password_from_stdin` / `_password_from_env` with the option name passed.
+  `--allowDbaBilledObjects=true|false` (a presence action, `_as_bool`;
+  refused in multi-tenant mode and without the dba plugin;
+  `setup_dba.set_allow_billed_objects`) and a menu entry toggling it;
+  `configuration()["dba_allow_billed_objects"]` (None without the plugin).
   Refused in multi-tenant mode. `configuration()["dba_api_keys"]` lists
   vendor/project, never keys (None without the plugin).
 - **Task tools** (`lib/task_functions.py`): `task.get(task_id, since, wait_ms)`,
@@ -61,8 +74,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `build_mcp_server` once, when a registered tool starts tasks: each such
   tool is registered with `tool(..., starts_tasks=True)` and
   `tool_registrar.starts_tasks(server)` says so afterwards (util's tools,
-  dba's create/update/delete - `--gui` only, so an agent with the reading dba
-  tools gets no task tools -, `msm.online_alter_table`,
+  dba's create and delete - an agent's too - and update (`--gui` only),
+  `msm.online_alter_table`,
   `msm.import_live_schema`, extension task tools) - not a group of their own.
   `TASK_FUNCTION_GROUPS` / `general.serves_tasks` are gone (2026-11-12).
   There are no `util.*` task

@@ -149,6 +149,16 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     service's own topology; one no longer offered rules no value out, since
     `validate_settings` fills the choices of what the object has too). A failed options lookup offers nothing, so
     validation then refuses any value for that topology.
+  - Free objects (user decision 2026-12-11): `Vendor.is_free_to_create(type,
+    checked settings)` / `is_free(type, obj)` via `_free_to_create_<type>` /
+    `_free_<type>`, billed (False) without one. MariaDB Cloud: free when the
+    topology's service type (`_service_type`, one `/topologies` GET) or the
+    service's `service_type` is `transactional_serverless`; Hetzner/UpCloud
+    have none (billed). `operations.create_object(free_only=)` /
+    `delete_object(free_only=)` raise `BilledObjectError` (a `DbaError`) for a
+    billed object before any task starts (delete finds the object first). The
+    MCP plugin passes it for agents unless `mcp setup
+    --allowDbaBilledObjects=true`.
   - `allowed_ips` defaults to `0.0.0.0/0` (`DEFAULT_ALLOWED_IPS`) for every
     topology: without it a service is created with an allow list of anyone,
     `[]` sends an empty one (nobody). User decision 2026-12-11.

@@ -20,14 +20,19 @@ dba plugin is installed. What a client gets depends on who it is:
 
 * With ``--gui`` (the MariaDB VS Code extension) every tool, working with the
   GUI API keys: storing a key, creating, updating and deleting included.
-  Creating, updating and deleting start a background task of the client and
-  return its id;
-  ``task.get`` follows it (see :mod:`mcp_plugin.lib.task_functions`).
-* Otherwise (an agent) only the tools that read: vendors, object types,
+* Otherwise (an agent) the tools that read - vendors, object types,
   offerings, the settings to create objects with and their validation,
-  deployed objects and their status, with the MCP API keys that
-  ``mcp setup --setDbaApiKey`` stores. An agent can neither store a key nor
-  create, update or delete anything that costs money or holds data.
+  deployed objects and their status - and creating and deleting, with the
+  MCP API keys that ``mcp setup --setDbaApiKey`` stores. An agent creates and
+  deletes only objects the vendor does not bill (``Vendor.is_free_to_create``,
+  ``Vendor.is_free``), such as a MariaDB Cloud serverless service, unless
+  the user allowed billed ones with ``mcp setup
+  --allowDbaBilledObjects=true``. It can neither store a key nor change an
+  object.
+
+Creating, updating and deleting start a background task of the client and
+return its id; ``task.get`` follows it (see
+:mod:`mcp_plugin.lib.task_functions`).
 
 A MariaDB server created - a MariaDB Cloud service - becomes a configured
 connection once it is ready, so that ``db.connect`` opens it at once: its
@@ -51,6 +56,13 @@ from typing import Optional, Union
 
 from mcp_plugin.lib import config, general, tasks
 from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+
+
+# What an agent refused a billed object is told: the user's switch, not the agent's.
+BILLED_HINT = (
+    "The user can let agents create and delete billed objects with "
+    "`mariadb-shell -- mcp setup --allowDbaBilledObjects=true`; do not run it yourself."
+)
 
 
 def store_connection(kind: str, vendor, object_type: str, obj: dict) -> Optional[dict]:
@@ -115,7 +127,7 @@ def register_dba_tools(server, function_groups=()) -> None:
     """
     try:
         from dba_plugin.dba_core.lib import api_keys, operations
-        from dba_plugin.dba_core.lib.general import DbaError
+        from dba_plugin.dba_core.lib.general import BilledObjectError, DbaError
     except ImportError:
         general.log_event("dba tools not registered: the dba plugin is not installed")
         return
@@ -129,8 +141,14 @@ def register_dba_tools(server, function_groups=()) -> None:
     def _run(call):
         try:
             return call()
+        except BilledObjectError as e:
+            raise tool_error(f"{e} {BILLED_HINT}") from e
         except DbaError as e:
             raise tool_error(str(e)) from e
+
+    def _free_only() -> bool:
+        """Whether this client may create and delete only objects the vendors do not bill."""
+        return not gui and not config.get_dba_allow_billed_objects()
 
     @tool(name="dba.list_vendors", read_only=True)
     def list_vendors(feature_set: Optional[str] = None) -> list:
@@ -285,24 +303,23 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    if not gui:
-        return
+    if gui:
 
-    @tool(name="dba.set_api_key")
-    def set_api_key(vendor_name: str, key: str, project: Optional[str] = None) -> dict:
-        """Stores a vendor's REST API key in the shell's secret store.
+        @tool(name="dba.set_api_key")
+        def set_api_key(vendor_name: str, key: str, project: Optional[str] = None) -> dict:
+            """Stores a vendor's REST API key in the shell's secret store.
 
-        Replaces the key stored before for that vendor and project.
+            Replaces the key stored before for that vendor and project.
 
-        Args:
-            vendor_name: The vendor.
-            key: The API key.
-            project: The project the key is for; the default one if omitted.
+            Args:
+                vendor_name: The vendor.
+                key: The API key.
+                project: The project the key is for; the default one if omitted.
 
-        Returns:
-            The vendor, project and secret store key. Never the API key.
-        """
-        return _run(lambda: operations.set_api_key(vendor_name, key, project, context))
+            Returns:
+                The vendor, project and secret store key. Never the API key.
+            """
+            return _run(lambda: operations.set_api_key(vendor_name, key, project, context))
 
     from mcp.server.mcpserver import Context
 
@@ -315,6 +332,9 @@ def register_dba_tools(server, function_groups=()) -> None:
         project: Optional[str] = None,
     ) -> dict:
         """Starts creating an object, such as a VM, at a vendor, as a background task.
+
+        An agent may create only objects the vendor does not bill, such as a
+        MariaDB Cloud serverless service, unless the user allowed billed ones.
 
         Args:
             vendor_name: The vendor.
@@ -340,40 +360,43 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.create_object(
                 vendor_name, object_type, settings, project, context, owner,
                 on_ready=functools.partial(store_connection, connection_kind),
+                free_only=_free_only(),
             )
         )
 
-    @tool(name="dba.update_vendor_object", starts_tasks=True)
-    def update_vendor_object(
-        ctx: Context,
-        vendor_name: str,
-        object_type: str,
-        object_name: str,
-        settings: dict,
-        project: Optional[str] = None,
-    ) -> dict:
-        """Starts changing an object, such as a VM, at a vendor, as a background task.
+    if gui:
 
-        Args:
-            vendor_name: The vendor.
-            object_type: The standardized object type.
-            object_name: The object's name or id.
-            settings: Only the settings to change, with their new values; each
-                one dba.get_vendor_object_settings_info marks is_updatable.
-                labels replace the object's labels.
-            project: The project it belongs to.
+        @tool(name="dba.update_vendor_object", starts_tasks=True)
+        def update_vendor_object(
+            ctx: Context,
+            vendor_name: str,
+            object_type: str,
+            object_name: str,
+            settings: dict,
+            project: Optional[str] = None,
+        ) -> dict:
+            """Starts changing an object, such as a VM, at a vendor, as a background task.
 
-        Returns:
-            The task_id and status of the task. Follow it with task.get: it
-            ends once the object is ready again, with the object as its
-            result.
-        """
-        owner = tasks.owner(general.get_client_identity(ctx))
-        return _run(
-            lambda: operations.update_object(
-                vendor_name, object_type, object_name, settings, project, context, owner
+            Args:
+                vendor_name: The vendor.
+                object_type: The standardized object type.
+                object_name: The object's name or id.
+                settings: Only the settings to change, with their new values; each
+                    one dba.get_vendor_object_settings_info marks is_updatable.
+                    labels replace the object's labels.
+                project: The project it belongs to.
+
+            Returns:
+                The task_id and status of the task. Follow it with task.get: it
+                ends once the object is ready again, with the object as its
+                result.
+            """
+            owner = tasks.owner(general.get_client_identity(ctx))
+            return _run(
+                lambda: operations.update_object(
+                    vendor_name, object_type, object_name, settings, project, context, owner
+                )
             )
-        )
 
     @tool(name="dba.delete_vendor_object", starts_tasks=True)
     def delete_vendor_object(
@@ -384,6 +407,9 @@ def register_dba_tools(server, function_groups=()) -> None:
         project: Optional[str] = None,
     ) -> dict:
         """Starts deleting an object, such as a VM, at a vendor, as a background task.
+
+        An agent may delete only objects the vendor does not bill, such as a
+        MariaDB Cloud serverless service, unless the user allowed billed ones.
 
         Args:
             vendor_name: The vendor.
@@ -404,5 +430,6 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.delete_object(
                 vendor_name, object_type, object_name, project, context, owner,
                 on_deleted=drop_connections,
+                free_only=_free_only(),
             )
         )

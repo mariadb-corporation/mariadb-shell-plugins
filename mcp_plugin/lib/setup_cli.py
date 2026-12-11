@@ -77,6 +77,7 @@ ACTION_OPTIONS = (
     "extension_groups",
     "set_dba_api_key",
     "delete_dba_api_key",
+    "allow_dba_billed_objects",
 )
 
 # Where the password for --add-connection may come from. Exactly one.
@@ -118,7 +119,9 @@ USER_TARGETED_OPTIONS = (
 JSON_ACTION_OPTIONS = ("add_user", "rotate_api_key", "show_api_key")
 
 # The actions that are actions whenever they are given, false or empty too.
-PRESENCE_OPTIONS = ("multi_tenant", "set_default_role", "lsp_path", "extension_groups")
+PRESENCE_OPTIONS = (
+    "multi_tenant", "set_default_role", "lsp_path", "extension_groups", "allow_dba_billed_objects",
+)
 
 
 def _cli_name(option: str) -> str:
@@ -403,6 +406,13 @@ def _check_dba_api_key_combination(options: dict) -> None:
     dba_actions = [
         name for name in ("set_dba_api_key", "delete_dba_api_key") if options.get(name)
     ]
+    if "allow_dba_billed_objects" in options:
+        _as_bool(options["allow_dba_billed_objects"])
+        if _multi_tenant_after(options):
+            raise mysqlsh.Error(
+                f"{_cli_name('allow_dba_billed_objects')} does not apply in multi-tenant "
+                "mode, which does not serve the dba tools."
+            )
     if options.get("dba_project") and not dba_actions:
         raise mysqlsh.Error(
             f"--dbaProject only applies to {_cli_name('set_dba_api_key')} and "
@@ -903,6 +913,7 @@ def configuration(all_users: bool = False, mcp_user_id=None) -> dict:
         },
         # None where the dba plugin is not installed.
         "dba_api_keys": setup_dba.list_api_keys(),
+        "dba_allow_billed_objects": setup_dba.allows_billed_objects(),
     }
     current["public_url"] = oauth_config.get_public_url()
     current["oauth_mode"] = oauth_config.get_mode()
@@ -987,6 +998,11 @@ def _show(options: dict) -> None:
             print(f"  {key['vendor']}, project {key['project']}")
         if not current["dba_api_keys"]:
             print("  (none)")
+        print(
+            "Agents create and delete: "
+            + ("billed and free cloud objects" if current["dba_allow_billed_objects"]
+               else "only free cloud objects (--allowDbaBilledObjects=true for billed ones)")
+        )
 
     tooling = current["migrator"]
     print("\nMigration tooling:")
@@ -1125,6 +1141,8 @@ def apply(options: dict) -> None:
         _add_paths(options, mcp_user_id)
     if options.get("delete_dba_api_key"):
         print(setup_dba.delete_api_key(options["delete_dba_api_key"], options.get("dba_project")))
+    if "allow_dba_billed_objects" in options:
+        print(setup_dba.set_allow_billed_objects(_as_bool(options["allow_dba_billed_objects"])))
     if options.get("set_dba_api_key"):
         print(
             setup_dba.store_api_key(
