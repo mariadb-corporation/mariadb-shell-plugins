@@ -303,24 +303,6 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    if gui:
-
-        @tool(name="dba.set_api_key")
-        def set_api_key(vendor_name: str, key: str, project: Optional[str] = None) -> dict:
-            """Stores a vendor's REST API key in the shell's secret store.
-
-            Replaces the key stored before for that vendor and project.
-
-            Args:
-                vendor_name: The vendor.
-                key: The API key.
-                project: The project the key is for; the default one if omitted.
-
-            Returns:
-                The vendor, project and secret store key. Never the API key.
-            """
-            return _run(lambda: operations.set_api_key(vendor_name, key, project, context))
-
     from mcp.server.mcpserver import Context
 
     @tool(name="dba.create_vendor_object", starts_tasks=True)
@@ -364,40 +346,6 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    if gui:
-
-        @tool(name="dba.update_vendor_object", starts_tasks=True)
-        def update_vendor_object(
-            ctx: Context,
-            vendor_name: str,
-            object_type: str,
-            object_name: str,
-            settings: dict,
-            project: Optional[str] = None,
-        ) -> dict:
-            """Starts changing an object, such as a VM, at a vendor, as a background task.
-
-            Args:
-                vendor_name: The vendor.
-                object_type: The standardized object type.
-                object_name: The object's name or id.
-                settings: Only the settings to change, with their new values; each
-                    one dba.get_vendor_object_settings_info marks is_updatable.
-                    labels replace the object's labels.
-                project: The project it belongs to.
-
-            Returns:
-                The task_id and status of the task. Follow it with task.get: it
-                ends once the object is ready again, with the object as its
-                result.
-            """
-            owner = tasks.owner(general.get_client_identity(ctx))
-            return _run(
-                lambda: operations.update_object(
-                    vendor_name, object_type, object_name, settings, project, context, owner
-                )
-            )
-
     @tool(name="dba.delete_vendor_object", starts_tasks=True)
     def delete_vendor_object(
         ctx: Context,
@@ -431,5 +379,57 @@ def register_dba_tools(server, function_groups=()) -> None:
                 vendor_name, object_type, object_name, project, context, owner,
                 on_deleted=drop_connections,
                 free_only=_free_only(),
+            )
+        )
+
+    # the extension alone stores keys and changes objects
+    if not gui:
+        return
+
+    @tool(name="dba.set_api_key")
+    def set_api_key(vendor_name: str, key: str, project: Optional[str] = None) -> dict:
+        """Stores a vendor's REST API key in the shell's secret store.
+
+        Replaces the key stored before for that vendor and project.
+
+        Args:
+            vendor_name: The vendor.
+            key: The API key.
+            project: The project the key is for; the default one if omitted.
+
+        Returns:
+            The vendor, project and secret store key. Never the API key.
+        """
+        return _run(lambda: operations.set_api_key(vendor_name, key, project, context))
+
+    @tool(name="dba.update_vendor_object", starts_tasks=True)
+    def update_vendor_object(
+        ctx: Context,
+        vendor_name: str,
+        object_type: str,
+        object_name: str,
+        settings: dict,
+        project: Optional[str] = None,
+    ) -> dict:
+        """Starts changing an object, such as a VM, at a vendor, as a background task.
+
+        Args:
+            vendor_name: The vendor.
+            object_type: The standardized object type.
+            object_name: The object's name or id.
+            settings: Only the settings to change, with their new values; each
+                one dba.get_vendor_object_settings_info marks is_updatable.
+                labels replace the object's labels.
+            project: The project it belongs to.
+
+        Returns:
+            The task_id and status of the task. Follow it with task.get: it
+            ends once the object is ready again, with the object as its
+            result.
+        """
+        owner = tasks.owner(general.get_client_identity(ctx))
+        return _run(
+            lambda: operations.update_object(
+                vendor_name, object_type, object_name, settings, project, context, owner
             )
         )

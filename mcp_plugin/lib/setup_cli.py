@@ -375,7 +375,7 @@ def _check_combination(options: dict) -> None:
                 f"{_cli_name('add_connection')}."
             )
 
-    _check_dba_api_key_combination(options)
+    _check_dba_combination(options)
 
     if not actions and not options.get("show"):
         # --non-interactive on its own would otherwise fall through to the
@@ -387,8 +387,8 @@ def _check_combination(options: dict) -> None:
         )
 
 
-def _check_dba_api_key_combination(options: dict) -> None:
-    """Refuses the cloud vendor API key options where they cannot apply."""
+def _check_dba_combination(options: dict) -> None:
+    """Refuses the cloud vendor options - API keys, billed objects - where they cannot apply."""
     given_keys = [name for name in DBA_API_KEY_OPTIONS if options.get(name)]
     if len(given_keys) > 1:
         raise mysqlsh.Error(
@@ -408,20 +408,16 @@ def _check_dba_api_key_combination(options: dict) -> None:
     ]
     if "allow_dba_billed_objects" in options:
         _as_bool(options["allow_dba_billed_objects"])
-        if _multi_tenant_after(options):
-            raise mysqlsh.Error(
-                f"{_cli_name('allow_dba_billed_objects')} does not apply in multi-tenant "
-                "mode, which does not serve the dba tools."
-            )
     if options.get("dba_project") and not dba_actions:
         raise mysqlsh.Error(
             f"--dbaProject only applies to {_cli_name('set_dba_api_key')} and "
             f"{_cli_name('delete_dba_api_key')}."
         )
-    if dba_actions and _multi_tenant_after(options):
+    given = dba_actions + (["allow_dba_billed_objects"] if "allow_dba_billed_objects" in options else [])
+    if given and _multi_tenant_after(options):
         raise mysqlsh.Error(
-            "Cloud vendor API keys are not available in multi-tenant mode, which "
-            "does not serve the dba tools."
+            f"{', '.join(_cli_name(n) for n in given)}: cloud vendor options are not available "
+            "in multi-tenant mode, which does not serve the dba tools."
         )
 
 

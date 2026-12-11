@@ -1166,8 +1166,7 @@ class Vendor:
 
         ``_free_to_create_<type>(settings)`` decides, given the settings as
         :meth:`check_create_settings` returns them; without one an object is
-        billed, which is the safe answer. A MariaDB Cloud serverless service
-        is free.
+        billed, which is the safe answer.
         """
         method = getattr(self, f"_free_to_create_{types.check_object_type(object_type)}", None)
         return bool(method(settings)) if callable(method) else False

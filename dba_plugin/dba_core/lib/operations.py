@@ -444,6 +444,19 @@ def _wait(task, vendor, describe, poll, done, timeout):
         task.sleep(POLL_INTERVAL)
 
 
+def _refuse_billed(vendor, object_type, what, done, free) -> None:
+    """Refuses, before any task starts, an object the vendor bills where only free ones may be ``done``.
+
+    Raises:
+        BilledObjectError: The object is not free.
+    """
+    if not free:
+        raise BilledObjectError(
+            f"{vendor.display_name} bills the {object_type} {what}: "
+            f"only {object_type} it does not bill may be {done} here."
+        )
+
+
 def _after(task, describe, hook, vendor, object_type, obj):
     """Runs a caller's hook once a task's work is done; a failure is only a warning."""
     if hook is None:
@@ -495,11 +508,9 @@ def create_object(
 
     def check(v):
         checked = v.check_create_settings(object_type, settings)
-        if free_only and not v.is_free_to_create(object_type, checked):
-            raise BilledObjectError(
-                f"{v.display_name} bills the {object_type} '{checked['name']}' as given: "
-                f"only {object_type} it does not bill may be created here."
-            )
+        if free_only:
+            _refuse_billed(v, object_type, f"'{checked['name']}' as given", "created",
+                           v.is_free_to_create(object_type, checked))
 
     vendor = _open_for("create", vendor_name, object_type, project, context, check)
     name = str(settings["name"])
@@ -616,19 +627,19 @@ def delete_object(
     if object_name in (None, ""):
         raise DbaError("object_name is empty.")
     object_type = types.check_object_type(object_type)
-    def check(v):
-        if free_only and not v.is_free(object_type, v.find_object(object_type, object_name)):
-            raise BilledObjectError(
-                f"{v.display_name} bills the {object_type} '{object_name}': "
-                f"only {object_type} it does not bill may be deleted here."
-            )
+    # the object the free check found, which the task then deletes
+    checked = {}
 
-    vendor = _open_for("delete", vendor_name, object_type, project, context, check)
+    def check(v):
+        checked["found"] = v.find_object(object_type, object_name)
+        _refuse_billed(v, object_type, f"'{object_name}'", "deleted", v.is_free(object_type, checked["found"]))
+
+    vendor = _open_for("delete", vendor_name, object_type, project, context, check if free_only else None)
     describe = f"The {object_type} '{object_name}'"
 
     def work(task, claim):
         task.stage_started("Deleting")
-        found = vendor.find_object(object_type, object_name)
+        found = checked.get("found") or vendor.find_object(object_type, object_name)
         claim(found["name"], found["id"])
         deleted = vendor.delete_found(object_type, found)
         task.stage_finished("Deleting")

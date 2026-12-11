@@ -109,7 +109,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 
 - `lib/dba_functions.py`, `lib/task_functions.py`, `lib/tasks.py`,
   `lib/setup_dba.py`; `lib/setup_cli.py` (`DBA_API_KEY_OPTIONS`,
-  `_check_dba_api_key_combination`, `_resolve_dba_api_key`).
+  `_check_dba_combination`, `_resolve_dba_api_key`).
 - `tests/unit/test_dba.py` (stub vendor `stubcloud`, a stdio `SimpleNamespace`
   ctx, `_ended()` waits for a task), `tests/unit/test_util.py` (of the
   registry only what the MCP side adds: client ownership, the cap and a

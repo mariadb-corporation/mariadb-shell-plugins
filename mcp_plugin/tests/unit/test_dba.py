@@ -456,7 +456,7 @@ def test_setup_allows_billed_objects_and_takes_it_back(stub_vendor, saved_settin
 
 
 def test_setup_refuses_billed_objects_in_multi_tenant_mode(stub_vendor, saved_settings):
-    with pytest.raises(mysqlsh.Error, match="--allowDbaBilledObjects does not apply in multi-tenant"):
+    with pytest.raises(mysqlsh.Error, match="--allowDbaBilledObjects: cloud vendor options are not available in multi-tenant"):
         setup_cli.apply({"allow_dba_billed_objects": True, "multi_tenant": True})
     assert config.get_dba_allow_billed_objects() is False
 
