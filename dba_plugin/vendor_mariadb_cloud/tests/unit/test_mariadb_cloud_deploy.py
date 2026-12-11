@@ -50,7 +50,6 @@ service but the serverless one (HTTP 402 without one).
 
 import atexit
 import os
-import re
 import time
 import uuid
 
@@ -231,28 +230,14 @@ def _default(items: list) -> str:
 
 @pytest.fixture(scope="module")
 def offer(cloud):
-    """Where the services go, and what MariaDB Cloud offers there."""
+    """Where the services go: the provider and location."""
     info = cloud.object_info(TYPE)
     provider = os.environ.get("DBA_TEST_MARIADB_CLOUD_PROVIDER") or _default(info["providers"])
     location = os.environ.get("DBA_TEST_MARIADB_CLOUD_LOCATION") or _default(
         [loc for loc in info["locations"] if loc["provider"] == provider]
     )
     _log(f"deploying on {provider} in {location}")
-    return {"info": info, "provider": provider, "location": location}
-
-
-def _gb(text) -> float:
-    match = re.search(r"[\d.]+", str(text or ""))
-    return float(match.group()) if match else float("inf")
-
-
-def _smallest_size(offer: dict, topology: str):
-    """The size with the least memory offered for a topology on the provider, or None."""
-    sizes = [
-        size for size in offer["info"]["sizes"]
-        if topology in size["topologies"] and offer["provider"] in size["providers"]
-    ]
-    return min(sizes, key=lambda size: (_gb(size["memory"]), _gb(size["cpu"])))["name"] if sizes else None
+    return {"provider": provider, "location": location}
 
 
 # --- Helpers ------------------------------------------------------------------
@@ -338,13 +323,16 @@ def test_deploy_a_serverless_service(deployment, offer):
 
 
 @pytest.mark.deploy
-def test_deploy_a_single_node_and_change_it(deployment, offer):
-    """A single node of the smallest size: its allow list replaced, its storage grown."""
+def test_deploy_a_single_node_and_change_it(cloud, deployment, offer):
+    """A single node given no nodes, storage or size - the defaults the create fills in -
+    then its allow list replaced and its storage grown to the next size offered."""
     name = deployment("single")
-    size = _smallest_size(offer, "es-single")
-    assert size, f"no size for es-single on {offer['provider']}"
-    service = _create(_settings(offer, name, "es-single", size=size, allowed_ips=["203.0.113.7"]))
-    assert [_prop(service, key) for key in ("service_type", "size", "nodes")] == ["transactional", size, 1]
+    storage_sizes = sorted(cloud._topology_options("es-single", "storage-sizes")["storage_sizes"])
+    size = cloud._default_size("es-single", offer["provider"])
+    service = _create(_settings(offer, name, "es-single", allowed_ips=["203.0.113.7"]))
+    assert [_prop(service, key) for key in ("service_type", "size", "nodes", "storage_gb")] == [
+        "transactional", size, 1, storage_sizes[0]
+    ]
 
     _completed(operations.update_object(
         VENDOR, TYPE, name, {"allowed_ips": ["198.51.100.0/24", {"ip": "203.0.113.9", "comment": "dba test"}]},
@@ -354,19 +342,18 @@ def test_deploy_a_single_node_and_change_it(deployment, offer):
     allowed = sorted(ip for endpoint in _prop(found, "endpoints") or () for ip in endpoint.get("allowed_ips") or ())
     assert allowed == ["198.51.100.0/24", "203.0.113.9/32"]
 
-    storage = _prop(found, "storage_gb")
-    assert storage, f"'{name}' reports no storage_gb"
-    _completed(operations.update_object(VENDOR, TYPE, name, {"storage_gb": storage + 10}, PROJECT))
-    assert _prop(_found(name), "storage_gb") == storage + 10
+    grown = next(gb for gb in storage_sizes if gb > _prop(found, "storage_gb"))
+    _completed(operations.update_object(VENDOR, TYPE, name, {"storage_gb": grown}, PROJECT))
+    assert _prop(_found(name), "storage_gb") == grown
 
     _delete(name)
 
 
 @pytest.mark.deploy
-def test_deploy_a_primary_with_a_replica(deployment, offer):
-    """Two nodes, replicating: both reported, and reachable through an endpoint."""
+def test_deploy_a_primary_with_a_replica(cloud, deployment, offer):
+    """Two nodes of a size given, replicating: both reported, and reachable through an endpoint."""
     name = deployment("replica")
-    size = _smallest_size(offer, "es-replica")
+    size = cloud._default_size("es-replica", offer["provider"])
     assert size, f"no size for es-replica on {offer['provider']}"
     service = _create(_settings(offer, name, "es-replica", size=size, nodes=2))
     assert _prop(service, "nodes") == 2
@@ -375,12 +362,13 @@ def test_deploy_a_primary_with_a_replica(deployment, offer):
 
 
 @pytest.mark.deploy
-def test_deploy_a_galera_cluster(deployment, offer):
-    """Three Galera nodes. MariaDB Cloud lists no size for galera, so none is given
-    unless one is offered: the test shows whether it takes the service so."""
+def test_deploy_a_galera_cluster(cloud, deployment, offer):
+    """Three Galera nodes of the size the create picks. Not every organization's tier
+    is offered Galera: then there is no size for it, and the test is skipped."""
+    if not cloud._default_size("galera", offer["provider"]):
+        pytest.skip(f"MariaDB Cloud offers no galera size on {offer['provider']} to this organization")
     name = deployment("galera")
-    size = _smallest_size(offer, "galera")
-    service = _create(_settings(offer, name, "galera", nodes=3, **({"size": size} if size else {})))
+    service = _create(_settings(offer, name, "galera", nodes=3))
     assert _prop(service, "nodes") == 3
     assert _prop(_found(name), "topology") == "galera"
     _delete(name)
