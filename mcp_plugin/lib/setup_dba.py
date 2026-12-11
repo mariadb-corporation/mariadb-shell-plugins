@@ -117,7 +117,11 @@ def set_allow_billed_objects(allowed: bool) -> str:
     Raises:
         mysqlsh.Error: The dba plugin is not installed.
     """
-    _dba()
+    if not is_available():
+        raise mysqlsh.Error(
+            "The dba plugin is not installed, so there are no cloud objects for "
+            "agents to create or delete."
+        )
     config.set_dba_allow_billed_objects(bool(allowed))
     if allowed:
         return (

@@ -606,8 +606,14 @@ class MariadbCloud(v.Vendor):
     def _free_to_create_managed_mariadb_services(self, settings: dict) -> bool:
         """A serverless service is free: its topology's service type, as MariaDB Cloud
         lists it, says so. A service_type given in vendor_settings counts for nothing
-        here, so that a topology not listed is billed whatever it claims."""
-        service_type = self._service_type(str(settings["topology"]), {})
+        here, so that a topology not listed is billed whatever it claims. Nor may
+        vendor_settings name another topology: it is passed into the request over
+        the checked one, so the service would get that topology instead."""
+        topology = str(settings["topology"])
+        given = (settings.get("vendor_settings") or {}).get("topology")
+        if given is not None and str(given).lower() != topology.lower():
+            return False
+        service_type = self._service_type(topology, {})
         return str(service_type).lower() == SERVERLESS_SERVICE_TYPE
 
     @staticmethod
