@@ -921,7 +921,8 @@ class Vendor:
         With ``object_name``, the settings are those to change that object
         with (:meth:`update_problems`, :meth:`growth_problems`), and the
         choices that depend on other settings - a size on the location - are
-        filtered by what the object has. An object that is not deployed is
+        filtered by what the object has - unless the vendor no longer offers
+        that, which rules no choice out. An object that is not deployed is
         an error.
 
         Returns:
@@ -961,13 +962,19 @@ class Vendor:
                 for key, value in {**current, **settings}.items()
                 if value not in (None, "", [])
             }
+            # the settings changed, and what the object has that their choices depend on:
+            # a value of the object's no longer offered then rules no choice out
             offered = {
                 key: details
                 for key, details in fields.items()
-                if key in given and key in settings and (details.get("choices_from") or details.get("choices"))
+                if key in given
+                and (key in settings or key in current)
+                and (details.get("choices_from") or details.get("choices"))
             }
             self._fill_choices(object_type, offered)
-            for key in [key for key, details in offered.items() if details.get("choices") is not None]:
+            for key in [
+                key for key, details in offered.items() if key in settings and details.get("choices") is not None
+            ]:
                 self._check_choices(offered, key, given, errors, warnings)
         return {"valid": not errors, "errors": errors, "warnings": warnings}
 

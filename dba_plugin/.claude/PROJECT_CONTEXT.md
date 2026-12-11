@@ -146,7 +146,8 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
     naming its `topologies` (a node count also `default_for`). `nodes` and
     `storage_gb` take them as strict choices filtered by topology, so the
     dialog offers and validation checks only listed values (a change: the
-    service's own topology). A failed options lookup offers nothing, so
+    service's own topology; one no longer offered rules no value out, since
+    `validate_settings` fills the choices of what the object has too). A failed options lookup offers nothing, so
     validation then refuses any value for that topology.
   - The API description (`apidocs.skysql.com/openapi.json`) is not reliable on
     required fields: it says `nodes` does not apply to es-single.

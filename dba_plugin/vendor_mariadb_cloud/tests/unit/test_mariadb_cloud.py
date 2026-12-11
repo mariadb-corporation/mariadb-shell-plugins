@@ -531,6 +531,13 @@ def test_a_storage_change_is_validated_with_the_services_topology(mock_api, clou
     ]
 
 
+def test_a_storage_change_of_a_topology_no_longer_offered_is_not_ruled_out(mock_api, cloud):
+    mock_api.add("GET", SERVICES, json=[_service("dbpgf1", "orders", topology="retired-topology")])
+    _info_routes(mock_api)
+    _option_routes(mock_api)
+    assert cloud.validate_settings(TYPE, {"storage_gb": 200}, object_name="orders")["valid"] is True
+
+
 def test_a_dialog_is_offered_the_topologys_nodes_and_storage(mock_api, cloud):
     _info_routes(mock_api)
     _option_routes(mock_api)
