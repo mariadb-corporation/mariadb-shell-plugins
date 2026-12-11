@@ -53,9 +53,15 @@ PROVISIONING = "/provisioning/v1"
 PAGE_TOKEN_HEADER = "X-SkySQL-Page-Token-Next"
 PAGE_SIZE = 100
 
-# The service type a new service gets unless vendor_settings names another,
-# e.g. transactional_serverless.
+# The service type of a topology that names none, and of a new service whose
+# topology MariaDB Cloud does not list, unless vendor_settings names one.
 DEFAULT_SERVICE_TYPE = "transactional"
+
+# The service types whose topologies are offered. Each topology names its
+# service type, and a new service gets the one of its topology. The API
+# refuses a service_type filter with an underscore, so the topologies are
+# listed unfiltered and kept by this. Serverless services have no sizes.
+SERVICE_TYPES = (DEFAULT_SERVICE_TYPE, "transactional_serverless")
 
 # A service in this status is gone; the API may still list it for a while.
 RETIRED = "retired"
@@ -227,6 +233,38 @@ class MariadbCloud(v.Vendor):
 
         return v.paginate(page)
 
+    def _topologies(self, offered_only: bool = True) -> list:
+        """The topologies, each naming its service_type: of the service types
+        offered, or - without ``offered_only`` - every one MariaDB Cloud lists."""
+        topologies = [
+            {**topology, "service_type": topology.get("service_type") or DEFAULT_SERVICE_TYPE}
+            for topology in self._get_all(f"{PROVISIONING}/topologies")
+            if isinstance(topology, dict) and topology.get("name")
+        ]
+        if not offered_only:
+            return topologies
+        return [topology for topology in topologies if topology["service_type"] in SERVICE_TYPES]
+
+    def _service_type(self, topology: str, vendor_settings: dict) -> str:
+        """The service type of a new service: its topology's.
+
+        A service_type in vendor_settings is taken as given where MariaDB
+        Cloud does not list the topology, and refused where it contradicts
+        the topology's. Topologies and service types are compared ignoring
+        case, as the topology setting is checked.
+        """
+        given = _value(str(vendor_settings.get("service_type") or ""))
+        listed = {
+            str(item["name"]).lower(): item["service_type"] for item in self._topologies(offered_only=False)
+        }.get(topology.lower())
+        if given and listed and given.lower() != str(listed).lower():
+            raise SettingError(
+                f"The topology '{topology}' is of the service type '{listed}', not '{given}': "
+                "leave service_type out of vendor_settings, or choose a topology of that type.",
+                ["topology", "vendor_settings"],
+            )
+        return listed or given or DEFAULT_SERVICE_TYPE
+
     @staticmethod
     def _service(service: dict) -> dict:
         """A service as a dba object. It carries no credentials."""
@@ -276,7 +314,7 @@ class MariadbCloud(v.Vendor):
                 f"{PROVISIONING}/sizes", {"type": "server", "service_type": DEFAULT_SERVICE_TYPE}
             ),
             lambda: self._get_all(f"{PROVISIONING}/versions"),
-            lambda: self._get_all(f"{PROVISIONING}/topologies", {"service_type": DEFAULT_SERVICE_TYPE}),
+            self._topologies,
             lambda: self.client.get(f"{PROVISIONING}/providers") or [],
             lambda: self._get_all(f"{PROVISIONING}/regions"),
         )
@@ -330,13 +368,13 @@ class MariadbCloud(v.Vendor):
                 "description": topology.get("display_name"),
                 "database": topology.get("database"),
                 "storage_engine": topology.get("storage_engine"),
+                "service_type": topology["service_type"],
                 "default": bool(topology.get("is_default")),
             }
             for topology in sorted(
                 topology_list,
                 key=lambda topology: topology.get("order") or 0,
             )
-            if topology.get("name")
         ]
 
         providers = [
@@ -375,12 +413,14 @@ class MariadbCloud(v.Vendor):
 
     def _create_managed_mariadb_services(self, settings) -> dict:
         """Requests a new service and returns it as the API accepted it,
-        typically ``pending_create``; it does not wait for it to be ready."""
+        typically ``pending_create``; it does not wait for it to be ready.
+        Its service type is its topology's (see ``_service_type``)."""
         settings = self.check_create_settings(types.MANAGED_MARIADB_SERVICES, settings)
+        vendor_settings = dict(settings["vendor_settings"])
 
         body = {
             "name": str(settings["name"]),
-            "service_type": DEFAULT_SERVICE_TYPE,
+            "service_type": self._service_type(str(settings["topology"]), vendor_settings),
             "provider": str(settings["provider"]).lower(),
             "region": str(settings["location"]),
             "topology": str(settings["topology"]),
@@ -396,7 +436,7 @@ class MariadbCloud(v.Vendor):
             body["storage"] = settings["storage_gb"]
         if settings.get("allowed_ips") not in (None, "", []):
             body["allow_list"] = _allow_list(settings["allowed_ips"])
-        vendor_settings = dict(settings["vendor_settings"])
+        vendor_settings.pop("service_type", None)
         vendor_tags = vendor_settings.pop("tags", None) or {}
         body.update(vendor_settings)
         # The labels win over tags given in vendor_settings: the dba_project
