@@ -184,8 +184,9 @@ class MariadbCloud(v.Vendor):
             "size": {"is_updatable": True},
             "nodes": {"is_updatable": True},
             "storage_gb": {"is_updatable": True,
-                           "description": "The storage size in GB, within the provider's "
-                           "storage_gb_min and storage_gb_max."},
+                           "description": "The storage size in GB: one of the sizes MariaDB Cloud "
+                           "lists for the topology, within the provider's storage_gb_min and "
+                           "storage_gb_max."},
             "allowed_ips": {
                 "is_updatable": True,
                 "description": "The IP addresses or CIDR ranges allowed to connect: a bare "
@@ -294,8 +295,10 @@ class MariadbCloud(v.Vendor):
         return answer[0] if isinstance(answer, list) and answer and isinstance(answer[0], dict) else {}
 
     def _default_storage(self, topology: str):
-        sizes = [size for size in self._topology_options(topology, "storage-sizes").get("storage_sizes") or ()
-                 if isinstance(size, int)]
+        listed = self._topology_options(topology, "storage-sizes").get("storage_sizes")
+        if not isinstance(listed, list):
+            return None
+        sizes = [size for size in listed if isinstance(size, int) and not isinstance(size, bool)]
         return min(sizes) if sizes else None
 
     def _default_size(self, topology: str, provider: str, architecture=None):
@@ -314,9 +317,10 @@ class MariadbCloud(v.Vendor):
         Serverless services need none of them. The lookups run side by side; one
         that finds nothing, or fails, leaves its field out for the API to answer.
         """
-        if body["service_type"] == SERVERLESS_SERVICE_TYPE:
+        if str(body["service_type"]).lower() == SERVERLESS_SERVICE_TYPE:
             return {}
-        topology = body["topology"]
+        # MariaDB Cloud names its topologies in lower case; the setting ignores case
+        topology = str(body["topology"]).lower()
         lookups = {
             "nodes": lambda: self._topology_options(topology, "nodes").get("default_nodes"),
             "storage": lambda: self._default_storage(topology),

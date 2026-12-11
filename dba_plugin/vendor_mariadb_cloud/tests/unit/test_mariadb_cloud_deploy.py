@@ -327,7 +327,8 @@ def test_deploy_a_single_node_and_change_it(cloud, deployment, offer):
     """A single node given no nodes, storage or size - the defaults the create fills in -
     then its allow list replaced and its storage grown to the next size offered."""
     name = deployment("single")
-    storage_sizes = sorted(cloud._topology_options("es-single", "storage-sizes")["storage_sizes"])
+    storage_sizes = sorted(cloud._topology_options("es-single", "storage-sizes").get("storage_sizes") or [])
+    assert len(storage_sizes) > 1, f"MariaDB Cloud lists no storage size to grow es-single to: {storage_sizes}"
     size = cloud._default_size("es-single", offer["provider"])
     service = _create(_settings(offer, name, "es-single", allowed_ips=["203.0.113.7"]))
     assert [_prop(service, key) for key in ("service_type", "size", "nodes", "storage_gb")] == [
@@ -342,7 +343,8 @@ def test_deploy_a_single_node_and_change_it(cloud, deployment, offer):
     allowed = sorted(ip for endpoint in _prop(found, "endpoints") or () for ip in endpoint.get("allowed_ips") or ())
     assert allowed == ["198.51.100.0/24", "203.0.113.9/32"]
 
-    grown = next(gb for gb in storage_sizes if gb > _prop(found, "storage_gb"))
+    grown = next((gb for gb in storage_sizes if gb > _prop(found, "storage_gb")), None)
+    assert grown, f"'{name}' has the largest storage size offered already"
     _completed(operations.update_object(VENDOR, TYPE, name, {"storage_gb": grown}, PROJECT))
     assert _prop(_found(name), "storage_gb") == grown
 

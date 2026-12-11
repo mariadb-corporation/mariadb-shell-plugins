@@ -319,6 +319,7 @@ def test_a_creation_maps_the_standard_settings(mock_api):
 
 
 def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
+    # no route for the default lookups: they find nothing, so nothing is added
     mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
     cloud.create_object(TYPE, {"name": "small", "provider": "gcp", "location": "us-central1", "topology": "es-single"})
     [request] = mock_api.requests_to("POST", SERVICES)
@@ -382,6 +383,21 @@ def test_a_serverless_service_gets_no_defaults(mock_api, cloud):
     [request] = mock_api.requests_to("POST", SERVICES)
     assert not {"nodes", "storage", "size"} & set(request["json"])
     assert mock_api.requests_to("GET", r"/provisioning/v1/(sizes|topologies/.+)") == []
+
+
+def test_the_defaults_ignore_case(mock_api, cloud):
+    _default_routes(mock_api)
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
+    cloud.create_object(TYPE, {"name": "small", "provider": "gcp", "location": "x", "topology": "ES-Single"})
+    cloud.create_object(
+        TYPE, {"name": "lean", "provider": "gcp", "location": "x", "topology": "future",
+               "vendor_settings": {"service_type": "Transactional_Serverless"}},
+    )
+    first, second = (r["json"] for r in mock_api.requests_to("POST", SERVICES))
+    assert {key: first.get(key) for key in ("nodes", "storage", "size")} == {
+        "nodes": 1, "storage": 100, "size": "sky-2x8"
+    }
+    assert not {"nodes", "storage", "size"} & set(second)
 
 
 def test_a_topology_without_options_leaves_the_api_to_answer(mock_api, cloud):
