@@ -44,6 +44,7 @@ user's, so every user would reach the same vendor accounts.
 
 # cSpell:ignore mysqlsh MariaDB
 
+import functools
 import urllib.parse
 from typing import Optional, Union
 
@@ -51,48 +52,50 @@ from mcp_plugin.lib import config, general, tasks
 from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
 
 
-def _connection_uri(user: str, address: dict) -> str:
-    """The URI of a connection to a created server's account."""
-    return (
-        f"{config.DEFAULT_CONNECTION_SCHEME}://{urllib.parse.quote(str(user), safe='')}"
-        f"@{address['host']}:{address['port']}"
-    )
-
-
-def store_connection(kind: str):
-    """A create task's ``on_ready``: stores the connection to the server created, of the kind given.
+def store_connection(kind: str, vendor, object_type: str, obj: dict) -> Optional[dict]:
+    """A create task's ``on_ready`` (bound to a kind): stores the connection to the server created.
 
     The password goes from the vendor into the secret store and nowhere
     else; the task's result gets the URI as ``connection``. Nothing for an
     object that is no MariaDB server, or whose vendor gives no account.
     """
+    from mcp_plugin.lib import db_functions
 
-    def on_ready(vendor, object_type, obj) -> Optional[dict]:
-        address = vendor.connection_address(object_type, obj)
-        credentials = address and vendor.connection_credentials(object_type, obj)
-        if not credentials:
-            return None
-        uri = _connection_uri(credentials["user"], address)
-        config.store_connection(
-            uri, credentials["password"], kind, path=f"/{vendor.display_name}", caption=obj.get("name")
-        )
-        config.drop_superseded_spellings(uri, kind)
-        return {"connection": uri}
+    address = vendor.connection_address(object_type, obj)
+    if not address:
+        return None
+    credentials = vendor.connection_credentials(object_type, obj)
+    if not credentials:
+        return None
+    # spelled as it normalizes, so that the key stored is the one every lookup resolves to
+    uri = config.normalize_connection_uri(
+        f"{config.DEFAULT_CONNECTION_SCHEME}://{urllib.parse.quote(str(credentials['user']), safe='')}"
+        f"@{address['host']}:{address['port']}"
+    )
+    config.store_connection(
+        uri, credentials["password"], kind, path=f"/{vendor.display_name}", caption=obj.get("name")
+    )
+    for superseded in config.drop_superseded_spellings(uri, kind):
+        db_functions._drop_connections_on(superseded, kind)
+    return {"connection": uri}
 
-    return on_ready
 
+def drop_connections(vendor, object_type: str, obj: dict) -> None:
+    """A delete task's ``on_deleted``: drops every stored connection to the server deleted, of any kind,
+    and ends the sessions open on them, as ``db.delete_connection`` does."""
+    from mcp_plugin.lib import db_functions
 
-def drop_connections(vendor, object_type, obj) -> None:
-    """A delete task's ``on_deleted``: drops every stored connection to the server deleted, of any kind."""
     address = vendor.connection_address(object_type, obj)
     if not address:
         return
     host, port = str(address["host"]).lower(), int(address["port"])
     for kind in config.SUPPORTED_CONNECTION_KINDS:
         for uri in config.list_stored_connection_uris(kind):
-            parsed = config.parse_connection_uri(uri) or {}
+            # normalized first: a stored URI may leave out the default port
+            parsed = config.parse_connection_uri(config.normalize_connection_uri(uri)) or {}
             if str(parsed.get("host") or "").lower() == host and int(parsed.get("port") or 0) == port:
                 config.delete_connection(uri, kind)
+                db_functions._drop_connections_on(uri, kind)
 
 
 def register_dba_tools(server, function_groups=()) -> None:
@@ -114,6 +117,8 @@ def register_dba_tools(server, function_groups=()) -> None:
 
     gui = general.is_gui_mode()
     context = api_keys.CONTEXT_GUI if gui else api_keys.CONTEXT_MCP
+    # the user grants agents access to a connection the extension's client created
+    connection_kind = config.CONNECTION_KIND_GUI if gui else config.CONNECTION_KIND_MCP
     tool = tool_registrar(server)
 
     def _run(call):
@@ -329,7 +334,7 @@ def register_dba_tools(server, function_groups=()) -> None:
         return _run(
             lambda: operations.create_object(
                 vendor_name, object_type, settings, project, context, owner,
-                on_ready=store_connection(config.CONNECTION_KIND_GUI if gui else config.CONNECTION_KIND_MCP),
+                on_ready=functools.partial(store_connection, connection_kind),
             )
         )
 

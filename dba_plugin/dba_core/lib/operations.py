@@ -447,12 +447,12 @@ def _wait(task, vendor, describe, poll, done, timeout):
 def _after(task, describe, hook, vendor, object_type, obj):
     """Runs a caller's hook once a task's work is done; a failure is only a warning."""
     if hook is None:
-        return None
+        return {}
     try:
-        return hook(vendor, object_type, obj)
+        return hook(vendor, object_type, obj) or {}
     except Exception as e:  # noqa: BLE001 - the object is done either way
         task.message(f"{describe} is done, but what follows failed: {e}", "warning")
-        return None
+        return {}
 
 
 def create_object(
@@ -505,7 +505,7 @@ def create_object(
         )
         task.stage_finished("Creating")
         ready = _wait_ready(task, vendor, object_type, describe, created, CREATE_TIMEOUT)
-        return {**ready, **(_after(task, describe, on_ready, vendor, object_type, ready) or {})}
+        return {**ready, **_after(task, describe, on_ready, vendor, object_type, ready)}
 
     return _start_task(
         "create_object",

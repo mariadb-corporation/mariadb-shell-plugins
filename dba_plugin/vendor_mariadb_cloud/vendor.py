@@ -218,8 +218,8 @@ class MariadbCloud(v.Vendor):
                 "default": DEFAULT_ALLOWED_IPS,
                 "description": "The IP addresses or CIDR ranges allowed to connect: a bare "
                 "address is a /32 (or /128) range. An entry may also be {ip, comment}. "
-                "Without it, anyone may connect (0.0.0.0/0), the password guarding the "
-                "service; an empty list lets nobody connect.",
+                f"Without it, anyone may connect ({', '.join(DEFAULT_ALLOWED_IPS)}), the "
+                "password guarding the service; an empty list lets nobody connect.",
                 "item_fields": {
                     "ip": sf.field("Address", "The IP address or CIDR range.",
                                    format=sf.FORMAT_IP_OR_CIDR, required=True),

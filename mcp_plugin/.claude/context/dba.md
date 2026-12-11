@@ -38,8 +38,11 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   filed in `/<vendor display name>` with the object's name as caption, and adds
   only `connection` (the URI) to the task result. `dba.delete_vendor_object`
   passes `on_deleted=drop_connections`, which drops every stored connection of
-  any kind at that host and port once the object is gone - not when the delete
-  fails. Objects without an address (VMs) get none.
+  any kind at that host and port (stored URIs normalized first, so one without
+  the default port matches) once the object is gone - not when the delete
+  fails - and ends the sessions open on them (`db_functions._drop_connections_on`,
+  as `db.delete_connection` does); `store_connection` does the same for the
+  spellings it supersedes. Objects without an address (VMs) get none.
 - **Create, update and delete start a task** owned by the client
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.

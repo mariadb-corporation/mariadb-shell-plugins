@@ -23,6 +23,7 @@ registered with the dba plugin for the test, so nothing reaches a network.
 
 # cSpell:ignore mysqlsh MariaDB mcpserver
 
+import functools
 import json
 import sys
 import time
@@ -278,22 +279,14 @@ URI = "mariadb://app%40admin@db2.stub.example:3306"
 
 
 @pytest.fixture
-def no_connections():
-    """No stored connections for the test; those there were come back after it."""
-    saved = helpers.backup_connections()
+def no_connections(clean_config):
+    """No stored connections for the test; clean_config brings back those there were."""
     helpers.clear_connections()
-    try:
-        yield
-    finally:
-        helpers.clear_connections()
-        helpers.restore_connections(saved)
+    yield
 
 
 def _stored(kind):
-    return {
-        uri: (config.get_connection_password(uri, kind), config.get_connection_details(uri, kind))
-        for uri in config.list_stored_connection_uris(kind)
-    }
+    return {uri: stored for (of_kind, uri), stored in helpers.backup_connections().items() if of_kind == kind}
 
 
 def test_a_server_created_by_the_extension_is_stored_as_its_connection(stub_vendor, gui_mode, no_connections):
@@ -320,7 +313,7 @@ def test_a_server_created_for_an_agent_is_stored_in_the_mcp_list(stub_vendor, no
     started = operations.create_object(
         "stubcloud", "vms", {"name": "db2"}, context=api_keys.CONTEXT_MCP,
         owner=tasks.owner(general.get_client_identity(STDIO)),
-        on_ready=dba_functions.store_connection(config.CONNECTION_KIND_MCP),
+        on_ready=functools.partial(dba_functions.store_connection, config.CONNECTION_KIND_MCP),
     )
     assert _ended(started)["result"]["connection"] == URI
     assert config.get_connection_password(URI, config.CONNECTION_KIND_MCP) == "s3cret-pw"
@@ -348,7 +341,8 @@ def test_deleting_a_server_drops_its_connections(stub_vendor, gui_mode, no_conne
     api_keys.store_api_key("stubcloud", "gui-key")
     stub_vendor.address = {"host": "DB2.stub.example", "port": 3306}
     config.store_connection(URI, "pw", config.CONNECTION_KIND_GUI)
-    config.store_connection("mariadb://admin@db2.stub.example:3306", "pw", config.CONNECTION_KIND_MCP)
+    # stored without the default port, it is the same server
+    config.store_connection("mariadb://admin@db2.stub.example", "pw", config.CONNECTION_KIND_MCP)
     config.store_connection("mariadb://admin@db2.stub.example:3307", "pw", config.CONNECTION_KIND_MCP)
     config.store_connection("mariadb://admin@other.example:3306", "pw", config.CONNECTION_KIND_MCP)
 
