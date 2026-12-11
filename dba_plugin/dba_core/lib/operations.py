@@ -445,15 +445,15 @@ def _wait(task, vendor, describe, poll, done, timeout):
 
 
 def _refuse_billed(vendor, object_type, what, done, free) -> None:
-    """Refuses, before any task starts, an object the vendor bills where only free ones may be ``done``.
+    """Refuses, before any task starts, an object with fixed or larger costs where only pay-per-use ones may be ``done``.
 
     Raises:
         BilledObjectError: The object is not free.
     """
     if not free:
         raise BilledObjectError(
-            f"{vendor.display_name} bills the {object_type} {what}: "
-            f"only {object_type} it does not bill may be {done} here."
+            f"{vendor.display_name} charges for the {object_type} {what} beyond pay-per-use "
+            f"at its smallest: only such {object_type} may be {done} here."
         )
 
 
@@ -497,7 +497,7 @@ def create_object(
             connection to it. What it returns, a dict, is added to the task's
             result; a failure is reported as a warning of the task, which the
             object outlives.
-        free_only: Refuse an object the vendor bills (``Vendor.is_free_to_create``),
+        free_only: Refuse an object with fixed or larger costs (``Vendor.is_free_to_create``),
             before any task starts, with a :class:`BilledObjectError`.
 
     Returns:
@@ -617,7 +617,7 @@ def delete_object(
             obj)``, with the object as it was, once it is gone - such as to
             drop the connection to it; a failure is reported as a warning of
             the task.
-        free_only: Refuse an object the vendor bills (``Vendor.is_free``),
+        free_only: Refuse an object with fixed costs (``Vendor.is_free``),
             before any task starts, with a :class:`BilledObjectError`.
 
     Returns:

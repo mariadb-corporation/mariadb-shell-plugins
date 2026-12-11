@@ -27,8 +27,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `dba.get_vendor_object_status` - and `dba.create_vendor_object`,
   `dba.delete_vendor_object`, with the `MCP:` keys. With `--gui` also
   `dba.set_api_key` and `dba.update_vendor_object`, with the `GUI:` keys.
-- **Agents create and delete only free objects** (user decision
-  2026-12-11): the tools pass `free_only=not gui and not
+- **Agents create and delete only objects that are pay-per-use at their
+  smallest** (user decision 2026-12-11; nothing is truly free: MariaDB Cloud
+  serverless bills compute past a monthly allowance and storage per GB-hour): the tools pass `free_only=not gui and not
   config.get_dba_allow_billed_objects()` to `operations.create_object` /
   `delete_object`, which refuse a billed object (`Vendor.is_free_to_create` /
   `is_free`) with `BilledObjectError` before any task starts; `_run` adds
@@ -58,7 +59,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 - **Server instructions** get rules when dba is served and
   `setup_dba.is_available()`: never ask for a vendor API key; point to
   `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin`;
-  create/delete only free objects unless the user runs
+  create/delete only pay-per-use objects at their smallest, and say it costs
+  what it uses past the free allowance, unless the user runs
   `--allowDbaBilledObjects=true` (never the agent); and, only where `db` is
   served (it names `db.connect`), that a created server is a stored
   connection. `_check_dba_combination` refuses every dba option - keys and the

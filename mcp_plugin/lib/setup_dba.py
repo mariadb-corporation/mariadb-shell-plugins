@@ -109,7 +109,7 @@ def list_api_keys():
 
 
 def set_allow_billed_objects(allowed: bool) -> str:
-    """Sets whether agents may create and delete cloud objects the vendors bill.
+    """Sets whether agents may create and delete cloud objects with fixed or larger costs.
 
     Returns:
         str: What was set, for the user.
@@ -125,17 +125,18 @@ def set_allow_billed_objects(allowed: bool) -> str:
     config.set_dba_allow_billed_objects(bool(allowed))
     if allowed:
         return (
-            "Agents may now create and delete cloud objects the vendors bill, such as a "
-            "dedicated MariaDB Cloud service. A running server follows from its next call."
+            "Agents may now create and delete cloud objects with fixed or larger costs, such "
+            "as a dedicated MariaDB Cloud service. A running server follows from its next call."
         )
     return (
-        "Agents may create and delete only cloud objects the vendors do not bill, such as "
-        "a MariaDB Cloud serverless service. A running server follows from its next call."
+        "Agents may create and delete only pay-per-use cloud objects at their smallest, "
+        "such as a MariaDB Cloud serverless service with the smallest storage size. A "
+        "running server follows from its next call."
     )
 
 
 def allows_billed_objects():
-    """Whether agents may create and delete billed cloud objects, or None without the dba plugin."""
+    """Whether agents may create and delete cloud objects with fixed or larger costs, or None without the dba plugin."""
     return config.get_dba_allow_billed_objects() if is_available() else None
 
 
@@ -151,8 +152,8 @@ def menu_entries() -> list:
         ("Add a cloud vendor API key", add_api_key),
         ("Delete a cloud vendor API key", delete_api_key_prompt),
         (
-            "Let agents create and delete only free cloud objects" if allowed
-            else "Let agents create and delete billed cloud objects too",
+            "Let agents create and delete only pay-per-use cloud objects at their smallest" if allowed
+            else "Let agents create and delete cloud objects with fixed or larger costs too",
             lambda: print(set_allow_billed_objects(not allowed)),
         ),
     ]

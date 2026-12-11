@@ -119,7 +119,7 @@ class StubVendor(vendor_lib.Vendor):
         StubVendor.gone.append(obj["id"])
         return {"status": "deleting"}
 
-    # A vm whose name starts with "free" is one the stub does not bill.
+    # A vm whose name starts with "free" is one the stub counts pay-per-use at its smallest.
     def _free_to_create_vms(self, settings):
         return str(settings["name"]).startswith("free")
 
@@ -408,9 +408,9 @@ def test_an_agent_creates_and_deletes_a_free_object(agent_keys, no_connections):
 def test_an_agent_is_refused_a_billed_object(agent_keys):
     tools = _tools()
 
-    with pytest.raises(ToolError, match=r"Stub Cloud bills the vms 'db2'.*--allowDbaBilledObjects=true"):
+    with pytest.raises(ToolError, match=r"Stub Cloud charges for the vms 'db2' as given beyond pay-per-use.*--allowDbaBilledObjects=true"):
         tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"})
-    with pytest.raises(ToolError, match=r"Stub Cloud bills the vms 'db1'.*--allowDbaBilledObjects=true"):
+    with pytest.raises(ToolError, match=r"Stub Cloud charges for the vms 'db1' beyond pay-per-use.*--allowDbaBilledObjects=true"):
         tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1")
 
     assert agent_keys.deployed == [] and agent_keys.gone == []
@@ -445,12 +445,12 @@ def test_the_instructions_say_what_an_agent_may_create():
 
 def test_setup_allows_billed_objects_and_takes_it_back(stub_vendor, saved_settings, capsys):
     setup_cli.apply({"allow_dba_billed_objects": "true"})
-    assert "Agents may now create and delete cloud objects the vendors bill" in capsys.readouterr().out
+    assert "Agents may now create and delete cloud objects with fixed or larger costs" in capsys.readouterr().out
     assert config.get_dba_allow_billed_objects() is True
     assert setup_cli.configuration()["dba_allow_billed_objects"] is True
 
     setup_cli.apply({"allow_dba_billed_objects": "false"})
-    assert "only cloud objects the vendors do not bill" in capsys.readouterr().out
+    assert "only pay-per-use cloud objects at their smallest" in capsys.readouterr().out
     assert config.get_dba_allow_billed_objects() is False
     assert setup_cli.configuration()["dba_allow_billed_objects"] is False
 

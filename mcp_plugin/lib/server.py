@@ -251,10 +251,13 @@ def server_instructions(
         )
         rules.append(
             f"- {name('dba', 'create_vendor_object')} and "
-            f"{name('dba', 'delete_vendor_object')} work only on objects the "
-            "vendor does not bill, such as a MariaDB Cloud serverless service, "
-            "unless the user allowed billed ones with `mariadb-shell -- mcp setup "
-            "--allowDbaBilledObjects=true`; never run that yourself."
+            f"{name('dba', 'delete_vendor_object')} work only on pay-per-use "
+            "objects at their smallest, with no fixed charge, such as a MariaDB "
+            "Cloud serverless service with the smallest storage size - it costs "
+            "what it uses beyond the vendor's free allowance, so say so when you "
+            "create one - unless the user allowed objects with fixed or larger "
+            "costs with `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`; "
+            "never run that yourself."
         )
         if serves_db:
             rules.append(

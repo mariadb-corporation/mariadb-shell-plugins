@@ -373,8 +373,14 @@ def test_an_empty_allow_list_lets_nobody_connect(mock_api, cloud):
     assert request["json"]["allow_list"] == []
 
 
-def test_only_a_serverless_service_is_free(mock_api, cloud):
+def test_only_a_serverless_service_at_its_smallest_is_free(mock_api, cloud):
+    _topology_option_routes(mock_api, "serverless-standalone", [], [10, 100])
     serverless = {"name": "s", "topology": "serverless-standalone", "vendor_settings": {}}
+    # storage is billed by the GB: only the smallest size listed, or none given
+    assert cloud.is_free_to_create(TYPE, {**serverless, "storage_gb": 10}) is True
+    assert cloud.is_free_to_create(TYPE, {**serverless, "storage_gb": 100}) is False
+    for key, value in (("size", "sky-2x8"), ("nodes", 2), ("storage", 100)):
+        assert cloud.is_free_to_create(TYPE, {**serverless, "vendor_settings": {key: value}}) is False
     assert cloud.is_free_to_create(TYPE, serverless) is True
     assert cloud.is_free_to_create(TYPE, {**serverless, "topology": "es-single"}) is False
     # a topology not listed is billed, whatever service type the settings claim

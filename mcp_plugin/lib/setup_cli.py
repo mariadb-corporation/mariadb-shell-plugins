@@ -996,8 +996,9 @@ def _show(options: dict) -> None:
             print("  (none)")
         print(
             "Agents create and delete: "
-            + ("billed and free cloud objects" if current["dba_allow_billed_objects"]
-               else "only free cloud objects (--allowDbaBilledObjects=true for billed ones)")
+            + ("any cloud objects" if current["dba_allow_billed_objects"]
+               else "only pay-per-use cloud objects at their smallest "
+               "(--allowDbaBilledObjects=true for any)")
         )
 
     tooling = current["migrator"]

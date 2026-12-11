@@ -212,9 +212,10 @@ Keys are kept in the shell's secret store, one per vendor and project:
   server, and used by the shell functions and the VS Code extension.
 - `MCP:DBA_API_KEY:<vendor>:<project>` - stored by
   `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> [--dbaProject=<project>]`, and used
-  by an MCP server an agent talks to. Such an agent creates and deletes only objects the
-  vendor does not bill (`Vendor.is_free_to_create` / `Vendor.is_free`, e.g. a MariaDB Cloud
-  serverless service) unless the user allows billed ones with
+  by an MCP server an agent talks to. Such an agent creates and deletes only pay-per-use
+  objects at their smallest, with no fixed charge (`Vendor.is_free_to_create` /
+  `Vendor.is_free`, e.g. a MariaDB Cloud serverless service with the smallest storage size),
+  unless the user allows objects with fixed or larger costs with
   `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`.
 
 The project is `default` when none is named. A vendor whose API has projects of its own
