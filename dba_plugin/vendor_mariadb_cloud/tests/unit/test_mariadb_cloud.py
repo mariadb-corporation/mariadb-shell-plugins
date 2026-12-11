@@ -377,6 +377,9 @@ def test_only_a_serverless_service_is_free(mock_api, cloud):
     serverless = {"name": "s", "topology": "serverless-standalone", "vendor_settings": {}}
     assert cloud.is_free_to_create(TYPE, serverless) is True
     assert cloud.is_free_to_create(TYPE, {**serverless, "topology": "es-single"}) is False
+    # a topology not listed is billed, whatever service type the settings claim
+    claimed = {"vendor_settings": {"service_type": "transactional_serverless"}}
+    assert cloud.is_free_to_create(TYPE, {**serverless, **claimed, "topology": "unlisted"}) is False
     assert cloud.is_free(TYPE, MariadbCloud._service(_service("dbs", "s", service_type="transactional_serverless")))
     assert not cloud.is_free(TYPE, MariadbCloud._service(_service("dbe", "e")))
 

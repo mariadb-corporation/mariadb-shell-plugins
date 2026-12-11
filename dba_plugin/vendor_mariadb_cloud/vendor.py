@@ -604,8 +604,10 @@ class MariadbCloud(v.Vendor):
         return {**obj, "status": "pending_scale"} if scaling else obj
 
     def _free_to_create_managed_mariadb_services(self, settings: dict) -> bool:
-        """A serverless service is free: its topology's service type says so."""
-        service_type = self._service_type(str(settings["topology"]), dict(settings.get("vendor_settings") or {}))
+        """A serverless service is free: its topology's service type, as MariaDB Cloud
+        lists it, says so. A service_type given in vendor_settings counts for nothing
+        here, so that a topology not listed is billed whatever it claims."""
+        service_type = self._service_type(str(settings["topology"]), {})
         return str(service_type).lower() == SERVERLESS_SERVICE_TYPE
 
     @staticmethod
