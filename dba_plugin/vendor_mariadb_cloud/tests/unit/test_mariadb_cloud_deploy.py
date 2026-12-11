@@ -311,15 +311,35 @@ def _found(name: str) -> dict:
 
 
 @pytest.mark.deploy_free
-def test_deploy_a_serverless_service(deployment, offer):
-    """The cheapest service: its topology alone makes it serverless, and it takes no size."""
+def test_deploy_a_serverless_service(cloud, deployment, offer):
+    """The cheapest service: its topology alone makes it serverless, and it takes no size.
+    Given no allowed_ips, anyone may connect - with the account the API gives for it."""
     name = deployment("sls")
     service = _create(_settings(offer, name, "serverless-standalone"))
     assert _prop(service, "service_type") == "transactional_serverless"
     found = _found(name)
     assert _prop(found, "service_type") == "transactional_serverless"
-    assert _prop(found, "fqdn") or _prop(found, "endpoints")
+    assert "0.0.0.0/0" in [ip for endpoint in _prop(found, "endpoints") for ip in endpoint.get("allowed_ips") or ()]
+    _connects(cloud, found)
     _delete(name)
+
+
+def _connects(cloud, found: dict) -> None:
+    """A session opens on the service's address with its credentials; the password is never shown."""
+    from mysqlsh.globals import shell
+
+    address = cloud.connection_address(TYPE, found)
+    assert address is not None, f"no address to connect to: {_prop(found, 'endpoints')}"
+    credentials = cloud.connection_credentials(TYPE, found)
+    assert credentials is not None, "MariaDB Cloud gave no credentials"
+    session = shell.open_session({
+        "scheme": "mariadb", "host": address["host"], "port": address["port"],
+        "user": credentials["user"], "password": credentials["password"],
+    })
+    try:
+        assert session.run_sql("SELECT 1").fetch_one()[0] == 1
+    finally:
+        session.close()
 
 
 @pytest.mark.deploy

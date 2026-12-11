@@ -29,6 +29,14 @@ dba plugin is installed. What a client gets depends on who it is:
   ``mcp setup --setDbaApiKey`` stores. An agent can neither store a key nor
   create, update or delete anything that costs money or holds data.
 
+A MariaDB server created - a MariaDB Cloud service - becomes a configured
+connection once it is ready, so that ``db.connect`` opens it at once: its
+password goes from the vendor straight into the secret store, and the task's
+result names only the connection's URI. It is stored for the client that
+created it - an agent's in the shared MCP list, the extension's in its own,
+where the user may grant agents access - and filed in a folder named after
+the vendor. Deleting the server drops every connection to it, once it is gone.
+
 A multi-tenant server does not serve this group (see
 ``general.MULTI_TENANT_FUNCTION_GROUPS``): the keys are the server's, not a
 user's, so every user would reach the same vendor accounts.
@@ -36,10 +44,63 @@ user's, so every user would reach the same vendor accounts.
 
 # cSpell:ignore mysqlsh MariaDB
 
+import contextlib
+import functools
+import urllib.parse
 from typing import Optional, Union
 
-from mcp_plugin.lib import general, tasks
+from mcp_plugin.lib import config, general, tasks
 from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+
+
+def store_connection(kind: str, vendor, object_type: str, obj: dict) -> Optional[dict]:
+    """A create task's ``on_ready`` (bound to a kind): stores the connection to the server created.
+
+    The password goes from the vendor into the secret store and nowhere
+    else; the task's result gets the URI as ``connection``. Nothing for an
+    object that is no MariaDB server, or whose vendor gives no account.
+    """
+    from mcp_plugin.lib import db_functions
+
+    address = vendor.connection_address(object_type, obj)
+    if not address:
+        return None
+    credentials = vendor.connection_credentials(object_type, obj)
+    if not credentials:
+        return None
+    # spelled as it normalizes, so that the key stored is the one every lookup resolves to
+    uri = config.normalize_connection_uri(
+        f"{config.DEFAULT_CONNECTION_SCHEME}://{urllib.parse.quote(str(credentials['user']), safe='')}"
+        f"@{address['host']}:{address['port']}"
+    )
+    if uri is None:
+        return None
+    config.store_connection(
+        uri, credentials["password"], kind, path=f"/{vendor.display_name}", caption=obj.get("name")
+    )
+    for superseded in config.drop_superseded_spellings(uri, kind):
+        db_functions._drop_connections_on(superseded, kind)
+    return {"connection": uri}
+
+
+def drop_connections(vendor, object_type: str, obj: dict) -> None:
+    """A delete task's ``on_deleted``: drops every stored connection to the server deleted, of any kind,
+    and ends the sessions open on them, as ``db.delete_connection`` does."""
+    from mcp_plugin.lib import db_functions
+
+    address = vendor.connection_address(object_type, obj)
+    if not address:
+        return
+    host, port = str(address["host"]).lower(), int(address["port"])
+    for kind in config.SUPPORTED_CONNECTION_KINDS:
+        for uri in config.list_stored_connection_uris(kind):
+            # normalized first: a stored URI may leave out the default port
+            parsed = config.parse_connection_uri(config.normalize_connection_uri(uri)) or {}
+            if str(parsed.get("host") or "").lower() == host and int(parsed.get("port") or 0) == port:
+                # one that cannot be deleted - gone meanwhile - must not keep the others
+                with contextlib.suppress(Exception):
+                    config.delete_connection(uri, kind)
+                db_functions._drop_connections_on(uri, kind)
 
 
 def register_dba_tools(server, function_groups=()) -> None:
@@ -61,6 +122,8 @@ def register_dba_tools(server, function_groups=()) -> None:
 
     gui = general.is_gui_mode()
     context = api_keys.CONTEXT_GUI if gui else api_keys.CONTEXT_MCP
+    # the user grants agents access to a connection the extension's client created
+    connection_kind = config.CONNECTION_KIND_GUI if gui else config.CONNECTION_KIND_MCP
     tool = tool_registrar(server)
 
     def _run(call):
@@ -266,13 +329,17 @@ def register_dba_tools(server, function_groups=()) -> None:
             The task_id and status of the task. Follow it with task.get: it
             reports the vendor's status of the object as it changes, and
             ends once the object is ready to use, with the object as its
-            result. Cancelling it with task.cancel stops the waiting, not
-            the vendor.
+            result. For a MariaDB server, such as a MariaDB Cloud service,
+            the result's connection is the URI of the connection stored for
+            it, which db.connect opens; its password is never shown.
+            Cancelling it with task.cancel stops the waiting, not the
+            vendor.
         """
         owner = tasks.owner(general.get_client_identity(ctx))
         return _run(
             lambda: operations.create_object(
-                vendor_name, object_type, settings, project, context, owner
+                vendor_name, object_type, settings, project, context, owner,
+                on_ready=functools.partial(store_connection, connection_kind),
             )
         )
 
@@ -328,11 +395,14 @@ def register_dba_tools(server, function_groups=()) -> None:
             The task_id and status of the task. Follow it with task.get: it
             ends once the vendor no longer lists the object, with the object
             as it was and what the vendor reported as its result. Deleting a
-            VM keeps the volumes attached to it.
+            VM keeps the volumes attached to it. Deleting a MariaDB server,
+            such as a MariaDB Cloud service, drops the connections stored
+            for it once it is gone.
         """
         owner = tasks.owner(general.get_client_identity(ctx))
         return _run(
             lambda: operations.delete_object(
-                vendor_name, object_type, object_name, project, context, owner
+                vendor_name, object_type, object_name, project, context, owner,
+                on_deleted=drop_connections,
             )
         )

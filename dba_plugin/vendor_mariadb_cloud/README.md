@@ -36,7 +36,7 @@ Feature set: `ManagedService`.
 | `size`         | `size`              | e.g. `sky-2x8`.                                  |
 | `nodes`        | `nodes`             |                                                  |
 | `storage_gb`   | `storage`           |                                                  |
-| `allowed_ips`  | `allow_list`        | IP addresses or CIDR ranges; a bare IP becomes a /32. |
+| `allowed_ips`  | `allow_list`        | IP addresses or CIDR ranges; a bare IP becomes a /32. Without it `0.0.0.0/0` (anyone, the password guarding the service); `[]` lets nobody connect. |
 | `labels`       | `tags`              |                                                  |
 
 The service type is the topology's, as `objectInfo` lists it with each
@@ -97,11 +97,16 @@ run `mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaApiKeyStdin`.
 
 ## Database credentials
 
-The plugin never fetches or returns the default database credentials of a
-service, so that they cannot end up in an agent's transcript. Get them from
-the MariaDB Cloud portal (the service's Connect dialog) or yourself from the
-API's `GET /provisioning/v1/services/{service_id}/security/credentials`, and
-replace them with an account of your own.
+No plugin function returns the default database credentials of a service,
+so that they cannot end up in an agent's transcript. The MCP server's
+`dba.create_vendor_object` reads them
+(`GET /provisioning/v1/services/{service_id}/security/credentials`) once the
+service is ready, only to store a connection to it: the password goes
+straight into the shell's secret store, and the task's result names only the
+connection's URI, which `db.connect` opens. Deleting the service through the
+MCP server drops that connection again. Otherwise get the credentials from
+the MariaDB Cloud portal (the service's Connect dialog), and replace them
+with an account of your own.
 
 ## Tests
 

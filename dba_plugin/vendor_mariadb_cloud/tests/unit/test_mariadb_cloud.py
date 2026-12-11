@@ -359,7 +359,42 @@ def test_a_minimal_creation_sends_only_what_was_given(mock_api, cloud):
         "region": "us-central1",
         "topology": "es-single",
         "ssl_enabled": True,
+        # anyone may connect unless allowed_ips says otherwise
+        "allow_list": [{"ip": "0.0.0.0/0"}],
     }
+
+
+def test_an_empty_allow_list_lets_nobody_connect(mock_api, cloud):
+    mock_api.add("POST", SERVICES, json=_service("dbnew", "small"), status=202)
+    cloud.create_object(TYPE, {
+        "name": "small", "provider": "gcp", "location": "us-central1", "topology": "es-single", "allowed_ips": [],
+    })
+    [request] = mock_api.requests_to("POST", SERVICES)
+    assert request["json"]["allow_list"] == []
+
+
+def test_a_service_is_connected_to_at_its_read_write_port(cloud):
+    service = MariadbCloud._service(_service("dbpgf1", "orders"))
+    assert cloud.connection_address(TYPE, service) == {"host": "dbpgf1.mdb0002.db.skysql.com", "port": 3306}
+    pending = MariadbCloud._service(_service("dbpgf1", "orders", status="pending_create", endpoints=[]))
+    assert cloud.connection_address(TYPE, pending) is None
+    # a private endpoint is reachable only from the peered network
+    private = {"name": "private", "fqdn": "dbpgf1.private.example", "visibility": "private",
+               "ports": [{"name": "readwrite", "port": 3306}]}
+    public = {"name": "primary", "fqdn": "dbpgf1.public.example", "visibility": "public",
+              "ports": [{"name": "readwrite", "port": 3307}]}
+    both = MariadbCloud._service(_service("dbpgf1", "orders", endpoints=[private, public]))
+    assert cloud.connection_address(TYPE, both) == {"host": "dbpgf1.public.example", "port": 3307}
+
+
+def test_the_credentials_are_read_only_when_asked_for(mock_api, cloud):
+    mock_api.add("GET", f"{SERVICES}/dbpgf1/security/credentials",
+                 json={"host": "dbpgf1.mdb0002.db.skysql.com", "username": "dbpgf1", "password": "pw"})
+    service = MariadbCloud._service(_service("dbpgf1", "orders"))
+    assert cloud.connection_credentials(TYPE, service) == {"user": "dbpgf1", "password": "pw"}
+
+    mock_api.add("GET", f"{SERVICES}/dbpgf2/security/credentials", json={})
+    assert cloud.connection_credentials(TYPE, MariadbCloud._service(_service("dbpgf2", "orders"))) is None
 
 
 def _default_routes(mock_api, topology="es-single", nodes=(1,), storage=(100, 200), sizes=None):
