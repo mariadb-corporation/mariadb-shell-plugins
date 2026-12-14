@@ -97,8 +97,18 @@ def organization_secret_key(vendor_name: str, project=None, context=CONTEXT_GUI)
     return f"{check_context(context)}:{_ORGANIZATION_NAME}:{vendor_name}:{_project(project)}"
 
 
-def _organization(organization):
-    """The organization given, stripped; None for none."""
+def is_dba_secret(name: str) -> bool:
+    """Whether a secret store key is one this module stores: a key or an
+    organization, of any context."""
+    return f":{_KEY_NAME}:" in name or f":{_ORGANIZATION_NAME}:" in name
+
+
+def normalize_organization(organization):
+    """The organization given, stripped; None for none or an empty one.
+
+    Raises:
+        DbaError: It is not a string.
+    """
     if organization is None:
         return None
     if not isinstance(organization, str):
@@ -145,7 +155,7 @@ def store_api_key(
     """
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
-    organization = _organization(organization)
+    organization = normalize_organization(organization)
 
     name = secret_key(vendor_name, project, context)
     org_name = organization_secret_key(vendor_name, project, context)
@@ -183,11 +193,17 @@ def read_api_key(
     Returns:
         str: The key, or None.
     """
-    return read_credentials(vendor_name, project, context, fall_back_to_default)[0]
+    return read_credentials(
+        vendor_name, project, context, fall_back_to_default, with_organization=False
+    )[0]
 
 
 def read_credentials(
-    vendor_name: str, project=None, context=CONTEXT_GUI, fall_back_to_default=False
+    vendor_name: str,
+    project=None,
+    context=CONTEXT_GUI,
+    fall_back_to_default=False,
+    with_organization=True,
 ) -> tuple:
     """Returns a vendor's API key and the organization stored with it.
 
@@ -199,6 +215,8 @@ def read_credentials(
         project (str): The project; None for the default one.
         context (str): GUI or MCP.
         fall_back_to_default (bool): See :func:`read_api_key`.
+        with_organization (bool): Whether to read the organization; False
+            for a vendor without organizations, saving a secret store read.
 
     Returns:
         tuple: ``(key, organization)``; ``(None, None)`` without a key, and
@@ -211,6 +229,8 @@ def read_credentials(
     for candidate in projects:
         key = _read_secret(secret_key(vendor_name, candidate, context))
         if key:
+            if not with_organization:
+                return key, None
             return key, _read_secret(organization_secret_key(vendor_name, candidate, context))
 
     return None, None
@@ -235,12 +255,13 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
     for name in names:
         if not name.startswith(prefix):
             continue
-        vendor, _, project = name[len(prefix):].partition(":")
+        rest = name[len(prefix):]
+        vendor, _, project = rest.partition(":")
         entry = {"vendor": vendor, "project": project}
-        if org_prefix + name[len(prefix):] in names:
-            organization = _read_secret(org_prefix + name[len(prefix):])
-            if organization:
-                entry["organization"] = organization
+        # only stored ones are read: a miss costs the store an error
+        organization = _read_secret(org_prefix + rest) if org_prefix + rest in names else None
+        if organization:
+            entry["organization"] = organization
         found.append(entry)
 
     return sorted(found, key=lambda entry: (entry["vendor"], entry["project"]))

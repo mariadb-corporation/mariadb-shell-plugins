@@ -45,16 +45,18 @@ Where the services go: ``DBA_TEST_MARIADB_CLOUD_PROVIDER`` and
 Cloud marks as default. The organization they go into (the key's
 ``X-MDB-Org``) can differ by kind: ``DBA_TEST_MARIADB_CLOUD_SERVERLESS_ORGANIZATION``
 for the serverless service, ``DBA_TEST_MARIADB_CLOUD_DEDICATED_ORGANIZATION`` for
-the others, each falling back on ``DBA_TEST_MARIADB_CLOUD_ORGANIZATION``, and
-without any the key's default organization; the keys likewise
+the others, and without one the key's default organization; the keys likewise
 (``DBA_TEST_MARIADB_CLOUD_SERVERLESS_API_KEY``,
 ``DBA_TEST_MARIADB_CLOUD_DEDICATED_API_KEY``, falling back on
-``DBA_TEST_MARIADB_CLOUD_API_KEY``). run_tests.py fills them from the
-user's stored MCP keys of the dba projects ``dba-test-serverless`` and
-``dba-test-dedicated``, where the variables are not set. Each test stores the key with
-its organization, as a user would, and the cleanup covers every organization
-the run used. The account needs a payment method for every
-service but the serverless one (HTTP 402 without one).
+``DBA_TEST_MARIADB_CLOUD_API_KEY``). Only a kind falling back on that plain
+key falls back on ``DBA_TEST_MARIADB_CLOUD_ORGANIZATION`` too: a kind's own
+key works in its own organization variable's organization, or its default
+one. run_tests.py fills them from the user's stored MCP keys of the dba
+projects ``dba-test-serverless`` and ``dba-test-dedicated``, where the
+variables are not set. Each test stores the key with its organization, as a
+user would, and the cleanup covers every organization the run used. The
+account needs a payment method for every service but the serverless one
+(HTTP 402 without one).
 """
 
 # cSpell:ignore mysqlsh MariaDB
@@ -70,7 +72,7 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import api_keys, object_types as types, operations, vendor as v
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
-from dba_plugin.dba_core.tests.fixtures import env_api_key
+from dba_plugin.dba_core.tests.fixtures import env_credentials
 
 from dba_plugin.vendor_mariadb_cloud.vendor import RETIRED, MariadbCloud
 
@@ -91,24 +93,19 @@ CLEANUP_RETRY = 30
 STALE_AFTER = 2 * 3600
 
 # The kinds of service, each deployed with the key and in the organization
-# of its variables, which fall back on DBA_TEST_MARIADB_CLOUD_API_KEY and
-# DBA_TEST_MARIADB_CLOUD_ORGANIZATION.
+# of its variables (see env_credentials), which fall back on
+# DBA_TEST_MARIADB_CLOUD_API_KEY and DBA_TEST_MARIADB_CLOUD_ORGANIZATION.
 SERVERLESS = "SERVERLESS"
 DEDICATED = "DEDICATED"
 
 
-def _credentials(kind: str) -> tuple:
-    """The key and organization a kind of service is deployed with; the
-    organization None for the key's default one. Skips the test without a key."""
-    key = os.environ.get(f"DBA_TEST_MARIADB_CLOUD_{kind}_API_KEY")
-    if key:
-        organization = os.environ.get(f"DBA_TEST_MARIADB_CLOUD_{kind}_ORGANIZATION")
-    else:
-        key = env_api_key(VENDOR)
-        organization = os.environ.get(f"DBA_TEST_MARIADB_CLOUD_{kind}_ORGANIZATION") or os.environ.get(
-            "DBA_TEST_MARIADB_CLOUD_ORGANIZATION"
-        )
-    return key, organization or None
+def _dedicated(request) -> bool:
+    """Whether the test is a billed (``deploy``) one, whose service is a dedicated one."""
+    return request.node.get_closest_marker("deploy") is not None
+
+
+def _where(organization) -> str:
+    return f"organization {organization}" if organization else "the default organization"
 
 
 # The dedicated services go to a MariaDB Cloud account others share: their
@@ -213,6 +210,8 @@ class _Clouds:
 
     def __init__(self):
         self.vendors = {}
+        # where the services go, found once per vendor (see the offer fixture)
+        self.offers = {}
 
     def use(self, key: str, organization) -> MariadbCloud:
         """The vendor working with the key in the organization, which the
@@ -224,12 +223,18 @@ class _Clouds:
         """
         vendor = self.vendors.get((key, organization))
         if vendor is None:
-            vendor = self.vendors[(key, organization)] = MariadbCloud(api_key=key, organization=organization)
-            _log(f"working in {f'organization {organization}' if organization else 'the default organization'}")
-            left = [service for service in _services_of_runs(vendor) if _stale(service)]
-            if left:
-                _log(f"deleting {len(left)} service(s) earlier runs left behind: {[s['name'] for s in left]}")
-                _delete_services(vendor, left)
+            vendor = MariadbCloud(api_key=key, organization=organization)
+            _log(f"working in {_where(organization)}")
+            try:
+                left = [service for service in _services_of_runs(vendor) if _stale(service)]
+                if left:
+                    _log(f"deleting {len(left)} service(s) earlier runs left behind: {[s['name'] for s in left]}")
+                    _delete_services(vendor, left)
+            except BaseException:
+                # not kept: the next test of the organization tries the cleanup again
+                vendor.close()
+                raise
+            self.vendors[(key, organization)] = vendor
         operations.set_api_key(VENDOR, key, organization=organization)
         return vendor
 
@@ -239,7 +244,7 @@ class _Clouds:
         that could not be swept. One organization failing never stops the others'."""
         failed = []
         for vendor in list(self.vendors.values()):
-            where = f"organization {vendor.organization}" if vendor.organization else "the default organization"
+            where = _where(vendor.organization)
             try:
                 left = _delete_services(vendor, _services_of_runs(vendor, RUN), side_by_side)
             except Exception as e:  # noqa: BLE001 - reported, and the next organization swept
@@ -283,8 +288,7 @@ def cloud(clouds, request):
     """MariaDB Cloud with the key and in the organization of the test's kind of
     service, for the operations and for checks: a billed (``deploy``) test is
     a dedicated service, a ``deploy_free`` one the serverless service."""
-    kind = DEDICATED if request.node.get_closest_marker("deploy") else SERVERLESS
-    return clouds.use(*_credentials(kind))
+    return clouds.use(*env_credentials(VENDOR, DEDICATED if _dedicated(request) else SERVERLESS))
 
 
 @pytest.fixture
@@ -294,7 +298,7 @@ def deployment(cloud, request):
     A billed (``deploy``) test's service is a dedicated one, named with
     :data:`DEDICATED_NAME_PREFIX`."""
     names = []
-    dedicated = request.node.get_closest_marker("deploy") is not None
+    dedicated = _dedicated(request)
 
     def name(kind: str) -> str:
         names.append(_name(kind, dedicated))
@@ -312,16 +316,12 @@ def _default(items: list) -> str:
     return next((item["name"] for item in items if item["default"]), items[0]["name"])
 
 
-_offers = {}
-
-
 @pytest.fixture
-def offer(cloud):
+def offer(clouds, cloud):
     """Where the services go: the provider and location, found once per key and organization."""
-    where = (cloud.api_key, cloud.organization)
-    if where not in _offers:
-        _offers[where] = _find_offer(cloud)
-    return _offers[where]
+    if cloud not in clouds.offers:
+        clouds.offers[cloud] = _find_offer(cloud)
+    return clouds.offers[cloud]
 
 
 def _find_offer(cloud) -> dict:

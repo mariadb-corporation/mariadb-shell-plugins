@@ -86,8 +86,13 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   (`dba.set.apiKey(vendor, key, project, organization)`, `mcp setup
   --dbaOrganization`); a key stored without one deletes the old one, and
   `delete_api_key` deletes both. No validation request on store. Refused
-  for a vendor without organizations. `Vendor(api_key, project,
+  for a vendor without organizations; `api_keys.normalize_organization` is
+  the one rule (string, stripped, empty = none). Only a supporting vendor's
+  reads fetch the org (`read_credentials(..., with_organization=False)`
+  otherwise: each secret read is a credential-helper call on the hot
+  `_shared_vendor` path). `Vendor(api_key, project,
   organization)`; `_shared_vendor` keys on the organization too.
+  `api_keys.is_dba_secret(name)` is the test fixtures' filter for both kinds.
   `list_vendors` adds `supports_organization` and, for such a vendor,
   `api_key_organizations` ({project: org}); `list_api_keys` entries carry
   `organization`. The VS Code extension's key dialog follows separately.
@@ -258,7 +263,8 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 - `lib/api_keys.py`, `lib/vendors.py` (discovery of the group's `vendor_*`),
   `lib/rest_client.py`, `functions.py`, `init.py`.
 - `run_tests.py`, `tests/fixtures.py` (`MockApi`, `mock_api`, `--live`,
-  `--deploy-free`, `--deploy`, `env_api_key` for `DBA_TEST_<VENDOR>_API_KEY`),
+  `--deploy-free`, `--deploy`, `env_api_key` for `DBA_TEST_<VENDOR>_API_KEY`,
+  `env_credentials(vendor, kind)` for a kind's key + org),
   `tests/unit/test_core.py`.
 - `../vendor_<name>/vendor.py`, `plugin.json` + `tests/unit/test_<name>.py`.
 - `../__init__.py`: the group package. `tools/update_version/update_version.py`
@@ -295,10 +301,11 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   store before the isolated one and sets `DBA_TEST_MARIADB_CLOUD_{SERVERLESS,
   DEDICATED}_{API_KEY,ORGANIZATION}` (set variables win; never the plain
   `DBA_TEST_MARIADB_CLOUD_API_KEY`, so a dedicated test cannot fall back on the
-  serverless key/org). A kind's key without its org = default org; without the
-  kind's key, the plain `DBA_TEST_MARIADB_CLOUD_API_KEY` / `_ORGANIZATION`. The
-  `deploy_free` test is SERVERLESS, `deploy` ones DEDICATED, the `--live` read
-  test uses SERVERLESS first. The deploy suite's `cloud` fixture is per test
+  serverless key/org). `fixtures.env_credentials(vendor, kind)` resolves them:
+  a kind's key without its org = default org; without the kind's key, the
+  plain `DBA_TEST_MARIADB_CLOUD_API_KEY` with the kind's org, else the plain
+  `_ORGANIZATION`. The `deploy_free` test is SERVERLESS, `deploy` ones
+  DEDICATED, the `--live` read test SERVERLESS. The deploy suite's `cloud` fixture is per test
   (`_Clouds.use(key, org)`); cleanup sweeps every key/org the run used.
 - Live test tokens never go into the conversation, a file in the repository or
   a command line: keep them outside the repository, readable only by the
@@ -306,8 +313,9 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   before any live create that costs money; use a throwaway vendor project.
   A key stored with `mcp setup` (`MCP:DBA_API_KEY:<vendor>:default`) can feed
   the variable straight from the secret store with `mariadb-shell --py -e`
-  writing `shell.read_secret(...)` to stdout inside `$(...)`; the test runner
-  uses its own isolated secret store, so it never sees stored keys.
+  writing `shell.read_secret(...)` to stdout inside `$(...)`; the tests' shell
+  uses its own isolated secret store, so it never sees stored keys (only
+  `run_tests.py` itself reads MariaDB Cloud's test projects, see above).
 - With `MARIADB_SHELL_PLUGINS_PATH` set the shell loads plugins only from
   there, not from the runner's config home: a test run of another checkout (a
   worktree) must point that variable at it, or it tests the other copy. Keep

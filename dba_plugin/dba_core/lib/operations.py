@@ -164,8 +164,7 @@ def set_api_key(
             given to a vendor without organizations.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    if isinstance(organization, str):
-        organization = organization.strip() or None
+    organization = api_keys.normalize_organization(organization)
     if organization is not None and not vendor_cls.supports_organization:
         raise DbaError(
             f"{vendor_cls.display_name} has no organizations: store its API key without one."
@@ -197,6 +196,7 @@ def _credentials(vendor_cls, project, context) -> tuple:
         project,
         context,
         fall_back_to_default=not vendor_cls.native_projects,
+        with_organization=vendor_cls.supports_organization,
     )
     if not key:
         where = (
@@ -214,7 +214,7 @@ def _credentials(vendor_cls, project, context) -> tuple:
             + f". Store one with {where}."
             + (f" {vendor_cls.api_key_help}" if vendor_cls.api_key_help else "")
         )
-    return key, organization if vendor_cls.supports_organization else None
+    return key, organization
 
 
 def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):

@@ -32,8 +32,10 @@
 # MARIADB_CLOUD_TEST_PROJECTS). Only those kinds' variables are filled, never
 # DBA_TEST_MARIADB_CLOUD_API_KEY: a dedicated test must not fall back on the
 # serverless project's key and organization. They are read here, before the tests' shell
-# gets its own secret store, and handed to it in the environment; a variable
-# already set wins.
+# gets its own secret store, and handed to it in the environment; a kind's
+# API key variable already set wins, together with its organization variable.
+# A kind filled from the store gets the stored organization or none, whatever
+# its organization variable held, and wins over DBA_TEST_MARIADB_CLOUD_API_KEY.
 
 # cSpell:ignore mysqlsh mariadb userhome
 
@@ -48,15 +50,11 @@ from pathlib import Path
 
 
 # The dba projects of the user's MCP keys MariaDB Cloud's tests run with, by
-# the kind of service: the environment variables each fills.
+# the kind of service whose DBA_TEST_MARIADB_CLOUD_<KIND>_API_KEY and
+# _ORGANIZATION variables each fills; the serverless one also the live reads.
 MARIADB_CLOUD_TEST_PROJECTS = {
-    # also the live reads
-    "dba-test-serverless": (
-        ("DBA_TEST_MARIADB_CLOUD_SERVERLESS_API_KEY", "DBA_TEST_MARIADB_CLOUD_SERVERLESS_ORGANIZATION"),
-    ),
-    "dba-test-dedicated": (
-        ("DBA_TEST_MARIADB_CLOUD_DEDICATED_API_KEY", "DBA_TEST_MARIADB_CLOUD_DEDICATED_ORGANIZATION"),
-    ),
+    "dba-test-serverless": "SERVERLESS",
+    "dba-test-dedicated": "DEDICATED",
 }
 
 
@@ -73,23 +71,24 @@ def _read_secret(name: str):
 def _stored_test_keys(env: dict) -> None:
     """Fills MariaDB Cloud's test key variables from the user's stored MCP keys.
 
-    A pair of variables already holding a key is left as it is, its
-    organization too. Never prints a key.
+    A kind whose key variable is already set is left as it is, its
+    organization variable too. Never prints a key.
     """
-    for project, pairs in MARIADB_CLOUD_TEST_PROJECTS.items():
+    for project, kind in MARIADB_CLOUD_TEST_PROJECTS.items():
+        key_variable = f"DBA_TEST_MARIADB_CLOUD_{kind}_API_KEY"
+        if env.get(key_variable):
+            continue
         key = _read_secret(f"MCP:DBA_API_KEY:mariadb_cloud:{project}")
         if not key:
             continue
         organization = _read_secret(f"MCP:DBA_ORGANIZATION:mariadb_cloud:{project}")
-        for key_variable, organization_variable in pairs:
-            if env.get(key_variable):
-                continue
-            env[key_variable] = key
-            env.pop(organization_variable, None)
-            if organization:
-                env[organization_variable] = organization
-            print(f"{key_variable}: the stored key of project {project}"
-                  + (f", organization {organization}" if organization else ""))
+        organization_variable = f"DBA_TEST_MARIADB_CLOUD_{kind}_ORGANIZATION"
+        env[key_variable] = key
+        env.pop(organization_variable, None)
+        if organization:
+            env[organization_variable] = organization
+        print(f"{key_variable}: the stored key of project {project}"
+              + (f", organization {organization}" if organization else ""))
 
 
 def _create_symlink(target: Path, link_name: Path) -> None:

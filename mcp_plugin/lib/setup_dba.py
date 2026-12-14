@@ -80,16 +80,6 @@ def store_api_key(vendor_name: str, key: str, project=None, organization=None) -
     )
 
 
-def supports_organization(vendor_name: str) -> bool:
-    """Whether a vendor's keys can be stored with an organization."""
-    _, operations, _ = _dba()
-    return any(
-        vendor["supports_organization"]
-        for vendor in operations.list_vendors()
-        if vendor["name"] == str(vendor_name).strip().lower()
-    )
-
-
 def delete_api_key(vendor_name: str, project=None) -> str:
     """Deletes a vendor's API key of the MCP server, and its organization.
 
@@ -184,7 +174,8 @@ def menu_entries() -> list:
 def add_api_key() -> None:
     """Prompts for a vendor, a project and the key, and stores it."""
     _, operations, _ = _dba()
-    vendors = [vendor["name"] for vendor in operations.list_vendors()]
+    listed = operations.list_vendors()
+    vendors = [vendor["name"] for vendor in listed]
     if not vendors:
         print("\nNo dba vendor plugin is installed.")
         return
@@ -200,7 +191,7 @@ def add_api_key() -> None:
         return
 
     organization = None
-    if supports_organization(vendors[index]):
+    if listed[index]["supports_organization"]:
         organization = prompts.ask(
             "Enter the id of the organization the key works in "
             "(default: the key's default organization): "

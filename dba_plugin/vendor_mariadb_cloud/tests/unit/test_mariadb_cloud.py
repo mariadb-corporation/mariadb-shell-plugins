@@ -17,13 +17,12 @@
 
 # cSpell:ignore mysqlsh MariaDB skysql maxscale
 
-import os
-
 import pytest
 
 from dba_plugin.dba_core.lib import api_keys, object_types as types, operations, vendor as v
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
+from dba_plugin.dba_core.tests.fixtures import env_credentials
 
 from dba_plugin.vendor_mariadb_cloud.vendor import PAGE_TOKEN_HEADER, MariadbCloud
 
@@ -817,14 +816,10 @@ def test_the_shell_function_lists_services(mock_api, clean_api_keys):
 
 
 @pytest.mark.live
-def test_live_listing_and_info(live_api_key):
-    # the serverless test's key and organization (see the deploy suite), else the plain ones
-    key = os.environ.get("DBA_TEST_MARIADB_CLOUD_SERVERLESS_API_KEY")
-    organization = os.environ.get("DBA_TEST_MARIADB_CLOUD_SERVERLESS_ORGANIZATION")
-    if not key:
-        key = live_api_key("mariadb_cloud")
-        organization = os.environ.get("DBA_TEST_MARIADB_CLOUD_ORGANIZATION")
-    vendor = MariadbCloud(api_key=key, organization=organization or None)
+def test_live_listing_and_info():
+    # the serverless test's key and organization (see the deploy suite)
+    key, organization = env_credentials("mariadb_cloud", "SERVERLESS")
+    vendor = MariadbCloud(api_key=key, organization=organization)
     try:
         services = vendor.list_objects(TYPE)
         assert isinstance(services, list)

@@ -152,7 +152,7 @@ def stub_vendor(monkeypatch):
     saved = {
         name: shell.read_secret(name)
         for name in shell.list_secrets()
-        if ":DBA_API_KEY:" in name or ":DBA_ORGANIZATION:" in name
+        if api_keys.is_dba_secret(name)
     }
     for name in saved:
         shell.delete_secret(name)
@@ -160,7 +160,7 @@ def stub_vendor(monkeypatch):
         yield StubVendor
     finally:
         for name in shell.list_secrets():
-            if ":DBA_API_KEY:" in name or ":DBA_ORGANIZATION:" in name:
+            if api_keys.is_dba_secret(name):
                 shell.delete_secret(name)
         for name, value in saved.items():
             shell.store_secret(name, value)

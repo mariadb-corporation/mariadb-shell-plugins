@@ -201,10 +201,9 @@ def mock_api(monkeypatch):
 def _dba_secrets():
     from mysqlsh.globals import shell
 
-    return [
-        name for name in shell.list_secrets()
-        if ":DBA_API_KEY:" in name or ":DBA_ORGANIZATION:" in name
-    ]
+    from dba_plugin.dba_core.lib import api_keys
+
+    return [name for name in shell.list_secrets() if api_keys.is_dba_secret(name)]
 
 
 @pytest.fixture
@@ -233,6 +232,20 @@ def env_api_key(vendor_name: str) -> str:
     if not key:
         pytest.skip(f"{variable} is not set")
     return key
+
+
+def env_credentials(vendor_name: str, kind: str = None) -> tuple:
+    """The API key and organization a live or deploy test of a kind runs with:
+    ``DBA_TEST_<VENDOR>_<KIND>_API_KEY`` and ``..._<KIND>_ORGANIZATION``, else
+    the plain key with the kind's organization or ``DBA_TEST_<VENDOR>_ORGANIZATION``;
+    the organization None for the key's default one. Skips the test without a key."""
+    prefix = f"DBA_TEST_{vendor_name.upper()}_"
+    key = os.environ.get(f"{prefix}{kind}_API_KEY") if kind else None
+    organization = os.environ.get(f"{prefix}{kind}_ORGANIZATION") if kind else None
+    if not key:
+        key = env_api_key(vendor_name)
+        organization = organization or os.environ.get(f"{prefix}ORGANIZATION")
+    return key, organization or None
 
 
 @pytest.fixture
