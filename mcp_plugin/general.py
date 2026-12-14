@@ -167,6 +167,10 @@ def setup(**options) -> None:
         delete_dba_api_key (str): The cloud vendor to delete the API key of.
         dba_project (str): The project the API key of set_dba_api_key or
             delete_dba_api_key is for. Defaults to default.
+        dba_organization (str): The id of the vendor's organization the API
+            key of set_dba_api_key works in, for a key that reaches several
+            (MariaDB Cloud). Omitted, the key works in its default
+            organization and an organization stored before is deleted.
         dba_api_key_env (str): The NAME of an environment variable holding
             the API key for set_dba_api_key.
         dba_api_key_stdin (bool): Read the API key for set_dba_api_key from

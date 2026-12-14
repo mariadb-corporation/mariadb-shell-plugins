@@ -75,6 +75,22 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   (shell functions, `--gui` MCP) and `MCP:DBA_API_KEY:...` (`mcp setup`). A
   project is native for Hetzner (one token per project); for the others it is
   the label `dba_project=<project>`, and the `default` key serves every project.
+- **Organizations** (user decisions 2026-12-14): a vendor with
+  `supports_organization` (MariaDB Cloud: one key reaches each of the user's
+  organizations, picked by the `X-MDB-Org` header, else the primary one) can
+  have the organization id stored next to the key as its own secret,
+  `<context>:DBA_ORGANIZATION:<vendor>:<project>`. It FOLLOWS THE KEY:
+  `api_keys.read_credentials` returns `(key, organization)` from the slot
+  whose key is used (a project on the `default` key gets the `default` org,
+  a project with its own key never the default org). Set only with the key
+  (`dba.set.apiKey(vendor, key, project, organization)`, `mcp setup
+  --dbaOrganization`); a key stored without one deletes the old one, and
+  `delete_api_key` deletes both. No validation request on store. Refused
+  for a vendor without organizations. `Vendor(api_key, project,
+  organization)`; `_shared_vendor` keys on the organization too.
+  `list_vendors` adds `supports_organization` and, for such a vendor,
+  `api_key_organizations` ({project: org}); `list_api_keys` entries carry
+  `organization`. The VS Code extension's key dialog follows separately.
 - **Plugin group and load order** (Rennox's review of #74; shell design
   "Plugin Dependencies", mariadb-shell #118):
   - Each vendor folder has `plugin.json` `{"requires": ["dba.vendor"]}`; a
@@ -266,6 +282,19 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
 
 ## Gotchas / things not to repeat
 
+- Live and deploy runs against MariaDB Cloud: ASK THE USER FIRST, so they can
+  set the organizations. The user stores key + org with `mcp setup
+  --setDbaApiKey=mariadb_cloud --dbaProject=dba-test-serverless|dba-test-dedicated
+  --dbaOrganization=<id>`; `run_tests.py` (`MARIADB_CLOUD_TEST_PROJECTS`,
+  `_stored_test_keys`, only with --live/--deploy*) reads them from the user's
+  store before the isolated one and sets `DBA_TEST_MARIADB_CLOUD_{SERVERLESS,
+  DEDICATED}_{API_KEY,ORGANIZATION}` (set variables win; never the plain
+  `DBA_TEST_MARIADB_CLOUD_API_KEY`, so a dedicated test cannot fall back on the
+  serverless key/org). A kind's key without its org = default org; without the
+  kind's key, the plain `DBA_TEST_MARIADB_CLOUD_API_KEY` / `_ORGANIZATION`. The
+  `deploy_free` test is SERVERLESS, `deploy` ones DEDICATED, the `--live` read
+  test uses SERVERLESS first. The deploy suite's `cloud` fixture is per test
+  (`_Clouds.use(key, org)`); cleanup sweeps every key/org the run used.
 - Live test tokens never go into the conversation, a file in the repository or
   a command line: keep them outside the repository, readable only by the
   user, and pass them as `DBA_TEST_<VENDOR>_API_KEY="$(cat <file>)"`. Ask

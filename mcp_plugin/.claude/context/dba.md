@@ -67,7 +67,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   switch - in multi-tenant mode with one message.
 - **`mcp setup`** (`lib/setup_dba.py`, `lib/setup_cli.py`):
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
-  `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`; menu entries "Add/Delete a cloud
+  `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`, `--dbaOrganization=<id>` (only
+  with `--setDbaApiKey`; MariaDB Cloud's `X-MDB-Org`, stored next to the key,
+  see dba_plugin's context "Organizations"; the menu asks for it after the key
+  when `setup_dba.supports_organization(vendor)`; `--show` and the delete menu
+  print it via `setup_dba.describe_api_key`); the `--gui` tool
+  `dba.set_api_key` takes `organization` too; menu entries "Add/Delete a cloud
   vendor API key" (after the paths, before the migrator). The key sources reuse
   `_password_from_stdin` / `_password_from_env` with the option name passed.
   `--allowDbaBilledObjects=true|false` (a presence action, `_as_bool`;

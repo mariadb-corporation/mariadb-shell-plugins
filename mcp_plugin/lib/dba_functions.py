@@ -390,20 +390,33 @@ def register_dba_tools(server, function_groups=()) -> None:
         return
 
     @tool(name="dba.set_api_key")
-    def set_api_key(vendor_name: str, key: str, project: Optional[str] = None) -> dict:
+    def set_api_key(
+        vendor_name: str,
+        key: str,
+        project: Optional[str] = None,
+        organization: Optional[str] = None,
+    ) -> dict:
         """Stores a vendor's REST API key in the shell's secret store.
 
-        Replaces the key stored before for that vendor and project.
+        Replaces the key stored before for that vendor and project, and the
+        organization stored with it.
 
         Args:
             vendor_name: The vendor.
             key: The API key.
             project: The project the key is for; the default one if omitted.
+            organization: The id of the vendor's organization the key works
+                in, for a vendor whose keys reach several (see
+                supports_organization in dba.list_vendors). Omitted, the key
+                works in its default organization.
 
         Returns:
-            The vendor, project and secret store key. Never the API key.
+            The vendor, project and secret store key, and the organization if
+            one was stored. Never the API key.
         """
-        return _run(lambda: operations.set_api_key(vendor_name, key, project, context))
+        return _run(
+            lambda: operations.set_api_key(vendor_name, key, project, context, organization)
+        )
 
     @tool(name="dba.update_vendor_object", starts_tasks=True)
     def update_vendor_object(

@@ -114,6 +114,7 @@ nothing else. Run `mariadb-shell -- mcp setup --help` for the generated list.
 | `--setDbaApiKey=<vendor>` | Store a cloud vendor's REST API key for the `dba` tools (needs the dba plugin). The key is read from `--dbaApiKeyStdin` or `--dbaApiKeyEnv`, or prompted for; there is no option taking the key itself. |
 | `--deleteDbaApiKey=<vendor>` | Delete a cloud vendor's API key. |
 | `--dbaProject=<name>` | The project the key of `--setDbaApiKey` or `--deleteDbaApiKey` is for (default `default`). |
+| `--dbaOrganization=<id>` | The id of the vendor's organization the key of `--setDbaApiKey` works in, for a key that reaches several (MariaDB Cloud, sent as `X-MDB-Org`). Omitted, the key works in its default organization and an organization stored before is deleted. |
 | `--dbaApiKeyEnv=<VARNAME>` | Read the API key from the *named* environment variable. |
 | `--dbaApiKeyStdin` | Read the API key from the first line of stdin. |
 | `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
@@ -943,6 +944,8 @@ which the server instructions tell it to ask the user to store rather than ask f
 ```bash
 # A Hetzner Cloud token for the project "prod", from a secret manager
 vault read -field=token cloud/hetzner | mariadb-shell -- mcp setup --setDbaApiKey=hetzner --dbaProject=prod --dbaApiKeyStdin
+# A MariaDB Cloud key, working in another of the user's organizations than the default one
+vault read -field=key cloud/mariadb | mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaOrganization=<organization id> --dbaApiKeyStdin
 ```
 
 The VS Code extension (`--gui`) gets every tool and works with its own keys

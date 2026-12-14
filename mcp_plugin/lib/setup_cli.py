@@ -99,6 +99,7 @@ MODIFIER_OPTIONS = (
     "name",
     "scopes",
     "dba_project",
+    "dba_organization",
 )
 
 KNOWN_OPTIONS = ACTION_OPTIONS + PASSWORD_OPTIONS + DBA_API_KEY_OPTIONS + MODIFIER_OPTIONS
@@ -408,6 +409,10 @@ def _check_dba_combination(options: dict) -> None:
     ]
     if "allow_dba_billed_objects" in options:
         _as_bool(options["allow_dba_billed_objects"])
+    if options.get("dba_organization") and not options.get("set_dba_api_key"):
+        raise mysqlsh.Error(
+            f"--dbaOrganization only applies to {_cli_name('set_dba_api_key')}."
+        )
     if options.get("dba_project") and not dba_actions:
         raise mysqlsh.Error(
             f"--dbaProject only applies to {_cli_name('set_dba_api_key')} and "
@@ -991,7 +996,7 @@ def _show(options: dict) -> None:
     if current["dba_api_keys"] is not None:
         print("\nCloud vendor API keys (dba):")
         for key in current["dba_api_keys"]:
-            print(f"  {key['vendor']}, project {key['project']}")
+            print(f"  {setup_dba.describe_api_key(key)}")
         if not current["dba_api_keys"]:
             print("  (none)")
         print(
@@ -1143,7 +1148,10 @@ def apply(options: dict) -> None:
     if options.get("set_dba_api_key"):
         print(
             setup_dba.store_api_key(
-                options["set_dba_api_key"], _resolve_dba_api_key(options), options.get("dba_project")
+                options["set_dba_api_key"],
+                _resolve_dba_api_key(options),
+                options.get("dba_project"),
+                options.get("dba_organization"),
             )
         )
     if options.get("remove_migrator"):

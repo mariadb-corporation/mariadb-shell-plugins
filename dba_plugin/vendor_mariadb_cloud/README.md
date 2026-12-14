@@ -95,6 +95,23 @@ dba.set.api_key("mariadb_cloud", "<key>")
 (`dba.set.apiKey('mariadb_cloud', key)` in JavaScript mode.) For an MCP server
 run `mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaApiKeyStdin`.
 
+### Organizations
+
+A user in several MariaDB Cloud organizations reaches each with the same key. Without an
+organization stored, the API works in the user's default (primary) organization. To work
+in another, store its id with the key; it is sent in the `X-MDB-Org` header of every
+request:
+
+```python
+dba.set.api_key("mariadb_cloud", "<key>", None, "<organization id>")
+```
+
+For an MCP server add `--dbaOrganization=<organization id>` to `--setDbaApiKey`. The
+organization belongs to the key of the same dba project: storing the key again without one
+deletes it, and a project using the `default` key also uses the `default` key's
+organization. To work in two organizations, store the key for two dba projects, each with
+its organization.
+
 An agent talking to that MCP server may create and delete serverless services (a
 topology of the service type `transactional_serverless`) at their smallest: the smallest
 storage size the topology lists, or none given, and no `size`, `nodes` or `storage` in

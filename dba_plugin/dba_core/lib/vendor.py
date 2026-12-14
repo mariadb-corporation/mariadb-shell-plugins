@@ -493,6 +493,10 @@ class Vendor:
       labels what it creates for a project with :data:`PROJECT_LABEL`,
       filters by that label, and lets one key serve every project.
     * ``api_key_help`` - where the user gets an API key, for messages.
+    * ``supports_organization`` - whether a key can reach several
+      organizations of the vendor, so an organization may be stored with it
+      (``self.organization``, which ``create_client`` sends). None stored,
+      the vendor works in the key's default organization.
     * ``create_settings`` - the settings each type requires and supports,
       checked by :meth:`check_create_settings` with what ``_check_<type>``
       adds, before a create task starts.
@@ -510,6 +514,8 @@ class Vendor:
     Args:
         api_key (str): The API key; None for what needs none.
         project (str): The project, None for the default one.
+        organization (str): The organization stored with the key, for a
+            vendor that ``supports_organization``; None for the default one.
     """
 
     name = ""
@@ -517,6 +523,7 @@ class Vendor:
     feature_sets = ()
     native_projects = False
     api_key_help = ""
+    supports_organization = False
     # The settings creating each type requires and supports, beyond the
     # common ones, as {object_type: {"required": (...), "supported": (...)}};
     # a type not named requires a name and takes every standardized setting.
@@ -525,16 +532,23 @@ class Vendor:
     settings_order = {}
     settings_groups = {}
 
-    def __init__(self, api_key: Optional[str] = None, project: Optional[str] = None):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        project: Optional[str] = None,
+        organization: Optional[str] = None,
+    ):
         self.api_key = api_key
         self.project = project
+        self.organization = organization
         self._client = None
 
     # --- What a vendor implements beyond the per-type methods -------------
 
     def create_client(self):
         """Returns the :class:`RestClient` for the vendor's API, authenticated
-        with ``self.api_key``. Implemented by every vendor."""
+        with ``self.api_key`` (and working in ``self.organization`` where the
+        vendor ``supports_organization``). Implemented by every vendor."""
         raise NotImplementedError
 
     # --- Shared machinery -------------------------------------------------

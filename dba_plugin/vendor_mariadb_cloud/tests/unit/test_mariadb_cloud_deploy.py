@@ -42,7 +42,18 @@ Nothing is left behind:
 
 Where the services go: ``DBA_TEST_MARIADB_CLOUD_PROVIDER`` and
 ``DBA_TEST_MARIADB_CLOUD_LOCATION``, else the provider and location MariaDB
-Cloud marks as default. The account needs a payment method for every
+Cloud marks as default. The organization they go into (the key's
+``X-MDB-Org``) can differ by kind: ``DBA_TEST_MARIADB_CLOUD_SERVERLESS_ORGANIZATION``
+for the serverless service, ``DBA_TEST_MARIADB_CLOUD_DEDICATED_ORGANIZATION`` for
+the others, each falling back on ``DBA_TEST_MARIADB_CLOUD_ORGANIZATION``, and
+without any the key's default organization; the keys likewise
+(``DBA_TEST_MARIADB_CLOUD_SERVERLESS_API_KEY``,
+``DBA_TEST_MARIADB_CLOUD_DEDICATED_API_KEY``, falling back on
+``DBA_TEST_MARIADB_CLOUD_API_KEY``). run_tests.py fills them from the
+user's stored MCP keys of the dba projects ``dba-test-serverless`` and
+``dba-test-dedicated``, where the variables are not set. Each test stores the key with
+its organization, as a user would, and the cleanup covers every organization
+the run used. The account needs a payment method for every
 service but the serverless one (HTTP 402 without one).
 """
 
@@ -78,6 +89,26 @@ CLEANUP_TIMEOUT = 2700
 CLEANUP_RETRY = 30
 # A service of another run older than this was left behind by it.
 STALE_AFTER = 2 * 3600
+
+# The kinds of service, each deployed with the key and in the organization
+# of its variables, which fall back on DBA_TEST_MARIADB_CLOUD_API_KEY and
+# DBA_TEST_MARIADB_CLOUD_ORGANIZATION.
+SERVERLESS = "SERVERLESS"
+DEDICATED = "DEDICATED"
+
+
+def _credentials(kind: str) -> tuple:
+    """The key and organization a kind of service is deployed with; the
+    organization None for the key's default one. Skips the test without a key."""
+    key = os.environ.get(f"DBA_TEST_MARIADB_CLOUD_{kind}_API_KEY")
+    if key:
+        organization = os.environ.get(f"DBA_TEST_MARIADB_CLOUD_{kind}_ORGANIZATION")
+    else:
+        key = env_api_key(VENDOR)
+        organization = os.environ.get(f"DBA_TEST_MARIADB_CLOUD_{kind}_ORGANIZATION") or os.environ.get(
+            "DBA_TEST_MARIADB_CLOUD_ORGANIZATION"
+        )
+    return key, organization or None
 
 
 def _name(kind: str) -> str:
@@ -171,41 +202,74 @@ def _stale(service: dict) -> bool:
 # --- Fixtures -------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def cloud():
-    """MariaDB Cloud with the test key, for the operations and for checks.
+class _Clouds:
+    """MariaDB Cloud with the test keys, one vendor per key and organization the run uses."""
 
-    Stores the key as the default one in the test run's own secret store,
-    and deletes every service of this run when the module ends - or, when
-    the run is interrupted, when the process exits.
-    """
-    key = env_api_key(VENDOR)
-    vendor = MariadbCloud(api_key=key)
+    def __init__(self):
+        self.vendors = {}
 
-    left = [service for service in _services_of_runs(vendor) if _stale(service)]
-    if left:
-        _log(f"deleting {len(left)} service(s) earlier runs left behind: {[s['name'] for s in left]}")
-        _delete_services(vendor, left)
+    def use(self, key: str, organization) -> MariadbCloud:
+        """The vendor working with the key in the organization, which the
+        operations now use too.
 
-    def sweep(side_by_side=True):
-        failed = _delete_services(vendor, _services_of_runs(vendor, RUN), side_by_side)
-        for service in failed:
-            _log(f"LEFT BEHIND, delete it in the portal: '{service['name']}' ({service['id']})")
+        Stores the key with the organization as the default one in the test
+        run's own secret store; the first use of a key and organization
+        deletes the services earlier runs left behind there.
+        """
+        vendor = self.vendors.get((key, organization))
+        if vendor is None:
+            vendor = self.vendors[(key, organization)] = MariadbCloud(api_key=key, organization=organization)
+            _log(f"working in {f'organization {organization}' if organization else 'the default organization'}")
+            left = [service for service in _services_of_runs(vendor) if _stale(service)]
+            if left:
+                _log(f"deleting {len(left)} service(s) earlier runs left behind: {[s['name'] for s in left]}")
+                _delete_services(vendor, left)
+        operations.set_api_key(VENDOR, key, organization=organization)
+        return vendor
+
+    def sweep(self, side_by_side=True) -> list:
+        """Deletes every service of this run in every organization used; returns those left behind."""
+        failed = []
+        for vendor in list(self.vendors.values()):
+            for service in _delete_services(vendor, _services_of_runs(vendor, RUN), side_by_side):
+                _log(f"LEFT BEHIND, delete it in the portal: '{service['name']}' ({service['id']})")
+                failed.append(service)
         return failed
 
+    def close(self) -> None:
+        for vendor in self.vendors.values():
+            vendor.close()
+
+
+@pytest.fixture(scope="module")
+def clouds():
+    """The vendors of the organizations the tests use.
+
+    Deletes every service of this run when the module ends - or, when the
+    run is interrupted, when the process exits.
+    """
+    found = _Clouds()
     # at exit, the thread pools no longer take work: delete one after the other
-    atexit.register(sweep, False)
-    operations.set_api_key(VENDOR, key)
+    atexit.register(found.sweep, False)
     try:
-        yield vendor
+        yield found
     finally:
         _cancel_tasks()
-        failed = sweep()
-        atexit.unregister(sweep)
+        failed = found.sweep()
+        atexit.unregister(found.sweep)
         api_keys.delete_api_key(VENDOR)
         operations.close_vendors()
-        vendor.close()
+        found.close()
         assert not failed, f"services left behind: {[s['name'] for s in failed]}"
+
+
+@pytest.fixture
+def cloud(clouds, request):
+    """MariaDB Cloud with the key and in the organization of the test's kind of
+    service, for the operations and for checks: a billed (``deploy``) test is
+    a dedicated service, a ``deploy_free`` one the serverless service."""
+    kind = DEDICATED if request.node.get_closest_marker("deploy") else SERVERLESS
+    return clouds.use(*_credentials(kind))
 
 
 @pytest.fixture
@@ -229,9 +293,19 @@ def _default(items: list) -> str:
     return next((item["name"] for item in items if item["default"]), items[0]["name"])
 
 
-@pytest.fixture(scope="module")
+_offers = {}
+
+
+@pytest.fixture
 def offer(cloud):
-    """Where the services go: the provider and location."""
+    """Where the services go: the provider and location, found once per key and organization."""
+    where = (cloud.api_key, cloud.organization)
+    if where not in _offers:
+        _offers[where] = _find_offer(cloud)
+    return _offers[where]
+
+
+def _find_offer(cloud) -> dict:
     info = cloud.object_info(TYPE)
     provider = os.environ.get("DBA_TEST_MARIADB_CLOUD_PROVIDER") or _default(info["providers"])
     location = os.environ.get("DBA_TEST_MARIADB_CLOUD_LOCATION") or _default(

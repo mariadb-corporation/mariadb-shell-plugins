@@ -53,8 +53,8 @@ class StubVendor(vendor_lib.Vendor):
         "vms": {key: {"is_updatable": True} for key in ("name", "labels", "size")},
     }
 
-    def __init__(self, api_key=None, project=None):
-        super().__init__(api_key, project)
+    def __init__(self, api_key=None, project=None, organization=None):
+        super().__init__(api_key, project, organization)
         StubVendor.keys.append(api_key)
 
     def create_client(self):
@@ -271,6 +271,35 @@ def test_api_keys_are_kept_per_context_and_project(clean_api_keys):
     assert api_keys.list_api_keys() == []
 
 
+def test_an_organization_is_stored_and_read_with_its_key(clean_api_keys):
+    from mysqlsh.globals import shell
+
+    api_keys.store_api_key("stubcloud", "k1", organization=" org-1 ")
+    api_keys.store_api_key("stubcloud", "k2", "beta")
+    assert shell.read_secret("GUI:DBA_ORGANIZATION:stubcloud:default") == "org-1"
+
+    assert api_keys.read_credentials("stubcloud") == ("k1", "org-1")
+    # a project falling back on the default key gets its organization ...
+    assert api_keys.read_credentials("gamma", fall_back_to_default=True) == (None, None)
+    assert api_keys.read_credentials("stubcloud", "gamma", fall_back_to_default=True) == ("k1", "org-1")
+    # ... but a project with a key of its own never the default key's one
+    assert api_keys.read_credentials("stubcloud", "beta", fall_back_to_default=True) == ("k2", None)
+    assert api_keys.read_credentials("stubcloud", "beta", api_keys.CONTEXT_MCP) == (None, None)
+    assert api_keys.list_api_keys() == [
+        {"vendor": "stubcloud", "project": "beta"},
+        {"vendor": "stubcloud", "project": "default", "organization": "org-1"},
+    ]
+
+    # the key stored anew without one drops it, so it never outlives its key
+    api_keys.store_api_key("stubcloud", "k3", organization="  ")
+    assert api_keys.read_credentials("stubcloud") == ("k3", None)
+    api_keys.store_api_key("stubcloud", "k4", organization="org-2")
+    assert api_keys.delete_api_key("stubcloud") is True
+    assert "GUI:DBA_ORGANIZATION:stubcloud:default" not in shell.list_secrets()
+    with pytest.raises(DbaError, match="must be a string"):
+        api_keys.store_api_key("stubcloud", "k", organization=5)
+
+
 def test_api_key_names_are_checked(clean_api_keys):
     with pytest.raises(DbaError, match="The API key is empty"):
         api_keys.store_api_key("stubcloud", "  ")
@@ -293,6 +322,26 @@ def test_vendors_are_listed_by_feature_set(stub):
     assert "nativecloud" in managed and "stubcloud" not in managed
     with pytest.raises(DbaError, match="Unknown feature set 'Cheap'"):
         operations.list_vendors("Cheap")
+
+
+def test_an_organization_goes_only_to_a_vendor_that_has_them(stub, monkeypatch):
+    with pytest.raises(DbaError, match="Stub Cloud has no organizations"):
+        operations.set_api_key("stubcloud", "k", organization="org-1")
+    assert api_keys.read_api_key("stubcloud") is None
+    assert operations.set_api_key("stubcloud", "k", organization=" ") == {
+        "vendor": "stubcloud", "project": "default", "secret": "GUI:DBA_API_KEY:stubcloud:default",
+    }
+    listed = {v["name"]: v for v in operations.list_vendors()}
+    assert listed["stubcloud"]["supports_organization"] is False
+    assert "api_key_organizations" not in listed["stubcloud"]
+
+    monkeypatch.setattr(StubVendor, "supports_organization", True)
+    stored = operations.set_api_key("stubcloud", "k", "alpha", organization="org-1")
+    assert stored["organization"] == "org-1"
+    listed = {v["name"]: v for v in operations.list_vendors()}
+    assert listed["stubcloud"]["api_key_organizations"] == {"alpha": "org-1"}
+    assert operations.open_vendor("stubcloud", "alpha").organization == "org-1"
+    assert operations.open_vendor("stubcloud").organization is None
 
 
 def test_object_support_without_a_vendor_lists_every_type(stub):
@@ -579,6 +628,8 @@ def test_the_shell_functions_use_the_gui_keys(stub):
     dba = mysqlsh.globals.dba
     stored = dba.set.api_key("stubcloud", "k", "alpha")
     assert stored["secret"] == "GUI:DBA_API_KEY:stubcloud:alpha"
+    with pytest.raises(RuntimeError, match="Stub Cloud has no organizations"):
+        dba.set.api_key("stubcloud", "k", "alpha", "org-1")
 
     listed = dba.list.vendor.objects("stubcloud", "vms", ["env=prod"], "alpha")
     assert [o["name"] for o in listed] == ["db1"]
@@ -669,6 +720,17 @@ def test_reading_calls_share_one_vendor_per_api_key(stub):
     operations.set_api_key("stubcloud", "k2")
     operations.list_objects("stubcloud", "vms")
     assert StubVendor.keys == ["k1", "k2"]
+
+
+def test_an_organization_stored_anew_gets_a_vendor_of_its_own(stub, monkeypatch):
+    monkeypatch.setattr(StubVendor, "supports_organization", True)
+    operations.set_api_key("stubcloud", "k1", organization="org-1")
+    operations.list_objects("stubcloud", "vms")
+    operations.set_api_key("stubcloud", "k1", organization="org-2")
+    operations.list_objects("stubcloud", "vms")
+    operations.list_objects("stubcloud", "vms")
+    assert StubVendor.keys == ["k1", "k1"]
+    assert [v.organization for v in operations._shared.values()] == ["org-2"]
 
 
 # --- Settings described for a dialog, and validated ------------------------------

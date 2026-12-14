@@ -22,6 +22,10 @@ as openapi.json there). What this plugin relies on:
   header. A key belongs to a user and reaches every project of the user's
   organization, so the dba plugin's projects are labels here (see
   ``native_projects``).
+* A user in several organizations picks one with the ``X-MDB-Org`` header
+  (the organization's id); without it the API works in the user's default
+  (primary) organization. The header is sent where an organization is
+  stored with the key (``supports_organization``).
 * ``/provisioning/v1/services`` lists (GET) and creates (POST) services;
   ``/provisioning/v1/services/{id}`` reads (GET) and deletes (DELETE) one.
   A service carries a ``tags`` dict of strings, which is where the labels,
@@ -57,6 +61,9 @@ PROVISIONING = "/provisioning/v1"
 # The response header carrying the token of the next page of a listing.
 PAGE_TOKEN_HEADER = "X-SkySQL-Page-Token-Next"
 PAGE_SIZE = 100
+
+# The request header naming the organization a request works in.
+ORGANIZATION_HEADER = "X-MDB-Org"
 
 # The service type of a topology that names none, and of a new service whose
 # topology MariaDB Cloud does not list, unless vendor_settings names one.
@@ -191,6 +198,10 @@ class MariadbCloud(v.Vendor):
         "Generate a MariaDB Cloud API key at https://app.skysql.com/user-profile/api-keys "
         "(the portal's user profile, API Keys)."
     )
+    # A user in several organizations reaches each with the same key: the
+    # organization stored with it goes into the X-MDB-Org header, and none
+    # stored the API works in the user's default (primary) organization.
+    supports_organization = True
 
     settings_fields = {
         types.MANAGED_MARIADB_SERVICES: {
@@ -261,9 +272,10 @@ class MariadbCloud(v.Vendor):
             )
 
     def create_client(self):
-        return rest_client.RestClient(
-            self.display_name, API_URL, headers={"X-API-Key": self.api_key}
-        )
+        headers = {"X-API-Key": self.api_key}
+        if self.organization:
+            headers[ORGANIZATION_HEADER] = self.organization
+        return rest_client.RestClient(self.display_name, API_URL, headers=headers)
 
     # --- Helpers ----------------------------------------------------------
 

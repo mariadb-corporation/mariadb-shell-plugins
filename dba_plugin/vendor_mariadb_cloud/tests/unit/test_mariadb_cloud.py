@@ -17,6 +17,8 @@
 
 # cSpell:ignore mysqlsh MariaDB skysql maxscale
 
+import os
+
 import pytest
 
 from dba_plugin.dba_core.lib import api_keys, object_types as types, operations, vendor as v
@@ -76,6 +78,7 @@ def test_the_vendor_describes_itself():
     assert MariadbCloud.feature_sets == (types.MANAGED_SERVICE,)
     assert MariadbCloud.native_projects is False
     assert "app.skysql.com" in MariadbCloud.api_key_help
+    assert MariadbCloud.supports_organization is True
     assert MariadbCloud.object_support() == [
         {
             "object_type": TYPE,
@@ -97,6 +100,8 @@ def test_a_listing_follows_the_page_tokens_and_sends_the_key(mock_api, cloud):
     assert [service["name"] for service in services] == ["one", "two"]
     first, second = mock_api.requests_to("GET", SERVICES)
     assert first["headers"]["x-api-key"] == KEY
+    # no organization stored: the API works in the key's default one
+    assert "x-mdb-org" not in first["headers"]
     assert first["params"] == {"page_size": "100"}
     assert second["params"] == {"page_size": "100", "page_token": "t2"}
     assert services[1]["status"] == "pending_create"
@@ -782,6 +787,21 @@ def test_one_key_serves_every_project(mock_api, clean_api_keys):
     assert mock_api.requests[0]["headers"]["x-api-key"] == KEY
 
 
+def test_the_organization_stored_with_the_key_goes_into_every_request(mock_api, clean_api_keys):
+    api_keys.store_api_key("mariadb_cloud", KEY, organization="org-7")
+    mock_api.add("GET", SERVICES, json=[_service("a", "one", tags={v.PROJECT_LABEL: "shop"})])
+    mock_api.add("GET", f"{SERVICES}/a", json=_service("a", "one", tags={v.PROJECT_LABEL: "shop"}))
+
+    # the shop project falls back on the default key, and so on its organization
+    operations.list_objects("mariadb_cloud", TYPE, project="shop")
+    operations.object_status("mariadb_cloud", TYPE, "one", project="shop")
+
+    assert len(mock_api.requests) >= 2
+    for request in mock_api.requests:
+        assert request["headers"]["x-api-key"] == KEY
+        assert request["headers"]["x-mdb-org"] == "org-7"
+
+
 def test_the_shell_function_lists_services(mock_api, clean_api_keys):
     from mysqlsh import globals as shell_globals
 
@@ -798,7 +818,13 @@ def test_the_shell_function_lists_services(mock_api, clean_api_keys):
 
 @pytest.mark.live
 def test_live_listing_and_info(live_api_key):
-    vendor = MariadbCloud(api_key=live_api_key("mariadb_cloud"))
+    # the serverless test's key and organization (see the deploy suite), else the plain ones
+    key = os.environ.get("DBA_TEST_MARIADB_CLOUD_SERVERLESS_API_KEY")
+    organization = os.environ.get("DBA_TEST_MARIADB_CLOUD_SERVERLESS_ORGANIZATION")
+    if not key:
+        key = live_api_key("mariadb_cloud")
+        organization = os.environ.get("DBA_TEST_MARIADB_CLOUD_ORGANIZATION")
+    vendor = MariadbCloud(api_key=key, organization=organization or None)
     try:
         services = vendor.list_objects(TYPE)
         assert isinstance(services, list)

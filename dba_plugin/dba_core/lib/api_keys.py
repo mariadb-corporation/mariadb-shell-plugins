@@ -27,6 +27,12 @@ context keeps two owners apart, as the MCP plugin's two connection lists do:
 A key belongs to one project: a Hetzner Cloud API token is issued for one
 project, so the project picks the key. A vendor that has no projects of its
 own falls back on the key stored without one (see :func:`read_api_key`).
+
+A key that reaches several organizations of the vendor (MariaDB Cloud) can
+have the organization to work in stored next to it, under
+``<context>:DBA_ORGANIZATION:<vendor>:<project>``. It belongs to the key of
+the same project: it is stored and deleted with it, and read from the
+project whose key is used (see :func:`read_credentials`).
 """
 
 # cSpell:ignore mysqlsh MariaDB
@@ -41,6 +47,7 @@ CONTEXTS = (CONTEXT_GUI, CONTEXT_MCP)
 DEFAULT_PROJECT = "default"
 
 _KEY_NAME = "DBA_API_KEY"
+_ORGANIZATION_NAME = "DBA_ORGANIZATION"
 
 
 def _shell():
@@ -81,14 +88,54 @@ def secret_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> str:
     return f"{check_context(context)}:{_KEY_NAME}:{vendor_name}:{_project(project)}"
 
 
-def store_api_key(vendor_name: str, key: str, project=None, context=CONTEXT_GUI) -> str:
+def organization_secret_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> str:
+    """Returns the secret store key the organization of a key is stored under.
+
+    Returns:
+        str: ``<context>:DBA_ORGANIZATION:<vendor>:<project>``.
+    """
+    return f"{check_context(context)}:{_ORGANIZATION_NAME}:{vendor_name}:{_project(project)}"
+
+
+def _organization(organization):
+    """The organization given, stripped; None for none."""
+    if organization is None:
+        return None
+    if not isinstance(organization, str):
+        raise DbaError("The organization must be a string.")
+    return organization.strip() or None
+
+
+def _delete_secret(name) -> bool:
+    try:
+        _shell().delete_secret(name)
+    except Exception:  # noqa: BLE001 - none stored is the shell's missing-secret error
+        return False
+    return True
+
+
+def _read_secret(name):
+    try:
+        return _shell().read_secret(name)
+    except Exception:  # noqa: BLE001 - none stored is the shell's missing-secret error
+        return None
+
+
+def store_api_key(
+    vendor_name: str, key: str, project=None, context=CONTEXT_GUI, organization=None
+) -> str:
     """Stores a vendor's API key, replacing the one stored before.
+
+    The organization stored with the key before is replaced too, or deleted
+    when none is given, so that it never outlives the key it was for.
 
     Args:
         vendor_name (str): The vendor.
         key (str): The API key.
         project (str): The project the key is for; None for the default one.
         context (str): GUI or MCP.
+        organization (str): The vendor's organization the key works in;
+            None for the key's default one.
 
     Returns:
         str: The secret store key it was stored under.
@@ -98,23 +145,26 @@ def store_api_key(vendor_name: str, key: str, project=None, context=CONTEXT_GUI)
     """
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
+    organization = _organization(organization)
 
     name = secret_key(vendor_name, project, context)
+    org_name = organization_secret_key(vendor_name, project, context)
     _shell().store_secret(name, key.strip())
+    if organization:
+        _shell().store_secret(org_name, organization)
+    else:
+        _delete_secret(org_name)
     return name
 
 
 def delete_api_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> bool:
-    """Deletes a vendor's API key.
+    """Deletes a vendor's API key and the organization stored with it.
 
     Returns:
-        bool: Whether there was one to delete.
+        bool: Whether there was a key to delete.
     """
-    try:
-        _shell().delete_secret(secret_key(vendor_name, project, context))
-    except Exception:  # noqa: BLE001 - no key is the shell's missing-secret error
-        return False
-    return True
+    _delete_secret(organization_secret_key(vendor_name, project, context))
+    return _delete_secret(secret_key(vendor_name, project, context))
 
 
 def read_api_key(
@@ -133,17 +183,37 @@ def read_api_key(
     Returns:
         str: The key, or None.
     """
-    names = [secret_key(vendor_name, project, context)]
+    return read_credentials(vendor_name, project, context, fall_back_to_default)[0]
+
+
+def read_credentials(
+    vendor_name: str, project=None, context=CONTEXT_GUI, fall_back_to_default=False
+) -> tuple:
+    """Returns a vendor's API key and the organization stored with it.
+
+    The organization comes from the project whose key is returned: a project
+    falling back on the default project's key also gets its organization.
+
+    Args:
+        vendor_name (str): The vendor.
+        project (str): The project; None for the default one.
+        context (str): GUI or MCP.
+        fall_back_to_default (bool): See :func:`read_api_key`.
+
+    Returns:
+        tuple: ``(key, organization)``; ``(None, None)`` without a key, and
+        organization None where none is stored.
+    """
+    projects = [project]
     if fall_back_to_default:
-        names.append(secret_key(vendor_name, None, context))
+        projects.append(None)
 
-    for name in names:
-        try:
-            return _shell().read_secret(name)
-        except Exception:  # noqa: BLE001 - no key is the shell's missing-secret error
-            continue
+    for candidate in projects:
+        key = _read_secret(secret_key(vendor_name, candidate, context))
+        if key:
+            return key, _read_secret(organization_secret_key(vendor_name, candidate, context))
 
-    return None
+    return None, None
 
 
 def list_api_keys(context=CONTEXT_GUI) -> list:
@@ -153,14 +223,24 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
         context (str): GUI or MCP.
 
     Returns:
-        list: One ``{"vendor", "project"}`` dict per key, sorted.
+        list: One ``{"vendor", "project"}`` dict per key, sorted, with
+        ``organization`` where one is stored with the key. An
+        organization is no secret: it only picks where the key works.
     """
-    prefix = f"{check_context(context)}:{_KEY_NAME}:"
+    context = check_context(context)
+    prefix = f"{context}:{_KEY_NAME}:"
+    org_prefix = f"{context}:{_ORGANIZATION_NAME}:"
+    names = _shell().list_secrets()
     found = []
-    for name in _shell().list_secrets():
+    for name in names:
         if not name.startswith(prefix):
             continue
         vendor, _, project = name[len(prefix):].partition(":")
-        found.append({"vendor": vendor, "project": project})
+        entry = {"vendor": vendor, "project": project}
+        if org_prefix + name[len(prefix):] in names:
+            organization = _read_secret(org_prefix + name[len(prefix):])
+            if organization:
+                entry["organization"] = organization
+        found.append(entry)
 
     return sorted(found, key=lambda entry: (entry["vendor"], entry["project"]))

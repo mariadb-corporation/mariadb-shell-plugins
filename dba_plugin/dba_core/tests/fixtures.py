@@ -201,7 +201,10 @@ def mock_api(monkeypatch):
 def _dba_secrets():
     from mysqlsh.globals import shell
 
-    return [name for name in shell.list_secrets() if ":DBA_API_KEY:" in name]
+    return [
+        name for name in shell.list_secrets()
+        if ":DBA_API_KEY:" in name or ":DBA_ORGANIZATION:" in name
+    ]
 
 
 @pytest.fixture

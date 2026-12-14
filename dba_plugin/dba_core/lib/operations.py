@@ -72,8 +72,11 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
 
     Returns:
         list: One dict per vendor: ``name``, ``display_name``,
-        ``feature_sets``, ``object_types`` and ``api_key_projects``, the
-        projects an API key is stored for.
+        ``feature_sets``, ``object_types``, ``api_key_projects``, the
+        projects an API key is stored for, and ``supports_organization``,
+        whether an organization can be stored with a key; for such a
+        vendor also ``api_key_organizations``, the organization stored with
+        each project's key that has one.
     """
     wanted = types.check_feature_set(feature_set) if feature_set else None
     keys = api_keys.list_api_keys(context)
@@ -82,15 +85,20 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
     for name, vendor_cls in vendors.all_vendors().items():
         if wanted and wanted not in vendor_cls.feature_sets:
             continue
-        result.append(
-            {
-                "name": name,
-                "display_name": vendor_cls.display_name,
-                "feature_sets": list(vendor_cls.feature_sets),
-                "object_types": vendor_cls.object_types(),
-                "api_key_projects": [key["project"] for key in keys if key["vendor"] == name],
+        own = [key for key in keys if key["vendor"] == name]
+        entry = {
+            "name": name,
+            "display_name": vendor_cls.display_name,
+            "feature_sets": list(vendor_cls.feature_sets),
+            "object_types": vendor_cls.object_types(),
+            "api_key_projects": [key["project"] for key in own],
+            "supports_organization": vendor_cls.supports_organization,
+        }
+        if vendor_cls.supports_organization:
+            entry["api_key_organizations"] = {
+                key["project"]: key["organization"] for key in own if key.get("organization")
             }
-        )
+        result.append(entry)
     return result
 
 
@@ -132,29 +140,59 @@ def object_support(vendor_name=None) -> list:
     ]
 
 
-def set_api_key(vendor_name: str, key: str, project=None, context=api_keys.CONTEXT_GUI) -> dict:
-    """Stores a vendor's API key.
+def set_api_key(
+    vendor_name: str, key: str, project=None, context=api_keys.CONTEXT_GUI, organization=None
+) -> dict:
+    """Stores a vendor's API key, with the organization it works in.
+
+    Args:
+        vendor_name (str): The vendor.
+        key (str): The API key.
+        project (str): The project the key is for; None for the default one.
+        context (str): GUI or MCP.
+        organization (str): The organization, for a vendor that
+            ``supports_organization``; None (or empty) for the key's default
+            one, which also deletes an organization stored before.
 
     Returns:
         dict: ``vendor``, ``project`` and ``secret`` (the secret store key
-        it was stored under). Never the API key.
+        it was stored under), and ``organization`` where one was stored.
+        Never the API key.
+
+    Raises:
+        DbaError: The vendor is unknown, the key empty, or an organization
+            given to a vendor without organizations.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    name = api_keys.store_api_key(vendor_cls.name, key, project, context)
-    return {
+    if isinstance(organization, str):
+        organization = organization.strip() or None
+    if organization is not None and not vendor_cls.supports_organization:
+        raise DbaError(
+            f"{vendor_cls.display_name} has no organizations: store its API key without one."
+        )
+    name = api_keys.store_api_key(vendor_cls.name, key, project, context, organization)
+    result = {
         "vendor": vendor_cls.name,
         "project": name.rsplit(":", 1)[1],
         "secret": name,
     }
+    if organization:
+        result["organization"] = organization
+    return result
 
 
-def _api_key(vendor_cls, project, context) -> str:
-    """The API key of the project, or a refusal saying how to store one.
+def _credentials(vendor_cls, project, context) -> tuple:
+    """The API key of the project and the organization stored with it, or a
+    refusal saying how to store a key.
+
+    Returns:
+        tuple: ``(key, organization)``, organization None where none is
+        stored or the vendor has none.
 
     Raises:
         DbaError: No key is stored.
     """
-    key = api_keys.read_api_key(
+    key, organization = api_keys.read_credentials(
         vendor_cls.name,
         project,
         context,
@@ -176,7 +214,7 @@ def _api_key(vendor_cls, project, context) -> str:
             + f". Store one with {where}."
             + (f" {vendor_cls.api_key_help}" if vendor_cls.api_key_help else "")
         )
-    return key
+    return key, organization if vendor_cls.supports_organization else None
 
 
 def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
@@ -186,11 +224,12 @@ def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
         DbaError: There is no such vendor, or no key for it.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    return vendor_cls(api_key=_api_key(vendor_cls, project, context), project=project)
+    key, organization = _credentials(vendor_cls, project, context)
+    return vendor_cls(api_key=key, project=project, organization=organization)
 
 
 # The vendors the reading operations share, one per vendor, project, key
-# context and API key: their HTTP clients keep connections open between
+# context, API key and organization: their HTTP clients keep connections open between
 # calls, which an MCP server answering one call after the other - a GUI
 # refreshing, an agent polling a status - would otherwise open anew each time.
 _shared = {}
@@ -198,20 +237,20 @@ _shared_lock = threading.Lock()
 
 
 def _shared_vendor(vendor_name, project, context):
-    """The open vendor for the project's current API key.
+    """The open vendor for the project's current API key and organization.
 
-    A key stored anew gets a vendor of its own, and the one of the key it
-    replaced is closed.
+    A key or organization stored anew gets a vendor of its own, and the one
+    it replaced is closed.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    key = _api_key(vendor_cls, project, context)
-    wanted = (vendor_cls.name, project, context, key)
+    key, organization = _credentials(vendor_cls, project, context)
+    wanted = (vendor_cls.name, project, context, key, organization)
     with _shared_lock:
         vendor = _shared.get(wanted)
         if vendor is None:
             for stale in [k for k in _shared if k[:3] == wanted[:3]]:
                 _shared.pop(stale).close()
-            vendor = vendor_cls(api_key=key, project=project)
+            vendor = vendor_cls(api_key=key, project=project, organization=organization)
             # made here, under the lock: threads sharing the vendor share one client
             vendor.client  # noqa: B018 - creates it
             _shared[wanted] = vendor

@@ -92,8 +92,8 @@ class StubVendor(vendor_lib.Vendor):
     credentials = {"user": "app@admin", "password": "s3cret-pw"}
     settings_fields = {"vms": {"labels": {"is_updatable": True}}}
 
-    def __init__(self, api_key=None, project=None):
-        super().__init__(api_key, project)
+    def __init__(self, api_key=None, project=None, organization=None):
+        super().__init__(api_key, project, organization)
         StubVendor.opened_with.append(api_key)
 
     def create_client(self):
@@ -152,7 +152,7 @@ def stub_vendor(monkeypatch):
     saved = {
         name: shell.read_secret(name)
         for name in shell.list_secrets()
-        if ":DBA_API_KEY:" in name
+        if ":DBA_API_KEY:" in name or ":DBA_ORGANIZATION:" in name
     }
     for name in saved:
         shell.delete_secret(name)
@@ -160,7 +160,7 @@ def stub_vendor(monkeypatch):
         yield StubVendor
     finally:
         for name in shell.list_secrets():
-            if ":DBA_API_KEY:" in name:
+            if ":DBA_API_KEY:" in name or ":DBA_ORGANIZATION:" in name:
                 shell.delete_secret(name)
         for name, value in saved.items():
             shell.store_secret(name, value)
@@ -478,6 +478,38 @@ def test_setup_stores_an_mcp_key_from_the_environment(stub_vendor, monkeypatch, 
     assert api_keys.list_api_keys(api_keys.CONTEXT_MCP) == []
 
 
+def test_setup_stores_an_organization_with_the_key(stub_vendor, monkeypatch, capsys):
+    monkeypatch.setattr(stub_vendor, "supports_organization", True)
+    monkeypatch.setenv("STUB_TOKEN", "env-key")
+    setup_cli.apply(
+        {"set_dba_api_key": "stubcloud", "dba_organization": "org-1", "dba_api_key_env": "STUB_TOKEN"}
+    )
+
+    out = capsys.readouterr().out
+    assert "Stored the API key of stubcloud for project 'default', in organization 'org-1'" in out
+    assert api_keys.read_credentials("stubcloud", None, api_keys.CONTEXT_MCP) == ("env-key", "org-1")
+    assert setup_cli.configuration()["dba_api_keys"] == [
+        {"vendor": "stubcloud", "project": "default", "organization": "org-1"}
+    ]
+
+    setup_cli.apply({"show": True})
+    assert "stubcloud, project default, organization org-1" in capsys.readouterr().out
+
+    # the agent's vendor works in it
+    _tools()["dba.list_vendor_objects"]("stubcloud", "vms")
+    assert [v.organization for v in operations._shared.values()] == ["org-1"]
+
+    setup_cli.apply({"delete_dba_api_key": "stubcloud"})
+    assert api_keys.read_credentials("stubcloud", None, api_keys.CONTEXT_MCP) == (None, None)
+
+
+def test_the_extension_stores_an_organization_with_its_key(stub_vendor, gui_mode, monkeypatch):
+    monkeypatch.setattr(stub_vendor, "supports_organization", True)
+    stored = _tools()["dba.set_api_key"]("stubcloud", "gui-key", None, "org-1")
+    assert stored["organization"] == "org-1"
+    assert api_keys.read_credentials("stubcloud") == ("gui-key", "org-1")
+
+
 @pytest.mark.parametrize(
     "options, refusal",
     [
@@ -486,6 +518,11 @@ def test_setup_stores_an_mcp_key_from_the_environment(stub_vendor, monkeypatch, 
         ({"set_dba_api_key": "stubcloud", "dba_api_key_env": "STUB_TOKEN", "dba_api_key_stdin": True}, "at most"),
         ({"dba_api_key_env": "STUB_TOKEN"}, "only applies to --setDbaApiKey"),
         ({"add_paths": "/tmp", "dba_project": "x"}, "--dbaProject only applies"),
+        ({"delete_dba_api_key": "stubcloud", "dba_organization": "o"}, "--dbaOrganization only applies"),
+        (
+            {"set_dba_api_key": "stubcloud", "dba_api_key_env": "STUB_TOKEN", "dba_organization": "o"},
+            "Stub Cloud has no organizations",
+        ),
         ({"set_dba_api_key": "stubcloud", "non_interactive": True}, "cannot prompt"),
         (
             {"set_dba_api_key": "stubcloud", "dba_api_key_stdin": True, "add_connection": "a@b", "password_stdin": True},

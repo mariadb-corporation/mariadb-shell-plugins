@@ -40,7 +40,7 @@ Objects are named with **standardized object types**, whatever the vendor calls 
 | Function | MCP tool | Description |
 | --- | --- | --- |
 | `dba.list.vendors([featureSet])` | `dba.list_vendors` | The vendors, all or those implementing a feature set, with the projects an API key is stored for. |
-| `dba.set.apiKey(vendorName, key[, project])` | `dba.set_api_key` (`--gui`) | Stores a vendor's REST API key in the shell's secret store. |
+| `dba.set.apiKey(vendorName, key[, project, organization])` | `dba.set_api_key` (`--gui`) | Stores a vendor's REST API key in the shell's secret store. |
 | `dba.list.vendor.objectSupport([vendorName])` | `dba.list_vendor_object_support` | The standardized object types, or what a vendor supports. |
 | `dba.get.vendor.objectInfo(vendorName, objectType[, project])` | `dba.get_vendor_object_info` | What of a type can be created: sizes (architecture, cores, RAM, disk, included traffic, prices), locations, images, versions. |
 | `dba.get.vendor.objectSettingsInfo(vendorName, objectType[, project])` | `dba.get_vendor_object_settings_info` | The settings to create objects of a type with, described for a dialog, with the values the vendor offers to choose from. |
@@ -217,6 +217,12 @@ Keys are kept in the shell's secret store, one per vendor and project:
   `Vendor.is_free`, e.g. a MariaDB Cloud serverless service with the smallest storage size),
   unless the user allows objects with fixed or larger costs with
   `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`.
+
+A vendor whose key can reach several organizations (`supports_organization`: MariaDB
+Cloud) can have the organization stored with the key, as
+`<context>:DBA_ORGANIZATION:<vendor>:<project>` (`dba.set.apiKey`'s `organization`,
+`mcp setup --dbaOrganization`). It is stored and deleted with the key of the same project,
+and a project using the `default` key uses the `default` key's organization.
 
 The project is `default` when none is named. A vendor whose API has projects of its own
 (a Hetzner Cloud token belongs to one project) needs a key per project. For the others the

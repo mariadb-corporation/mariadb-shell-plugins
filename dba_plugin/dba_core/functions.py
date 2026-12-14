@@ -38,29 +38,43 @@ def list_vendors(feature_set: str = None) -> list:
 
     Returns:
         One dict per vendor with its name, display_name, feature_sets,
-        object_types and api_key_projects (the projects an API key is
-        stored for).
+        object_types, api_key_projects (the projects an API key is
+        stored for) and supports_organization; a vendor that supports
+        organizations also has api_key_organizations, the organization
+        stored with each project's key that has one.
     """
     return shell_call(lambda: operations.list_vendors(feature_set))
 
 
 @plugin_function("dba.set.apiKey", shell=True, cli=False, web=True)
-def set_api_key(vendor_name: str, key: str, project: str = None) -> dict:
+def set_api_key(
+    vendor_name: str, key: str, project: str = None, organization: str = None
+) -> dict:
     """Stores the REST API key of a vendor in the shell's secret store.
 
     The key is stored as GUI:DBA_API_KEY:<vendor>:<project>, replacing the
-    one stored before. The keys an MCP server uses for agents are stored
-    with mcp setup instead.
+    one stored before, and the organization as
+    GUI:DBA_ORGANIZATION:<vendor>:<project>. The keys an MCP server uses
+    for agents are stored with mcp setup instead.
 
     Args:
         vendor_name (str): The vendor, e.g. hetzner.
         key (str): The API key.
         project (str): The project the key is for. Defaults to default.
+        organization (str): The id of the vendor's organization the key
+            works in, for a key that reaches several (MariaDB Cloud's
+            X-MDB-Org). Omitted, the key works in its default organization
+            and an organization stored before is deleted.
 
     Returns:
-        The vendor, project and secret store key. Never the API key.
+        The vendor, project and secret store key, and the organization if
+        one was stored. Never the API key.
     """
-    return shell_call(lambda: operations.set_api_key(vendor_name, key, project))
+    return shell_call(
+        lambda: operations.set_api_key(
+            vendor_name, key, project, organization=organization
+        )
+    )
 
 
 @plugin_function("dba.list.vendor.objectSupport", shell=True, cli=True, web=True)
