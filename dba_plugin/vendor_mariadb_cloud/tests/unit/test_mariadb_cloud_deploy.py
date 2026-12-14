@@ -233,11 +233,20 @@ class _Clouds:
         return vendor
 
     def sweep(self, side_by_side=True) -> list:
-        """Deletes every service of this run in every organization used; returns those left behind."""
+        """Deletes every service of this run in every organization used; returns what was
+        left behind - the services, and a ``{"name", "id"}`` entry for an organization
+        that could not be swept. One organization failing never stops the others'."""
         failed = []
         for vendor in list(self.vendors.values()):
-            for service in _delete_services(vendor, _services_of_runs(vendor, RUN), side_by_side):
-                _log(f"LEFT BEHIND, delete it in the portal: '{service['name']}' ({service['id']})")
+            where = f"organization {vendor.organization}" if vendor.organization else "the default organization"
+            try:
+                left = _delete_services(vendor, _services_of_runs(vendor, RUN), side_by_side)
+            except Exception as e:  # noqa: BLE001 - reported, and the next organization swept
+                _log(f"could NOT sweep {where}, check it in the portal: {e}")
+                failed.append({"name": f"<{where}>", "id": None})
+                continue
+            for service in left:
+                _log(f"LEFT BEHIND in {where}, delete it in the portal: '{service['name']}' ({service['id']})")
                 failed.append(service)
         return failed
 
