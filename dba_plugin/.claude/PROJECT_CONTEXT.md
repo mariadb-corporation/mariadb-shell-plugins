@@ -221,9 +221,12 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   drops - the run's own config home keeps it out of the user's connections);
   es-single with all defaults, allow list replaced, storage grown to the next
   listed size; es-replica; galera, skipped where the tier is offered no Galera
-  size. The dedicated ones run on a SHARED account: named `DEVX-dbt-<run>-<kind>`
-  (`DEDICATED_NAME_PREFIX`, user request 2026-12-14) and as small as offered -
-  fewest listed nodes (`_smallest_nodes`), least-memory size, smallest storage. Cleanup: labels `dba_test_run` / `dba_test_started` + project
+  size. The dedicated ones run on a SHARED account: named `devx-dbt-<run>-<kind>`
+  (`DEDICATED_NAME_PREFIX`, user request 2026-12-14; MariaDB Cloud refuses
+  capitals in a name with HTTP 400 "name: must be in a valid format") and as
+  small as offered - es-single 1 node, replica/galera the fewest listed nodes
+  above one (`_smallest_cluster`; es-replica lists 1 too), least-memory size,
+  smallest storage. Cleanup: labels `dba_test_run` / `dba_test_started` + project
   `dba-test-<run>`; the `deployment` fixture deletes each test's service,
   retrying while it is still being created; module teardown and an `atexit`
   hook (one by one: thread pools are gone at exit) delete the rest of the run;
