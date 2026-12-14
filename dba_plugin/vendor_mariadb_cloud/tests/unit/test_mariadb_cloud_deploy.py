@@ -111,8 +111,13 @@ def _credentials(kind: str) -> tuple:
     return key, organization or None
 
 
-def _name(kind: str) -> str:
-    return f"dbt-{RUN}-{kind}"
+# The dedicated services go to a MariaDB Cloud account others share: their
+# names start with this, so its users know whose they are.
+DEDICATED_NAME_PREFIX = "DEVX"
+
+
+def _name(kind: str, dedicated: bool = False) -> str:
+    return f"{DEDICATED_NAME_PREFIX + '-' if dedicated else ''}dbt-{RUN}-{kind}"
 
 
 def _log(message: str) -> None:
@@ -273,12 +278,16 @@ def cloud(clouds, request):
 
 
 @pytest.fixture
-def deployment(cloud):
-    """Names the service of a test, and deletes it after the test, whatever happened."""
+def deployment(cloud, request):
+    """Names the service of a test, and deletes it after the test, whatever happened.
+
+    A billed (``deploy``) test's service is a dedicated one, named with
+    :data:`DEDICATED_NAME_PREFIX`."""
     names = []
+    dedicated = request.node.get_closest_marker("deploy") is not None
 
     def name(kind: str) -> str:
-        names.append(_name(kind))
+        names.append(_name(kind, dedicated))
         return names[-1]
 
     yield name
@@ -335,6 +344,15 @@ def _completed(answer: dict) -> dict:
     snapshot = _ended(answer)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot.get("error") or snapshot
     return snapshot["result"]
+
+
+def _smallest_nodes(cloud, topology: str):
+    """The fewest nodes MariaDB Cloud lists for a topology, None where it lists none."""
+    counts = [
+        choice["value"]
+        for choice in v.applying_choices(cloud.settings_info(TYPE)["settings"], "nodes", {"topology": topology})
+    ]
+    return min(counts, default=None)
 
 
 def _settings(offer: dict, name: str, topology: str, **more) -> dict:
@@ -444,10 +462,18 @@ def _connects(cloud, found: dict) -> None:
         session.close()
 
 
+# The dedicated services are billed for as long as they exist, on an account
+# others share: each is the smallest MariaDB Cloud offers its topology - the
+# fewest nodes listed, the size with the least memory, the smallest storage -
+# and is deleted as soon as its test has checked it. Only es-single grows, to
+# the next storage size, to cover a change.
+
+
 @pytest.mark.deploy
 def test_deploy_a_single_node_and_change_it(cloud, deployment, offer):
-    """A single node given no nodes, storage or size - the defaults the create fills in -
-    then its allow list replaced and its storage grown to the next size offered."""
+    """A single node given no nodes, storage or size - the defaults the create fills in,
+    the smallest offered - then its allow list replaced and its storage grown to the
+    next size offered."""
     name = deployment("single")
     storage_sizes = [
         choice["value"]
@@ -478,24 +504,30 @@ def test_deploy_a_single_node_and_change_it(cloud, deployment, offer):
 
 @pytest.mark.deploy
 def test_deploy_a_primary_with_a_replica(cloud, deployment, offer):
-    """Two nodes of a size given, replicating: both reported, and reachable through an endpoint."""
+    """The fewest nodes listed, of the smallest size given, replicating: all reported, and
+    reachable through an endpoint. Storage is left to the create's default, the smallest."""
     name = deployment("replica")
     size = cloud._default_size("es-replica", offer["provider"])
     assert size, f"no size for es-replica on {offer['provider']}"
-    service = _create(_settings(offer, name, "es-replica", size=size, nodes=2))
-    assert _prop(service, "nodes") == 2
+    nodes = _smallest_nodes(cloud, "es-replica")
+    assert nodes and nodes > 1, f"MariaDB Cloud lists no replicating node count for es-replica: {nodes}"
+    service = _create(_settings(offer, name, "es-replica", size=size, nodes=nodes))
+    assert _prop(service, "nodes") == nodes
     assert _prop(_found(name), "endpoints")
     _delete(name)
 
 
 @pytest.mark.deploy
 def test_deploy_a_galera_cluster(cloud, deployment, offer):
-    """Three Galera nodes of the size the create picks. Not every organization's tier
-    is offered Galera: then there is no size for it, and the test is skipped."""
+    """The fewest Galera nodes listed, of the size the create picks (the smallest). Not
+    every organization's tier is offered Galera: then there is no size for it, and the
+    test is skipped."""
     if not cloud._default_size("galera", offer["provider"]):
         pytest.skip(f"MariaDB Cloud offers no galera size on {offer['provider']} to this organization")
+    nodes = _smallest_nodes(cloud, "galera")
+    assert nodes, "MariaDB Cloud lists no node count for galera"
     name = deployment("galera")
-    service = _create(_settings(offer, name, "galera", nodes=3))
-    assert _prop(service, "nodes") == 3
+    service = _create(_settings(offer, name, "galera", nodes=nodes))
+    assert _prop(service, "nodes") == nodes
     assert _prop(_found(name), "topology") == "galera"
     _delete(name)
