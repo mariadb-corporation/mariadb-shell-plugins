@@ -1,0 +1,196 @@
+# Copyright (c) 2026, MariaDB plc.
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+# This program is designed to work with certain software (including
+# but not limited to OpenSSL) that is licensed under separate terms, as
+# designated in a particular file or component or in included license
+# documentation.  The authors of MySQL hereby grant you an additional
+# permission to link the program and your derivative works with the
+# separately licensed software that they have either included with
+# the program or referenced in the documentation.
+# This program is distributed in the hope that it will be useful,  but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""The schemas a project's objects reference: msm.project.json's
+`schemaDependencies`.
+
+A project defines one schema, but its foreign keys (and views, routines)
+may name another schema's tables. Each such schema is a dependency, of one
+of two kinds:
+
+- A name (`"sakila"`): a stored reference. The CREATE statements of the
+  other schema's objects that this project needs are kept in
+  `development/references/<file name>.sql`, unqualified, outlined on their
+  own. No SOURCE directive names the file, so no release or deployment ever
+  holds it: the objects are this project's assumption about a schema that
+  something else deploys.
+- An object (`{"schema": "sakila", "project": "../sakila.msm.project"}`): a
+  linked project. The other schema is another MSM project, its path relative
+  to this project's folder; its development state is read from there, and
+  nothing of it is stored here.
+
+The development snapshot keeps what each dependency holds in its member
+`referenced_schemas` (see modeling); the catalog of a release leaves it out.
+
+No shell or msm imports at module level, as diagrams.py: management imports
+this module.
+"""
+
+import os
+from dataclasses import dataclass
+from typing import Optional
+
+# The folder of the stored references, in the project's development folder
+REFERENCES_FOLDER = "references"
+SETTING = "schemaDependencies"
+# The format a project with a linked project is of: an older msm reads the
+# object entries as names and would get them wrong, so it refuses the project.
+LINKS_FORMAT_VERSION = 2
+
+FILE_ORIGIN = "file"
+PROJECT_ORIGIN = "project"
+
+
+@dataclass(frozen=True)
+class Dependency:
+    """A schema a project references.
+
+    Attributes:
+        schema: The schema's name, as the project's SQL names it.
+        project: For a linked project, its folder as stored (relative to
+            the project's folder, or absolute); None for a stored reference.
+    """
+
+    schema: str
+    project: Optional[str] = None
+
+    @property
+    def origin(self) -> str:
+        """Where its objects come from: `file` or `project`."""
+        return FILE_ORIGIN if self.project is None else PROJECT_ORIGIN
+
+
+def _entry_problem(entry) -> Optional[str]:
+    """Why an entry of schemaDependencies is none msm reads, or None."""
+    if isinstance(entry, str):
+        return None if entry.strip() else "a schema name cannot be empty"
+    if not isinstance(entry, dict):
+        return "each entry is a schema name or an object {schema, project}"
+    unknown = sorted(set(entry) - {"schema", "project"})
+    if unknown:
+        return f"an object entry takes `schema` and `project` only, not {', '.join(unknown)}"
+    for key in ("schema", "project"):
+        if not isinstance(entry.get(key), str) or not entry[key].strip():
+            return f"an object entry needs `{key}`, a non-empty string"
+    return None
+
+
+def checked(value, schema_name: Optional[str] = None) -> list:
+    """The dependencies of a schemaDependencies value, refusing one msm
+    cannot read.
+
+    Args:
+        value: The setting's value; None (or missing) is no dependency.
+        schema_name: The project's own schema, which cannot be one.
+
+    Returns:
+        The Dependency of each entry, in order.
+
+    Raises:
+        ValueError: For a value that is no list, an entry that is neither
+            a name nor {schema, project}, a schema listed twice (case
+            ignored) or two stored references whose files would be one, or
+            the project's own schema.
+    """
+    from msm_plugin.lib import management  # A cycle at import time otherwise
+
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(
+            f"`{SETTING}` must be a list of schema names or {{schema, project}} objects."
+        )
+    found = []
+    names, files = {}, {}
+    for entry in value:
+        problem = _entry_problem(entry)
+        if problem is not None:
+            raise ValueError(f"`{SETTING}`: {problem}.")
+        dependency = (
+            Dependency(entry) if isinstance(entry, str)
+            else Dependency(entry["schema"], entry["project"])
+        )
+        problem = management.server_name_problem(dependency.schema, "schema name")
+        if problem is not None:
+            raise ValueError(f"`{SETTING}`: {problem}")
+        key = dependency.schema.lower()
+        if key in names:
+            raise ValueError(f"`{SETTING}` lists the schema `{dependency.schema}` twice.")
+        if schema_name is not None and key == schema_name.lower():
+            raise ValueError(
+                f"`{SETTING}` lists the project's own schema `{dependency.schema}`."
+            )
+        names[key] = dependency
+        if dependency.project is None:
+            file_name = reference_file_name(dependency.schema)
+            other = files.get(file_name.lower())
+            if other is not None:
+                raise ValueError(
+                    f"`{SETTING}`: the stored references of `{other}` and "
+                    f"`{dependency.schema}` would both be kept in `{file_name}`."
+                )
+            files[file_name.lower()] = dependency.schema
+        found.append(dependency)
+    return found
+
+
+def dependencies(settings: dict) -> list:
+    """The project's dependencies, see checked(); the project's own schema
+    is not checked against them here (the settings' writer does)."""
+    return checked(settings.get(SETTING))
+
+
+def format_version(settings: dict) -> int:
+    """The project format msm.project.json holding settings is of: 2 where
+    it links a project, else 1, so a project that does not link one stays
+    readable by an older msm."""
+    value = settings.get(SETTING)
+    if isinstance(value, list) and any(isinstance(entry, dict) for entry in value):
+        return LINKS_FORMAT_VERSION
+    return 1
+
+
+def reference_file_name(schema: str) -> str:
+    """The file a stored reference of schema is kept in, in REFERENCES_FOLDER:
+    the schema's name made a file name as the project's own is."""
+    from msm_plugin.lib import management
+
+    return f"{management.convert_string_to_valid_filename(schema)}.sql"
+
+
+def reference_file(development: str, schema: str) -> str:
+    """The path of a stored reference's file.
+
+    Args:
+        development: The project's development folder.
+        schema: The referenced schema.
+    """
+    return os.path.join(development, REFERENCES_FOLDER, reference_file_name(schema))
+
+
+def reference_file_member(schema: str) -> str:
+    """A stored reference's file as the snapshot names it: relative to the
+    development folder, with `/`."""
+    return f"{REFERENCES_FOLDER}/{reference_file_name(schema)}"
+
+
+def linked_project_path(project_path: str, dependency: Dependency) -> str:
+    """The folder of a linked project: its stored path, taken relative to
+    the project's folder, normalized."""
+    return os.path.normpath(os.path.join(project_path, os.path.expanduser(dependency.project)))

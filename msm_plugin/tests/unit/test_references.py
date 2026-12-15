@@ -1,0 +1,366 @@
+# Copyright (c) 2026, MariaDB plc.
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+# This program is designed to work with certain software (including
+# but not limited to OpenSSL) that is licensed under separate terms, as
+# designated in a particular file or component or in included license
+# documentation.  The authors of MySQL hereby grant you an additional
+# permission to link the program and your derivative works with the
+# separately licensed software that they have either included with
+# the program or referenced in the documentation.
+# This program is distributed in the hope that it will be useful,  but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""The schemas a project references (lib/references.py) and their objects
+in the development snapshot (modeling's referenced_schemas)."""
+
+import json
+import os
+
+import pytest
+
+from msm_plugin.lib import diagrams, lsp, management, modeling, references, source
+from msm_plugin.lib.management import create_schema_project_folder
+from msm_plugin.tests.unit import helpers
+
+LSP = lsp.find_lsp()
+needs_lsp = pytest.mark.skipif(LSP is None, reason="no mariadb-lsp binary")
+
+SHOP_SQL = """CREATE TABLE IF NOT EXISTS `orders` (
+    `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `film_id` SMALLINT UNSIGNED NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `fk_orders_film` FOREIGN KEY (`film_id`) REFERENCES `sakila`.`film` (`film_id`)
+);"""
+
+SAKILA_SQL = """CREATE TABLE `film` (
+    `film_id` SMALLINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `title` VARCHAR(128) NOT NULL,
+    `language_id` TINYINT UNSIGNED NOT NULL,
+    PRIMARY KEY (`film_id`),
+    CONSTRAINT `fk_film_language` FOREIGN KEY (`language_id`) REFERENCES `language` (`language_id`)
+);
+
+CREATE TABLE `language` (
+    `language_id` TINYINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `name` CHAR(20) NOT NULL,
+    PRIMARY KEY (`language_id`)
+);
+"""
+
+
+def new_project(parent, schema_name, sql) -> str:
+    path = create_schema_project_folder(
+        schema_name=schema_name, target_path=str(parent), copyright_holder="Example Ltd.",
+        license="MIT",
+    )
+    dev_file = management.get_schema_development_file_path(path)
+    management.set_section_sql_content("140", "\n" + sql + "\n", dev_file)
+    return path
+
+
+@pytest.fixture
+def project(tmp_path):
+    """The project of `shop`, whose table references sakila's film."""
+    return new_project(tmp_path, "shop", SHOP_SQL)
+
+
+def write_reference(project_path, schema, sql) -> str:
+    path = references.reference_file(os.path.join(project_path, "development"), schema)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(sql)
+    return path
+
+
+def snapshot(project_path) -> dict:
+    with open(helpers.snapshot_path(project_path), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def referenced(project_path) -> dict:
+    """The snapshot's referenced schemas, by name."""
+    return {
+        entry["name"]: entry
+        for entry in snapshot(project_path).get(diagrams.REFERENCED_SCHEMAS_MEMBER, [])
+    }
+
+
+def table_names(entry) -> list:
+    return [table["name"] for table in entry["tables"]]
+
+
+# -----------------------------------------------------------------------------
+# The setting
+
+
+@pytest.mark.parametrize("value, message", [
+    ("sakila", "must be a list"),
+    ([""], "cannot be empty"),
+    ([3], "a schema name or an object"),
+    ([{"schema": "sakila"}], "needs `project`"),
+    ([{"schema": "sakila", "project": "../s", "x": 1}], "not x"),
+    (["sakila", "SAKILA"], "twice"),
+    (["sakila", {"schema": "Sakila", "project": "../s"}], "twice"),
+    (["Shop"], "own schema"),
+    (["a b", "a_b"], "would both be kept in `a_b.sql`"),
+    (["bad "], "no space at its end"),
+])
+def test_dependencies_msm_cannot_read_are_refused(project, value, message):
+    before = helpers.read_project_settings_file(project)
+    with pytest.raises(ValueError, match=message):
+        management.set_project_settings(project, {"schemaDependencies": value})
+    assert helpers.read_project_settings_file(project) == before
+
+
+def test_a_linked_project_makes_the_project_format_2(project):
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    assert helpers.read_project_settings_file(project)["formatVersion"] == 1
+
+    linked = [{"schema": "sakila", "project": "../sakila.msm.project"}]
+    management.set_project_settings(project, {"schemaDependencies": linked})
+    stored = helpers.read_project_settings_file(project)
+    assert stored["formatVersion"] == references.LINKS_FORMAT_VERSION
+    assert stored["schemaDependencies"] == linked
+    assert management.get_project_settings(project)["schemaDependencies"] == linked
+
+    # Back to names only: readable by an older msm again
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    assert helpers.read_project_settings_file(project)["formatVersion"] == 1
+
+
+def test_references_are_read_from_both_forms():
+    found = references.checked(["a", {"schema": "b", "project": "../b.msm.project"}])
+    assert [(d.schema, d.origin, d.project) for d in found] == [
+        ("a", "file", None), ("b", "project", "../b.msm.project")
+    ]
+    assert references.checked(None) == []
+
+
+# -----------------------------------------------------------------------------
+# Stored references
+
+
+@needs_lsp
+def test_a_stored_reference_is_in_the_snapshot_not_in_the_catalog(project):
+    write_reference(project, "sakila", SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+
+    entry = referenced(project)["sakila"]
+    assert entry["origin"] == "file"
+    assert entry["files"] == ["references/sakila.sql"]
+    assert "error" not in entry
+    assert table_names(entry) == ["film", "language"]
+    film = entry["tables"][0]
+    # An unqualified foreign key of a referenced schema is into that schema
+    assert film["foreign_keys"][0]["references"]["schema"] is None
+    assert film["range"]["start"]["line"] == 0
+    # The project's own objects are its own only
+    assert [table["name"] for table in snapshot(project)["tables"]] == ["orders"]
+
+    catalog = next(
+        row for row in modeling._view_rows(modeling._Project.load(project))
+        if row["format"] == diagrams.CATALOG_FORMAT
+    )
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in catalog["document"]
+
+    info = modeling.list_diagrams(project)["schema_definition"]
+    assert info["current"] is True
+    assert info["referenced_schemas"] == [
+        {"name": "sakila", "origin": "file", "tables": 2, "current": True}
+    ]
+
+
+@needs_lsp
+def test_a_changed_reference_is_read_again(project):
+    write_reference(project, "sakila", SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+
+    write_reference(project, "sakila", SAKILA_SQL + "\nCREATE TABLE `actor` (`actor_id` INT PRIMARY KEY);\n")
+    info = modeling.list_diagrams(project)["schema_definition"]
+    # The project's own snapshot is still current; the reference is not
+    assert info["current"] is True
+    assert info["referenced_schemas"][0]["current"] is False
+
+    written = modeling.update_referenced_schemas(project)
+    assert helpers.snapshot_path(project) in written
+    assert table_names(referenced(project)["sakila"]) == ["film", "language", "actor"]
+    assert modeling.update_referenced_schemas(project) == []
+
+
+@needs_lsp
+def test_a_dependency_without_its_file_has_no_objects(project):
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+    entry = referenced(project)["sakila"]
+    assert entry["source_hash"] is None and entry["tables"] == [] and "error" not in entry
+    assert modeling.list_diagrams(project)["schema_definition"]["referenced_schemas"][0]["current"]
+
+
+@needs_lsp
+def test_dependencies_set_later_reach_a_current_snapshot(project):
+    modeling.update_schema_definition(project)
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in snapshot(project)
+
+    write_reference(project, "sakila", SAKILA_SQL)
+    written = management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    assert helpers.snapshot_path(project) in written
+    assert table_names(referenced(project)["sakila"]) == ["film", "language"]
+
+    management.set_project_settings(project, {"schemaDependencies": None})
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in snapshot(project)
+
+
+@needs_lsp
+def test_a_reference_that_cannot_be_read_keeps_its_objects(project):
+    write_reference(project, "sakila", SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+
+    write_reference(project, "sakila", "SOURCE './other.sql';\n")
+    result = modeling.update_schema_definition(project)
+    assert any("`sakila` could not be read" in warning for warning in result["warnings"])
+    entry = referenced(project)["sakila"]
+    assert "SOURCE directive" in entry["error"]
+    assert table_names(entry) == ["film", "language"]
+    assert modeling.list_diagrams(project)["schema_definition"]["referenced_schemas"][0][
+        "current"] is False
+
+    write_reference(project, "sakila", "CREATE TABLE `film` (`film_id` INT PRIMARY KEY;\n")
+    modeling.update_schema_definition(project)
+    assert "were not applied" in referenced(project)["sakila"]["error"]
+
+
+@needs_lsp
+def test_another_schema_in_a_reference_is_left_out(project):
+    write_reference(project, "sakila", SAKILA_SQL + "CREATE TABLE `other`.`t` (`id` INT);\n")
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    result = modeling.update_schema_definition(project)
+    assert any("those of `other` are left out" in warning for warning in result["warnings"])
+    assert table_names(referenced(project)["sakila"]) == ["film", "language"]
+
+
+@needs_lsp
+def test_referenced_positions_stay_when_section_160_grows(project):
+    write_reference(project, "sakila", SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+    before = referenced(project)["sakila"]
+
+    # A diagram makes the inline VIEW longer: the script's later lines move
+    modeling.create_diagram(project, "Main")
+    assert referenced(project)["sakila"] == before
+
+
+@needs_lsp
+def test_a_release_holds_no_reference(project):
+    write_reference(project, "sakila", SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    files = management.prepare_release(
+        schema_project_path=project, version="0.0.1", next_version="0.0.2"
+    )
+    version_file = next(path for path in files if "versions" in path)
+    with open(version_file, encoding="utf-8") as f:
+        released = f.read()
+    assert "`language`" not in released
+    assert "msm_schema_diagrams" in released and "referenced_schemas" not in released
+
+
+# -----------------------------------------------------------------------------
+# Linked projects
+
+
+@needs_lsp
+def test_a_linked_project_is_read_where_it_is(tmp_path, project):
+    sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
+    modeling.update_schema_definition(sakila)
+    stored = snapshot(sakila)
+    link = os.path.relpath(sakila, project)
+
+    management.set_project_settings(
+        project, {"schemaDependencies": [{"schema": "sakila", "project": link}]}
+    )
+    modeling.update_schema_definition(project)
+    entry = referenced(project)["sakila"]
+    assert entry["origin"] == "project" and entry["project"] == link
+    assert entry["source_hash"] == stored["source_hash"]
+    assert entry["files"] == stored["files"]
+    assert entry["tables"] == stored["tables"]
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in stored
+
+
+@needs_lsp
+def test_a_stale_linked_project_is_outlined_not_written(tmp_path, project):
+    sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
+    management.set_project_settings(
+        project,
+        {"schemaDependencies": [{"schema": "sakila", "project": os.path.relpath(sakila, project)}]},
+    )
+    assert not os.path.exists(helpers.snapshot_path(sakila))
+    modeling.update_schema_definition(project)
+    assert table_names(referenced(project)["sakila"]) == ["film", "language"]
+    assert not os.path.exists(helpers.snapshot_path(sakila))
+
+    dev_file = management.get_schema_development_file_path(sakila)
+    management.set_section_sql_content(
+        "140", "\n" + SAKILA_SQL + "\nCREATE TABLE `actor` (`actor_id` INT PRIMARY KEY);\n",
+        dev_file,
+    )
+    assert modeling.list_diagrams(project)["schema_definition"]["referenced_schemas"][0][
+        "current"] is False
+    modeling.update_referenced_schemas(project)
+    assert table_names(referenced(project)["sakila"]) == ["film", "language", "actor"]
+
+
+@needs_lsp
+def test_a_missing_linked_project_is_an_error_not_a_failure(tmp_path, project):
+    management.set_project_settings(
+        project, {"schemaDependencies": [{"schema": "sakila", "project": "../gone.msm.project"}]}
+    )
+    result = modeling.update_schema_definition(project)
+    assert any("`sakila` could not be read" in warning for warning in result["warnings"])
+    entry = referenced(project)["sakila"]
+    assert entry["tables"] == [] and "error" in entry
+
+    management.set_project_settings(
+        project, {"schemaDependencies": [{"schema": "sakila", "project": "."}]}
+    )
+    assert "the project itself" in referenced(project)["sakila"]["error"]
+
+
+@needs_lsp
+def test_a_linked_project_of_another_schema_is_warned_about(tmp_path, project):
+    other = new_project(tmp_path, "films", SAKILA_SQL)
+    management.set_project_settings(
+        project,
+        {"schemaDependencies": [{"schema": "sakila", "project": os.path.relpath(other, project)}]},
+    )
+    result = modeling.update_schema_definition(project)
+    assert any("is of the schema `films`" in warning for warning in result["warnings"])
+    assert table_names(referenced(project)["sakila"]) == ["film", "language"]
+
+
+@needs_lsp
+def test_reading_a_linked_project_goes_through_the_include_check(tmp_path, project):
+    sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
+    management.set_project_settings(
+        project,
+        {"schemaDependencies": [{"schema": "sakila", "project": os.path.relpath(sakila, project)}]},
+    )
+
+    def check(path):
+        if os.path.realpath(path).startswith(os.path.realpath(sakila)):
+            raise ValueError("not allowed")
+        return path
+
+    with source.checked_includes(check):
+        modeling.update_schema_definition(project)
+    assert referenced(project)["sakila"]["error"] == "not allowed"

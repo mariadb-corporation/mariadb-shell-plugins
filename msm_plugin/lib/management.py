@@ -37,6 +37,7 @@ from typing import Optional
 import mysqlsh
 
 from msm_plugin.lib import online_alter as online_alter_lib
+from msm_plugin.lib import references as references_lib
 from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
 from msm_plugin.lib.project_changes import changes_project, project_lock
@@ -98,8 +99,10 @@ REMOVE_TRAILING_EMPTY_LINES = r"(\s*\Z)"
 # The format of a schema project msm writes and reads: msm.project.json and
 # the layout of its scripts. Stored as `formatVersion` in msm.project.json; a
 # project without one is format 1, and a project of a later format, made by a
-# newer MariaDB Shell, is refused rather than read wrongly.
-PROJECT_FORMAT_VERSION = 1
+# newer MariaDB Shell, is refused rather than read wrongly. msm writes the
+# lowest format the settings need (references.format_version): 2 only for a
+# project that links another one in its schemaDependencies.
+PROJECT_FORMAT_VERSION = 2
 PROJECT_FORMAT_VERSION_KEY = "formatVersion"
 
 # The single holder keys of the format before the `copyrights` list: read from
@@ -720,7 +723,10 @@ def project_settings_text(settings: dict) -> str:
     project format first, then the settings in the current format
     (_in_current_format). Every writer of the file goes through this."""
     return json.dumps(
-        {PROJECT_FORMAT_VERSION_KEY: PROJECT_FORMAT_VERSION, **_in_current_format(settings)},
+        {
+            PROJECT_FORMAT_VERSION_KEY: references_lib.format_version(settings),
+            **_in_current_format(settings),
+        },
         indent=4,
     )
 
@@ -736,16 +742,19 @@ def _project_files_with_notices(schema_project_path: str, project_settings: dict
     """The files of a project whose notices follow the years of the settings.
 
     The development scripts (the development script, the pending update
-    script and the breakout files) and the markdown files the project
+    script, the breakout files and the stored references of other schemas)
+    and the markdown files the project
     template creates (README and CHANGELOG files); markdown files of the
     user's own are left alone. Released files keep the notices they were
     released with.
     """
     breakouts = Path(schema_project_path, "development", lib.sections.BREAKOUT_FOLDER)
+    stored = Path(schema_project_path, "development", references_lib.REFERENCES_FOLDER)
     files = [
         get_schema_development_file_path(schema_project_path),
         lib.editing.pending_update_path(schema_project_path, project_settings),
         *sorted(str(path) for path in breakouts.glob("*.sql")),
+        *sorted(str(path) for path in stored.glob("*.sql")),
         *(os.path.join(schema_project_path, path) for path in _TEMPLATE_MARKDOWN_FILES),
     ]
     return [path for path in files if os.path.isfile(path)]
@@ -2136,11 +2145,7 @@ def _checked_settings(current: dict, settings: dict) -> dict:
     online_alter_lib.read_setting(new.get(online_alter_lib.SETTING), "the settings")
     get_substitution_definitions(new)
     lib.sections.get_max_inline_section_size(new)
-    dependencies = new.get("schemaDependencies", [])
-    if not isinstance(dependencies, list) or not all(
-        isinstance(name, str) and name.strip() for name in dependencies
-    ):
-        raise ValueError("`schemaDependencies` must be a list of schema names.")
+    references_lib.checked(new.get(references_lib.SETTING), new.get("schemaName"))
     # Renders with the new settings, or they are refused: a known license,
     # a custom text with known placeholders
     get_license_text(project_settings=new)
@@ -2245,7 +2250,9 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
     of the development files again (released files stay as released). A
     schema snapshot that was current is kept current: given the new hash
     where no line moved, made again (lsp_path) where one did; one that
-    cannot be made again is left stale, as an editSchema then says.
+    cannot be made again is left stale, as an editSchema then says. A
+    changed schemaDependencies makes the snapshot's referenced schemas again
+    (modeling.update_referenced_schemas).
 
     Args:
         schema_project_path: The project folder.
@@ -2254,7 +2261,8 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
             None) or CUSTOM, customLicense?: the text of a CUSTOM license
             (placeholders ${copyright_notices}, ${copyright_holder},
             ${year}), onlineAlter?, substitutions?, maxInlineSectionSize?,
-            schemaDependencies?}.
+            schemaDependencies?: [a schema name (a stored reference) or
+            {schema, project} (a linked project), see lib/references.py]}.
         lsp_path: The MariaDB SQL language server binary to make the
             snapshot again with; None looks for it.
 
@@ -2271,7 +2279,21 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
     new = _checked_settings(old, settings)
     if new == old:
         return []
-    if "copyrights" not in settings and _license_key(old) == _license_key(new):
+    written = _set_project_settings(schema_project_path, old, new, "copyrights" in settings, lsp_path)
+    if old.get(references_lib.SETTING) != new.get(references_lib.SETTING):
+        written += [
+            path for path in lib.modeling.update_referenced_schemas(schema_project_path, lsp_path)
+            if path not in written
+        ]
+    return written
+
+
+def _set_project_settings(
+    schema_project_path: str, old: dict, new: dict, copyrights_given: bool, lsp_path
+) -> list:
+    """Writes the checked settings new over old, and the files that
+    follow them, see set_project_settings()."""
+    if not copyrights_given and _license_key(old) == _license_key(new):
         # Nothing the files show
         return [write_project_settings(schema_project_path, new)]
 

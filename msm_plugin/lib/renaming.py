@@ -426,13 +426,22 @@ def _dependent_projects(
         if not listed["exists"] or other == project_path:
             continue
         dependencies = (projects.read_settings(other) or {}).get("schemaDependencies")
-        if isinstance(dependencies, list) and any(isinstance(name, str) and name.lower() == old_name.lower()
-               for name in dependencies):
+        if isinstance(dependencies, list) and any(
+            _dependency_name(entry).lower() == old_name.lower() for entry in dependencies
+        ):
             warnings.append(
                 f"The project {other} lists `{old_name}` in its schemaDependencies; "
                 "change it there if it depends on the renamed schema."
             )
     return warnings
+
+
+def _dependency_name(entry) -> str:
+    """The schema an entry of schemaDependencies names (lib/references.py:
+    a name, or {schema, project}); "" for an entry msm does not read."""
+    if isinstance(entry, dict):
+        entry = entry.get("schema")
+    return entry if isinstance(entry, str) else ""
 
 
 def _sibling(path: str, purpose: str) -> str:

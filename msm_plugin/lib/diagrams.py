@@ -70,9 +70,14 @@ SCHEMA_OBJECT_KINDS = ("tables", "views", "routines", "triggers", "events", "seq
 # The members that say where an object is written, at every depth of a
 # snapshot; the catalog leaves them out.
 POSITION_MEMBERS = ("range", "selection_range", "source")
-# The members of a snapshot about the files it was made from; the catalog
-# leaves them out.
-CATALOG_DROPPED = ("files", "notes", "outline_format")
+# The snapshot's member holding the objects of the schemas the project
+# references (lib/references.py): [{name, origin, project?, source_hash,
+# files, options, <SCHEMA_OBJECT_KINDS>, error?}]. Not the schema's own, so
+# no release's catalog has it.
+REFERENCED_SCHEMAS_MEMBER = "referenced_schemas"
+# The members of a snapshot about the files it was made from, and the
+# referenced schemas; the catalog leaves them out.
+CATALOG_DROPPED = ("files", "notes", "outline_format", REFERENCED_SCHEMAS_MEMBER)
 # The members whose values are the SQL's own data (table and REST options,
 # REST metadata): their keys are the user's, so a `source` or `range` there
 # is no position.

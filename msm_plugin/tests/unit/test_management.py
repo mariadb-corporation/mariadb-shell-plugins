@@ -188,7 +188,8 @@ def test_create_new_project_folder():
         # only, without the single holder format's keys
         stored = helpers.read_project_settings_file(project_path)
         assert next(iter(stored)) == "formatVersion"
-        assert stored["formatVersion"] == lib.management.PROJECT_FORMAT_VERSION
+        # Format 1: the project links no other one (lib/references.py)
+        assert stored["formatVersion"] == 1
         assert "copyrightHolder" not in stored and "yearOfCreation" not in stored
 
         project_settings = get_project_settings(schema_project_path=project_path)
@@ -635,7 +636,7 @@ def _single_holder_project(tmp_path, year_of_creation: str) -> str:
 
 
 def _assert_current_format(stored: dict) -> None:
-    assert stored["formatVersion"] == lib.management.PROJECT_FORMAT_VERSION
+    assert stored["formatVersion"] == 1
     assert "copyrightHolder" not in stored and "yearOfCreation" not in stored
 
 
@@ -677,7 +678,7 @@ def test_a_legacy_project_loses_the_single_holder_keys_on_a_settings_change(tmp_
 
 
 @pytest.mark.parametrize("version, message", [
-    (2, "made by a newer MariaDB Shell"),
+    (lib.management.PROJECT_FORMAT_VERSION + 1, "made by a newer MariaDB Shell"),
     (0, "is not a format version"),
     ("1", "is not a format version"),
     (True, "is not a format version"),

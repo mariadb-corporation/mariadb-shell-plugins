@@ -738,7 +738,7 @@ def test_a_tables_online_alter_settings_follow_renames_and_drops():
         {"op": "add_column", "table": "orders", "column": {"name": "n", "type": "INT"}},
     ])
     assert json.loads(moved) == {
-        "formatVersion": management.PROJECT_FORMAT_VERSION, "schemaName": "shop",
+        "formatVersion": 1, "schemaName": "shop",
         "copyrights": copyrights,
         "onlineAlter": {"enabled": True, "tables": {
             "orders": {"lockWait": 2}, "buyer": {"maxRebuildBytes": 0}}}}

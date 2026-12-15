@@ -337,8 +337,9 @@ def read_settings(project_path):
 
     Its format is not checked (management.check_project_format): the list
     shows a project of a newer format too. Its callers read only
-    `schemaName` and `schemaDependencies`, which keep their meaning in every
-    format.
+    `schemaName` and `schemaDependencies` (whose entries are names, or from
+    format 2 on {schema, project} objects too), which keep their meaning in
+    every format.
     """
     try:
         with open(
