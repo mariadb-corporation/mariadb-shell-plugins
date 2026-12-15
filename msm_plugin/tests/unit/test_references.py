@@ -401,3 +401,51 @@ def test_stored_dependencies_are_read_leniently():
         ("sakila", None), ("a b", None), ("films", "../f")
     ]
     assert references.dependencies({"schemaDependencies": "sakila"}) == []
+
+
+@needs_lsp
+@pytest.mark.parametrize("refused", ["msm.project.json", "development/sakila_next.sql"])
+def test_every_file_of_a_linked_project_goes_through_the_include_check(
+    tmp_path, project, refused
+):
+    """Not only its folder: a file in an allowed folder may be a link to one
+    the caller may not read."""
+    sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
+    management.set_project_settings(
+        project,
+        {"schemaDependencies": [{"schema": "sakila", "project": os.path.relpath(sakila, project)}]},
+    )
+    refused_path = os.path.realpath(os.path.join(sakila, refused))
+
+    def check(path):
+        if os.path.realpath(path) == refused_path:
+            raise ValueError("not allowed")
+        return path
+
+    with source.checked_includes(check):
+        modeling.update_schema_definition(project)
+    entry = referenced(project)["sakila"]
+    assert entry["error"] == "not allowed" and entry["tables"] == []
+
+
+def test_stored_dependencies_msm_refuses_now_do_not_block_other_settings(project):
+    """Format 1 took any non-empty names; only a value given is checked."""
+    helpers.set_project_setting(project, "schemaDependencies", ["sakila", "Sakila", "shop"])
+    management.set_project_settings(project, {"maxInlineSectionSize": 20000})
+    assert management.get_project_settings(project)["maxInlineSectionSize"] == 20000
+    with pytest.raises(ValueError, match="twice"):
+        management.set_project_settings(project, {"schemaDependencies": ["sakila", "Sakila"]})
+
+
+@needs_lsp
+def test_a_hand_edited_referenced_schemas_member_is_listed_without_failing(project):
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+    path = helpers.snapshot_path(project)
+    document = helpers.snapshot_file(project)
+    document[diagrams.REFERENCED_SCHEMAS_MEMBER].insert(0, "sakila")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(diagrams.dump_snapshot(document))
+
+    listed = modeling.list_diagrams(project)["schema_definition"]["referenced_schemas"]
+    assert [item["name"] for item in listed] == ["sakila"]

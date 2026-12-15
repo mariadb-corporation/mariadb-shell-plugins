@@ -648,7 +648,16 @@ class _ReferenceSource:
         path = references.linked_project_path(project.path, dependency)
         if os.path.realpath(path) == os.path.realpath(project.path):
             raise ValueError(f"`{dependency.project}` is the project itself.")
-        linked = _Project.load(source.checked_include_path(path))
+        path = source.checked_include_path(path)
+        # Every file load() opens itself is checked as an include is: a link
+        # in an allowed folder may lead to one the caller may not read. The
+        # settings first; the script's name is in them, so it is checked
+        # after load(), before anything read from it is used.
+        source.checked_include_path(os.path.join(path, "msm.project.json"))
+        linked = _Project.load(path)
+        source.checked_include_path(linked.dev_file)
+        if linked.snapshot_text is not None:
+            source.checked_include_path(linked.snapshot_file)
         return cls(_current_hash(linked), linked=linked)
 
 
@@ -794,6 +803,8 @@ def _referenced_schemas_info(project: _Project, document: dict) -> list:
                     for dependency in references.dependencies(project.settings)}
     info = []
     for entry in document.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []:
+        if not isinstance(entry, dict):
+            continue  # A snapshot edited by hand; the next refresh drops it
         dependency = dependencies.get(str(entry.get("name")).lower())
         item = {"name": entry.get("name"), "origin": entry.get("origin")}
         if entry.get("project") is not None:

@@ -2155,7 +2155,11 @@ def _checked_settings(current: dict, settings: dict) -> dict:
     online_alter_lib.read_setting(new.get(online_alter_lib.SETTING), "the settings")
     get_substitution_definitions(new)
     lib.sections.get_max_inline_section_size(new)
-    references_lib.checked(new.get(references_lib.SETTING), new.get("schemaName"))
+    if references_lib.SETTING in settings:
+        # Only a value given is checked: a stored one an older msm took (a
+        # name twice, the project's own) is read leniently and must not
+        # block a change of another setting
+        references_lib.checked(new.get(references_lib.SETTING), new.get("schemaName"))
     # Renders with the new settings, or they are refused: a known license,
     # a custom text with known placeholders
     get_license_text(project_settings=new)
