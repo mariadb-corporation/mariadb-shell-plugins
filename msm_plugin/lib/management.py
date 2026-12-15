@@ -100,9 +100,12 @@ REMOVE_TRAILING_EMPTY_LINES = r"(\s*\Z)"
 # the layout of its scripts. Stored as `formatVersion` in msm.project.json; a
 # project without one is format 1, and a project of a later format, made by a
 # newer MariaDB Shell, is refused rather than read wrongly. msm writes the
-# lowest format the settings need (references.format_version): 2 only for a
-# project that links another one in its schemaDependencies.
-PROJECT_FORMAT_VERSION = 2
+# lowest format the settings need (required_format_version), so a project
+# stays readable by an older msm as long as it can be.
+BASE_FORMAT_VERSION = 1
+# A project that links another one in its schemaDependencies (lib/references.py)
+LINKS_FORMAT_VERSION = 2
+PROJECT_FORMAT_VERSION = LINKS_FORMAT_VERSION
 PROJECT_FORMAT_VERSION_KEY = "formatVersion"
 
 # The single holder keys of the format before the `copyrights` list: read from
@@ -692,7 +695,7 @@ def check_project_format(project_settings: dict) -> None:
         ValueError: For a value that is no format version, or a format this
             msm does not know: the project was made by a newer MariaDB Shell.
     """
-    version = project_settings.get(PROJECT_FORMAT_VERSION_KEY, 1)
+    version = project_settings.get(PROJECT_FORMAT_VERSION_KEY, BASE_FORMAT_VERSION)
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         raise ValueError(
             f"The project's {PROJECT_FORMAT_VERSION_KEY} `{version}` is not a format version."
@@ -718,13 +721,20 @@ def _in_current_format(project_settings: dict) -> dict:
     return current
 
 
+def required_format_version(settings: dict) -> int:
+    """The lowest project format that holds the settings."""
+    if references_lib.links_projects(settings):
+        return LINKS_FORMAT_VERSION
+    return BASE_FORMAT_VERSION
+
+
 def project_settings_text(settings: dict) -> str:
     """The text of msm.project.json holding settings, as msm writes it: the
     project format first, then the settings in the current format
     (_in_current_format). Every writer of the file goes through this."""
     return json.dumps(
         {
-            PROJECT_FORMAT_VERSION_KEY: references_lib.format_version(settings),
+            PROJECT_FORMAT_VERSION_KEY: required_format_version(settings),
             **_in_current_format(settings),
         },
         indent=4,

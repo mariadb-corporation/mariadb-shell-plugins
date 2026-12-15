@@ -120,3 +120,13 @@ def write_section_unchecked(file_path, section_id, sql_content):
 def snapshot_path(project_path) -> str:
     """The development snapshot's file of a project."""
     return os.path.join(project_path, "development", modeling.SNAPSHOT_FILE_NAME)
+
+
+def snapshot_file(project_path) -> "dict | None":
+    """The development snapshot's file, read; None where there is none."""
+    import json
+
+    if not os.path.exists(snapshot_path(project_path)):
+        return None
+    with open(snapshot_path(project_path), encoding="utf-8") as f:
+        return json.load(f)

@@ -548,13 +548,9 @@ def _build_schema_definition(
     if not outline:
         outline = lsp.outline(binary, script, project.development)
     files = _outline_files(project, outline)
-    unread = diagrams.unread_statements(outline)
-    if unread:
-        details = "; ".join(diagrams.unread_note_text(note) for note in unread[:10])
-        raise ValueError(
-            f"{len(unread)} statement(s) of `{script_name}` were not applied, so the "
-            f"schema snapshot would miss what they define: {details}"
-        )
+    diagrams.refuse_unread(
+        outline, script_name, ", so the schema snapshot would miss what they define"
+    )
     # After the notes, which name a statement left open better; before
     # anything is written: a banner only one reader sees would split the
     # release differently from what the snapshot describes.
@@ -580,7 +576,7 @@ def build_schema_definition(schema_project_path: str, lsp_path: str = None) -> d
     """
     project = _Project.load(schema_project_path)
     document = _build_schema_definition(project, lsp_path)
-    _set_referenced_schemas(document, _referenced_schemas(project, None, lsp_path))
+    _refresh_references(project, document, None, lsp_path)
     return document
 
 
@@ -589,27 +585,25 @@ def build_schema_definition(schema_project_path: str, lsp_path: str = None) -> d
 
 
 def _reference_entry(
-    dependency: references.Dependency, files: list = None, source_hash: str = None,
-    document: dict = None, error: str = None,
+    dependency: references.Dependency, document: dict = None, error: str = None
 ) -> dict:
     """A referenced schema as the snapshot keeps it.
 
     Args:
         dependency: The schema's dependency.
-        files: The files the positions are in, as a snapshot's `files`: a
-            stored reference's file relative to the development folder, a
-            linked project's files relative to ITS development folder.
-        source_hash: The hash of what the objects were made from, see
-            _reference_hash(); None for a stored reference without its file.
-        document: The snapshot (or one made alike) to take the objects from.
+        document: The snapshot (or one made alike) to take the objects from,
+            with its `files` (a stored reference's file relative to the
+            development folder, a linked project's files relative to ITS
+            development folder) and `source_hash` (see _ReferenceSource);
+            None for a stored reference without its file.
         error: Why the objects could not be read.
     """
     document = document or {}
     entry = {"name": dependency.schema, "origin": dependency.origin}
     if dependency.project is not None:
         entry["project"] = dependency.project
-    entry["source_hash"] = source_hash
-    entry["files"] = files or []
+    entry["source_hash"] = document.get("source_hash")
+    entry["files"] = document.get("files", [])
     entry["options"] = document.get("options", {})
     for kind in diagrams.SCHEMA_OBJECT_KINDS:
         entry[kind] = document.get(kind, [])
@@ -618,39 +612,44 @@ def _reference_entry(
     return entry
 
 
-def _read_reference(project: _Project, dependency: references.Dependency) -> tuple:
-    """A stored reference's file and its text, None where there is none."""
-    path = source.checked_include_path(
-        references.reference_file(project.development, dependency.schema)
-    )
-    return path, sections_lib.read_if_exists(path)
+@dataclass
+class _ReferenceSource:
+    """What a referenced schema is read from, read once per call.
 
-
-def _linked_project(project: _Project, dependency: references.Dependency) -> _Project:
-    """A linked project, loaded.
-
-    Raises:
-        ValueError: For a folder that is no MSM project, the project itself,
-            or one the caller may not read (source.checked_include_path).
+    Attributes:
+        hash: The source_hash its entry has when current: of a stored
+            reference's file (None without one), of a linked project's
+            development script (_current_hash).
+        path: A stored reference's file.
+        text: Its text; None where there is none.
+        linked: A linked project, loaded.
     """
-    path = references.linked_project_path(project.path, dependency)
-    if os.path.realpath(path) == os.path.realpath(project.path):
-        raise ValueError(f"`{dependency.project}` is the project itself.")
-    return _Project.load(source.checked_include_path(path))
 
+    hash: Optional[str]
+    path: Optional[str] = None
+    text: Optional[str] = None
+    linked: Optional[_Project] = None
 
-def _reference_hash(project: _Project, dependency: references.Dependency) -> Optional[str]:
-    """The source_hash a referenced schema's entry would have now: of a
-    stored reference's file (None without one), of a linked project's
-    development script (_current_hash).
+    @classmethod
+    def read(cls, project: _Project, dependency: references.Dependency) -> "_ReferenceSource":
+        """Reads the dependency's file or project.
 
-    Raises:
-        ValueError, OSError: Where it cannot be read.
-    """
-    if dependency.project is None:
-        _, text = _read_reference(project, dependency)
-        return None if text is None else diagrams.source_hash(text)
-    return _current_hash(_linked_project(project, dependency))
+        Raises:
+            ValueError, OSError: Where it cannot be read: a folder that is
+                no MSM project, the project itself, one the caller may not
+                read (source.checked_include_path).
+        """
+        if dependency.project is None:
+            path = source.checked_include_path(
+                references.reference_file(project.development, dependency.schema)
+            )
+            text = sections_lib.read_if_exists(path)
+            return cls(None if text is None else diagrams.source_hash(text), path, text)
+        path = references.linked_project_path(project.path, dependency)
+        if os.path.realpath(path) == os.path.realpath(project.path):
+            raise ValueError(f"`{dependency.project}` is the project itself.")
+        linked = _Project.load(source.checked_include_path(path))
+        return cls(_current_hash(linked), linked=linked)
 
 
 def _same_dependency(entry, dependency: references.Dependency) -> bool:
@@ -662,19 +661,18 @@ def _same_dependency(entry, dependency: references.Dependency) -> bool:
     )
 
 
-def _entry_is_current(project: _Project, dependency: references.Dependency, entry) -> bool:
-    """Whether a snapshot's entry was made from the dependency as it is
-    now; never one that could not be read (`error`), so it is tried again."""
-    if not _same_dependency(entry, dependency) or "error" in entry:
-        return False
-    try:
-        return entry.get("source_hash") == _reference_hash(project, dependency)
-    except (ValueError, OSError):
-        return False
+def _entry_is_current(entry, dependency: references.Dependency, source_hash) -> bool:
+    """Whether a snapshot's entry was made from the dependency as it is now
+    (source_hash, see _ReferenceSource); never one that could not be read
+    (`error`), so it is tried again."""
+    return (
+        _same_dependency(entry, dependency) and "error" not in entry
+        and entry.get("source_hash") == source_hash
+    )
 
 
 def _stored_reference(
-    project: _Project, dependency: references.Dependency, lsp_path: str = None
+    dependency: references.Dependency, read: _ReferenceSource, lsp_path: str = None
 ) -> dict:
     """The entry of a stored reference, outlined from its file.
 
@@ -682,20 +680,16 @@ def _stored_reference(
         ValueError: Without the binary, for a file with a SOURCE directive
             or a statement the binary could not read.
     """
-    path, text = _read_reference(project, dependency)
-    if text is None:
+    if read.text is None:
         return _reference_entry(dependency)
     member = references.reference_file_member(dependency.schema)
-    if source.contains_source_directive(text):
+    if source.contains_source_directive(read.text):
         raise ValueError(
             f"`{member}` has a SOURCE directive; a stored reference is one file."
         )
     binary = lsp.require_lsp(lsp_path)
-    outlined = lsp.outline(binary, text, os.path.dirname(path))
-    unread = diagrams.unread_statements(outlined)
-    if unread:
-        details = "; ".join(diagrams.unread_note_text(note) for note in unread[:10])
-        raise ValueError(f"{len(unread)} statement(s) of `{member}` were not applied: {details}")
+    outlined = lsp.outline(binary, read.text, os.path.dirname(read.path))
+    diagrams.refuse_unread(outlined, member)
     others = sorted(
         schema["name"] for schema in outlined.get("schemas", [])
         if schema.get("name") is not None
@@ -707,34 +701,33 @@ def _stored_reference(
             f"`{member}` holds the objects of `{dependency.schema}` only; those of "
             f"{', '.join(f'`{name}`' for name in others)} are left out."
         )
-    hash_value = diagrams.source_hash(text)
-    document = diagrams.schema_document_from_outline(
-        outlined, dependency.schema, [member], hash_value
-    )
-    return _reference_entry(dependency, [member], hash_value, document)
+    return _reference_entry(dependency, diagrams.schema_document_from_outline(
+        outlined, dependency.schema, [member], read.hash
+    ))
 
 
 def _linked_reference(
-    project: _Project, dependency: references.Dependency, lsp_path: str = None
+    dependency: references.Dependency, read: _ReferenceSource, lsp_path: str = None
 ) -> dict:
     """The entry of a linked project: its development state, from its
-    snapshot where that is current, else outlined in memory (the linked
+    snapshot file where that is current, else outlined in memory (the linked
     project is never written)."""
-    linked = _linked_project(project, dependency)
+    linked = read.linked
     name = management.get_effective_schema_name(linked.settings)
     if not diagrams.same_name(name, dependency.schema):
         _warn(
             f"The project `{dependency.project}`, linked for the schema "
             f"`{dependency.schema}`, is of the schema `{name}`."
         )
-    snapshot = _schema_row(_rows(linked))
-    if _snapshot_is_current(linked, snapshot):
-        document = snapshot["document"]
-    else:
+    document = None
+    if linked.snapshot_text is not None:
+        try:
+            document = diagrams.load_snapshot(linked.snapshot_text, linked.snapshot_file)
+        except diagrams.DamagedSnapshotError:
+            pass
+    if document is None or document.get("source_hash") != read.hash:
         document = _build_schema_definition(linked, lsp_path)
-    return _reference_entry(
-        dependency, document.get("files", []), document.get("source_hash"), document
-    )
+    return _reference_entry(dependency, document)
 
 
 def _referenced_schema(
@@ -744,11 +737,12 @@ def _referenced_schema(
     again. One that cannot be read keeps the objects previous had, marked
     with `error` and a warning, so a missing binary or a project moved away
     takes nothing from the diagrams."""
-    if _entry_is_current(project, dependency, previous):
-        return previous
-    read = _stored_reference if dependency.project is None else _linked_reference
     try:
-        return read(project, dependency, lsp_path)
+        read = _ReferenceSource.read(project, dependency)
+        if _entry_is_current(previous, dependency, read.hash):
+            return previous
+        make = _stored_reference if dependency.project is None else _linked_reference
+        return make(dependency, read, lsp_path)
     except (ValueError, OSError) as e:
         _warn(f"The referenced schema `{dependency.schema}` could not be read: {e}")
         if _same_dependency(previous, dependency):
@@ -758,44 +752,39 @@ def _referenced_schema(
         return _reference_entry(dependency, error=str(e))
 
 
-def _referenced_schemas(project: _Project, previous: Optional[dict], lsp_path: str = None) -> list:
-    """The entries of the project's referenced schemas, in the order of
-    schemaDependencies.
+def _refresh_references(
+    project: _Project, document: dict, previous: Optional[dict], lsp_path: str = None
+) -> bool:
+    """Puts the entries of the project's referenced schemas into a snapshot,
+    in the order of schemaDependencies; a project without dependencies keeps
+    its snapshot without the member.
 
     Args:
         project: The project.
-        previous: The snapshot made before, whose entries are kept where
-            they are current; None to read every one.
+        document: The snapshot to put them in.
+        previous: The snapshot made before (document itself, or None), whose
+            entries are kept where they are current; None reads every one.
         lsp_path: The mariadb-lsp binary or its folder, instead of searching.
+
+    Returns:
+        Whether the snapshot's entries changed.
     """
+    old = (previous or {}).get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
     entries = {}
-    for entry in (previous or {}).get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []:
+    for entry in old:
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
             entries[entry["name"].lower()] = entry
-    return [
+    new = [
         _referenced_schema(project, dependency, entries.get(dependency.schema.lower()), lsp_path)
         for dependency in references.dependencies(project.settings)
     ]
-
-
-def _set_referenced_schemas(document: dict, entries: list) -> None:
-    """Puts the entries into a snapshot; a project without dependencies
-    keeps its snapshot without the member."""
-    if entries:
-        document[diagrams.REFERENCED_SCHEMAS_MEMBER] = entries
+    current = document.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
+    changed = len(new) != len(current) or any(a is not b for a, b in zip(new, current))
+    if new:
+        document[diagrams.REFERENCED_SCHEMAS_MEMBER] = new
     else:
         document.pop(diagrams.REFERENCED_SCHEMAS_MEMBER, None)
-
-
-def _references_current(project: _Project, document: dict) -> bool:
-    """Whether the snapshot's referenced schemas are those of the
-    dependencies as they are now."""
-    dependencies = references.dependencies(project.settings)
-    entries = document.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
-    return len(entries) == len(dependencies) and all(
-        _entry_is_current(project, dependency, entry)
-        for dependency, entry in zip(dependencies, entries)
-    )
+    return changed
 
 
 def _referenced_schemas_info(project: _Project, document: dict) -> list:
@@ -809,11 +798,35 @@ def _referenced_schemas_info(project: _Project, document: dict) -> list:
         if entry.get("project") is not None:
             item["project"] = entry["project"]
         item["tables"] = len(entry.get("tables", []))
-        item["current"] = dependency is not None and _entry_is_current(project, dependency, entry)
+        try:
+            item["current"] = dependency is not None and _entry_is_current(
+                entry, dependency, _ReferenceSource.read(project, dependency).hash
+            )
+        except (ValueError, OSError):
+            item["current"] = False
         if "error" in entry:
             item["error"] = entry["error"]
         info.append(item)
     return info
+
+
+def _current_stored_references(project: _Project, document: dict) -> list:
+    """The stored references whose snapshot entries are current, each
+    (dependency, its entry's source_hash, its file's line count): what
+    keeping_snapshot_current() carries over."""
+    found = []
+    entries = document.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
+    for dependency in references.dependencies(project.settings):
+        entry = next((entry for entry in entries if _same_dependency(entry, dependency)), None)
+        if dependency.project is not None or entry is None:
+            continue
+        try:
+            read = _ReferenceSource.read(project, dependency)
+        except (ValueError, OSError):
+            continue
+        if read.text is not None and _entry_is_current(entry, dependency, read.hash):
+            found.append((dependency, read.hash, read.text.count("\n")))
+    return found
 
 
 @changes_project
@@ -830,11 +843,10 @@ def update_referenced_schemas(schema_project_path: str, lsp_path: str = None) ->
     project = _Project.load(schema_project_path)
     rows = _rows(project)
     schema = _schema_row(rows)
-    if schema is None or _references_current(project, schema["document"]):
+    if schema is None or not _refresh_references(
+        project, schema["document"], schema["document"], lsp_path
+    ):
         return []
-    _set_referenced_schemas(
-        schema["document"], _referenced_schemas(project, schema["document"], lsp_path)
-    )
     return _write(project, rows)
 
 
@@ -859,9 +871,11 @@ def snapshot_is_current(schema_project_path: str) -> bool:
 
 
 def keeping_snapshot_current(schema_project_path: str, change: Callable[[], list]) -> list:
-    """Runs change, which rewrites only comments of the development script,
-    and gives a snapshot that matched the script before the hash of the
-    script after: nothing it describes changed.
+    """Runs change, which rewrites only comments of the development script
+    (and of the stored references), and gives a snapshot that matched the
+    script before the hash of the script after: nothing it describes
+    changed. A stored reference's entry that was current gets its file's new
+    hash where no line of the file moved.
 
     Args:
         schema_project_path: The project folder.
@@ -871,14 +885,32 @@ def keeping_snapshot_current(schema_project_path: str, change: Callable[[], list
         The files written, by change and for the snapshot.
     """
     current = snapshot_is_current(schema_project_path)
+    stored = []
+    if current:
+        project = _Project.load(schema_project_path)
+        stored = _current_stored_references(project, _schema_row(_rows(project))["document"])
     written = change()
     if current:
         project = _Project.load(schema_project_path)
         rows = _rows(project)
-        snapshot = _schema_row(rows)
+        document = _schema_row(rows)["document"]
         new_hash = _current_hash(project)
-        if snapshot["document"].get("source_hash") != new_hash:
-            snapshot["document"]["source_hash"] = new_hash
+        changed = document.get("source_hash") != new_hash
+        document["source_hash"] = new_hash
+        # The notices of the stored references changed with the script's:
+        # where no line of a file moved, its objects are where they were
+        entries = document.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
+        for dependency, old_hash, lines in stored:
+            entry = next((entry for entry in entries if _same_dependency(entry, dependency)), None)
+            read = _ReferenceSource.read(project, dependency)
+            if (
+                entry is not None and entry.get("source_hash") == old_hash
+                and read.text is not None and read.text.count("\n") == lines
+                and read.hash != old_hash
+            ):
+                entry["source_hash"] = read.hash
+                changed = True
+        if changed:
             written += [path for path in _write(project, rows) if path not in written]
     return written
 
@@ -908,10 +940,7 @@ def _replace_snapshot(
     """
     document = _build_schema_definition(project, lsp_path, outline)
     previous = _schema_row(rows)
-    _set_referenced_schemas(
-        document,
-        _referenced_schemas(project, previous["document"] if previous else None, lsp_path),
-    )
+    _refresh_references(project, document, previous and previous["document"], lsp_path)
     rows = _view_own_rows(rows)
     changed = [
         row["name"] for row in rows
@@ -1202,8 +1231,14 @@ def rename_diagram(schema_project_path: str, name: str, new_name: str) -> list:
 # Laying diagrams out
 
 
-def _current_snapshot(project: _Project, rows: list, lsp_path: str = None) -> tuple:
+def _current_snapshot(
+    project: _Project, rows: list, lsp_path: str = None, with_references: bool = True
+) -> tuple:
     """The snapshot of the script as it is now: the VIEW's, or made again.
+
+    Its referenced schemas are read again where they are not current, unless
+    with_references is False: a caller that writes makes the snapshot again
+    with them anyway (editing._project_at).
 
     Returns:
         The snapshot and the rows, holding it.
@@ -1213,11 +1248,8 @@ def _current_snapshot(project: _Project, rows: list, lsp_path: str = None) -> tu
         # A snapshot written before foreign keys were named has unnamed ones.
         for table in schema["document"].get("tables", []):
             diagrams.name_foreign_keys(table)
-        if not _references_current(project, schema["document"]):
-            _set_referenced_schemas(
-                schema["document"],
-                _referenced_schemas(project, schema["document"], lsp_path),
-            )
+        if with_references:
+            _refresh_references(project, schema["document"], schema["document"], lsp_path)
         return schema["document"], rows
     document, rows, _ = _replace_snapshot(project, rows, lsp_path)
     return document, rows

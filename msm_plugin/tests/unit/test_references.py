@@ -20,7 +20,6 @@
 """The schemas a project references (lib/references.py) and their objects
 in the development snapshot (modeling's referenced_schemas)."""
 
-import json
 import os
 
 import pytest
@@ -79,16 +78,11 @@ def write_reference(project_path, schema, sql) -> str:
     return path
 
 
-def snapshot(project_path) -> dict:
-    with open(helpers.snapshot_path(project_path), encoding="utf-8") as f:
-        return json.load(f)
-
-
 def referenced(project_path) -> dict:
     """The snapshot's referenced schemas, by name."""
     return {
         entry["name"]: entry
-        for entry in snapshot(project_path).get(diagrams.REFERENCED_SCHEMAS_MEMBER, [])
+        for entry in helpers.snapshot_file(project_path).get(diagrams.REFERENCED_SCHEMAS_MEMBER, [])
     }
 
 
@@ -121,18 +115,18 @@ def test_dependencies_msm_cannot_read_are_refused(project, value, message):
 
 def test_a_linked_project_makes_the_project_format_2(project):
     management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
-    assert helpers.read_project_settings_file(project)["formatVersion"] == 1
+    assert helpers.read_project_settings_file(project)["formatVersion"] == management.BASE_FORMAT_VERSION
 
     linked = [{"schema": "sakila", "project": "../sakila.msm.project"}]
     management.set_project_settings(project, {"schemaDependencies": linked})
     stored = helpers.read_project_settings_file(project)
-    assert stored["formatVersion"] == references.LINKS_FORMAT_VERSION
+    assert stored["formatVersion"] == management.LINKS_FORMAT_VERSION
     assert stored["schemaDependencies"] == linked
     assert management.get_project_settings(project)["schemaDependencies"] == linked
 
     # Back to names only: readable by an older msm again
     management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
-    assert helpers.read_project_settings_file(project)["formatVersion"] == 1
+    assert helpers.read_project_settings_file(project)["formatVersion"] == management.BASE_FORMAT_VERSION
 
 
 def test_references_are_read_from_both_forms():
@@ -163,7 +157,7 @@ def test_a_stored_reference_is_in_the_snapshot_not_in_the_catalog(project):
     assert film["foreign_keys"][0]["references"]["schema"] is None
     assert film["range"]["start"]["line"] == 0
     # The project's own objects are its own only
-    assert [table["name"] for table in snapshot(project)["tables"]] == ["orders"]
+    assert [table["name"] for table in helpers.snapshot_file(project)["tables"]] == ["orders"]
 
     catalog = next(
         row for row in modeling._view_rows(modeling._Project.load(project))
@@ -208,7 +202,7 @@ def test_a_dependency_without_its_file_has_no_objects(project):
 @needs_lsp
 def test_dependencies_set_later_reach_a_current_snapshot(project):
     modeling.update_schema_definition(project)
-    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in snapshot(project)
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in helpers.snapshot_file(project)
 
     write_reference(project, "sakila", SAKILA_SQL)
     written = management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
@@ -216,7 +210,7 @@ def test_dependencies_set_later_reach_a_current_snapshot(project):
     assert table_names(referenced(project)["sakila"]) == ["film", "language"]
 
     management.set_project_settings(project, {"schemaDependencies": None})
-    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in snapshot(project)
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in helpers.snapshot_file(project)
 
 
 @needs_lsp
@@ -282,7 +276,7 @@ def test_a_release_holds_no_reference(project):
 def test_a_linked_project_is_read_where_it_is(tmp_path, project):
     sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
     modeling.update_schema_definition(sakila)
-    stored = snapshot(sakila)
+    stored = helpers.snapshot_file(sakila)
     link = os.path.relpath(sakila, project)
 
     management.set_project_settings(
@@ -364,3 +358,34 @@ def test_reading_a_linked_project_goes_through_the_include_check(tmp_path, proje
     with source.checked_includes(check):
         modeling.update_schema_definition(project)
     assert referenced(project)["sakila"]["error"] == "not allowed"
+
+
+@needs_lsp
+def test_a_notice_change_keeps_a_reference_current(project, monkeypatch):
+    """Reference files carry the project's notices: a change of the years
+    that moves no line keeps their entries current, outlined once."""
+    dev_file = management.get_schema_development_file_path(project)
+    with open(dev_file, encoding="utf-8") as f:
+        notices = f.read().split("\n\n", 1)[0]
+    path = write_reference(project, "sakila", notices + "\n\n" + SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+    before = referenced(project)["sakila"]
+
+    copyrights = management.get_project_settings(project)["copyrights"]
+    copyrights[0]["yearOfCreation"] = "2020"
+
+    def outlined(*args):
+        raise AssertionError("the reference was outlined again")
+
+    monkeypatch.setattr(modeling, "_stored_reference", outlined)
+    written = management.set_project_settings(project, {"copyrights": copyrights})
+    assert path in written
+    with open(path, encoding="utf-8") as f:
+        assert "2020, " in f.read()
+
+    after = referenced(project)["sakila"]
+    assert after["source_hash"] != before["source_hash"]
+    assert {**after, "source_hash": None} == {**before, "source_hash": None}
+    info = modeling.list_diagrams(project)["schema_definition"]
+    assert info["current"] and info["referenced_schemas"][0]["current"]

@@ -189,7 +189,7 @@ def test_create_new_project_folder():
         stored = helpers.read_project_settings_file(project_path)
         assert next(iter(stored)) == "formatVersion"
         # Format 1: the project links no other one (lib/references.py)
-        assert stored["formatVersion"] == 1
+        assert stored["formatVersion"] == lib.management.BASE_FORMAT_VERSION
         assert "copyrightHolder" not in stored and "yearOfCreation" not in stored
 
         project_settings = get_project_settings(schema_project_path=project_path)
@@ -636,7 +636,7 @@ def _single_holder_project(tmp_path, year_of_creation: str) -> str:
 
 
 def _assert_current_format(stored: dict) -> None:
-    assert stored["formatVersion"] == 1
+    assert stored["formatVersion"] == lib.management.BASE_FORMAT_VERSION
     assert "copyrightHolder" not in stored and "yearOfCreation" not in stored
 
 

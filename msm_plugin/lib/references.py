@@ -49,9 +49,6 @@ from typing import Optional
 # The folder of the stored references, in the project's development folder
 REFERENCES_FOLDER = "references"
 SETTING = "schemaDependencies"
-# The format a project with a linked project is of: an older msm reads the
-# object entries as names and would get them wrong, so it refuses the project.
-LINKS_FORMAT_VERSION = 2
 
 FILE_ORIGIN = "file"
 PROJECT_ORIGIN = "project"
@@ -117,7 +114,7 @@ def checked(value, schema_name: Optional[str] = None) -> list:
             f"`{SETTING}` must be a list of schema names or {{schema, project}} objects."
         )
     found = []
-    names, files = {}, {}
+    names, files = set(), {}
     for entry in value:
         problem = _entry_problem(entry)
         if problem is not None:
@@ -136,7 +133,7 @@ def checked(value, schema_name: Optional[str] = None) -> list:
             raise ValueError(
                 f"`{SETTING}` lists the project's own schema `{dependency.schema}`."
             )
-        names[key] = dependency
+        names.add(key)
         if dependency.project is None:
             file_name = reference_file_name(dependency.schema)
             other = files.get(file_name.lower())
@@ -156,14 +153,25 @@ def dependencies(settings: dict) -> list:
     return checked(settings.get(SETTING))
 
 
-def format_version(settings: dict) -> int:
-    """The project format msm.project.json holding settings is of: 2 where
-    it links a project, else 1, so a project that does not link one stays
-    readable by an older msm."""
+def links_projects(settings: dict) -> bool:
+    """Whether the settings link a project: an older msm would read the
+    object entries as names, so such a project has a later format
+    (management.required_format_version)."""
     value = settings.get(SETTING)
-    if isinstance(value, list) and any(isinstance(entry, dict) for entry in value):
-        return LINKS_FORMAT_VERSION
-    return 1
+    return isinstance(value, list) and any(isinstance(entry, dict) for entry in value)
+
+
+def schema_names(value) -> list:
+    """The schemas a schemaDependencies value names, read leniently (another
+    project's settings): an entry that is neither a name nor an object with
+    a `schema` name is left out."""
+    names = []
+    for entry in value if isinstance(value, list) else []:
+        if isinstance(entry, dict):
+            entry = entry.get("schema")
+        if isinstance(entry, str):
+            names.append(entry)
+    return names
 
 
 def reference_file_name(schema: str) -> str:
@@ -181,7 +189,7 @@ def reference_file(development: str, schema: str) -> str:
         development: The project's development folder.
         schema: The referenced schema.
     """
-    return os.path.join(development, REFERENCES_FOLDER, reference_file_name(schema))
+    return os.path.join(development, reference_file_member(schema))
 
 
 def reference_file_member(schema: str) -> str:

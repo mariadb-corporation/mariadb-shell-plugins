@@ -606,6 +606,25 @@ def unread_statements(outline: dict) -> list:
     ]
 
 
+def refuse_unread(outline: dict, name: str, consequence: str = "") -> None:
+    """Refuses an outline with statements it did not apply (unread_statements).
+
+    Args:
+        outline: The outline.
+        name: The file it is of, for the message.
+        consequence: What follows, for the message (", so ...").
+
+    Raises:
+        ValueError: Naming the first ten such statements.
+    """
+    unread = unread_statements(outline)
+    if unread:
+        details = "; ".join(unread_note_text(note) for note in unread[:10])
+        raise ValueError(
+            f"{len(unread)} statement(s) of `{name}` were not applied{consequence}: {details}"
+        )
+
+
 def unread_note_text(note: dict) -> str:
     """A note of unread_statements as told: with its line, but for a note on
     an included statement, whose message starts with its file and line."""
