@@ -779,11 +779,7 @@ def _refresh_references(
     Returns:
         Whether the snapshot's entries changed.
     """
-    old = (previous or {}).get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
-    entries = {}
-    for entry in old:
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-            entries[entry["name"].lower()] = entry
+    entries = diagrams.referenced_entries(previous or {})
     new = [
         _referenced_schema(project, dependency, entries.get(dependency.schema.lower()), lsp_path)
         for dependency in references.dependencies(project.settings)
@@ -1182,7 +1178,9 @@ def edit_diagram(schema_project_path: str, name: str, edits: list, base_hash: st
     diagrams.check_diagram_hash(name, None if row is None else row["document"], base_hash)
     if row is None:
         raise ValueError(f"The project has no diagram `{name}`.")
-    row["document"], changed = diagram_edits.apply_edits(row["document"], edits)
+    row["document"], changed = diagram_edits.apply_edits(
+        row["document"], edits, management.get_effective_schema_name(project.settings)
+    )
     return {
         "files": _write(project, rows) if changed else [],
         "changed": changed,
@@ -1296,7 +1294,7 @@ def _new_figure(figure_type: str, name: str, taken: set, **members) -> dict:
 
 def _add_object_figures(
     diagram: dict, figure_type: str, catalog: dict, names: list, taken: set,
-    schema_name: str = None,
+    schema_name: str, schema: str = None,
 ) -> list:
     """Adds a figure, not placed or sized yet, for each of the named tables,
     views or sequences not on the diagram.
@@ -1304,23 +1302,28 @@ def _add_object_figures(
     Args:
         diagram: The diagram, changed in place.
         figure_type: diagrams.TABLE_FIGURE, VIEW_FIGURE or SEQUENCE_FIGURE.
-        catalog: The snapshot's objects, see diagrams.catalog.
+        catalog: The objects of the schema, see diagrams.catalog.
         names: The objects to add.
         taken: The ids in use, which the new ones join.
-        schema_name: The snapshot's schema: a figure of another schema's
-            object of that name does not count as shown.
+        schema_name: The snapshot's schema.
+        schema: None for objects of the snapshot's schema; for those of a
+            referenced schema, its name as its entry spells it: the figures
+            carry it, named `schema.name` and drawn in
+            diagrams.REFERENCED_FIGURE_COLOR. A figure of the object in the
+            other schema does not count as shown.
 
     Returns:
-        The names of the objects added.
+        The names of the figures added.
     """
     kind = diagrams.FIGURE_KINDS[figure_type]
     objects = catalog[kind.objects]
     _require_known(kind.object, objects, names)
+    key = schema.lower() if schema is not None else None
     shown = {
         diagrams.figure_object_name(figure).lower()
         for figure in diagram["figures"]
         if diagrams.figure_type(figure) == figure_type
-        and diagrams.figure_schema(figure, schema_name) is None
+        and diagrams.figure_schema(figure, schema_name) == key
     }
     added = []
     for name in names:
@@ -1328,10 +1331,15 @@ def _add_object_figures(
         if name.lower() in shown:
             continue
         shown.add(name.lower())
-        diagram["figures"].append(
-            _new_figure(figure_type, item["name"], taken, **{kind.key: item["name"]})
-        )
-        added.append(item["name"])
+        members = {kind.key: item["name"]}
+        if schema is not None:
+            members["schema"] = schema
+        figure = _new_figure(figure_type, item["name"], taken, **members)
+        if schema is not None:
+            figure["name"] = diagrams.figure_label(figure, schema_name)
+            figure["color"] = diagrams.REFERENCED_FIGURE_COLOR
+        diagram["figures"].append(figure)
+        added.append(figure["name"])
     return added
 
 
@@ -1341,19 +1349,20 @@ _REFERENCED_FIGURES = (diagrams.TABLE_FIGURE, diagrams.VIEW_FIGURE, diagrams.SEQ
 
 
 def _add_referenced_figures(
-    diagram: dict, document: dict, catalogs: dict, referenced: dict, taken: set
+    diagram: dict, catalogs: "diagrams.Catalogs", referenced: dict, taken: set,
+    schema_name: str,
 ) -> list:
     """Adds a figure, not placed or sized yet, for each of the named tables,
     views or sequences of the snapshot's referenced schemas that is not on
-    the diagram.
+    the diagram (see _add_object_figures).
 
     Args:
         diagram: The diagram, changed in place.
-        document: The snapshot.
-        catalogs: diagrams.catalogs() of the snapshot.
+        catalogs: The diagrams.Catalogs of the snapshot.
         referenced: {schema: [names]}, the schemas as schemaDependencies
             names them (case ignored).
         taken: The ids in use, which the new ones join.
+        schema_name: The snapshot's schema.
 
     Returns:
         The objects added, each `schema.name`.
@@ -1364,9 +1373,7 @@ def _add_referenced_figures(
     """
     if not isinstance(referenced, dict):
         raise ValueError("referenced has to be an object of schema names and their objects.")
-    schema_name = document.get("schema")
-    entries = diagrams.referenced_entries(document)
-    unknown = [schema for schema in referenced if str(schema).lower() not in entries]
+    unknown = [schema for schema in referenced if schema.lower() not in catalogs.entries]
     if unknown:
         raise ValueError(
             "The project references no schema "
@@ -1377,9 +1384,9 @@ def _add_referenced_figures(
     for schema, names in referenced.items():
         if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
             raise ValueError(f"The objects of `{schema}` have to be a list of names.")
-        entry = entries[schema.lower()]
-        objects = catalogs[schema.lower()]
-        found = {}
+        entry = catalogs.entries[schema.lower()]
+        objects = catalogs.get(schema.lower())
+        by_kind = {figure_type: [] for figure_type in _REFERENCED_FIGURES}
         for name in names:
             figure_type = next(
                 (each for each in _REFERENCED_FIGURES
@@ -1392,24 +1399,11 @@ def _add_referenced_figures(
                     f"The referenced schema `{entry['name']}` has no table, view or "
                     f"sequence `{name}`{hint}."
                 )
-            found.setdefault(name.lower(), figure_type)
-        shown = {
-            (diagrams.figure_type(figure), diagrams.figure_object_name(figure).lower())
-            for figure in diagram["figures"]
-            if diagrams.figure_schema(figure, schema_name) == schema.lower()
-        }
-        for name, figure_type in found.items():
-            if (figure_type, name) in shown:
-                continue
-            kind = diagrams.FIGURE_KINDS[figure_type]
-            item = objects[kind.objects][name]
-            figure = _new_figure(
-                figure_type, f"{entry['name']}.{item['name']}", taken,
-                schema=entry["name"], **{kind.key: item["name"]},
+            by_kind[figure_type].append(name)
+        for figure_type, kind_names in by_kind.items():
+            added += _add_object_figures(
+                diagram, figure_type, objects, kind_names, taken, schema_name, entry["name"]
             )
-            figure["color"] = diagrams.REFERENCED_FIGURE_COLOR
-            diagram["figures"].append(figure)
-            added.append(figure["name"])
     return added
 
 
@@ -1451,14 +1445,15 @@ def _add_group_members(
     return added
 
 
-def _add_connections(diagram: dict, tables: dict, schema_name: str, taken: set) -> int:
+def _add_connections(
+    diagram: dict, catalogs: "diagrams.Catalogs", schema_name: str, taken: set
+) -> int:
     """Adds a connection for every foreign key between two tables on the
     diagram that has none, in whichever of the schemas each is.
 
     Args:
         diagram: The diagram, changed in place.
-        tables: The tables of every schema, by diagrams.table_key()
-            (diagrams.all_tables).
+        catalogs: The diagrams.Catalogs of the snapshot.
         schema_name: The snapshot's schema.
         taken: The ids in use, which the new ones join.
 
@@ -1480,7 +1475,8 @@ def _add_connections(diagram: dict, tables: dict, schema_name: str, taken: set) 
             ))
     added = 0
     for child, start in figure_of.items():
-        for foreign_key in tables[child].get("foreign_keys", []) if child in tables else []:
+        table = catalogs.table(child)
+        for foreign_key in table.get("foreign_keys", []) if table is not None else []:
             end = figure_of.get(diagrams.foreign_key_parent(foreign_key, child[0], schema_name))
             key = (child, foreign_key["name"].lower())
             if end is None or key in drawn:
@@ -1490,7 +1486,7 @@ def _add_connections(diagram: dict, tables: dict, schema_name: str, taken: set) 
                 {
                     "id": diagrams.new_id(taken),
                     "foreignKey": foreign_key["name"],
-                    "table": tables[child]["name"],
+                    "table": table["name"],
                     "startFigure": start["id"],
                     "endFigure": end["id"],
                     "visible": True,
@@ -1507,7 +1503,7 @@ def _size_figure(figure: dict, objects, grow: bool = False, schema_name: str = N
     wide enough. schema_name is the snapshot's: another schema's object has
     its schema in the title."""
     kind = diagrams.figure_kind(figure)
-    title = diagrams.figure_title(figure, objects, schema_name)
+    title = diagrams.figure_label(figure, schema_name, objects)
     width, height = layout.card_size(
         title, kind.rows(objects), kind.sections(objects, figure), figure
     )
@@ -1518,7 +1514,7 @@ def _size_figure(figure: dict, objects, grow: bool = False, schema_name: str = N
         figure["height"] = height
 
 
-def _place(diagram: dict, catalogs: dict, keep_placed: bool, schema_name: str = None) -> list:
+def _place(diagram: dict, catalogs, keep_placed: bool, schema_name: str) -> list:
     """Lays out the figures of the diagram that are to move.
 
     Figures on a layer keep their place: the layer is the user's grouping
@@ -1530,7 +1526,7 @@ def _place(diagram: dict, catalogs: dict, keep_placed: bool, schema_name: str = 
 
     Args:
         diagram: The diagram, changed in place.
-        catalogs: diagrams.catalogs() of the snapshot.
+        catalogs: The diagrams.Catalogs of the snapshot.
         keep_placed: Whether placed figures stay.
         schema_name: The snapshot's schema.
 
@@ -1596,12 +1592,7 @@ def _place(diagram: dict, catalogs: dict, keep_placed: bool, schema_name: str = 
             boxes.append(extent(figure["left"], figure["top"], sizes[figure["id"]]))
 
     diagrams.grow_page(diagram, boxes, layout.MARGIN)
-    return [
-        f"{figure['schema']}.{diagrams.figure_object_name(figure)}"
-        if diagrams.figure_schema(figure, schema_name) is not None
-        else diagrams.figure_object_name(figure)
-        for figure, _ in moving
-    ]
+    return [diagrams.figure_label(figure, schema_name) for figure, _ in moving]
 
 
 # The figures a diagram shows besides its tables, in the order they are
@@ -1628,8 +1619,8 @@ def _fill(
         The objects added, the number of connections added and the figures
         placed (by what they show).
     """
-    catalogs = diagrams.catalogs(document)
-    catalog = catalogs[None]
+    catalogs = diagrams.Catalogs(document)
+    catalog = catalogs.get(None)
     schema_name = document["schema"]
     items = diagram["figures"] + diagram["connections"]
     taken = {item["id"] for item in items if item.get("id")}
@@ -1648,10 +1639,8 @@ def _fill(
         else:
             added += _add_object_figures(diagram, figure_type, catalog, names, taken, schema_name)
     if referenced:
-        added += _add_referenced_figures(diagram, document, catalogs, referenced, taken)
-    connections_added = _add_connections(
-        diagram, diagrams.all_tables(catalogs), schema_name, taken
-    )
+        added += _add_referenced_figures(diagram, catalogs, referenced, taken, schema_name)
+    connections_added = _add_connections(diagram, catalogs, schema_name, taken)
     placed = _place(diagram, catalogs, keep_placed, schema_name)
     return added, connections_added, placed
 

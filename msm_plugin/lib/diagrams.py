@@ -963,10 +963,11 @@ def figure_table_key(figure: dict, schema_name) -> tuple:
     return (figure_schema(figure, schema_name), figure_table(figure))
 
 
-def figure_title(figure: dict, objects, schema_name) -> str:
-    """The title of a figure's card for what it shows (figure_objects): a
-    group's own name, an object's name, qualified by its schema where that
-    is another one (as msm names such a figure)."""
+def figure_label(figure: dict, schema_name, objects=None) -> str:
+    """The name msm gives a figure, which edits find it by and its card
+    shows as its title: the object it shows (as objects, its
+    figure_objects, spells it where given), `schema.name` for one of
+    another schema; a group's, a note's or an image's own name."""
     kind = figure_kind(figure)
     if kind is None or kind.many:
         return figure.get("name") or ""
@@ -1041,14 +1042,39 @@ def catalog(schema_document: dict) -> dict:
     return objects
 
 
-def catalogs(schema_document: dict) -> dict:
+class Catalogs:
     """The catalog() of the project's own schema (key None) and of each of
-    the snapshot's referenced schemas (key: its lower-case name), an entry
-    with `error` with the objects it kept."""
-    found = {None: catalog(schema_document)}
-    for name, entry in referenced_entries(schema_document).items():
-        found[name] = catalog(entry)
-    return found
+    the snapshot's referenced schemas (key: its lower-case name; an entry
+    with `error` with the objects it kept), each built when first asked
+    for: most diagrams show none of another schema.
+
+    Attributes:
+        entries: The snapshot's referenced schema entries, see
+            referenced_entries.
+        unread: The lower-case names of the referenced schemas that could
+            not be read (`error`): their figures are kept, whatever their
+            objects.
+    """
+
+    def __init__(self, schema_document: dict):
+        self.entries = referenced_entries(schema_document)
+        self.unread = {name for name, entry in self.entries.items() if "error" in entry}
+        self._built = {None: catalog(schema_document)}
+
+    def get(self, schema: Optional[str]) -> Optional[dict]:
+        """The catalog of a schema (None for the project's own), or None for
+        one that is no referenced schema."""
+        if schema not in self._built:
+            entry = self.entries.get(schema)
+            if entry is None:
+                return None
+            self._built[schema] = catalog(entry)
+        return self._built[schema]
+
+    def table(self, key: tuple) -> Optional[dict]:
+        """The table of a table_key(), or None."""
+        found = self.get(key[0])
+        return None if found is None else found["tables"].get(key[1])
 
 
 def referenced_entries(schema_document: dict) -> dict:
@@ -1060,24 +1086,7 @@ def referenced_entries(schema_document: dict) -> dict:
     return found
 
 
-def unread_schemas(schema_document: dict) -> set:
-    """The lower-case names of the referenced schemas that could not be read
-    (`error`): their figures are kept, whatever their objects."""
-    return {
-        name for name, entry in referenced_entries(schema_document).items() if "error" in entry
-    }
-
-
-def all_tables(catalogs: dict) -> dict:
-    """The tables of every schema of catalogs(), by table_key()."""
-    return {
-        (schema, name): table
-        for schema, objects in catalogs.items()
-        for name, table in objects["tables"].items()
-    }
-
-
-def figure_objects(figure: dict, catalogs: dict, schema_name=None):
+def figure_objects(figure: dict, catalogs, schema_name=None):
     """What of the snapshot a figure shows: the table, view or sequence (of
     its schema, see figure_schema), the routines or events a group lists
     (those the schema has), or None for a figure of nothing the snapshot
@@ -1085,7 +1094,7 @@ def figure_objects(figure: dict, catalogs: dict, schema_name=None):
 
     Args:
         figure: The figure.
-        catalogs: The catalogs() of the snapshot.
+        catalogs: The Catalogs of the snapshot, or a dict of the same keys.
         schema_name: The snapshot's schema.
     """
     kind = figure_kind(figure)
@@ -1126,7 +1135,7 @@ def foreign_key_parent(foreign_key: dict, holder: Optional[str], schema_name) ->
 
 
 def _match_connections(
-    connections: list, figures: dict, tables: dict, schema_name, unread: set = frozenset()
+    connections: list, figures: dict, catalogs: Catalogs, schema_name
 ) -> list:
     """Matches the connections to the foreign keys they draw (see
     reconcile_diagram).
@@ -1134,11 +1143,9 @@ def _match_connections(
     Args:
         connections: The diagram's connections, in order.
         figures: The figures kept, by id.
-        tables: The tables of every schema, by table_key() (all_tables).
+        catalogs: The Catalogs of the snapshot: a connection from a figure
+            of one of its unread schemas is kept as it is.
         schema_name: The snapshot's schema.
-        unread: The referenced schemas that could not be read
-            (unread_schemas): a connection from one of their figures is
-            kept as it is.
 
     Returns:
         (connection, foreign key name, child table name) for each connection
@@ -1159,16 +1166,16 @@ def _match_connections(
         if not (start and end and is_table_figure(start) and is_table_figure(end)):
             continue
         holder = figure_schema(start, schema_name)
-        if holder in unread:
+        if holder in catalogs.unread:
             matched[index] = (
                 connection, connection.get("foreignKey"), connection.get("table")
             )
             continue
-        child = tables.get(figure_table_key(start, schema_name))
+        child = catalogs.table(figure_table_key(start, schema_name))
         parent = figure_table_key(end, schema_name)
         if child is None:
             continue
-        pair = (connection.get("startFigure"), connection.get("endFigure"), holder)
+        pair = (connection.get("startFigure"), connection.get("endFigure"))
         foreign_key = next(
             (
                 key for key in child.get("foreign_keys", [])
@@ -1182,15 +1189,15 @@ def _match_connections(
         ):
             match(index, pair, child, foreign_key)
         else:
-            unmatched.append((index, pair, child, parent))
+            unmatched.append((index, pair, holder, child, parent))
     # Then by definition: a key between the two tables that no connection
     # between the two figures draws yet.
-    for index, pair, child, parent in unmatched:
+    for index, pair, holder, child, parent in unmatched:
         foreign_key = next(
             (
                 key for key in child.get("foreign_keys", [])
                 if (*pair, key["name"].lower()) not in taken
-                and foreign_key_parent(key, pair[2], schema_name) == parent
+                and foreign_key_parent(key, holder, schema_name) == parent
             ),
             None,
         )
@@ -1233,9 +1240,8 @@ def reconcile_diagram(diagram: dict, schema_document: dict) -> bool:
         Whether anything was dropped or a connection's names rewritten.
     """
     schema_name = schema_document.get("schema")
-    found = catalogs(schema_document)
-    objects = found[None]
-    unread = unread_schemas(schema_document)
+    found = Catalogs(schema_document)
+    objects = found.get(None)
     figures, connections = diagram["figures"], diagram["connections"]
 
     changed = False
@@ -1256,16 +1262,16 @@ def reconcile_diagram(diagram: dict, schema_document: dict) -> bool:
                 changed = True
             if not shown:
                 continue
-        elif kind is not None and figure_schema(figure, schema_name) in unread:
-            pass
-        elif kind is not None and figure_objects(figure, found, schema_name) is None:
+        elif (
+            kind is not None
+            and figure_schema(figure, schema_name) not in found.unread
+            and figure_objects(figure, found, schema_name) is None
+        ):
             continue
         kept_figures.append(figure)
     kept_by_id = {figure.get("id"): figure for figure in kept_figures}
 
-    matches = _match_connections(
-        connections, kept_by_id, all_tables(found), schema_name, unread
-    )
+    matches = _match_connections(connections, kept_by_id, found, schema_name)
     for connection, key_name, table_name in matches:
         if (connection.get("foreignKey"), connection.get("table")) != (key_name, table_name):
             connection.update(foreignKey=key_name, table=table_name)

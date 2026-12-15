@@ -539,7 +539,7 @@ def test_a_rest_figure_covers_its_depth_and_stays_in_place():
         {"id": "t", "type": "TableFigure", "name": "t", "table": "t"},
     ]
     catalog = diagrams.catalog({"tables": [{"name": "t", "columns": []}]})
-    assert modeling._place(document, {None: catalog}, keep_placed=False) == ["t"]
+    assert modeling._place(document, {None: catalog}, keep_placed=False, schema_name="shop") == ["t"]
     assert document["figures"][0] == standing
     # Below the card's footprint, not below how high it stands
     assert document["figures"][1]["top"] == 40 + 24 + layout.ROW_GAP
@@ -1067,7 +1067,7 @@ def test_an_upright_table_is_laid_out_by_its_footprint():
         {"id": "up", "type": "TableFigure", "name": "a", "table": "a", "upright": True},
     ]
     catalog = diagrams.catalog({"tables": [{"name": "a", "columns": [{"name": "id", "type": "INT"}]}]})
-    assert modeling._place(document, {None: catalog}, keep_placed=False) == ["a"]
+    assert modeling._place(document, {None: catalog}, keep_placed=False, schema_name="shop") == ["a"]
     (up,) = document["figures"]
     # Sized as a card, laid out by what it covers
     assert up["height"] > diagrams.UPRIGHT_DEPTH

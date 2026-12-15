@@ -87,12 +87,14 @@ class EditError(ValueError):
     """An edit that cannot be applied; the message names it."""
 
 
-def apply_edits(document: dict, edits) -> tuple:
+def apply_edits(document: dict, edits, schema_name: Optional[str]) -> tuple:
     """Applies edits to a copy of a diagram document.
 
     Args:
         document: The stored msm-diagram/1 document; not changed.
         edits: The edits, a list of {op, ...}.
+        schema_name: The project's schema: a figure whose `schema` names
+            it shows one of its objects (diagrams.figure_schema).
 
     Returns:
         (the new document, changed): changed lists {type: figure, layer or
@@ -105,7 +107,7 @@ def apply_edits(document: dict, edits) -> tuple:
     """
     if not isinstance(edits, list) or not edits:
         raise EditError("edits has to be a list of at least one edit, each {op, ...}.")
-    diagram = _Diagram(copy.deepcopy(document))
+    diagram = _Diagram(copy.deepcopy(document), schema_name)
     for number, edit in enumerate(edits, 1):
         op = edit.get("op") if isinstance(edit, dict) else None
         try:
@@ -166,8 +168,9 @@ def _names(edit: dict, key: str) -> list:
 class _Diagram:
     """A diagram document being edited, with its figures and layers by id."""
 
-    def __init__(self, document: dict):
+    def __init__(self, document: dict, schema_name: Optional[str]):
         self.document = document
+        self.schema_name = schema_name
         document.setdefault("layers", [])
         document.setdefault("figures", [])
         document.setdefault("connections", [])
@@ -197,6 +200,13 @@ class _Diagram:
 
     # --- Finding figures and layers -----------------------------------------
 
+    def label(self, figure: dict) -> str:
+        """The name a figure is found by: its REST object's path, or
+        diagrams.figure_label (`schema.name` for one of another schema)."""
+        if diagrams.figure_type(figure) == diagrams.REST_OBJECT_FIGURE:
+            return figure.get("restObject") or figure.get("name") or ""
+        return diagrams.figure_label(figure, self.schema_name)
+
     @property
     def figures(self) -> list:
         return self.document["figures"]
@@ -206,7 +216,7 @@ class _Diagram:
         return self.document["layers"]
 
     def figure(self, ref) -> dict:
-        return _find(self.figures, ref, _figure_label, "figure",
+        return _find(self.figures, ref, self.label, "figure",
                      "its object's name, its own name or its id")
 
     def figure_list(self, edit: dict, key: str = "figures") -> list:
@@ -246,7 +256,7 @@ class _Diagram:
         left, top = figure.get("left"), figure.get("top")
         if not (diagrams.is_number(left) and diagrams.is_number(top)):
             raise EditError(
-                f"the figure `{_figure_label(figure) or figure.get('id')}` has no position "
+                f"the figure `{self.label(figure) or figure.get('id')}` has no position "
                 "yet; lay it out first (action layout)."
             )
         layer = self.layer_of(figure)
@@ -476,7 +486,7 @@ class _Diagram:
         def child(connection):
             # The start figure's label: `schema.table` for another schema's
             start = by_id.get(connection.get("startFigure"))
-            return _figure_label(start) if start is not None else connection.get("table") or ""
+            return self.label(start) if start is not None else connection.get("table") or ""
 
         found = [
             connection for connection in self.document["connections"]
@@ -512,17 +522,6 @@ def _find(items: list, ref, label, what: str, named_by: str) -> dict:
             + ", ".join(f"`{item.get('id')}`" for item in found) + "."
         )
     return found[0]
-
-
-def _figure_label(figure: dict) -> str:
-    """The name a figure is found by: its REST object's path, or the object
-    it shows (`schema.name` for one of another schema), or its own name."""
-    if diagrams.figure_type(figure) == diagrams.REST_OBJECT_FIGURE:
-        return figure.get("restObject") or figure.get("name") or ""
-    name = diagrams.figure_object_name(figure)
-    if diagrams.figure_schema(figure, None) is not None:
-        return f"{figure['schema']}.{name}"
-    return name
 
 
 def _placed(figure: dict) -> bool:

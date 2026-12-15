@@ -601,12 +601,18 @@ def test_diagram_edits_name_a_referenced_figure_by_its_schema():
         {"op": "set_figure", "figure": "sakila.film", "color": "#FFFFFF"},
         {"op": "set_connection", "table": "sakila.film", "foreignKey": "fk_film_language",
          "visible": False},
-    ])
+    ], "shop")
     assert [figure["id"] for figure in document["figures"] if figure.get("color")] == ["f"]
     assert [c["id"] for c in document["connections"] if c.get("visible") is False] == ["c2"]
     # The bare name is the project's own table
     document, _ = diagram_edits.apply_edits(
-        diagram, [{"op": "set_figure", "figure": "FILM", "color": "#000000"}]
+        diagram, [{"op": "set_figure", "figure": "FILM", "color": "#000000"}], "shop"
+    )
+    assert [figure["id"] for figure in document["figures"] if figure.get("color")] == ["own"]
+    # A figure whose schema is the project's own is found by its bare name
+    diagram["figures"][3]["schema"] = "SHOP"
+    document, _ = diagram_edits.apply_edits(
+        diagram, [{"op": "set_figure", "figure": "film", "color": "#000000"}], "shop"
     )
     assert [figure["id"] for figure in document["figures"] if figure.get("color")] == ["own"]
 

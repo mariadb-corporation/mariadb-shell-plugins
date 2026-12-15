@@ -43,7 +43,7 @@ def layered():
 
 
 def edit(document, *edits):
-    return diagram_edits.apply_edits(document, list(edits))
+    return diagram_edits.apply_edits(document, list(edits), "shop")
 
 
 def by_id(document, figure_id):

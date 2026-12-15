@@ -117,10 +117,15 @@ recommendation). As built:
   = `sakila.film` (the card's title, which the width estimate uses), and
   `REFERENCED_FIGURE_COLOR` `#D0D3D8`, one grey for every kind. Group
   figures always list the project's own routines and events.
-- `diagrams.catalogs(snapshot)` = the catalog of the own schema (key None)
-  and of each `referenced_schemas` entry (key: lower-case name), an entry
-  with `error` with the objects it kept; `figure_objects(figure, catalogs,
-  schema_name)` looks a figure up in its schema's.
+- `diagrams.Catalogs(snapshot)` holds the catalog of the own schema (key
+  None) and of each `referenced_schemas` entry (key: lower-case name, built
+  when first asked for), an entry with `error` with the objects it kept,
+  plus `unread` (the entries with `error`) and `table(table_key)`;
+  `figure_objects(figure, catalogs, schema_name)` looks a figure up in its
+  schema's. `figure_label(figure, schema_name)` is the one name rule
+  (`schema.name` for another schema's object): card titles, the layout's
+  answer and the names diagram edits find figures by, which get the
+  project's schema.
 - `foreign_key_parent(key, holder, schema_name)` returns `table_key()` =
   (lower-case other schema or None, lower-case table); `references.schema`
   null is the schema of the table holding the key, so lines between two
