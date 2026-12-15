@@ -128,12 +128,7 @@ def section_160(project_path) -> str:
     return management.get_script_sections(dev_script(project_path))["160"]["sql_content"]
 
 
-def snapshot_file(project_path) -> Optional[dict]:
-    """The development snapshot's file, read; None where there is none."""
-    if not os.path.exists(helpers.snapshot_path(project_path)):
-        return None
-    with open(helpers.snapshot_path(project_path), encoding="utf-8") as f:
-        return json.load(f)
+snapshot_file = helpers.snapshot_file
 
 
 def diagram_rows(project_path) -> list:

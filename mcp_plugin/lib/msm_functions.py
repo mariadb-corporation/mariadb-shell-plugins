@@ -1318,7 +1318,11 @@ def register_msm_tools(server, function_groups=()) -> None:
                 substitutions: {name: {default, pattern}} for /*<msm:name>*/.
                 maxInlineSectionSize: The largest section body, in
                     characters, kept inline in the development script.
-                schemaDependencies: Names of schemas this one depends on.
+                schemaDependencies: The schemas this one's objects
+                    reference, whose objects diagrams can show: a name (its
+                    objects stored in development/references/<name>.sql)
+                    or {schema, project} (another MSM project, its path
+                    relative to this one, read from there).
                 schemaName and schemaFileName cannot be changed, nor
                 formatVersion, which msm writes.
             schema_project_path: The path to the schema project. Defaults to

@@ -694,7 +694,9 @@ def _project_at(
         return project, None
     # Made in memory only: the edit's own write makes the snapshot of the
     # script it writes, and a refused edit writes nothing
-    _, rows = modeling._current_snapshot(project, modeling._rows(project), lsp_path)
+    _, rows = modeling._current_snapshot(
+        project, modeling._rows(project), lsp_path, with_references=False
+    )
     return project, rows
 
 

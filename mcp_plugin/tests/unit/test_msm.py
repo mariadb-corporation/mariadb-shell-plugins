@@ -1198,6 +1198,39 @@ def test_a_diagram_is_edited_against_the_hash_it_was_read_with(project_lists, al
 
 
 @pytest.mark.skipif(msm_lsp.find_lsp() is None, reason="no mariadb-lsp binary")
+def test_a_linked_project_kept_from_llms_is_not_read(project_lists, allowed_temp_dir):
+    """A project another one links (schemaDependencies) is read through the
+    include check, so one the user keeps to the extension stays unread."""
+    from msm_plugin.lib import management
+
+    tools = helpers.msm_tools()
+    path = _diagram_project(tools, allowed_temp_dir)
+    films = os.path.join(allowed_temp_dir, "films")
+    os.makedirs(films)
+    linked = _call(tools, "msm.create_project", "sakila", films)
+    linked_script = management.get_schema_development_file_path(linked)
+    management.set_section_sql_content(
+        "140", "\nCREATE TABLE `film` (`film_id` INT PRIMARY KEY);\n", linked_script
+    )
+    link = [{"schema": "sakila", "project": os.path.relpath(linked, path)}]
+    _call(tools, "msm.set_project_settings", {"schemaDependencies": link}, path)
+
+    _call(tools, "msm.update_schema_definition", path)
+    schema = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]
+    assert [table["name"] for table in schema["referenced_schemas"][0]["tables"]] == ["film"]
+
+    project_lists.add_project(linked, mcp_access=False)
+    with open(linked_script, "a", encoding="utf-8") as script:
+        script.write("\n-- changed\n")
+    _call(tools, "msm.update_schema_definition", path)
+    schema = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]
+    entry = schema["referenced_schemas"][0]
+    assert "keeps to the MariaDB VS Code extension" in entry["error"]
+    # What was read before stays, as for any reference that cannot be read
+    assert [table["name"] for table in entry["tables"]] == ["film"]
+
+
+@pytest.mark.skipif(msm_lsp.find_lsp() is None, reason="no mariadb-lsp binary")
 def test_the_schema_snapshot_is_made_through_the_tools(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)

@@ -53,6 +53,7 @@ from string import Template
 from typing import Optional
 
 from msm_plugin.lib import editing, lsp, management, modeling, project_changes, projects, source
+from msm_plugin.lib import references
 from msm_plugin.lib import sections as sections_lib
 
 # The language server's edit op that renames the schema
@@ -425,9 +426,8 @@ def _dependent_projects(
         other = listed["project_path"]
         if not listed["exists"] or other == project_path:
             continue
-        dependencies = (projects.read_settings(other) or {}).get("schemaDependencies")
-        if isinstance(dependencies, list) and any(isinstance(name, str) and name.lower() == old_name.lower()
-               for name in dependencies):
+        dependencies = (projects.read_settings(other) or {}).get(references.SETTING)
+        if any(name.lower() == old_name.lower() for name in references.schema_names(dependencies)):
             warnings.append(
                 f"The project {other} lists `{old_name}` in its schemaDependencies; "
                 "change it there if it depends on the renamed schema."

@@ -921,7 +921,10 @@ def set_project_settings(settings: dict, **kwargs) -> list:
             (BSD, GPL-2.0, MIT, None or CUSTOM), customLicense (the text of a
             CUSTOM license; placeholders ${copyright_notices}, ${copyright_holder},
             ${year}), onlineAlter, substitutions, maxInlineSectionSize,
-            schemaDependencies. schemaName and schemaFileName cannot be changed here;
+            schemaDependencies (the schemas the project's objects reference, each
+            a schema name, whose objects are stored in development/references, or
+            {schema, project} linking another MSM project by its relative path).
+            schemaName and schemaFileName cannot be changed here;
             msm.renameSchema renames the schema.
         **kwargs: Additional options.
 

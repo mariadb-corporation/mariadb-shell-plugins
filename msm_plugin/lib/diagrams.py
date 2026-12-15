@@ -70,9 +70,14 @@ SCHEMA_OBJECT_KINDS = ("tables", "views", "routines", "triggers", "events", "seq
 # The members that say where an object is written, at every depth of a
 # snapshot; the catalog leaves them out.
 POSITION_MEMBERS = ("range", "selection_range", "source")
-# The members of a snapshot about the files it was made from; the catalog
-# leaves them out.
-CATALOG_DROPPED = ("files", "notes", "outline_format")
+# The snapshot's member holding the objects of the schemas the project
+# references (lib/references.py): [{name, origin, project?, source_hash,
+# files, options, <SCHEMA_OBJECT_KINDS>, error?}]. Not the schema's own, so
+# no release's catalog has it.
+REFERENCED_SCHEMAS_MEMBER = "referenced_schemas"
+# The members of a snapshot about the files it was made from, and the
+# referenced schemas; the catalog leaves them out.
+CATALOG_DROPPED = ("files", "notes", "outline_format", REFERENCED_SCHEMAS_MEMBER)
 # The members whose values are the SQL's own data (table and REST options,
 # REST metadata): their keys are the user's, so a `source` or `range` there
 # is no position.
@@ -599,6 +604,25 @@ def unread_statements(outline: dict) -> list:
         for note in outline.get("notes", [])
         if (not note["applied"] if "applied" in note else "not read" in note.get("message", ""))
     ]
+
+
+def refuse_unread(outline: dict, name: str, consequence: str = "") -> None:
+    """Refuses an outline with statements it did not apply (unread_statements).
+
+    Args:
+        outline: The outline.
+        name: The file it is of, for the message.
+        consequence: What follows, for the message (", so ...").
+
+    Raises:
+        ValueError: Naming the first ten such statements.
+    """
+    unread = unread_statements(outline)
+    if unread:
+        details = "; ".join(unread_note_text(note) for note in unread[:10])
+        raise ValueError(
+            f"{len(unread)} statement(s) of `{name}` were not applied{consequence}: {details}"
+        )
 
 
 def unread_note_text(note: dict) -> str:
