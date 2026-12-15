@@ -1,6 +1,7 @@
 # Referenced schemas: other schemas' objects in a project
 
-Status: planned and agreed 2026-12-15. PR 1 in review.
+Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
+#198), 2026-12-15. Next: PR 2.
 
 ## Why
 
@@ -63,27 +64,45 @@ key into another schema.
 
 ## PR 1 (msm_plugin + mcp_plugin): setting, files, snapshot, read path
 
+Merged as #196, with the review fixes of #198. As built:
+
 - `lib/references.py` (no shell imports at module level): `Dependency`,
-  `checked` (an entry is a name or `{schema, project}`; names unique case
-  ignored, not the project's own, server-valid; two stored references whose
-  files would be one are refused), `format_version`, the reference file's
-  path, the linked project's folder.
-- `lib/management.py`: `PROJECT_FORMAT_VERSION` 2 (what this msm reads),
-  `project_settings_text` writes `references.format_version`;
-  `set_project_settings` checks the entries and, when they change, calls
-  `modeling.update_referenced_schemas`; reference files get their notices
-  refreshed with the other development files.
-- `lib/modeling.py`: `_referenced_schemas` (entries kept where current),
-  `_stored_reference`, `_linked_reference`, `_references_current`; made with
-  every snapshot (`_replace_snapshot`, `build_schema_definition`) and
-  refreshed in `_current_snapshot` where the project's own snapshot is
-  current but a reference is not; `update_referenced_schemas`;
-  `list_diagrams` reports `referenced_schemas` per entry (`current`,
-  `error`); `_write` moves no position of a referenced schema when
-  Section 160 changes its line count.
-- Linked projects are read through `source.checked_include_path`, so mcp's
-  include check (allowed paths, projects kept from LLMs) holds for them.
+  `checked` (strict, for a value being set: an entry is a name or `{schema,
+  project}`; names unique case ignored, not the project's own,
+  server-valid; two stored references whose files would be one are
+  refused), `dependencies` (lenient, for the stored value: entries
+  `checked` refuses are left out, as format 1 took any non-empty name),
+  `schema_names` (lenient names of another project's setting),
+  `links_projects`, the reference file's path, the linked project's folder.
+- `lib/management.py`: `BASE_FORMAT_VERSION` 1, `LINKS_FORMAT_VERSION` 2 =
+  `PROJECT_FORMAT_VERSION` (what this msm reads); `project_settings_text`
+  writes `required_format_version`. `set_project_settings` checks
+  `schemaDependencies` strictly only when it is given, and when it
+  changes calls `modeling.update_referenced_schemas` (a failure leaves the
+  snapshot stale, never fails the write); reference files get their
+  notices refreshed with the other development files.
+- `lib/modeling.py`: `_ReferenceSource` reads a reference file, or loads a
+  linked project, once per call; its hash decides whether an entry is
+  current and the read builds the entry (`_stored_reference`,
+  `_linked_reference`). `_refresh_references` puts the entries into a
+  snapshot and says whether they changed; it runs with every snapshot
+  (`_replace_snapshot`, `build_schema_definition`) and in
+  `_current_snapshot` (not for `editing._project_at`, whose write makes
+  the snapshot anyway). `update_referenced_schemas` writes only on a
+  change. `keeping_snapshot_current` gives a stored reference whose notices
+  changed without moving a line its new hash instead of outlining it
+  again. `list_diagrams` reports `referenced_schemas` (`current`, `error`)
+  for a project with dependencies. `_write` moves no position of a
+  referenced schema when Section 160 changes its line count.
+- Linked projects: the folder, `msm.project.json` (before the load), the
+  development script and the snapshot file each go through
+  `source.checked_include_path`, so mcp's include check (allowed paths,
+  projects kept from LLMs) holds for every file, symlinks included.
+- `diagrams.refuse_unread` is the one refusal of unapplied statements
+  (project script and reference files).
 - `lib/renaming.py`: the dependent-project warning reads both entry forms.
+- Tests: `tests/unit/test_references.py`; mcp
+  `test_a_linked_project_kept_from_llms_is_not_read`.
 
 ## PR 2 (msm_plugin + vscode-extension): diagrams
 
