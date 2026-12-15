@@ -570,6 +570,24 @@ def test_a_referenced_schema_that_cannot_be_read_keeps_its_figures():
     ]
 
 
+def test_a_damaged_referenced_entry_does_not_stop_the_reconcile():
+    diagram = _diagram()
+    tables = SNAPSHOT[diagrams.REFERENCED_SCHEMAS_MEMBER][0]["tables"]
+    damaged = [5, {"noname": 1}, {**tables[0], "foreign_keys": [7, *tables[0]["foreign_keys"]]},
+               tables[1]]
+    diagrams.reconcile_diagram(diagram, _snapshot(tables=damaged))
+    assert [figure["id"] for figure in diagram["figures"]] == ["o", "f", "l", "own"]
+    assert [c["id"] for c in diagram["connections"]] == ["c1", "c2"]
+
+
+def test_a_referenced_figure_without_its_table_member_is_found_by_its_name():
+    diagram = _diagram()
+    del diagram["figures"][1]["table"]  # name sakila.film, schema sakila
+    diagrams.reconcile_diagram(diagram, SNAPSHOT)
+    assert [figure["id"] for figure in diagram["figures"]] == ["o", "f", "l", "own"]
+    assert diagrams.figure_label(diagram["figures"][1], "shop") == "sakila.film"
+
+
 def test_the_figures_of_a_schema_no_longer_referenced_go():
     diagram = _diagram()
     snapshot = {key: value for key, value in SNAPSHOT.items()

@@ -927,13 +927,27 @@ def figure_object_name(figure: dict) -> str:
     the figure's own name for every other kind."""
     kind = figure_kind(figure)
     if kind is not None and not kind.many:
-        return figure.get(kind.key) or figure.get("name") or ""
+        return figure.get(kind.key) or _unqualified_name(figure)
     return figure.get("name") or ""
+
+
+def _unqualified_name(figure: dict) -> str:
+    """A figure's own name without the `schema.` its `schema` puts before
+    it (figure_label), for a figure that leaves out the member naming its
+    object."""
+    name = figure.get("name") or ""
+    schema = figure.get("schema")
+    if (
+        isinstance(schema, str) and schema and isinstance(name, str)
+        and name.lower().startswith(schema.lower() + ".")
+    ):
+        return name[len(schema) + 1:]
+    return name
 
 
 def figure_table(figure: dict) -> str:
     """The lower-case name of the table a figure shows, without its schema."""
-    return (figure.get("table") or figure.get("name") or "").lower()
+    return (figure.get("table") or _unqualified_name(figure)).lower()
 
 
 def figure_schema(figure: dict, schema_name) -> Optional[str]:
@@ -1068,13 +1082,40 @@ class Catalogs:
             entry = self.entries.get(schema)
             if entry is None:
                 return None
-            self._built[schema] = catalog(entry)
+            self._built[schema] = catalog(_readable_entry(entry))
         return self._built[schema]
 
     def table(self, key: tuple) -> Optional[dict]:
         """The table of a table_key(), or None."""
         found = self.get(key[0])
         return None if found is None else found["tables"].get(key[1])
+
+
+def _readable_entry(entry: dict) -> dict:
+    """A referenced schema's entry with what catalog() and the connections
+    cannot read left out: objects and foreign keys that are no object with
+    a name, a key whose `references` is no object. An entry is kept from
+    the snapshot file as it is while current, and the file may have been
+    edited by hand."""
+    def named(items) -> list:
+        if not isinstance(items, list):
+            return []
+        return [item for item in items
+                if isinstance(item, dict) and isinstance(item.get("name"), str)]
+
+    readable = {kind: named(entry.get(kind)) for kind in SCHEMA_OBJECT_KINDS}
+    readable["triggers"] = [
+        trigger for trigger in readable["triggers"]
+        if isinstance(trigger.get("table") or "", str)
+    ]
+    readable["tables"] = [
+        {**table, "foreign_keys": [
+            key for key in named(table.get("foreign_keys"))
+            if isinstance(key.get("references") or {}, dict)
+        ]}
+        for table in readable["tables"]
+    ]
+    return readable
 
 
 def referenced_entries(schema_document: dict) -> dict:

@@ -537,7 +537,7 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
         routines=kwargs.get("routines"),
         events=kwargs.get("events"),
         sequences=kwargs.get("sequences"),
-        referenced=kwargs.get("referenced"),
+        referenced=_plain(kwargs.get("referenced")),
     )
     if lib.core.get_interactive_default():
         print(
@@ -598,7 +598,7 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
         routines=kwargs.get("routines"),
         events=kwargs.get("events"),
         sequences=kwargs.get("sequences"),
-        referenced=kwargs.get("referenced"),
+        referenced=_plain(kwargs.get("referenced")),
     )
     if lib.core.get_interactive_default():
         print(
@@ -655,6 +655,9 @@ def _edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
     lsp_path = kwargs.pop("lsp_path", None)
     kwargs.pop("schema_project_path", None)
     given = {key: value for key, value in kwargs.items() if value is not None}
+    if "referenced" in given:
+        # The shell's dictionary and arrays, which the lib checks as Python's
+        given["referenced"] = _plain(given["referenced"])
     if name is not None:
         if action == "set":
             raise ValueError(
