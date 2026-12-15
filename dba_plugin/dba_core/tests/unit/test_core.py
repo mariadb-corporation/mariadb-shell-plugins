@@ -315,10 +315,13 @@ def test_an_organization_that_cannot_be_removed_is_an_error(clean_api_keys, monk
             raise RuntimeError("the credential helper failed")
 
     monkeypatch.setattr(api_keys, "_shell", FailingDelete)
-    with pytest.raises(DbaError, match="could not be removed .the credential helper failed"):
+    with pytest.raises(DbaError, match="not stored: .*could not be removed .the credential helper failed"):
         api_keys.store_api_key("stubcloud", "k2")
+    # Nothing changed: never the new key with the old organization
+    with pytest.raises(DbaError, match="not deleted: .*could not be removed"):
+        api_keys.delete_api_key("stubcloud")
     monkeypatch.undo()
-    assert api_keys.read_credentials("stubcloud") == ("k2", "org-1")
+    assert api_keys.read_credentials("stubcloud") == ("k1", "org-1")
 
     # Nothing stored to remove: nothing is deleted, so nothing can fail
     api_keys.store_api_key("stubcloud", "k3", "beta")

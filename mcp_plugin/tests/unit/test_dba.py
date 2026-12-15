@@ -515,6 +515,7 @@ def test_the_extension_stores_an_organization_with_its_key(stub_vendor, gui_mode
     [
         ({"set_dba_api_key": "nocloud", "dba_organization": "o"}, "Unknown vendor 'nocloud'"),
         ({"set_dba_api_key": "stubcloud", "dba_organization": "o"}, "Stub Cloud has no organizations"),
+        ({"set_dba_api_key": "stubcloud", "dba_project": "a:b"}, "cannot contain ':'"),
     ],
 )
 def test_setup_refuses_a_vendor_before_it_asks_for_the_key(

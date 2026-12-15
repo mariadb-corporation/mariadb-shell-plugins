@@ -152,7 +152,7 @@ def store_api_key(
 
     Raises:
         DbaError: The key is empty, or the organization stored with the old
-            key could not be removed.
+            key could not be removed (nothing is stored then).
     """
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
@@ -160,21 +160,35 @@ def store_api_key(
 
     name = secret_key(vendor_name, project, context)
     org_name = organization_secret_key(vendor_name, project, context)
+    if not organization:
+        # Before the key: an old organization left behind would send the new
+        # key's requests to it, so a failure stores nothing
+        _remove_organization(org_name, "The API key was not stored")
     _shell().store_secret(name, key.strip())
     if organization:
         _shell().store_secret(org_name, organization)
-    elif org_name in list(_shell().list_secrets()):
-        # deleted only where stored, and a failure raised: an old organization
-        # left behind would send the new key's requests to it
-        try:
-            _shell().delete_secret(org_name)
-        except Exception as e:  # noqa: BLE001 - the secret store's own error
-            raise DbaError(
-                f"The API key was stored, but the organization stored with the old key "
-                f"could not be removed ({e}); its requests would still go to that "
-                "organization. Store the key again, or delete it."
-            ) from e
     return name
+
+
+def _remove_organization(org_name: str, outcome: str) -> None:
+    """Removes an organization stored with a key, where one is stored.
+
+    Args:
+        org_name (str): Its secret store key.
+        outcome (str): What the caller leaves undone on a failure, for the
+            message.
+
+    Raises:
+        DbaError: The secret store could not list or remove it.
+    """
+    try:
+        if org_name in list(_shell().list_secrets()):
+            _shell().delete_secret(org_name)
+    except Exception as e:  # noqa: BLE001 - the secret store's own error
+        raise DbaError(
+            f"{outcome}: the organization stored with the key could not be removed ({e}). "
+            "The key and its organization stay as they were."
+        ) from e
 
 
 def delete_api_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> bool:
@@ -182,8 +196,14 @@ def delete_api_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> bool:
 
     Returns:
         bool: Whether there was a key to delete.
+
+    Raises:
+        DbaError: The organization could not be removed; the key is then
+            kept too, so it never works without its organization.
     """
-    _delete_secret(organization_secret_key(vendor_name, project, context))
+    _remove_organization(
+        organization_secret_key(vendor_name, project, context), "The API key was not deleted"
+    )
     return _delete_secret(secret_key(vendor_name, project, context))
 
 

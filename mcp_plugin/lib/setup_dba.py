@@ -55,17 +55,18 @@ def _dba():
     return api_keys, operations, DbaError
 
 
-def check_api_key(vendor_name: str, organization=None) -> None:
-    """Refuses a vendor or organization store_api_key() would refuse, before
-    the key is asked for.
+def check_api_key(vendor_name: str, organization=None, project=None) -> None:
+    """Refuses a vendor, project or organization store_api_key() would
+    refuse, before the key is asked for.
 
     Raises:
-        mysqlsh.Error: The dba plugin is missing, the vendor unknown, or an
-            organization given to a vendor without organizations.
+        mysqlsh.Error: The dba plugin is missing, the vendor unknown, the
+            project name invalid, or an organization given to a vendor
+            without organizations.
     """
     _, operations, DbaError = _dba()
     try:
-        operations.check_api_key_options(vendor_name, organization)
+        operations.check_api_key_options(vendor_name, organization, project)
     except DbaError as e:
         raise mysqlsh.Error(str(e)) from e
 
@@ -200,6 +201,11 @@ def add_api_key() -> None:
         return
 
     project = prompts.ask("Enter the project the key is for (default: default): ")
+    try:
+        check_api_key(vendors[index], project=project or None)
+    except mysqlsh.Error as e:
+        print(f"{e} Nothing was stored.")
+        return
     key = prompts.password(f"Enter the API key of {vendors[index]}: ")
     if not key:
         print("No API key entered. Nothing was stored.")

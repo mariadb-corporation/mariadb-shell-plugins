@@ -426,7 +426,9 @@ def _check_dba_combination(options: dict) -> None:
         )
     if options.get("set_dba_api_key"):
         # Before the key is read (a prompt, stdin) and before any action runs
-        setup_dba.check_api_key(options["set_dba_api_key"], options.get("dba_organization"))
+        setup_dba.check_api_key(
+            options["set_dba_api_key"], options.get("dba_organization"), options.get("dba_project")
+        )
 
 
 def _resolve_dba_api_key(options: dict) -> str:
