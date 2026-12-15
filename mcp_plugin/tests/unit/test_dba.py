@@ -513,6 +513,30 @@ def test_the_extension_stores_an_organization_with_its_key(stub_vendor, gui_mode
 @pytest.mark.parametrize(
     "options, refusal",
     [
+        ({"set_dba_api_key": "nocloud", "dba_organization": "o"}, "Unknown vendor 'nocloud'"),
+        ({"set_dba_api_key": "stubcloud", "dba_organization": "o"}, "Stub Cloud has no organizations"),
+    ],
+)
+def test_setup_refuses_a_vendor_before_it_asks_for_the_key(
+    stub_vendor, saved_settings, monkeypatch, tmp_path, options, refusal
+):
+    """Neither the key is read (stdin, a prompt) nor an action of the same
+    call run before the vendor and organization are refused."""
+
+    def read_key(options):
+        raise AssertionError("the API key was asked for")
+
+    monkeypatch.setattr(setup_cli, "_resolve_dba_api_key", read_key)
+    before = config.get_allowed_paths()
+    with pytest.raises(mysqlsh.Error, match=refusal):
+        setup_cli.apply({**options, "add_paths": str(tmp_path)})
+    assert config.get_allowed_paths() == before
+    assert api_keys.list_api_keys(api_keys.CONTEXT_MCP) == []
+
+
+@pytest.mark.parametrize(
+    "options, refusal",
+    [
         ({"set_dba_api_key": "nocloud", "dba_api_key_env": "STUB_TOKEN"}, "Unknown vendor 'nocloud'"),
         ({"set_dba_api_key": "stubcloud", "dba_api_key_env": "UNSET_TOKEN"}, "'UNSET_TOKEN', which is not set"),
         ({"set_dba_api_key": "stubcloud", "dba_api_key_env": "STUB_TOKEN", "dba_api_key_stdin": True}, "at most"),

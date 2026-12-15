@@ -140,6 +140,31 @@ def object_support(vendor_name=None) -> list:
     ]
 
 
+def check_api_key_options(vendor_name: str, organization=None) -> tuple:
+    """Checks what set_api_key() is given besides the key, so a caller that
+    has to ask for the key (mcp setup) can refuse before it does.
+
+    Args:
+        vendor_name (str): The vendor.
+        organization (str): The organization; None (or empty) for none.
+
+    Returns:
+        tuple: The vendor's class and the organization, stripped (None for
+        none).
+
+    Raises:
+        DbaError: The vendor is unknown, or an organization is given to a
+            vendor without organizations.
+    """
+    vendor_cls = vendors.get_vendor(vendor_name)
+    organization = api_keys.normalize_organization(organization)
+    if organization is not None and not vendor_cls.supports_organization:
+        raise DbaError(
+            f"{vendor_cls.display_name} has no organizations: store its API key without one."
+        )
+    return vendor_cls, organization
+
+
 def set_api_key(
     vendor_name: str, key: str, project=None, context=api_keys.CONTEXT_GUI, organization=None
 ) -> dict:
@@ -163,12 +188,7 @@ def set_api_key(
         DbaError: The vendor is unknown, the key empty, or an organization
             given to a vendor without organizations.
     """
-    vendor_cls = vendors.get_vendor(vendor_name)
-    organization = api_keys.normalize_organization(organization)
-    if organization is not None and not vendor_cls.supports_organization:
-        raise DbaError(
-            f"{vendor_cls.display_name} has no organizations: store its API key without one."
-        )
+    vendor_cls, organization = check_api_key_options(vendor_name, organization)
     name = api_keys.store_api_key(vendor_cls.name, key, project, context, organization)
     result = {
         "vendor": vendor_cls.name,

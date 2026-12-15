@@ -55,6 +55,21 @@ def _dba():
     return api_keys, operations, DbaError
 
 
+def check_api_key(vendor_name: str, organization=None) -> None:
+    """Refuses a vendor or organization store_api_key() would refuse, before
+    the key is asked for.
+
+    Raises:
+        mysqlsh.Error: The dba plugin is missing, the vendor unknown, or an
+            organization given to a vendor without organizations.
+    """
+    _, operations, DbaError = _dba()
+    try:
+        operations.check_api_key_options(vendor_name, organization)
+    except DbaError as e:
+        raise mysqlsh.Error(str(e)) from e
+
+
 def store_api_key(vendor_name: str, key: str, project=None, organization=None) -> str:
     """Stores a vendor's API key for the MCP server, with its organization.
 

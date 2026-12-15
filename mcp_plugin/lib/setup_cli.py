@@ -424,6 +424,9 @@ def _check_dba_combination(options: dict) -> None:
             f"{', '.join(_cli_name(n) for n in given)}: cloud vendor options are not available "
             "in multi-tenant mode, which does not serve the dba tools."
         )
+    if options.get("set_dba_api_key"):
+        # Before the key is read (a prompt, stdin) and before any action runs
+        setup_dba.check_api_key(options["set_dba_api_key"], options.get("dba_organization"))
 
 
 def _resolve_dba_api_key(options: dict) -> str:
