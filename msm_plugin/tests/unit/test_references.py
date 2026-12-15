@@ -449,3 +449,281 @@ def test_a_hand_edited_referenced_schemas_member_is_listed_without_failing(proje
 
     listed = modeling.list_diagrams(project)["schema_definition"]["referenced_schemas"]
     assert [item["name"] for item in listed] == ["sakila"]
+
+
+# -----------------------------------------------------------------------------
+# Diagrams: figures and connections of referenced schemas
+
+
+def _fk(name, table, schema=None, column="x"):
+    return {
+        "name": name, "columns": [column],
+        "references": {"schema": schema, "table": table, "columns": [column]},
+    }
+
+
+# The snapshot of `shop`: orders references sakila's film, which references
+# sakila's language (the key names no schema: it is into sakila)
+SNAPSHOT = {
+    "schema": "shop",
+    "tables": [
+        {"name": "orders", "columns": [], "foreign_keys": [_fk("fk_orders_film", "film", "sakila")]},
+        {"name": "film", "columns": [], "foreign_keys": []},
+    ],
+    diagrams.REFERENCED_SCHEMAS_MEMBER: [{
+        "name": "sakila", "origin": "file",
+        "tables": [
+            {"name": "film", "columns": [], "foreign_keys": [_fk("fk_film_language", "language")]},
+            {"name": "language", "columns": [], "foreign_keys": []},
+        ],
+    }],
+}
+
+
+def _snapshot(**entry_changes) -> dict:
+    snapshot = dict(SNAPSHOT)
+    snapshot[diagrams.REFERENCED_SCHEMAS_MEMBER] = [
+        {**SNAPSHOT[diagrams.REFERENCED_SCHEMAS_MEMBER][0], **entry_changes}
+    ]
+    return snapshot
+
+
+def _figure(figure_id, table, schema=None) -> dict:
+    figure = {"id": figure_id, "type": diagrams.TABLE_FIGURE, "name": table, "table": table}
+    if schema is not None:
+        figure.update(schema=schema, name=f"{schema}.{table}")
+    return figure
+
+
+def _connection(connection_id, start, end, foreign_key, table) -> dict:
+    return {"id": connection_id, "startFigure": start, "endFigure": end,
+            "foreignKey": foreign_key, "table": table}
+
+
+def _diagram() -> dict:
+    return {
+        "format": diagrams.DIAGRAM_FORMAT, "name": "d", "layers": [],
+        "figures": [
+            _figure("o", "orders"), _figure("f", "film", "sakila"),
+            _figure("l", "language", "Sakila"), _figure("own", "film"),
+        ],
+        "connections": [
+            _connection("c1", "o", "f", "old_name", "orders"),
+            _connection("c2", "f", "l", "fk_film_language", "film"),
+        ],
+    }
+
+
+def test_a_foreign_key_parent_is_keyed_by_its_schema():
+    assert diagrams.foreign_key_parent(_fk("k", "Film"), None, "shop") == (None, "film")
+    assert diagrams.foreign_key_parent(_fk("k", "film", "Sakila"), None, "shop") == (
+        "sakila", "film")
+    assert diagrams.foreign_key_parent(_fk("k", "orders", "SHOP"), "sakila", "shop") == (
+        None, "orders")
+    # A referenced table's key that names no schema is into its own
+    assert diagrams.foreign_key_parent(_fk("k", "language"), "sakila", "shop") == (
+        "sakila", "language")
+
+
+def test_a_figure_of_the_projects_own_schema_has_no_other_schema():
+    assert diagrams.figure_schema(_figure("a", "film"), "shop") is None
+    assert diagrams.figure_schema(_figure("a", "film", "SHOP"), "shop") is None
+    assert diagrams.figure_schema(_figure("a", "film", "Sakila"), "shop") == "sakila"
+    group = {"type": diagrams.ROUTINE_GROUP_FIGURE, "schema": "sakila", "routines": []}
+    assert diagrams.figure_schema(group, "shop") is None
+
+
+def test_figures_of_referenced_schemas_are_reconciled_with_their_connections():
+    diagram = _diagram()
+    diagram["figures"].append(_figure("gone", "actor", "sakila"))
+    diagram["figures"].append(_figure("other", "film", "world"))
+    assert diagrams.reconcile_diagram(diagram, SNAPSHOT)
+
+    assert [figure["id"] for figure in diagram["figures"]] == ["o", "f", "l", "own"]
+    # The key into sakila's film keeps its line, renamed; so does the key
+    # between two of sakila's tables
+    assert [(c["id"], c["foreignKey"], c["table"]) for c in diagram["connections"]] == [
+        ("c1", "fk_orders_film", "orders"), ("c2", "fk_film_language", "film")
+    ]
+
+
+def test_a_connection_to_the_own_table_of_a_referenced_name_is_dropped():
+    diagram = _diagram()
+    # orders' key is into sakila's film, not into shop's film
+    diagram["connections"] = [_connection("c1", "o", "own", "fk_orders_film", "orders")]
+    assert diagrams.reconcile_diagram(diagram, SNAPSHOT)
+    assert diagram["connections"] == []
+
+
+def test_a_referenced_schema_that_cannot_be_read_keeps_its_figures():
+    diagram = _diagram()
+    diagram["figures"].append(_figure("a", "actor", "sakila"))
+    diagram["connections"].append(_connection("c3", "a", "f", "fk_any", "actor"))
+    snapshot = _snapshot(tables=[], error="gone")
+    diagrams.reconcile_diagram(diagram, snapshot)
+
+    assert [figure["id"] for figure in diagram["figures"]] == ["o", "f", "l", "own", "a"]
+    # The connections from its tables stay as they are; one from the
+    # project's own table is matched, as it needs only the key
+    assert [(c["id"], c["foreignKey"]) for c in diagram["connections"]] == [
+        ("c1", "fk_orders_film"), ("c2", "fk_film_language"), ("c3", "fk_any")
+    ]
+
+
+def test_the_figures_of_a_schema_no_longer_referenced_go():
+    diagram = _diagram()
+    snapshot = {key: value for key, value in SNAPSHOT.items()
+                if key != diagrams.REFERENCED_SCHEMAS_MEMBER}
+    assert diagrams.reconcile_diagram(diagram, snapshot)
+    assert [figure["id"] for figure in diagram["figures"]] == ["o", "own"]
+    assert diagram["connections"] == []
+
+
+def test_a_rename_leaves_a_referenced_schemas_figure_alone():
+    from msm_plugin.lib import editing
+
+    diagram = _diagram()
+    assert editing.rename_in_diagram(
+        diagram, {"op": "rename_table", "table": "film", "new_name": "movie"}, "shop"
+    )
+    assert [(figure["id"], figure["table"]) for figure in diagram["figures"]] == [
+        ("o", "orders"), ("f", "film"), ("l", "language"), ("own", "movie")
+    ]
+
+
+def test_diagram_edits_name_a_referenced_figure_by_its_schema():
+    from msm_plugin.lib import diagram_edits
+
+    diagram = _diagram()
+    for figure in diagram["figures"]:
+        figure.update(left=0.0, top=0.0, width=100.0, height=50.0)
+    document, changed = diagram_edits.apply_edits(diagram, [
+        {"op": "set_figure", "figure": "sakila.film", "color": "#FFFFFF"},
+        {"op": "set_connection", "table": "sakila.film", "foreignKey": "fk_film_language",
+         "visible": False},
+    ])
+    assert [figure["id"] for figure in document["figures"] if figure.get("color")] == ["f"]
+    assert [c["id"] for c in document["connections"] if c.get("visible") is False] == ["c2"]
+    # The bare name is the project's own table
+    document, _ = diagram_edits.apply_edits(
+        diagram, [{"op": "set_figure", "figure": "FILM", "color": "#000000"}]
+    )
+    assert [figure["id"] for figure in document["figures"] if figure.get("color")] == ["own"]
+
+
+def _sakila_project(project):
+    """The project with a stored reference of sakila and its snapshot."""
+    write_reference(project, "sakila", SAKILA_SQL)
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    modeling.update_schema_definition(project)
+    return project
+
+
+def _stored_diagram(project, name) -> dict:
+    return modeling.get_diagram_rows(project, name)[-1]["document"]
+
+
+@needs_lsp
+def test_a_diagram_shows_referenced_objects_only_when_named(project):
+    _sakila_project(project)
+    modeling.create_diagram(project, "plain")
+    plain = _stored_diagram(project, "plain")
+    assert [figure["name"] for figure in plain["figures"]] == ["orders"]
+    assert plain["connections"] == []
+
+    result = modeling.create_diagram(
+        project, "with sakila", referenced={"SAKILA": ["film", "Language"]}
+    )
+    assert result["connections"] == 2
+    diagram = _stored_diagram(project, "with sakila")
+    figures = {figure["name"]: figure for figure in diagram["figures"]}
+    assert list(figures) == ["orders", "sakila.film", "sakila.language"]
+    film = figures["sakila.film"]
+    assert (film["schema"], film["table"], film["color"]) == (
+        "sakila", "film", diagrams.REFERENCED_FIGURE_COLOR)
+    # The card is wide enough for its qualified title
+    assert film["width"] >= figures["sakila.language"]["width"]
+    ids = {figure["id"]: name for name, figure in figures.items()}
+    assert sorted(
+        (ids[c["startFigure"]], ids[c["endFigure"]], c["foreignKey"])
+        for c in diagram["connections"]
+    ) == [
+        ("orders", "sakila.film", "fk_orders_film"),
+        ("sakila.film", "sakila.language", "fk_film_language"),
+    ]
+    # Referenced tables are on top: film above orders
+    assert film["top"] < figures["orders"]["top"]
+
+
+@needs_lsp
+def test_layout_adds_referenced_objects_and_their_connections(project):
+    _sakila_project(project)
+    modeling.create_diagram(project, "d")
+    result = modeling.layout_diagram(project, "d", referenced={"sakila": ["film"]})
+    assert result["added"] == ["sakila.film"]
+    assert result["placed"] == ["sakila.film"]
+    assert result["connections_added"] == 1
+    # Again: nothing to add
+    result = modeling.layout_diagram(project, "d", referenced={"sakila": ["film"]})
+    assert result["added"] == [] and result["connections_added"] == 0
+
+
+@needs_lsp
+def test_an_own_table_of_a_referenced_tables_name_is_its_own_figure(project):
+    dev_file = management.get_schema_development_file_path(project)
+    management.set_section_sql_content(
+        "140", "\n" + SHOP_SQL + "\n\nCREATE TABLE `film` (`id` INT PRIMARY KEY);\n", dev_file
+    )
+    _sakila_project(project)
+    modeling.create_diagram(project, "d", tables=["film"], referenced={"sakila": ["film"]})
+    diagram = _stored_diagram(project, "d")
+    assert sorted(figure["name"] for figure in diagram["figures"]) == ["film", "sakila.film"]
+
+    # Renaming the own table renames its figure only
+    from msm_plugin.lib import editing
+
+    if not lsp.supports_edit(LSP):
+        return
+    editing.edit_schema(
+        project, [{"op": "rename_table", "table": "film", "new_name": "movie"}],
+        helpers.snapshot_file(project)["source_hash"],
+    )
+    diagram = _stored_diagram(project, "d")
+    assert sorted(figure["name"] for figure in diagram["figures"]) == ["movie", "sakila.film"]
+
+
+@needs_lsp
+@pytest.mark.parametrize("referenced, message", [
+    ({"world": ["city"]}, "references no schema `world`"),
+    ({"sakila": ["actor"]}, "has no table, view or sequence `actor`"),
+    ({"sakila": "film"}, "have to be a list of names"),
+])
+def test_unknown_referenced_objects_are_refused(project, referenced, message):
+    _sakila_project(project)
+    with pytest.raises(ValueError, match=message):
+        modeling.create_diagram(project, "d", referenced=referenced)
+    assert not any(row["name"] == "d" for row in modeling.list_diagrams(project)["diagrams"])
+
+
+@needs_lsp
+def test_a_linked_projects_tables_are_drawn(tmp_path, project):
+    sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
+    management.set_project_settings(
+        project,
+        {"schemaDependencies": [{"schema": "sakila", "project": os.path.relpath(sakila, project)}]},
+    )
+    result = modeling.create_diagram(project, "d", referenced={"sakila": ["film", "language"]})
+    assert result["figures"] == 3 and result["connections"] == 2
+
+    # The linked project gone: its figures and their connections stay
+    os.rename(sakila, sakila + ".moved")
+    modeling.update_schema_definition(project)
+    diagram = _stored_diagram(project, "d")
+    assert len(diagram["figures"]) == 3 and len(diagram["connections"]) == 2
+
+    # No longer referenced: they go
+    management.set_project_settings(project, {"schemaDependencies": None})
+    modeling.update_schema_definition(project)
+    diagram = _stored_diagram(project, "d")
+    assert [figure["name"] for figure in diagram["figures"]] == ["orders"]
+    assert diagram["connections"] == []

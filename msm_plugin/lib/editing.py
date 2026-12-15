@@ -160,10 +160,12 @@ _RENAMES = {
 }
 
 
-def rename_in_diagram(diagram: dict, edit: dict) -> bool:
+def rename_in_diagram(diagram: dict, edit: dict, schema_name: str = None) -> bool:
     """Makes a diagram follow an edit that renames a table, a view, a
     routine, an event or a sequence: its figures name objects, and would
     otherwise be dropped as showing what the schema no longer has. A
+    figure of another schema's object of that name (diagrams.figure_schema,
+    against schema_name, the snapshot's schema) is not the one renamed. A
     connection needs nothing: reconcile_diagram takes its table from its
     start figure. Nor does a renamed trigger: the table card lists the
     snapshot's triggers.
@@ -192,6 +194,8 @@ def rename_in_diagram(diagram: dict, edit: dict) -> bool:
         return changed
 
     for figure in figures:
+        if diagrams.figure_schema(figure, schema_name) is not None:
+            continue
         if same(diagrams.figure_object_name(figure), old):
             figure[kind.key] = new_name
             if same(figure.get("name"), old):
@@ -757,10 +761,12 @@ class EditPlan:
 
     def follow_renames(self, rows) -> None:
         """Makes the diagrams follow renamed objects."""
+        schema = modeling._schema_row(rows)
+        schema_name = schema["document"].get("schema") if schema else None
         for row in rows:
             if modeling._is_diagram(row):
                 for edit in self.edits:
-                    rename_in_diagram(row["document"], edit)
+                    rename_in_diagram(row["document"], edit, schema_name)
 
     def result(self, rows: list, written: list) -> dict:
         return {

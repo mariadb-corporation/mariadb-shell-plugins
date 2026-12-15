@@ -1,7 +1,8 @@
 # Referenced schemas: other schemas' objects in a project
 
 Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
-#198), 2026-12-15. Next: PR 2.
+#198), 2026-12-15. PR 2 built (msm_plugin + vscode-extension), see its
+section.
 
 ## Why
 
@@ -106,15 +107,50 @@ Merged as #196, with the review fixes of #198. As built:
 
 ## PR 2 (msm_plugin + vscode-extension): diagrams
 
-- Table, view and sequence figures get an optional `schema` (missing = the
-  project's own); `reconcile_diagram` looks such a figure up in
-  `referenced_schemas` and keeps the figures of an entry with `error`.
-- `foreign_key_parent` returns a (schema, table) key, so a foreign key into
-  a referenced schema gets a connection; the extension's
-  `webview/src/modeler/connectionSync.ts` changes with it.
-- `create_diagram` / `layout_diagram` take referenced objects as `{schema:
-  [names]}`, only when named. Their cards get their own default colour and
-  the schema name in the title.
+Decided 2026-12-15 with the plan below (the user took every
+recommendation). As built:
+
+- Table, view and sequence figures get an optional `schema`; missing,
+  empty or the project's own name (case ignored) is the project's own
+  (`diagrams.figure_schema`). A figure msm adds for another schema has
+  `schema` and `table`/`view`/`sequence` as the entry spells them, `name`
+  = `sakila.film` (the card's title, which the width estimate uses), and
+  `REFERENCED_FIGURE_COLOR` `#D0D3D8`, one grey for every kind. Group
+  figures always list the project's own routines and events.
+- `diagrams.catalogs(snapshot)` = the catalog of the own schema (key None)
+  and of each `referenced_schemas` entry (key: lower-case name), an entry
+  with `error` with the objects it kept; `figure_objects(figure, catalogs,
+  schema_name)` looks a figure up in its schema's.
+- `foreign_key_parent(key, holder, schema_name)` returns `table_key()` =
+  (lower-case other schema or None, lower-case table); `references.schema`
+  null is the schema of the table holding the key, so lines between two
+  referenced tables are drawn too (one generic rule). `_match_connections`,
+  `modeling._add_connections` and `figure_table_key` use the pair; a
+  connection's end needs only its figure, not the parent table's
+  definition.
+- `reconcile_diagram`: a figure of a schema that is no longer referenced
+  goes, like one of a dropped table; every figure of an entry with `error`
+  stays whatever its objects, and the connections that start at those
+  figures are kept as they are (their keys cannot be checked).
+  Connections from the project's own tables are matched as before.
+- `editing.rename_in_diagram(..., schema_name)` renames only figures of
+  the project's own schema.
+- Diagram edits (`diagram_edits`) find another schema's figure as
+  `schema.name`; `set_connection` takes `schema.table` for the child of
+  such a figure.
+- `create_diagram` / `layout_diagram` take `referenced={schema: [names]}`
+  (also the shell wrappers and mcp `msm.edit_schema_diagram`'s create and
+  layout); a name is looked up in tables, then views, then sequences (one
+  namespace). A schema that is no dependency, or a name its entry lacks
+  (its `error` named), is refused before anything is written.
+- vscode-extension: `syncConnections` takes `referenced` (the snapshot's
+  `referenced_schemas` tables, `ISchemaModel.referencedSchemas`, from
+  `assembleSchemaModel`) and keys tables by (schema, table) the same way;
+  a connection from a figure of a schema it has no readable tables of
+  (`error`, or a server's catalog, which leaves the member out) is kept as
+  it is. A referenced table's card shows the entry's columns under
+  `schema.table`, not editable. The table editor, the diagram tools and
+  views/sequences of other schemas are PR 4's.
 
 ## PR 3 (msm_plugin + mcp_plugin): writing references
 

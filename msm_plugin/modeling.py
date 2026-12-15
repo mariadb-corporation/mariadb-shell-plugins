@@ -499,7 +499,8 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
     without foreign keys are packed in rows below. Every foreign key between two tables shown
     gets a connection. Views and sequences get a figure each, routines are listed on one
     routine group figure and events on one event group figure, placed below the tables; none
-    of them gets connections. The schema snapshot is made
+    of them gets connections. Objects of the schemas the project references are shown only
+    when named in referenced; a foreign key into one of them gets a connection too. The schema snapshot is made
     again first where the development script changed since it was made, which needs the
     mariadb-lsp binary.
 
@@ -516,6 +517,9 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
             Defaults to none.
         events (list): Events to list on an event group figure. Defaults to none.
         sequences (list): Sequences to show. Defaults to none.
+        referenced (dict): Tables, views and sequences of the schemas the project references
+            (schemaDependencies in msm.project.json) to show, by schema, for example
+            {"sakila": ["film", "language"]}. Defaults to none.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
@@ -533,6 +537,7 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
         routines=kwargs.get("routines"),
         events=kwargs.get("events"),
         sequences=kwargs.get("sequences"),
+        referenced=kwargs.get("referenced"),
     )
     if lib.core.get_interactive_default():
         print(
@@ -569,6 +574,9 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
         events (list): Events to list on the diagram's event group figure, likewise. Defaults
             to none.
         sequences (list): Sequences to add. Defaults to none.
+        referenced (dict): Tables, views and sequences of the schemas the project references
+            (schemaDependencies in msm.project.json) to add, by schema, for example
+            {"sakila": ["film"]}. Defaults to none.
         keep_placed (bool): Whether figures that have a position keep it. Defaults to true.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
@@ -590,6 +598,7 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
         routines=kwargs.get("routines"),
         events=kwargs.get("events"),
         sequences=kwargs.get("sequences"),
+        referenced=kwargs.get("referenced"),
     )
     if lib.core.get_interactive_default():
         print(
@@ -604,7 +613,7 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
 # The diagram actions of edit_schema_diagram: the arguments each one needs
 # (the diagram's name, or the document set takes it from) and those it may
 # take besides
-_OBJECTS = {"tables", "views", "routines", "events", "sequences"}
+_OBJECTS = {"tables", "views", "routines", "events", "sequences", "referenced"}
 _DIAGRAM_ACTIONS = {
     "create": ({"name"}, _OBJECTS),
     "layout": ({"name"}, _OBJECTS | {"keep_placed"}),

@@ -973,6 +973,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         routines: Optional[list[str]] = None,
         events: Optional[list[str]] = None,
         sequences: Optional[list[str]] = None,
+        referenced: Optional[dict[str, list[str]]] = None,
         keep_placed: Optional[bool] = None,
         document: Optional[dict] = None,
         edits: Optional[list[dict]] = None,
@@ -987,7 +988,11 @@ def register_msm_tools(server, function_groups=()) -> None:
         in rows below, and every foreign key between two tables shown gets a
         connection. Views and sequences get a figure each, routines are
         listed on one routine group figure and events on one event group
-        figure, placed below the tables, without connections.
+        figure, placed below the tables, without connections. Tables,
+        views and sequences of the schemas the project references
+        (schemaDependencies) are shown only when named in referenced; a
+        foreign key into one of them gets a connection, as do the keys
+        between two of them.
 
         action layout adds tables, views, sequences, routines and events to
         a diagram and lays its figures out. With keep_placed (the default)
@@ -1006,7 +1011,8 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         action edit changes the stored diagram by edits, applied in order,
         all or nothing. Figures are named by the object they show (table,
-        view or sequence name; a REST object by its restObject path), a
+        view or sequence name, schema.name for one of a referenced schema;
+        a REST object by its restObject path), a
         note, image or group figure by its name, or any figure by its id;
         layers by name or id; a name more than one has is refused, naming
         their ids. Coordinates given and returned are page coordinates,
@@ -1038,6 +1044,10 @@ def register_msm_tools(server, function_groups=()) -> None:
             events: create, layout: events to list on the event group figure,
                 likewise.
             sequences: create, layout: sequences to show or add.
+            referenced: create, layout: tables, views and sequences of the
+                referenced schemas to show or add, by schema, e.g.
+                {"sakila": ["film", "language"]}; refused for a schema the
+                project does not reference.
             keep_placed: layout: whether figures that have a position keep
                 it (true by default).
             document: set: the msm-diagram/1 document: format "msm-diagram/1",
@@ -1048,7 +1058,8 @@ def register_msm_tools(server, function_groups=()) -> None:
                 left and top is placed by the layout action. By type:
                 "TableFigure" has table (and triggersExpanded, for the
                 card's section of the table's triggers), "ViewFigure" view,
-                "SequenceFigure" sequence, "RoutineGroupFigure" routines
+                "SequenceFigure" sequence; these three take schema for an
+                object of a referenced schema (left out: the project's own); "RoutineGroupFigure" routines
                 (names), "EventGroupFigure" events (names), "NoteFigure" text,
                 "ImageFigure" image (a data URL; left out, the figure keeps
                 the picture stored under its id), "RestObjectFigure"
@@ -1079,7 +1090,8 @@ def register_msm_tools(server, function_groups=()) -> None:
                 layer; null takes them off any layer; they stay where they
                 are on the page), set_connection (table, foreignKey and any
                 of visible, caption, middleSegmentOffset, drawSplit; the
-                foreign key needs a connection on the diagram).
+                foreign key needs a connection on the diagram; table is
+                schema.table for a referenced schema's).
             base_hash: set, edit: the diagram's hash the change was made
                 against.
             new_name: rename: the new name (surrounding whitespace is
@@ -1099,7 +1111,8 @@ def register_msm_tools(server, function_groups=()) -> None:
             ctx, schema_project_path, msm_modeling.edit_schema_diagram, action, diagram,
             **_kwargs(
                 tables=tables, views=views, routines=routines, events=events,
-                sequences=sequences, keep_placed=keep_placed, document=document,
+                sequences=sequences, referenced=referenced, keep_placed=keep_placed,
+                document=document,
                 edits=edits, base_hash=base_hash, new_name=new_name,
             ),
             lsp_path=_lsp_path(),

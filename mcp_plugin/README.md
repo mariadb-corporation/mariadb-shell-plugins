@@ -382,7 +382,10 @@ file a SOURCE directive of the script includes must be within the allowed paths.
 `msm.edit_schema_diagram`'s `create` and `layout` actions lay tables out in layers,
 a table a foreign key refers to above the tables referring to it; views (a figure
 each) and routines (listed on one routine group figure) go below the tables, without
-connections. Notes and images stay where they are. Both make the snapshot again
+connections. Tables, views and sequences of the schemas the project references
+(`schemaDependencies`) are shown when named in `referenced` (`{schema: [names]}`),
+and foreign keys into and between them get connections. Notes and images stay where
+they are. Both make the snapshot again
 first when the script changed since it was made. Its `edit` action moves, sizes and
 removes figures, adds notes, manages layers and sets connections by a list of edits,
 all or nothing, in page coordinates. Every diagram has a `hash` (in
