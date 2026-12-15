@@ -151,7 +151,8 @@ def store_api_key(
         str: The secret store key it was stored under.
 
     Raises:
-        DbaError: The key is empty.
+        DbaError: The key is empty, or the organization stored with the old
+            key could not be removed.
     """
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
@@ -162,8 +163,17 @@ def store_api_key(
     _shell().store_secret(name, key.strip())
     if organization:
         _shell().store_secret(org_name, organization)
-    else:
-        _delete_secret(org_name)
+    elif org_name in list(_shell().list_secrets()):
+        # deleted only where stored, and a failure raised: an old organization
+        # left behind would send the new key's requests to it
+        try:
+            _shell().delete_secret(org_name)
+        except Exception as e:  # noqa: BLE001 - the secret store's own error
+            raise DbaError(
+                f"The API key was stored, but the organization stored with the old key "
+                f"could not be removed ({e}); its requests would still go to that "
+                "organization. Store the key again, or delete it."
+            ) from e
     return name
 
 
@@ -250,7 +260,8 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
     context = check_context(context)
     prefix = f"{context}:{_KEY_NAME}:"
     org_prefix = f"{context}:{_ORGANIZATION_NAME}:"
-    names = _shell().list_secrets()
+    names = list(_shell().list_secrets())
+    stored = set(names)
     found = []
     for name in names:
         if not name.startswith(prefix):
@@ -259,7 +270,7 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
         vendor, _, project = rest.partition(":")
         entry = {"vendor": vendor, "project": project}
         # only stored ones are read: a miss costs the store an error
-        organization = _read_secret(org_prefix + rest) if org_prefix + rest in names else None
+        organization = _read_secret(org_prefix + rest) if org_prefix + rest in stored else None
         if organization:
             entry["organization"] = organization
         found.append(entry)

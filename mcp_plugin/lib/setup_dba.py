@@ -173,8 +173,8 @@ def menu_entries() -> list:
 
 def add_api_key() -> None:
     """Prompts for a vendor, a project and the key, and stores it."""
-    _, operations, _ = _dba()
-    listed = operations.list_vendors()
+    api_keys, operations, _ = _dba()
+    listed = operations.list_vendors(context=api_keys.CONTEXT_MCP)
     vendors = [vendor["name"] for vendor in listed]
     if not vendors:
         print("\nNo dba vendor plugin is installed.")

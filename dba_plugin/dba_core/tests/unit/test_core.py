@@ -300,6 +300,32 @@ def test_an_organization_is_stored_and_read_with_its_key(clean_api_keys):
         api_keys.store_api_key("stubcloud", "k", organization=5)
 
 
+def test_an_organization_that_cannot_be_removed_is_an_error(clean_api_keys, monkeypatch):
+    """A key stored anew without an organization must not keep the old one:
+    a failure to remove it is told, never taken for none stored."""
+    from mysqlsh.globals import shell
+
+    api_keys.store_api_key("stubcloud", "k1", organization="org-1")
+
+    class FailingDelete:
+        def __getattr__(self, name):
+            return getattr(shell, name)
+
+        def delete_secret(self, name):
+            raise RuntimeError("the credential helper failed")
+
+    monkeypatch.setattr(api_keys, "_shell", FailingDelete)
+    with pytest.raises(DbaError, match="could not be removed .the credential helper failed"):
+        api_keys.store_api_key("stubcloud", "k2")
+    monkeypatch.undo()
+    assert api_keys.read_credentials("stubcloud") == ("k2", "org-1")
+
+    # Nothing stored to remove: nothing is deleted, so nothing can fail
+    api_keys.store_api_key("stubcloud", "k3", "beta")
+    monkeypatch.setattr(api_keys, "_shell", FailingDelete)
+    api_keys.store_api_key("stubcloud", "k4", "beta")
+
+
 def test_api_key_names_are_checked(clean_api_keys):
     with pytest.raises(DbaError, match="The API key is empty"):
         api_keys.store_api_key("stubcloud", "  ")
