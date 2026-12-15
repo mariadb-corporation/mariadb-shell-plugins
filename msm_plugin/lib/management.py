@@ -2291,10 +2291,13 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
         return []
     written = _set_project_settings(schema_project_path, old, new, "copyrights" in settings, lsp_path)
     if old.get(references_lib.SETTING) != new.get(references_lib.SETTING):
-        written += [
-            path for path in lib.modeling.update_referenced_schemas(schema_project_path, lsp_path)
-            if path not in written
-        ]
+        try:
+            written += [
+                path for path in lib.modeling.update_referenced_schemas(schema_project_path, lsp_path)
+                if path not in written
+            ]
+        except (ValueError, OSError):
+            pass  # The settings are written; the next snapshot reads the references
     return written
 
 

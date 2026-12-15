@@ -723,7 +723,8 @@ def _linked_reference(
     if linked.snapshot_text is not None:
         try:
             document = diagrams.load_snapshot(linked.snapshot_text, linked.snapshot_file)
-        except diagrams.DamagedSnapshotError:
+        except ValueError:
+            # Damaged, or of another msm-schema version: outlined instead
             pass
     if document is None or document.get("source_hash") != read.hash:
         document = _build_schema_definition(linked, lsp_path)
@@ -902,7 +903,10 @@ def keeping_snapshot_current(schema_project_path: str, change: Callable[[], list
         entries = document.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
         for dependency, old_hash, lines in stored:
             entry = next((entry for entry in entries if _same_dependency(entry, dependency)), None)
-            read = _ReferenceSource.read(project, dependency)
+            try:
+                read = _ReferenceSource.read(project, dependency)
+            except (ValueError, OSError):
+                continue  # Left stale: the next snapshot reads it again
             if (
                 entry is not None and entry.get("source_hash") == old_hash
                 and read.text is not None and read.text.count("\n") == lines

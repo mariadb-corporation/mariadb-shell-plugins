@@ -389,3 +389,15 @@ def test_a_notice_change_keeps_a_reference_current(project, monkeypatch):
     assert {**after, "source_hash": None} == {**before, "source_hash": None}
     info = modeling.list_diagrams(project)["schema_definition"]
     assert info["current"] and info["referenced_schemas"][0]["current"]
+
+
+def test_stored_dependencies_are_read_leniently():
+    """A setting written before checked() (format 1 took any non-empty
+    string) or by hand never blocks the project: what checked() refuses is
+    left out."""
+    settings = {"schemaDependencies": ["sakila", "SAKILA", "bad ", 3, "a b", "a_b",
+                                       {"schema": "films", "project": "../f"}]}
+    assert [(d.schema, d.project) for d in references.dependencies(settings)] == [
+        ("sakila", None), ("a b", None), ("films", "../f")
+    ]
+    assert references.dependencies({"schemaDependencies": "sakila"}) == []

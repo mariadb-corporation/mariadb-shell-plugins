@@ -148,9 +148,29 @@ def checked(value, schema_name: Optional[str] = None) -> list:
 
 
 def dependencies(settings: dict) -> list:
-    """The project's dependencies, see checked(); the project's own schema
-    is not checked against them here (the settings' writer does)."""
-    return checked(settings.get(SETTING))
+    """The project's dependencies, see checked(), read leniently: the stored
+    setting may predate checked() (format 1 took any non-empty string) or be
+    edited by hand, and a dependency never blocks the project's own work. An
+    entry checked() refuses is left out, as is a later one of a schema or a
+    stored reference's file already listed. The project's own schema is not
+    checked against them here (the settings' writer does)."""
+    value = settings.get(SETTING)
+    found = []
+    for entry in value if isinstance(value, list) else []:
+        try:
+            found.append(checked(_entries_of(found) + [entry])[-1])
+        except ValueError:
+            continue
+    return found
+
+
+def _entries_of(found: list) -> list:
+    """The schemaDependencies entries of dependencies, for checked()."""
+    return [
+        dependency.schema if dependency.project is None
+        else {"schema": dependency.schema, "project": dependency.project}
+        for dependency in found
+    ]
 
 
 def links_projects(settings: dict) -> bool:
