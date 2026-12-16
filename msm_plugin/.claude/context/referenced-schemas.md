@@ -28,6 +28,10 @@ Part of the [msm_plugin context](../PROJECT_CONTEXT.md). Design and the user's d
 
 - `compare_schema(..., reference=name)` (`lib/live_compare.py`): `_reference_catalog` reads the dependency's entry (`references.find`) through `modeling.read_referenced_schema` (raising; `_referenced_schema` is its lenient wrapper for the snapshot) and makes it a catalog named after the dependency; expected `development` against `live` only, no substitutions, `needs()` says both server and project. A stored reference narrows `objects` to what it holds (`_held_objects`; routines, triggers and events none) and reads the server with `live_catalog(..., keys_within=held tables)` (keys between the tables it holds only, whichever `objects` reads, as `import_schema_reference`); a linked project compares every object, its substitutions' defaults put in (`_substituted`). A stored reference that differs gets the re-import hint.
 
+## Deployment check (`lib/reference_check.py`)
+
+- `management.deploy_schema(..., check_references)`: None takes msm.project.json's `checkReferences` (`reference_check.SETTING`, read by `reference_check.setting`, a bool, optional). Inside the deployment lock, after the version checks and before the backup and scripts, `reference_check.check_references` reads the version's catalog (`stored_release_catalog`: the msm-catalog/1 row of Section 160 of its release file, SOURCE directives expanded, substitutions applied; no binary), collects `referenced_objects` (foreign key targets into other schemas with their columns, views' `reads` of other schemas) and asks the server (`information_schema.COLUMNS` per schema, case ignored). Missing → ValueError naming each with what needs it, plus "Deploy the linked project ... first" for a linked dependency; logged as ERROR. Substitution values go into the parsed catalog (`live_compare._substituted`), never into the raw VIEW SQL (a quote in a value breaks its literals). The server's system schemas (mysql, sys, information_schema, performance_schema) are never required: the deploying account may not see them. A release without a catalog row: the returned warning is logged as WARNING and the deployment goes on. Routine, trigger and event bodies are not checked.
+
 ## Gotchas
 
 - A key into a schema with a table named like one of the project's own (`sakila.film` beside the project's `film`) needs lsp-server #79 for renames, column changes and index drops on the project's table; `edit --ops` has no flag for it.
@@ -38,5 +42,4 @@ Part of the [msm_plugin context](../PROJECT_CONTEXT.md). Design and the user's d
 
 1. VS Code extension: the table editor on stored references, the hand-off to a linked project, cards and diagram tools for referenced views and sequences, a compare action on a referenced schema (`compare_schema` with `reference`).
 2. ai-plugins: the schema-management skills (import a reference, keys into it).
-3. An optional deployment check (`check_references` on `deploy_schema`) refusing a deployment where a referenced schema or table is missing.
-4. `renameSchema` of a linked project updates the links of the projects naming it (today a warning).
+3. `renameSchema` of a linked project updates the links of the projects naming it (today a warning).

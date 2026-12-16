@@ -37,6 +37,7 @@ from typing import Optional
 import mysqlsh
 
 from msm_plugin.lib import online_alter as online_alter_lib
+from msm_plugin.lib import reference_check
 from msm_plugin.lib import references as references_lib
 from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
@@ -2112,6 +2113,7 @@ PROJECT_SETTING_KEYS = (
     "substitutions",
     "maxInlineSectionSize",
     "schemaDependencies",
+    reference_check.SETTING,
 )
 # The keys msm.project.json has, or had, that set_project_settings refuses, and why
 _UNSETTABLE_KEYS = {
@@ -2123,7 +2125,8 @@ _UNSETTABLE_KEYS = {
 }
 # Keys a project may go without: None given for one removes it
 _OPTIONAL_KEYS = (
-    "customLicense", "onlineAlter", "substitutions", "maxInlineSectionSize", "schemaDependencies"
+    "customLicense", "onlineAlter", "substitutions", "maxInlineSectionSize", "schemaDependencies",
+    reference_check.SETTING,
 )
 
 
@@ -2152,6 +2155,7 @@ def _checked_settings(current: dict, settings: dict) -> dict:
         raise ValueError("`license` must be a string.")
     if settings.get("customLicense") is not None and not isinstance(settings["customLicense"], str):
         raise ValueError("`customLicense` must be a string, or null to remove it.")
+    reference_check.setting(new)
     online_alter_lib.read_setting(new.get(online_alter_lib.SETTING), "the settings")
     get_substitution_definitions(new)
     lib.sections.get_max_inline_section_size(new)
@@ -2252,7 +2256,7 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
     """Changes settings of a project's msm.project.json.
 
     Only the keys given change; None removes an optional one (customLicense, onlineAlter,
-    substitutions, maxInlineSectionSize, schemaDependencies), so it takes
+    substitutions, maxInlineSectionSize, schemaDependencies, checkReferences), so it takes
     msm's default again. A value replaces the whole stored one: onlineAlter
     with its general values and its tables, copyrights the list of holders.
     Everything is checked first, and nothing is written when anything is
@@ -2276,7 +2280,9 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
             (placeholders ${copyright_notices}, ${copyright_holder},
             ${year}), onlineAlter?, substitutions?, maxInlineSectionSize?,
             schemaDependencies?: [a schema name (a stored reference) or
-            {schema, project} (a linked project), see lib/references.py]}.
+            {schema, project} (a linked project), see lib/references.py],
+            checkReferences?: whether deploy_schema checks the referenced
+            schemas by default (lib/reference_check.py)}.
         lsp_path: The MariaDB SQL language server binary to make the
             snapshot again with; None looks for it.
 
@@ -2677,6 +2683,7 @@ def deploy_schema(
     backup: bool = False,
     substitutions: dict = None,
     online_alter=None,
+    check_references: bool = None,
 ) -> str:
     """Deploys the database schema
 
@@ -2706,6 +2713,11 @@ def deploy_schema(
             false, or {enabled, maxRebuildBytes, galeraMaxBytes, nboLock,
             maxLockedBytes, lockWait, maxRetries, tables: {<table>: {...}}}). For a table the
             most specific value wins, and at the same level this one.
+        check_references (bool): Whether to check, before any script runs,
+            that the server has the other schemas' tables, views and columns
+            the version's foreign keys and views name (lib/reference_check),
+            refusing the deployment where one is missing. None takes the
+            project's `checkReferences` setting (default false).
 
     Returns:
         None
@@ -2723,6 +2735,8 @@ def deploy_schema(
         online_alter_settings = online_alter_lib.deployment_settings(
             project_settings, online_alter
         )
+        if check_references is None:
+            check_references = reference_check.setting(project_settings)
     except ValueError as e:
         lib.core.write_to_msm_schema_update_log("ERROR", str(e))
         raise
@@ -2845,6 +2859,18 @@ def deploy_schema(
                 )
                 lib.core.write_to_msm_schema_update_log("ERROR", err_msg)
                 raise Exception(err_msg)
+
+        if check_references:
+            try:
+                warning = reference_check.check_references(
+                    session, schema_project_path, project_settings, version, schema_name,
+                    substitution_values,
+                )
+            except ValueError as e:
+                lib.core.write_to_msm_schema_update_log("ERROR", str(e))
+                raise
+            if warning:
+                lib.core.write_to_msm_schema_update_log("WARNING", warning)
 
         # Log start of the
         if not schema_exists:

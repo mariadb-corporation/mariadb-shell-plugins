@@ -4,8 +4,8 @@ Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
 #198), 2026-12-15. PR 2 merged (plugins #200; vscode-extension #102).
 PR 3 split in two on 2026-12-16: 3a (writing references) merged
 (plugins #201); 3b (foreign keys into referenced schemas) merged
-(plugins #202). The drift side of compare_schema built 2026-12-16, see
-"After".
+(plugins #202). The drift side of compare_schema merged (plugins #203);
+the deployment check built 2026-12-16, see "After".
 
 ## Why
 
@@ -282,6 +282,20 @@ schema-management skills.
   - Linked projects: compared on all objects, their substitution
     placeholders replaced by their defaults; no hint.
 - An optional deployment check (`check_references` on `deploy_schema`) that
-  refuses a deployment where a referenced schema or table is missing.
+  refuses a deployment where a referenced schema or table is missing:
+  built, as follows (user decisions 2026-12-16).
+  - `check_references` on deploy_schema (shell, mcp); None takes the
+    project setting `checkReferences` (bool, default false).
+  - Source: the deployed version's msm-catalog/1 row in Section 160 of its
+    release file, substitutions applied (no mariadb-lsp): foreign keys into
+    other schemas (schema, table, columns) and the other schemas' tables
+    and views that views read (`reads`). Routines and triggers not checked.
+  - Checked inside the deployment lock, after the version checks, before
+    any script runs: the schema, each table or view, the key columns
+    (information_schema.COLUMNS, names case ignored).
+  - Missing: refused, listing each with what needs it; a missing schema
+    that is a linked project names that project to deploy first; logged.
+  - A release without a catalog row: a WARNING in the update log, the
+    deployment goes on.
 - `renameSchema` of a linked project updates the links of the projects
   that name it (today: a warning).

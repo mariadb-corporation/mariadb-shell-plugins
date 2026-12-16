@@ -1333,7 +1333,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         """Changes settings of a schema project's msm.project.json.
 
         Only the keys given change; null removes an optional one (customLicense, onlineAlter,
-        substitutions, maxInlineSectionSize, schemaDependencies), so it takes
+        substitutions, maxInlineSectionSize, schemaDependencies, checkReferences), so it takes
         msm's default again. Each value replaces the stored one as a whole:
         read the settings with msm.get_project_information, change them, send
         the keys back. Everything is checked first; nothing is written when
@@ -1368,6 +1368,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                     objects stored in development/references/<name>.sql)
                     or {schema, project} (another MSM project, its path
                     relative to this one, read from there).
+                checkReferences: true makes msm.deploy_schema check the
+                    referenced schemas' tables and columns before it runs
+                    the scripts (its check_references, which overrides it).
                 schemaName and schemaFileName cannot be changed, nor
                 formatVersion, which msm writes.
             schema_project_path: The path to the schema project. Defaults to
@@ -1476,6 +1479,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             backup_directory: Optional[str] = None,
             backup: bool = False,
             online_alter: Optional[dict] = None,
+            check_references: Optional[bool] = None,
         ) -> Optional[str]:
             """Deploys a version of a database schema onto an open connection.
 
@@ -1506,6 +1510,15 @@ def register_msm_tools(server, function_groups=()) -> None:
                     Galera NBO), maxLockedBytes (largest table for
                     a step that blocks writes), lockWait (seconds per
                     attempt), maxRetries, tables ({<table>: {the same keys}}).
+                check_references: Whether to check, before any script runs,
+                    that the server has the other schemas' tables, views and
+                    columns the version's foreign keys and views name (from
+                    the release's catalog), refusing the deployment with
+                    what is missing (and the linked project to deploy
+                    first). The scripts run with foreign key checks off, so
+                    without it a missing referenced table is only found
+                    later. Defaults to the project's `checkReferences`
+                    setting (msm.set_project_settings), false where unset.
 
             Returns:
                 A message describing what was deployed.
@@ -1527,6 +1540,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                             backup_directory=backup_directory,
                             backup=backup,
                             online_alter=online_alter,
+                            check_references=check_references,
                         ),
                     )
 

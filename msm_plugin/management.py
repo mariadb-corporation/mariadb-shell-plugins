@@ -810,6 +810,11 @@ def deploy_schema(**kwargs) -> str:
             {"maxRebuildBytes": 1073741824} or {"enabled": false}. The keys
             are enabled, maxRebuildBytes, galeraMaxBytes, nboLock,
             maxLockedBytes, lockWait, maxRetries and tables (per table, the same keys but tables).
+        check_references (bool): Whether to check first that the server has the other schemas'
+            tables, views and columns the version's foreign keys and views name, refusing the
+            deployment where one is missing (Section 010 turns the foreign key checks off, so
+            without it the deployment succeeds without them). Defaults to the project's
+            `checkReferences` setting, false where it has none.
         session (object): The database session to use.
 
     Returns:
@@ -821,6 +826,7 @@ def deploy_schema(**kwargs) -> str:
     backup = kwargs.get("backup", False)
     substitutions = kwargs.get("substitutions", None)
     online_alter = kwargs.get("online_alter", None)
+    check_references = kwargs.get("check_references", None)
     session = lib.core.get_current_session(kwargs.get("session", None))
 
     return lib.management.deploy_schema(
@@ -831,6 +837,7 @@ def deploy_schema(**kwargs) -> str:
         backup=backup,
         substitutions=substitutions,
         online_alter=online_alter,
+        check_references=check_references,
     )
 
 
@@ -909,7 +916,7 @@ def set_project_settings(settings: dict, **kwargs) -> list:
     """Changes settings of a schema project's msm.project.json
 
     Only the keys given change; null removes an optional one (customLicense, onlineAlter,
-    substitutions, maxInlineSectionSize, schemaDependencies). A value replaces
+    substitutions, maxInlineSectionSize, schemaDependencies, checkReferences). A value replaces
     the stored one as a whole. Everything is checked first, and nothing is
     written when anything is refused. Changed copyright years, holders or a
     changed license are brought into the notices and license blocks of the
@@ -923,7 +930,9 @@ def set_project_settings(settings: dict, **kwargs) -> list:
             ${year}), onlineAlter, substitutions, maxInlineSectionSize,
             schemaDependencies (the schemas the project's objects reference, each
             a schema name, whose objects are stored in development/references, or
-            {schema, project} linking another MSM project by its relative path).
+            {schema, project} linking another MSM project by its relative path),
+            checkReferences (true: msm.deploySchema checks the referenced schemas'
+            tables and columns before it runs the scripts).
             schemaName and schemaFileName cannot be changed here;
             msm.renameSchema renames the schema.
         **kwargs: Additional options.

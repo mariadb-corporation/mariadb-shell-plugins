@@ -164,18 +164,22 @@ class _Project:
         return read_path, content
 
 
-def _view_rows(project: _Project, skip_formats=()) -> list:
-    """The rows of the diagrams VIEW, as Section 160 has them, without those
-    of skip_formats."""
-    section = project.sections.get(DIAGRAMS_SECTION_ID)
+def view_rows(sections: dict, folder: str, skip_formats=(), read=source.read_include) -> list:
+    """The rows of the diagrams VIEW, as Section 160 of a script (its
+    get_script_sections) has them, its SOURCE directives read from folder,
+    without those of skip_formats."""
+    section = sections.get(DIAGRAMS_SECTION_ID)
     if section is None:
         return []
     content = section["sql_content"]
     if source.contains_source_directive(content):
-        content = source.expand_source_directives(
-            content, project.development, read=project.read
-        )[0]
+        content = source.expand_source_directives(content, folder, read=read)[0]
     return diagrams.parse_view_sql(content, skip_formats)
+
+
+def _view_rows(project: _Project, skip_formats=()) -> list:
+    """The rows of the project's diagrams VIEW, without those of skip_formats."""
+    return view_rows(project.sections, project.development, skip_formats, project.read)
 
 
 def _view_own_rows(rows: list) -> list:
