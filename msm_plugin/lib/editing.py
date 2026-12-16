@@ -823,24 +823,54 @@ class EditPlan:
         }
 
 
+def _key_signature(foreign_key: dict) -> tuple:
+    target = foreign_key.get("references") or {}
+
+    def lower(names) -> tuple:
+        return tuple(str(name).lower() for name in names or [])
+
+    return (str(target.get("schema") or "").lower(), str(target.get("table") or "").lower(),
+            lower(foreign_key.get("columns")), lower(target.get("columns")))
+
+
 def referenced_schemas_request(project, binary: str, edits: list, schema_name: str,
-                               snapshot: Optional[dict] = None) -> list:
+                               snapshot: Optional[dict] = None,
+                               pending: Optional[dict] = None) -> list:
     """The edit request's `referenced_schemas` for edits of the project's
-    own script: the snapshot's entries (references.edit_request_entries)
-    where the binary takes them and the project has dependencies; [] else.
+    own script: the entries of the project's dependencies, made current
+    (modeling._refresh_references), as references.edit_request_entries
+    gives them, where the binary takes them; [] else.
 
     Args:
         snapshot: The snapshot's document where the caller has it; None
             reads the snapshot file.
+        pending: {lower-case schema: tables} of stored references the same
+            change writes, as they will be.
 
     Raises:
-        ValueError: For a foreign key the edits add into a schema the
-            project does not refer to, and one into a schema it refers to
-            where the binary cannot look its tables up.
+        ValueError: For a foreign key the edits add (one the snapshot's
+            table has already is kept as it is) into a schema the project
+            does not refer to, and one into a schema it refers to where the
+            binary cannot look its tables up.
     """
+    if snapshot is None and project.snapshot_text is not None:
+        try:
+            snapshot = diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
+        except diagrams.DamagedSnapshotError:
+            # Warned about where the project's rows are read
+            snapshot = None
+    existing = {}
+    for table in (snapshot or {}).get("tables") or []:
+        if isinstance(table, dict):
+            existing.setdefault(str(table.get("name")).lower(), set()).update(
+                _key_signature(key) for key in table.get("foreign_keys") or []
+                if isinstance(key, dict)
+            )
     dependencies = references.dependencies(project.settings)
     takes = lsp.takes_referenced_schemas(binary)
     for table, key, target in references.keys_into_other_schemas(edits, schema_name):
+        if _key_signature(key) in existing.get(str(table).lower(), ()):
+            continue
         if not any(diagrams.same_name(dependency.schema, target) for dependency in dependencies):
             raise ValueError(
                 f"{references.key_label(table, key)}, a schema the project does not refer "
@@ -855,18 +885,23 @@ def referenced_schemas_request(project, binary: str, edits: list, schema_name: s
             )
     if not dependencies or not takes:
         return []
-    if snapshot is None and project.snapshot_text is not None:
-        try:
-            snapshot = diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
-        except diagrams.DamagedSnapshotError:
-            # Warned about where the project's rows are read
-            snapshot = None
-    return references.edit_request_entries(snapshot, schema_name)
+    # The snapshot's entries may be behind: a reference file or a linked
+    # project changed since it was made
+    current = {}
+    modeling._refresh_references(project, current, snapshot, binary)
+    pending = pending or {}
+    entries = [
+        {**entry, "tables": pending[str(entry.get("name")).lower()]}
+        if str(entry.get("name")).lower() in pending else entry
+        for entry in current.get(diagrams.REFERENCED_SCHEMAS_MEMBER) or []
+    ]
+    return references.edit_request_entries(
+        {diagrams.REFERENCED_SCHEMAS_MEMBER: entries}, schema_name)
 
 
 def plan_edit(
     project, binary: str, edits: list, check: Callable = None, outline: dict = None,
-    snapshot: Optional[dict] = None,
+    snapshot: Optional[dict] = None, pending: Optional[dict] = None,
 ) -> EditPlan:
     """Works out what edits change, writing nothing.
 
@@ -878,6 +913,8 @@ def plan_edit(
         outline: modeling.outline of the project, where the caller has it,
             for placing new objects.
         snapshot: The snapshot's document, where the caller has it, for
+            referenced_schemas_request.
+        pending: The stored references the same change writes, for
             referenced_schemas_request.
     """
     schema_project_path = project.path
@@ -891,7 +928,8 @@ def plan_edit(
     # ALTER TABLE of its own in a deployment, maybe a table copy of its own
     if lsp.merges_alters(binary):
         request["merge_alters"] = True
-    referenced = referenced_schemas_request(project, binary, edits, schema_name, snapshot)
+    referenced = referenced_schemas_request(project, binary, edits, schema_name, snapshot,
+                                            pending)
     if referenced:
         request["referenced_schemas"] = referenced
     result = lsp.edit(binary, script, project.development, request)

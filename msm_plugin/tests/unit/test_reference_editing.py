@@ -582,7 +582,10 @@ def test_an_older_binary_is_refused_for_a_referenced_schemas_key(project, monkey
     project_ = modeling._Project.load(project)
     with pytest.raises(ValueError, match="cannot look up the tables of another schema"):
         editing.referenced_schemas_request(
-            project_, "mariadb-lsp", [key_edit("sakila", "film", "film_id")], "shop")
+            project_, "mariadb-lsp", [key_edit("sakila", "language", "language_id")], "shop")
+    # The key orders has already is kept
+    assert editing.referenced_schemas_request(
+        project_, "mariadb-lsp", [key_edit("sakila", "film", "film_id")], "shop") == []
     # A key in the project's own schema needs nothing
     assert editing.referenced_schemas_request(
         project_, "mariadb-lsp", [key_edit("SHOP", "orders", "id")], "shop") == []
@@ -596,3 +599,38 @@ def test_a_reference_keeps_its_foreign_keys_between_its_own_tables(project):
             project, [rental("shop", "orders", "id", name="sakila.rental")],
             lsp_path=REFERENCED_LSP)
     assert project_files(project) == before
+
+
+@needs_referenced_lsp
+def test_a_key_may_refer_to_a_table_the_same_call_adds_to_the_reference(project):
+    result = statement_changes.apply_statements(
+        project, [rental(table="actor", column="actor_id"),
+                  "CREATE TABLE sakila.actor (actor_id SMALLINT UNSIGNED NOT NULL PRIMARY KEY)"],
+        lsp_path=REFERENCED_LSP,
+    )
+    assert [e["action"] for e in result["statements"]] == ["added", "added"]
+    assert "CREATE TABLE `actor`" in reference_text(project)
+
+
+@needs_referenced_lsp
+def test_a_key_may_refer_to_a_table_the_snapshot_does_not_have_yet(project):
+    path = references.reference_file(os.path.join(project, "development"), "sakila")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\nCREATE TABLE `actor` (`actor_id` SMALLINT UNSIGNED NOT NULL PRIMARY KEY);\n")
+    result = statement_changes.apply_statements(
+        project, [rental(table="actor", column="actor_id")], lsp_path=REFERENCED_LSP)
+    assert result["statements"][0]["action"] == "added"
+
+
+@needs_referenced_lsp
+def test_a_key_the_table_has_already_is_kept_without_a_dependency(tmp_path, monkeypatch):
+    table = rental("world", "city", "id")
+    path = new_project(tmp_path, "shop", table + ";")
+    modeling.update_schema_definition(path, lsp_path=REFERENCED_LSP)
+    changed = table.replace("PRIMARY KEY, ", "PRIMARY KEY, `note` INT, ")
+    result = statement_changes.apply_statements(path, [changed], lsp_path=REFERENCED_LSP)
+    assert result["statements"][0]["action"] == "replaced"
+    # An older binary too
+    monkeypatch.setattr(lsp, "takes_referenced_schemas", lambda binary: False)
+    statement_changes.apply_statements(
+        path, [changed.replace("`note` INT", "`note` BIGINT")], lsp_path=REFERENCED_LSP)

@@ -268,12 +268,20 @@ def change_statements(
         project = moved
         outlined = modeling.outline(project, binary) if rest is not None else None
 
+    # The references first: the project's foreign keys may point at the
+    # tables they get
+    reference_texts = {}
+    for statements in by_reference.values():
+        path, old, new = statements.plan(project, binary)
+        if new != old:
+            reference_texts[path] = (old, new)
     parts, plan = [], None
     if sent:
         plan = editing.plan_edit(
             project, binary, sent,
             editing.refusing_unconfirmed_drops(dropped_columns) if read else None, outlined,
-            snapshot,
+            snapshot, {statements.dependency.schema.lower(): statements.tables
+                       for statements in by_reference.values()},
         )
         parts.append(plan.spans)
     if rest is not None:
@@ -282,10 +290,7 @@ def change_statements(
     texts, outline = editing.merged_texts(*parts), None
     if plan is not None:
         texts, outline = plan.finish(texts, outline_holds=rest is None)
-    for statements in by_reference.values():
-        path, old, new = statements.plan(project, binary)
-        if new != old:
-            texts[path] = (old, new)
+    texts.update(reference_texts)
     rows, written, after_outline = editing.write_texts(
         project, texts, lsp_path, outline,
         plan.follow_renames if plan is not None else None,

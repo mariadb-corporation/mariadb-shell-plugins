@@ -435,6 +435,7 @@ class ReferenceStatements:
             file lacks is not).
         notes: The binary's notes once planned, each with schema and its
             edit numbered as the call numbers it.
+        tables: The file's tables once planned (None before).
     """
 
     def __init__(self, dependency: references.Dependency):
@@ -442,6 +443,7 @@ class ReferenceStatements:
         self.reads, self.drops = [], []
         self.entries, self.dropped, self.notes = [], [], []
         self._edits, self._numbers, self._reference = [], [], None
+        self.tables = None
 
     def prepare(self, project, binary: str, snapshot: Optional[dict], where,
                 creates: int) -> None:
@@ -481,6 +483,7 @@ class ReferenceStatements:
         project as it is now (its copyright years moved)."""
         reference = _reread(self._reference, project)
         if not self._edits:
+            self.tables = reference.objects(binary)["tables"]
             return reference.path, reference.old, reference.old
         new, answer, after = reference.plan(
             binary, self._edits, f"The statements of `{self.dependency.schema}`"
@@ -490,6 +493,7 @@ class ReferenceStatements:
             entry["line"] = editing._object_place(
                 reference.development, after, entry["kind"], entry["name"]
             )[1]
+        self.tables = after["tables"]
         self.notes = [{**note, "schema": self.dependency.schema}
                       for note in editing._renumbered(answer, self._numbers)["notes"]]
         return reference.path, reference.old, new

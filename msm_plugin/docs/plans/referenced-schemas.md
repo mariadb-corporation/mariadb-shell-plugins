@@ -228,10 +228,15 @@ As built (2026-12-16):
   sends the snapshot's `referenced_schemas` entries, reduced to the names
   of the schemas, tables and columns (`references.edit_request_entries`),
   where the binary says `"referenced_schemas": true` and the project has
-  dependencies. Stored references and linked projects alike.
+  dependencies. Stored references and linked projects alike. The entries
+  are made current first (`modeling._refresh_references`: a reference
+  file or a linked project changed since the snapshot), and a
+  `set_schema_statements` call plans its references' statements first, so
+  a key may point at a table the same call adds to a reference.
 - Refused before the binary runs, for a key that an `add_foreign_key`,
   `add_table` or `replace_table` adds with a qualified target other than
-  the project's own schema: a schema that is no dependency ("add `x` to
+  the project's own schema (a key the snapshot's table has already is
+  kept as it is, as the binary keeps it): a schema that is no dependency ("add `x` to
   the project's schemaDependencies setting"), and, for a dependency, a
   binary without the flag ("update mariadb-lsp"). A target the entry
   lacks (table or column) is the binary's `unknown-object`.
