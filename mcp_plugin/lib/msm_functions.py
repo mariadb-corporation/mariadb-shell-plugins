@@ -1820,7 +1820,11 @@ def register_msm_tools(server, function_groups=()) -> None:
                 where expected is one, snapshot_current: whether the
                 project's snapshot matches its development script (where a
                 side is development; when false, run
-                msm.update_schema_definition first), partial: true where
+                msm.update_schema_definition first), source_hash: the
+                source_hash of the development side compared (the snapshot
+                as it is; with reference the stored reference file's hash
+                or the linked project's development hash), left out where
+                no side is development, partial: true where
                 objects was given (merge it into a full comparison by
                 object), reference: {name, origin: file or project,
                 project: the linked project's folder as stored} where

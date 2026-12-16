@@ -162,8 +162,8 @@ def _json(text: str, schema: str) -> dict:
 
 
 def _project_catalog(schema_project_path: str) -> tuple:
-    """(catalog, whether the snapshot it is made from is current) of a
-    project's development snapshot.
+    """(catalog, whether the snapshot it is made from is current, the
+    snapshot's source_hash) of a project's development snapshot.
 
     Raises:
         ValueError: Where the project has no snapshot.
@@ -178,6 +178,7 @@ def _project_catalog(schema_project_path: str) -> tuple:
     return (
         diagrams.catalog_document(snapshot["document"]),
         modeling._snapshot_is_current(project, snapshot),
+        snapshot["document"].get("source_hash"),
     )
 
 
@@ -250,9 +251,11 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
 
 def _reference_catalog(project, dependency: references.Dependency,
                        lsp_path: Optional[str]) -> tuple:
-    """(catalog, warnings) of one of a project's referenced schemas: its
-    development state, read now as the project's snapshot reads it (the
-    snapshot's entry where that is current). Nothing is written.
+    """(catalog, warnings, source_hash) of one of a project's referenced
+    schemas: its development state, read now as the project's snapshot
+    reads it (the snapshot's entry where that is current). Nothing is
+    written. The source_hash is the entry's: of a stored reference's file,
+    or a linked project's development hash (its snapshot's when current).
 
     Raises:
         ValueError: For a stored reference without its file, or one that
@@ -290,7 +293,7 @@ def _reference_catalog(project, dependency: references.Dependency,
         ))
         if values:
             catalog = _substituted(catalog, values)
-    return _without_own_objects(catalog), list(warnings)
+    return _without_own_objects(catalog), list(warnings), entry.get("source_hash")
 
 
 def _held_objects(catalog: dict, objects: Optional[dict]) -> dict:
@@ -447,7 +450,11 @@ def compare_schema(
         server or None, expected_version: the release compared with where
         expected is one, snapshot_current: whether the project's snapshot
         was made from its development script as it is (where a side is
-        `development`), partial: True with objects, diff:
+        `development`), source_hash: the source_hash of the development
+        side compared (the project's snapshot, as current or not; with
+        reference the entry's: the stored reference's file, the linked
+        project's development hash), left out without one, partial: True
+        with objects, diff:
         schema_diff.compare_catalogs' result without its `uncertain`,
         `added` being what only the actual side has, equal: diff.equal,
         uncertain: the texts that may only be written differently (a
@@ -525,7 +532,9 @@ def compare_schema(
     # A stored reference's tables keep their keys between the tables it holds
     keys_within = None
     if dependency is not None:
-        reference_catalog, warnings = _reference_catalog(project, dependency, lsp_path)
+        reference_catalog, warnings, reference_hash = _reference_catalog(
+            project, dependency, lsp_path
+        )
         if stored_reference:
             objects = _held_objects(reference_catalog, objects)
             keys_within = {
@@ -558,6 +567,7 @@ def compare_schema(
         result["partial"] = True
     if dependency is not None:
         result["reference"] = {"name": dependency.schema, "origin": dependency.origin}
+        result["source_hash"] = reference_hash
         if dependency.project is not None:
             result["reference"]["project"] = dependency.project
     listed = live_schema.listing(session, schema) if actual == "live" else None
@@ -576,7 +586,9 @@ def compare_schema(
         if side == "development":
             # What msm warns about on its way to the snapshot (a damaged file) is told too
             with modeling.collected_warnings() as collected:
-                catalog, result["snapshot_current"] = _project_catalog(schema_project_path)
+                catalog, result["snapshot_current"], result["source_hash"] = _project_catalog(
+                    schema_project_path
+                )
             warnings.extend(collected)
             if not result["snapshot_current"]:
                 warnings.append(

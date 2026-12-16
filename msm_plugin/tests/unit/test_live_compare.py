@@ -34,6 +34,7 @@ import copy
 import pytest
 
 from msm_plugin.lib import diagrams, live_compare, live_schema, lsp, management, modeling
+from msm_plugin.lib import references
 from msm_plugin.lib import schema_diff
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
@@ -647,6 +648,8 @@ def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
         assert "1 view SELECT(s)" in warning and "`canonical` command" in warning
     assert result["expected"] == result["expected_version"] == "1.0.0"
     assert result["actual"] == "live" and "partial" not in result
+    # Deployed against live has no development side
+    assert "source_hash" not in compare(session, "deployed")
     assert compare(session, "development", schema_project_path=path)["snapshot_current"] is True
 
 
@@ -712,6 +715,8 @@ def test_a_stale_snapshot_is_told(deployed):
         helpers.write_section_unchecked(dev_file, "140", before)
     # The snapshot is compared as it is: the new table is not in it
     assert result["snapshot_current"] is False and result["equal"] is True
+    # The hash of what was compared: the snapshot's, not the script's now
+    assert result["source_hash"] == helpers.snapshot_file(path)["source_hash"]
     assert any("snapshot is not current" in warning for warning in result["warnings"])
 
 
@@ -987,6 +992,7 @@ def test_two_versions_of_the_project_compare_without_a_server(deployed):
     # The release moved the development script on to 1.1.0 without a change
     assert result["expected"] == "1.0.0" and result["actual"] == "development"
     assert result["version"] is None and result["snapshot_current"] is True
+    assert result["source_hash"] == helpers.snapshot_file(path)["source_hash"]
     assert result["equal"] is True and result["uncertain"] == []
     dev_file = management.get_schema_development_file_path(path)
     before = management.get_file_section(dev_file, "140")["sql_content"]
@@ -1123,6 +1129,10 @@ def test_a_stored_reference_is_compared_on_what_it_holds(deployed, tmp_path):
     assert result["schema"] == SCHEMA and "partial" not in result
     assert (result["expected"], result["actual"]) == ("development", "live")
     assert result["reference"] == {"name": SCHEMA, "origin": "file"}
+    # The hash of the reference file it read, as the snapshot's entry has it
+    project = modeling._Project.load(path)
+    (dependency,) = references.dependencies(project.settings)
+    assert result["source_hash"] == modeling._ReferenceSource.read(project, dependency).hash
     assert live_compare.summary_lines(result)[0].startswith(
         f"The schema `{SCHEMA}` (version 1.0.0) compared with the project's stored reference "
         f"of `{SCHEMA}`"
@@ -1180,6 +1190,7 @@ def test_a_linked_project_is_compared_on_all_its_objects(deployed, tmp_path):
     result = compare_reference(session, path)
     assert result["equal"] is True
     assert result["reference"] == {"name": SCHEMA, "origin": "project", "project": linked}
+    assert result["source_hash"] == modeling.current_source_hash(linked)
     assert not any("import_schema_reference" in warning for warning in result["warnings"])
     assert f"compared with the linked project `{linked}`" in live_compare.summary_lines(result)[0]
     session.run_sql(f"USE `{SCHEMA}`")
