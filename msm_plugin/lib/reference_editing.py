@@ -233,14 +233,11 @@ class ReferenceFile:
                     f"Edit {index + 1} (`{edit['op']}`): the stored reference of "
                     f"`{self.dependency.schema}` holds tables, sequences and views only."
                 )
-        for table, key in references.foreign_key_targets(edits):
-            target = references.target_schema(key)
-            if target is not None and not diagrams.same_name(target, self.dependency.schema):
-                raise ValueError(
-                    f"{editing.key_label(table, key)}: the stored reference of "
-                    f"`{self.dependency.schema}` keeps the foreign keys between its own "
-                    "tables only."
-                )
+        for table, key, _ in references.keys_into_other_schemas(edits, self.dependency.schema):
+            raise ValueError(
+                f"{references.key_label(table, key)}: the stored reference of "
+                f"`{self.dependency.schema}` keeps the foreign keys between its own tables only."
+            )
         editing.check_edit_request(binary, edits)
 
     def plan(self, binary: str, edits: list, where: str = "The edits") -> tuple:

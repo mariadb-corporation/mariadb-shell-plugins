@@ -666,15 +666,17 @@ def edit_schema(
             return reference_editing.edit_reference(
                 schema_project_path, settings, schema, edits, base_hash, lsp_path
             )
-    project, _ = _project_at(
+    project, rows = _project_at(
         schema_project_path, base_hash, lsp_path, base_hash_optional=False, need_rows=False,
     )
+    snapshot = modeling._schema_row(rows or [])
     binary = lsp.require_lsp(lsp_path)
     # Refused before anything is written, the copyright years included. The
     # binary refuses names that went.
     check_edit_request(binary, edits)
     project = move_years(project)
-    plan = plan_edit(project, binary, edits)
+    plan = plan_edit(project, binary, edits,
+                     snapshot=snapshot["document"] if snapshot is not None else None)
     # The binary's outline of the texts it edited is the outline of the
     # files as written (Section 160 blanked as in the request); an older
     # answer without it has the binary run again.
@@ -821,18 +823,15 @@ class EditPlan:
         }
 
 
-def key_label(table, foreign_key: dict) -> str:
-    """A foreign key and its target in another schema, for a message."""
-    target = foreign_key.get("references") or {}
-    name = foreign_key.get("name")
-    return (f"The foreign key {f'`{name}` ' if name else ''}of `{table}` refers to "
-            f"`{target.get('schema')}`.`{target.get('table')}`")
-
-
-def referenced_schemas_request(project, binary: str, edits: list, schema_name: str) -> list:
+def referenced_schemas_request(project, binary: str, edits: list, schema_name: str,
+                               snapshot: Optional[dict] = None) -> list:
     """The edit request's `referenced_schemas` for edits of the project's
     own script: the snapshot's entries (references.edit_request_entries)
     where the binary takes them and the project has dependencies; [] else.
+
+    Args:
+        snapshot: The snapshot's document where the caller has it; None
+            reads the snapshot file.
 
     Raises:
         ValueError: For a foreign key the edits add into a schema the
@@ -841,32 +840,33 @@ def referenced_schemas_request(project, binary: str, edits: list, schema_name: s
     """
     dependencies = references.dependencies(project.settings)
     takes = lsp.takes_referenced_schemas(binary)
-    for table, key in references.foreign_key_targets(edits):
-        target = references.target_schema(key)
-        if target is None or diagrams.same_name(target, schema_name):
-            continue
+    for table, key, target in references.keys_into_other_schemas(edits, schema_name):
         if not any(diagrams.same_name(dependency.schema, target) for dependency in dependencies):
             raise ValueError(
-                f"{key_label(table, key)}, a schema the project does not refer to: add "
-                f"`{target}` to the project's schemaDependencies setting (msm.import_schema_"
-                "reference stores its tables from a server), then make the change."
+                f"{references.key_label(table, key)}, a schema the project does not refer "
+                f"to: add `{target}` to the project's schemaDependencies setting (msm.import_"
+                "schema_reference stores its tables from a server), then make the change."
             )
         if not takes:
             raise ValueError(
-                f"{key_label(table, key)}, and the MariaDB SQL language server's binary "
-                f"`{binary}` cannot look up the tables of another schema (lsp-server #78). "
-                f"Update {lsp.LSP_BINARY_NAME}, or the MariaDB Shell, which comes with it."
+                f"{references.key_label(table, key)}, and the MariaDB SQL language server's "
+                f"binary `{binary}` cannot look up the tables of another schema (lsp-server "
+                f"#78). Update {lsp.LSP_BINARY_NAME}, or the MariaDB Shell, which comes with it."
             )
     if not dependencies or not takes:
         return []
-    snapshot = modeling._schema_row(modeling._rows(project))
-    return [entry for entry in
-            references.edit_request_entries(snapshot["document"] if snapshot else None)
-            if not diagrams.same_name(entry["name"], schema_name)]
+    if snapshot is None and project.snapshot_text is not None:
+        try:
+            snapshot = diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
+        except diagrams.DamagedSnapshotError:
+            # Warned about where the project's rows are read
+            snapshot = None
+    return references.edit_request_entries(snapshot, schema_name)
 
 
 def plan_edit(
-    project, binary: str, edits: list, check: Callable = None, outline: dict = None
+    project, binary: str, edits: list, check: Callable = None, outline: dict = None,
+    snapshot: Optional[dict] = None,
 ) -> EditPlan:
     """Works out what edits change, writing nothing.
 
@@ -877,6 +877,8 @@ def plan_edit(
         check: Called with the binary's answer; refuses the edits by raising.
         outline: modeling.outline of the project, where the caller has it,
             for placing new objects.
+        snapshot: The snapshot's document, where the caller has it, for
+            referenced_schemas_request.
     """
     schema_project_path = project.path
     script, _ = modeling._outline_input(project)
@@ -889,7 +891,7 @@ def plan_edit(
     # ALTER TABLE of its own in a deployment, maybe a table copy of its own
     if lsp.merges_alters(binary):
         request["merge_alters"] = True
-    referenced = referenced_schemas_request(project, binary, edits, schema_name)
+    referenced = referenced_schemas_request(project, binary, edits, schema_name, snapshot)
     if referenced:
         request["referenced_schemas"] = referenced
     result = lsp.edit(binary, script, project.development, request)

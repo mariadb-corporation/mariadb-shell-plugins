@@ -498,14 +498,20 @@ needs_referenced_lsp = pytest.mark.skipif(
     reason="no mariadb-lsp binary that takes referenced_schemas (MSM_TEST_LSP names one)",
 )
 
-RENTAL = ("CREATE TABLE `rental` (`id` INT NOT NULL PRIMARY KEY, "
+RENTAL = ("CREATE TABLE {name} (`id` INT NOT NULL PRIMARY KEY, "
           "`film_id` SMALLINT UNSIGNED NOT NULL, "
           "CONSTRAINT `fk_rental_film` FOREIGN KEY (`film_id`) "
           "REFERENCES `{schema}`.`{table}` (`{column}`))")
 
 
-def rental(schema="sakila", table="film", column="film_id") -> str:
-    return RENTAL.format(schema=schema, table=table, column=column)
+def rental(schema="sakila", table="film", column="film_id", name="`rental`") -> str:
+    return RENTAL.format(schema=schema, table=table, column=column, name=name)
+
+
+def key_edit(schema: str, table: str, column: str, into: str = "orders") -> dict:
+    return {"op": "add_foreign_key", "table": into, "foreign_key": {
+        "columns": [column], "references": {"schema": schema, "table": table,
+                                            "columns": [column]}}}
 
 
 def test_the_request_takes_names_of_tables_and_columns_only():
@@ -515,21 +521,24 @@ def test_the_request_takes_names_of_tables_and_columns_only():
                      "columns": [{"name": "film_id", "type": "INT"}]}]},
         {"origin": "file", "tables": []},
     ]}
-    assert references.edit_request_entries(document) == [
+    assert references.edit_request_entries(document, "shop") == [
         {"name": "sakila", "tables": [{"name": "film", "columns": [{"name": "film_id"}]}]}]
-    assert references.edit_request_entries(None) == []
+    # Never the schema the request is of
+    assert references.edit_request_entries(document, "SAKILA") == []
+    assert references.edit_request_entries(None, "shop") == []
 
 
-def test_the_foreign_keys_edits_add_are_found():
+def test_the_foreign_keys_edits_add_into_other_schemas_are_found():
     key = {"name": "fk", "columns": ["a"], "references": {"schema": "s", "table": "t"}}
+    own = [{"references": {"table": "t"}}, {"references": {"schema": "", "table": "t"}},
+           {"references": {"schema": "SHOP", "table": "t"}}]
     edits = [
         {"op": "add_foreign_key", "table": "t1", "foreign_key": key},
-        {"op": "replace_table", "table": {"name": "t2", "foreign_keys": [key]}},
+        {"op": "replace_table", "table": {"name": "t2", "foreign_keys": [key, *own]}},
         {"op": "drop_foreign_key", "table": "t3", "name": "fk"},
     ]
-    assert references.foreign_key_targets(edits) == [("t1", key), ("t2", key)]
-    assert references.target_schema(key) == "s"
-    assert references.target_schema({"references": {"table": "t"}}) is None
+    assert references.keys_into_other_schemas(edits, "shop") == [
+        ("t1", key, "s"), ("t2", key, "s")]
 
 
 @needs_referenced_lsp
@@ -546,10 +555,7 @@ def test_a_table_refers_to_a_referenced_schemas_table(project):
     editing.edit_schema(project, [
         {"op": "add_column", "table": "orders",
          "column": {"name": "language_id", "type": "TINYINT UNSIGNED", "nullable": False}},
-        {"op": "add_foreign_key", "table": "orders", "foreign_key": {
-            "name": "fk_orders_language", "columns": ["language_id"],
-            "references": {"schema": "sakila", "table": "language",
-                           "columns": ["language_id"]}}},
+        key_edit("sakila", "language", "language_id"),
     ], hash_, REFERENCED_LSP)
     orders = next(t for t in helpers.snapshot_file(project)["tables"] if t["name"] == "orders")
     assert {key["references"]["table"] for key in orders["foreign_keys"]} == {"film", "language"}
@@ -573,15 +579,13 @@ def test_a_foreign_key_into_another_schema_msm_cannot_check_is_refused(project, 
 
 def test_an_older_binary_is_refused_for_a_referenced_schemas_key(project, monkeypatch):
     monkeypatch.setattr(lsp, "takes_referenced_schemas", lambda binary: False)
-    edits = [{"op": "add_foreign_key", "table": "orders", "foreign_key": {
-        "columns": ["film_id"], "references": {"schema": "sakila", "table": "film"}}}]
     project_ = modeling._Project.load(project)
     with pytest.raises(ValueError, match="cannot look up the tables of another schema"):
-        editing.referenced_schemas_request(project_, "mariadb-lsp", edits, "shop")
+        editing.referenced_schemas_request(
+            project_, "mariadb-lsp", [key_edit("sakila", "film", "film_id")], "shop")
     # A key in the project's own schema needs nothing
-    own = [{"op": "add_foreign_key", "table": "orders", "foreign_key": {
-        "columns": ["id"], "references": {"schema": "SHOP", "table": "orders"}}}]
-    assert editing.referenced_schemas_request(project_, "mariadb-lsp", own, "shop") == []
+    assert editing.referenced_schemas_request(
+        project_, "mariadb-lsp", [key_edit("SHOP", "orders", "id")], "shop") == []
 
 
 @needs_referenced_lsp
@@ -589,7 +593,6 @@ def test_a_reference_keeps_its_foreign_keys_between_its_own_tables(project):
     before = project_files(project)
     with pytest.raises(ValueError, match="keeps the foreign keys between its own tables only"):
         statement_changes.apply_statements(
-            project, [rental(schema="shop", table="orders", column="id")
-                      .replace("CREATE TABLE `rental`", "CREATE TABLE sakila.rental")],
+            project, [rental("shop", "orders", "id", name="sakila.rental")],
             lsp_path=REFERENCED_LSP)
     assert project_files(project) == before

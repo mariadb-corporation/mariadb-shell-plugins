@@ -273,6 +273,7 @@ def change_statements(
         plan = editing.plan_edit(
             project, binary, sent,
             editing.refusing_unconfirmed_drops(dropped_columns) if read else None, outlined,
+            snapshot,
         )
         parts.append(plan.spans)
     if rest is not None:
