@@ -437,10 +437,12 @@ def _rename_in(
 
 
 def _may_change(folder: str) -> bool:
-    """Whether the caller may write the folder: the check the caller set
-    for includes (source.checked_includes), e.g. the MCP server's."""
+    """Whether the caller may write the folder and the one it is in (its
+    copy is made there and swapped in): the check the caller set for
+    includes (source.checked_includes), e.g. the MCP server's."""
     try:
         source.checked_include_path(folder)
+        source.checked_include_path(os.path.dirname(folder))
     except ValueError:
         return False
     return True
@@ -546,7 +548,9 @@ def _follow(dependent: str, project_path: str, old_name: str, new_name: str,
                 )
             warnings += collected
             files = _mapped(written, copy, dependent)
-    except (ValueError, OSError) as error:
+    except Exception as error:
+        # Whatever it is: the project is renamed already, and the answer
+        # has to reach the caller
         return {
             "project_path": dependent, "files": [],
             "warnings": [f"The project could not follow the rename, it was left as it is: {error}"],
