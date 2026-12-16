@@ -604,6 +604,16 @@ def _outline_features(binary: str) -> frozenset:
         return frozenset()
 
 
+def server_schema_name(session, schema: str) -> str:
+    """The schema's name as the server spells it: the one given where the
+    server has it so, else the one name it has that differs in case only
+    (as with lower_case_table_names); the one given where there is none."""
+    rows = _rows(session, "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA "
+                          "WHERE LOWER(SCHEMA_NAME) = LOWER(?)", [schema])
+    names = [row["name"] for row in rows]
+    return schema if schema in names or len(names) != 1 else names[0]
+
+
 def listing(session, schema: str) -> dict:
     """The objects of a live schema by kind but msm's own, as live_catalog
     takes them (`listed`): one listing for several reads of a schema.

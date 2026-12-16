@@ -169,7 +169,9 @@ class ReferenceFile:
         member: The file as the snapshot names it.
     """
 
-    def __init__(self, project, dependency: references.Dependency):
+    def __init__(self, project, dependency: references.Dependency, check: bool = True):
+        """check False: the change starts from a new file's header, so an
+        old text msm cannot read does not refuse it (an import replaces it)."""
         read = modeling._ReferenceSource.read(project, dependency)
         self.dependency, self.project = dependency, project
         self.path, self.old, self.hash = read.path, read.text, read.hash
@@ -177,8 +179,11 @@ class ReferenceFile:
         # The binary's source folder: the file includes nothing, and its
         # own folder may not be there yet
         self.development = project.development
-        self.set_text(self.old if self.old is not None
-                      else reference_header(project.settings, dependency.schema))
+        header = reference_header(project.settings, dependency.schema)
+        if check:
+            self.set_text(self.old if self.old is not None else header)
+        else:
+            self.text, self._outlined = header, None
 
     def set_text(self, text: str) -> None:
         """Starts the change from text instead."""
@@ -196,10 +201,16 @@ class ReferenceFile:
     def objects(self, binary: str) -> dict:
         return _objects_by_kind(self.outline(binary), self.dependency.schema)
 
-    def _at(self, binary: str, kind: str) -> dict:
+    def _at(self, binary: str, kind: str, dropped: set) -> dict:
         """Where a new object of kind goes: after the last one of its kind,
-        else after the file's last object, else at the end of the file."""
-        objects = self.objects(binary)
+        else after the file's last object, else at the end of the file;
+        objects the same request drops ({(object type, lower-case name)})
+        do not count."""
+        objects = {
+            member: [item for item in items
+                     if (member[:-1], str(item.get("name")).lower()) not in dropped]
+            for member, items in self.objects(binary).items()
+        }
         anywhere = [item for items in objects.values() for item in items]
         last = max(objects[kind + "s"] or anywhere, key=_end, default=None)
         if last is not None:
@@ -232,8 +243,13 @@ class ReferenceFile:
             ValueError: For edits the binary refuses or that leave a
                 statement it cannot read.
         """
+        dropped = {
+            (edit["op"][len("drop_"):], str(edit[edit["op"][len("drop_"):]]).lower())
+            for edit in edits if edit["op"].startswith("drop_")
+        }
         placed = [
-            {**edit, "at": self._at(binary, edit["op"][len("add_"):]), "form": "create"}
+            {**edit, "at": self._at(binary, edit["op"][len("add_"):], dropped),
+             "form": "create"}
             if edit["op"] in _ADD_OPS else edit
             for edit in edits
         ]
@@ -445,10 +461,11 @@ class ReferenceStatements:
         for entry in self.entries:
             entry["schema"] = schema
         self.dropped, drop_edits = editing.drop_edits(objects, [drop for _, drop in self.drops])
-        self._edits = edits + drop_edits
-        self._numbers = [index for index, _, _ in self.reads] + [
+        # Drops first, as change_statements sends the project's
+        self._edits = drop_edits + edits
+        self._numbers = [
             creates + index for (index, _), made in zip(self.drops, self.dropped) if made
-        ]
+        ] + [index for index, _, _ in self.reads]
         refuse_referenced(snapshot, schema, self._edits)
         if self._edits:
             self._reference.check(binary, self._edits)
@@ -492,6 +509,12 @@ def _import_objects(listed: dict, objects: Optional[dict], reference: Optional[d
             raise ValueError(
                 f"A stored reference holds tables, sequences and views only, not {other[0]}."
             )
+        for kind in _MEMBERS:
+            names = objects.get(kind)
+            if names is not None and not (
+                isinstance(names, list) and all(isinstance(name, str) for name in names)
+            ):
+                raise ValueError(f"objects.{kind} has to be a list of names.")
         return {kind: list(objects.get(kind) or []) for kind in _MEMBERS}
     if reference is None:
         return {kind: [item["name"] for item in listed[kind]] if kind in DEFAULT_IMPORT_KINDS
@@ -599,13 +622,22 @@ def import_schema_reference(
             new_value, management.get_effective_schema_name(project.settings)
         )[-1]
 
-    listed = {**live_schema.listing(session, schema), "schema": schema}
-    reference = ReferenceFile(project, dependency)
-    existing = (reference.objects(binary) if objects is None and reference.old is not None
-                else None)
+    # The schema as the server spells it, which its SHOW CREATE statements
+    # qualify names with
+    on_server = live_schema.server_schema_name(session, schema)
+    listed = {**live_schema.listing(session, on_server), "schema": on_server}
+    reference = ReferenceFile(project, dependency, check=False)
+    existing = None
+    if objects is None and reference.old is not None:
+        try:
+            reference.set_text(reference.old)
+            existing = reference.objects(binary)
+        except ValueError as error:
+            modeling._warn(f"`{reference.member}` was not read ({error}); the schema's "
+                           "tables and sequences were imported.")
     wanted = _import_objects(listed, objects, existing)
     selected = live_schema.selected_objects(listed, {**wanted, "triggers": []})
-    created, counts = reference_sql(session, schema, selected)
+    created, counts = reference_sql(session, on_server, selected)
     text = reference_header(project.settings, dependency.schema)
     if created:
         text += "\n" + "\n\n".join(created) + "\n"
@@ -615,6 +647,10 @@ def import_schema_reference(
         modeling._warn(f"`{reference.member}` was written anew from the server; changes made "
                        "to it in the project since are gone.")
 
+    settings_file = os.path.join(project.path, "msm.project.json")
+    originals = editing.project_originals(project, [reference.path, settings_file])
+    folder = os.path.dirname(reference.path)
+    new_folder = not os.path.isdir(folder)
     written = []
     try:
         if sections_lib.write_if_changed(reference.path, text, reference.old):
@@ -626,11 +662,9 @@ def import_schema_reference(
         else:
             written += modeling.update_referenced_schemas(schema_project_path, lsp_path)
     except BaseException:
-        if reference.old is None:
-            if os.path.exists(reference.path):
-                os.remove(reference.path)
-        elif sections_lib.read_if_exists(reference.path) != reference.old:
-            sections_lib.write_text(reference.path, reference.old)
+        editing.restore(originals)
+        if new_folder and os.path.isdir(folder) and not os.listdir(folder):
+            os.rmdir(folder)
         raise
     return {"schema": dependency.schema, "file": reference.path,
             "dependency_added": new_value is not None, **counts,

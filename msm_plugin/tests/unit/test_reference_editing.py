@@ -286,6 +286,24 @@ def test_qualified_statements_go_into_the_reference(project):
 
 
 @needs_edit_lsp
+def test_a_reference_drop_goes_before_its_creates(project):
+    statement_changes.apply_statements(
+        project, ["CREATE TABLE sakila.actor (actor_id SMALLINT UNSIGNED NOT NULL PRIMARY KEY)"],
+        lsp_path=EDIT_LSP,
+    )
+    # actor, the last table, is dropped: the new one does not go after it
+    result = statement_changes.apply_statements(
+        project, ["CREATE TABLE sakila.store (store_id INT NOT NULL PRIMARY KEY)",
+                  "DROP TABLE sakila.actor"],
+        lsp_path=EDIT_LSP,
+    )
+    assert [e["action"] for e in result["statements"]] == ["added", "dropped"]
+    text = reference_text(project)
+    assert "`actor`" not in text and "CREATE TABLE `store`" in text
+    assert table_names(referenced(project)["sakila"]) == ["film", "language", "store"]
+
+
+@needs_edit_lsp
 def test_a_reference_without_its_file_gets_one(tmp_path):
     path = new_project(tmp_path, "shop", SHOP_SQL)
     management.set_project_settings(path, {"schemaDependencies": ["sakila"]}, EDIT_LSP)
@@ -309,6 +327,7 @@ def test_a_reference_without_its_file_gets_one(tmp_path):
     (["DROP TABLE sakila.film"], ValueError, "`fk_orders_film` of `orders` points at"),
     (["CREATE TABLE sakila.film (id SMALLINT UNSIGNED NOT NULL PRIMARY KEY)"], ValueError,
      "points at the column `sakila`.`film`.`film_id`"),
+    (["DROP TABLE orders, sakila.language"], ValueError, "drops objects of more than one schema"),
 ])
 def test_qualified_statements_msm_does_not_take_are_refused(project, statements, error, message):
     before = project_files(project)
@@ -335,8 +354,8 @@ def test_a_linked_schemas_statement_is_refused(project, tmp_path):
 
 @needs_edit_lsp
 def test_expect_names_the_schema_of_the_object(project):
-    with pytest.raises(ValueError, match="creates an object of the schema `sakila`, not of the "
-                       "project's schema"):
+    with pytest.raises(ValueError, match="creates an object of the schema `sakila`, while its "
+                       "expect entry names no schema"):
         statement_changes.apply_statements(
             project, ["CREATE TABLE sakila.actor (actor_id INT PRIMARY KEY)"],
             expect=[{"kind": "table", "name": "actor"}], lsp_path=EDIT_LSP)
@@ -420,6 +439,7 @@ def test_a_live_schema_becomes_a_stored_reference(live, tmp_path):
     ("msm_pytest_nothing_here", None, ValueError, "msm_pytest_nothing_here"),
     (LIVE, {"procedures": ["p"]}, ValueError, "tables, sequences and views only"),
     (LIVE, {"tables": ["nothing"]}, ValueError, "has no table `nothing`"),
+    (LIVE, {"tables": "film"}, ValueError, "objects.tables has to be a list of names"),
 ])
 def test_an_import_msm_does_not_take_is_refused(live, tmp_path, schema, objects, error, message):
     path = new_project(tmp_path, "shop", "CREATE TABLE `t` (`id` INT PRIMARY KEY);")
@@ -427,3 +447,40 @@ def test_an_import_msm_does_not_take_is_refused(live, tmp_path, schema, objects,
     with pytest.raises(error, match=message):
         reference_editing.import_schema_reference(live, path, schema, objects, lsp_path=EDIT_LSP)
     assert project_files(path) == before
+
+
+@needs_edit_lsp
+def test_an_import_writes_a_reference_msm_cannot_read_anew(live, tmp_path):
+    path = new_project(tmp_path, "shop", "CREATE TABLE `t` (`id` INT PRIMARY KEY);")
+    reference_editing.import_schema_reference(live, path, LIVE, lsp_path=EDIT_LSP)
+    write_reference(path, LIVE, "SOURCE 'elsewhere.sql';\n")
+    with modeling.collected_warnings() as warnings:
+        result = reference_editing.import_schema_reference(live, path, LIVE, lsp_path=EDIT_LSP)
+    assert (result["tables"], result["sequences"]) == (2, 1)
+    assert any("was not read" in warning for warning in warnings)
+
+
+@needs_edit_lsp
+def test_a_failed_import_puts_every_file_back(live, tmp_path, monkeypatch):
+    path = new_project(tmp_path, "shop", "CREATE TABLE `t` (`id` INT PRIMARY KEY);")
+    modeling.update_schema_definition(path, lsp_path=EDIT_LSP)
+    before = project_files(path)
+    set_settings = management.set_project_settings
+
+    def failing(*args, **kwargs):
+        set_settings(*args, **kwargs)
+        raise RuntimeError("after the settings were written")
+
+    monkeypatch.setattr(management, "set_project_settings", failing)
+    with pytest.raises(RuntimeError):
+        reference_editing.import_schema_reference(live, path, LIVE, lsp_path=EDIT_LSP)
+    assert project_files(path) == before
+    assert not os.path.exists(os.path.join(path, "development", "references"))
+
+
+@needs_edit_lsp
+def test_the_server_spells_the_schemas_name(live):
+    assert live_schema.server_schema_name(live, LIVE.upper()) == LIVE
+    assert live_schema.server_schema_name(live, LIVE) == LIVE
+    assert live_schema.server_schema_name(live, "msm_pytest_nothing_here") == \
+        "msm_pytest_nothing_here"

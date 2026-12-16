@@ -379,6 +379,10 @@ def _route(described: dict, where: str) -> tuple:
                 f"project: drop it with DROP {kind.upper()}."
             )
         objects = described.get("objects") or []
+        if len({str(item.get("schema")).lower() if item.get("schema") is not None else None
+                for item in objects}) > 1:
+            raise ValueError(f"{where} drops objects of more than one schema: drop each "
+                             "schema's objects with a statement of their own.")
         # A qualified one is of a stored reference, or refused by
         # change_statements (the project's own schema, another one)
         return "schema_drop", [

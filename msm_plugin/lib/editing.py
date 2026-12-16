@@ -563,13 +563,7 @@ def write_texts(
         outline the snapshot was made from: the one given or check's, else
         None).
     """
-    # The files as they are on disk, to put back.
-    originals = {path: sections_lib.read_if_exists(path) for path in texts}
-    for path in modeling._write_targets(project):
-        originals[path] = sections_lib.read_if_exists(path)
-    for path in project.files:
-        originals.setdefault(path, sections_lib.read_if_exists(path))
-
+    originals = project_originals(project, texts)
     written, touched = [], []
     try:
         for path, (old, new) in texts.items():
@@ -587,15 +581,32 @@ def write_texts(
         touched += [path for path in originals if path not in touched]
         written += [path for path in modeling._write(project, rows) if path not in written]
     except BaseException:
-        for path in touched:
-            old = originals.get(path)
-            if old is None:
-                if os.path.exists(path):
-                    os.remove(path)
-            elif sections_lib.read_if_exists(path) != old:
-                sections_lib.write_text(path, old)
+        restore(originals, touched)
         raise
     return rows, written, outline
+
+
+def project_originals(project, paths) -> dict:
+    """{path: text or None} of paths and of every file a snapshot write
+    may change, as they are on disk: what restore() puts back."""
+    originals = {path: sections_lib.read_if_exists(path) for path in paths}
+    for path in modeling._write_targets(project):
+        originals[path] = sections_lib.read_if_exists(path)
+    for path in project.files:
+        originals.setdefault(path, sections_lib.read_if_exists(path))
+    return originals
+
+
+def restore(originals: dict, paths=None) -> None:
+    """Puts back the files of originals (project_originals) among paths
+    (None: all of them); one that was not there is removed."""
+    for path in originals if paths is None else paths:
+        old = originals.get(path)
+        if old is None:
+            if os.path.exists(path):
+                os.remove(path)
+        elif sections_lib.read_if_exists(path) != old:
+            sections_lib.write_text(path, old)
 
 
 def _check_request(edits) -> None:
@@ -999,10 +1010,13 @@ def _read_object(binary: str, sql, where: str, expected: dict = None) -> tuple:
             and diagrams.same_name(qualifier, wanted_schema))
     ):
         raise ValueError(
-            f"{where} creates an object of "
-            + (f"the schema `{qualifier}`" if qualifier else "the project's schema")
-            + ", not of " + (f"`{wanted_schema}`." if wanted_schema else
-                             "the project's schema.")
+            f"{where} "
+            + (f"creates an object of the schema `{qualifier}`" if qualifier
+               else "names no schema")
+            + ", while its expect entry names "
+            + (f"the schema `{wanted_schema}`." if wanted_schema else "no schema.")
+            + " A statement names the project's own objects unqualified, and qualifies "
+            "those of a stored reference with its schema."
         )
     name = expected.get("name")
     if name is not None and not diagrams.same_name(item.get("name") or "", name):
@@ -1132,8 +1146,10 @@ def schema_statement_edits(
                  "replaced": existing is not None, "changed": True}
         entries.append(entry)
         if existing is not None and kind == "table" and not can_replace_table:
+            holder = (f"the stored reference of `{reference}`" if reference is not None
+                      else "the project")
             raise ValueError(
-                f"{where(index)}: the project has the table `{name}` already, and the "
+                f"{where(index)}: {holder} has the table `{name}` already, and the "
                 f"MariaDB SQL language server's binary `{binary}` cannot change a table "
                 "to a new definition (lsp-server #55). Update "
                 f"{lsp.LSP_BINARY_NAME}, or the MariaDB Shell, which comes with it."
