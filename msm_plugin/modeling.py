@@ -236,7 +236,9 @@ def edit_schema(edits: list = None, base_hash: str = None, **kwargs) -> dict:
     msm.importSchemaReference), the edits change its tables, sequences and views in
     development/references/<schema>.sql instead, and keep nothing for an update script. A
     table or column the project's own foreign keys point at is not renamed or dropped. A
-    schema the project links is changed in the linked project.
+    schema the project links is changed in the linked project. A foreign key the edits add
+    into another schema needs that schema in schemaDependencies; one in a stored reference
+    stays between its own tables.
 
     On the command line give the edits as a JSON file with --editsFile.
 
@@ -375,7 +377,9 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
     A CREATE or DROP of a table, sequence or view qualified with a schema the project refers to
     as a stored reference (CREATE TABLE sakila.film ...) goes into that reference's file,
     development/references/<schema>.sql, and keeps nothing for an update script. A schema the
-    project links is changed in the linked project.
+    project links is changed in the linked project. A foreign key of the project's own table
+    into a schema the project refers to (REFERENCES sakila.film) is checked against that
+    schema's tables; one into a schema it does not refer to is refused.
 
     REST statements go into MSM Section 180: a REST schema names its service (ON SERVICE
     /svc), an object its service and schema (ON SERVICE /svc SCHEMA /schema, FROM for a DROP).

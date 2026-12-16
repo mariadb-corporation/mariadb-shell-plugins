@@ -684,7 +684,9 @@ def register_msm_tools(server, function_groups=()) -> None:
         instead and keep nothing for an update script; a table or column
         the project's own foreign keys point at is not renamed or dropped.
         A schema the project links ({schema, project}) is refused: change
-        it in the linked project.
+        it in the linked project. A foreign key the edits add into another
+        schema needs that schema in schemaDependencies; one in a stored
+        reference stays between its own tables.
 
         Args:
             edits: The edits, applied in order (a later one uses the names
@@ -926,6 +928,14 @@ def register_msm_tools(server, function_groups=()) -> None:
           development/references/<schema>.sql, and nothing is kept for an
           update script. A schema the project links is refused (change it
           in the linked project), and so is one it does not refer to.
+
+        A table of the project may have foreign keys into a schema the
+        project refers to (REFERENCES sakila.film (film_id)): its table and
+        columns are checked against that schema's objects. A key into a
+        schema the project does not refer to is refused (add it to
+        schemaDependencies first, or import it with
+        msm.import_schema_reference). A stored reference keeps foreign keys
+        between its own tables only.
 
         Anything else (ALTER, RENAME, SELECT, DELIMITER lines) is refused,
         naming the statement. A column a table's new definition lacks is

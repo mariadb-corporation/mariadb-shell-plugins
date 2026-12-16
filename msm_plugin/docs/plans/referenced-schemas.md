@@ -2,9 +2,9 @@
 
 Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
 #198), 2026-12-15. PR 2 merged (plugins #200; vscode-extension #102).
-PR 3 split in two on 2026-12-16: 3a (writing references) built, see its
-section; 3b (foreign keys into referenced schemas) waits for lsp-server
-#78.
+PR 3 split in two on 2026-12-16: 3a (writing references) merged
+(plugins #201); 3b (foreign keys into referenced schemas) built after
+lsp-server #78 merged, see its section.
 
 ## Why
 
@@ -220,6 +220,33 @@ entry named like the request's schema is a bad request; written text in
 the referenced entry's spelling). msm sends the snapshot's entries
 unchanged where the binary has the flag; a key into a schema that is no
 dependency gets msm's own message naming `schemaDependencies`.
+
+As built (2026-12-16):
+
+- `editing.referenced_schemas_request`: every edit of the project's own
+  script (`plan_edit`, so `edit_schema` and `set_schema_statements`)
+  sends the snapshot's `referenced_schemas` entries, reduced to the names
+  of the schemas, tables and columns (`references.edit_request_entries`),
+  where the binary says `"referenced_schemas": true` and the project has
+  dependencies. Stored references and linked projects alike.
+- Refused before the binary runs, for a key that an `add_foreign_key`,
+  `add_table` or `replace_table` adds with a qualified target other than
+  the project's own schema: a schema that is no dependency ("add `x` to
+  the project's schemaDependencies setting"), and, for a dependency, a
+  binary without the flag ("update mariadb-lsp"). A target the entry
+  lacks (table or column) is the binary's `unknown-object`.
+- Edits of a stored reference refuse a key into another schema: a
+  reference keeps foreign keys between its own tables only, as the import
+  leaves the others out. So the reference request sends no
+  `referenced_schemas`.
+- The renaming of the project's schema sends none (a rename edits no key
+  target in another schema).
+- Nothing changes in the snapshot or the answers the extension reads; the
+  new refusals are plain ValueErrors.
+- A key into a schema with a table named like one of the project's own
+  (`REFERENCES sakila.film` beside the project's `film`) needs lsp-server
+  #79 (merged 2026-12-16) for renames, column changes and index drops on
+  the project's table; no `edit --ops` flag tells it apart.
 
 ## PR 4 (vscode-extension), PR 5 (ai-plugins)
 

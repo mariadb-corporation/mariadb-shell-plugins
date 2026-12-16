@@ -194,6 +194,44 @@ def schema_names(value) -> list:
     return names
 
 
+def foreign_key_targets(edits: list) -> list:
+    """[(table name, foreign key)] of the foreign keys edits add: those of
+    add_foreign_key, and of the tables add_table and replace_table write."""
+    found = []
+    for edit in edits:
+        op = edit.get("op")
+        if op == "add_foreign_key":
+            table, keys = edit.get("table"), [edit.get("foreign_key")]
+        elif op in ("add_table", "replace_table"):
+            table = (edit.get("table") or {}).get("name")
+            keys = (edit.get("table") or {}).get("foreign_keys") or []
+        else:
+            continue
+        found += [(table, key) for key in keys if isinstance(key, dict)]
+    return found
+
+
+def target_schema(foreign_key: dict) -> Optional[str]:
+    """The schema a foreign key's target names; None for one in its own."""
+    target = foreign_key.get("references")
+    return target.get("schema") if isinstance(target, dict) else None
+
+
+def edit_request_entries(document: Optional[dict]) -> list:
+    """The snapshot's referenced_schemas entries as an edit request's
+    `referenced_schemas` takes them: the names of the schemas, their tables
+    and the tables' columns, which is all the binary reads."""
+    return [
+        {"name": entry["name"], "tables": [
+            {"name": table.get("name"),
+             "columns": [{"name": column.get("name")} for column in table.get("columns", [])]}
+            for table in entry.get("tables", [])
+        ]}
+        for entry in (document or {}).get("referenced_schemas") or []
+        if entry.get("name")
+    ]
+
+
 def reference_file_name(schema: str) -> str:
     """The file a stored reference of schema is kept in, in REFERENCES_FOLDER:
     the schema's name made a file name as the project's own is."""

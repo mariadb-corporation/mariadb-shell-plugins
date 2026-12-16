@@ -315,6 +315,14 @@ def merges_alters(binary: str) -> bool:
     return answer is not None and answer.get("merge_alters") is True
 
 
+def takes_referenced_schemas(binary: str) -> bool:
+    """Whether the binary looks up the targets of foreign keys into other
+    schemas in the edit request's `referenced_schemas` (lsp-server #78):
+    its ``edit --ops`` says ``"referenced_schemas": true``."""
+    answer = _ops_answer(binary)
+    return answer is not None and answer.get("referenced_schemas") is True
+
+
 def places_statements(binary: str) -> bool:
     """Whether the binary's add ops take `at` and `form`, so msm says where
     a new object's statement goes and in what form (lsp-server #49): its

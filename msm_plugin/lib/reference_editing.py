@@ -224,13 +224,22 @@ class ReferenceFile:
 
     def check(self, binary: str, edits: list) -> None:
         """Refuses, before anything is written, edits a reference does not
-        take: ops of other kinds, and what editing.check_edit_request
+        take: ops of other kinds, foreign keys into another schema (as the
+        import leaves them out), and what editing.check_edit_request
         refuses (`at`, `form`, ops the binary lacks)."""
         for index, edit in enumerate(edits):
             if edit.get("op", "").endswith(_REFUSED_OP_SUFFIXES):
                 raise ValueError(
                     f"Edit {index + 1} (`{edit['op']}`): the stored reference of "
                     f"`{self.dependency.schema}` holds tables, sequences and views only."
+                )
+        for table, key in references.foreign_key_targets(edits):
+            target = references.target_schema(key)
+            if target is not None and not diagrams.same_name(target, self.dependency.schema):
+                raise ValueError(
+                    f"{editing.key_label(table, key)}: the stored reference of "
+                    f"`{self.dependency.schema}` keeps the foreign keys between its own "
+                    "tables only."
                 )
         editing.check_edit_request(binary, edits)
 
