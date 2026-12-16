@@ -5,7 +5,11 @@ Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
 PR 3 split in two on 2026-12-16: 3a (writing references) merged
 (plugins #201); 3b (foreign keys into referenced schemas) merged
 (plugins #202). The drift side of compare_schema merged (plugins #203);
-the deployment check merged (plugins #204); references_only built, see "After".
+the deployment check merged (plugins #204); references_only merged
+(plugins #205); compare_schema answers the `source_hash` of its development
+side (plugins #206). The extension side merged (vscode-extension #107-#110,
+#112, #114). Open: the skills (ai-plugins) and the rename of a linked
+project, see "After".
 
 ## Why
 
@@ -302,5 +306,9 @@ schema-management skills.
   msm.update_schema_definition reads only the referenced schemas that are
   not current again, answering {files, warnings}; a project without a
   snapshot is refused (user decision 2026-12-16).
+- The drift answer carries `source_hash`: the hash of the development side
+  compared (the project's snapshot; with `reference` the entry's: the
+  stored reference's file, the linked project's development hash), so the
+  extension can tell when a diff is out of date (asked by the extension).
 - `renameSchema` of a linked project updates the links of the projects
   that name it (today: a warning).
