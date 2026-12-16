@@ -567,13 +567,13 @@ def compare_schema(
         result["partial"] = True
     if dependency is not None:
         result["reference"] = {"name": dependency.schema, "origin": dependency.origin}
-        result["source_hash"] = reference_hash
         if dependency.project is not None:
             result["reference"]["project"] = dependency.project
     listed = live_schema.listing(session, schema) if actual == "live" else None
 
     def catalog_of(side: str) -> dict:
         if dependency is not None and side == "development":
+            result["source_hash"] = reference_hash
             return reference_catalog
         if side == "deployed":
             return _without_own_objects(_deployed_catalog(session, schema))
