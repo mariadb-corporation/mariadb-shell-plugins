@@ -1,8 +1,10 @@
 # Referenced schemas: other schemas' objects in a project
 
 Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
-#198), 2026-12-15. PR 2 built (msm_plugin + vscode-extension), see its
-section.
+#198), 2026-12-15. PR 2 merged (plugins #200; vscode-extension #102).
+PR 3 split in two on 2026-12-16: 3a (writing references) built, see its
+section; 3b (foreign keys into referenced schemas) waits for lsp-server
+#78.
 
 ## Why
 
@@ -107,7 +109,7 @@ Merged as #196, with the review fixes of #198. As built:
 
 ## PR 2 (msm_plugin + vscode-extension): diagrams
 
-Decided 2026-12-15 with the plan below (the user took every
+Merged as plugins #200. Decided 2026-12-15 with the plan below (the user took every
 recommendation). As built:
 
 - Table, view and sequence figures get an optional `schema`; missing,
@@ -159,16 +161,65 @@ recommendation). As built:
 
 ## PR 3 (msm_plugin + mcp_plugin): writing references
 
-- First check that `mariadb-lsp edit` takes `add_foreign_key` to a table of
-  another schema; if it refuses (`unknown-object`), lsp-server needs to take
-  the referenced catalogs as context first.
-- `msm.import_schema_reference(connection_id, schema, objects?)`: the live
-  import's SHOW CREATE cleaning, into the reference file; again = refresh.
-  Default: tables and sequences.
-- `set_schema_statements`: a qualified CREATE of a stored dependency's
-  schema goes into its reference file; refused for a linked project or a
-  schema that is no dependency.
-- `edit_schema` gains `schema`, see Decisions.
+The check (2026-12-16, mariadb-lsp 26.12.0): `edit` refuses
+`add_foreign_key`, `add_table` and `replace_table` with a foreign key into
+another schema (`unknown-object`, "there is no table `film` to
+reference"), as it looks only in the script's own catalog; a drop, and
+edits that keep such a key, work. So PR 3 is two:
+
+### PR 3a: writing references
+
+Decided 2026-12-16 (the user took every recommendation). As built
+(`lib/reference_editing.py`):
+
+- `import_schema_reference(session, project, schema, objects?)` (shell
+  `msm.importSchemaReference`, mcp `msm.import_schema_reference`, db
+  group, synchronous): SHOW CREATE of the schema's tables, sequences and
+  views, cleaned as the live import cleans them (DEFINER, the schema's own
+  qualifier, AUTO_INCREMENT counters), foreign keys kept only between the
+  stored tables (`live_schema.table_sql(..., other_schemas=False)`; the
+  others, those back into the project too, warned about). The whole file
+  is written again under the project's notices; `objects` left out = the
+  objects the file holds (those the server lacks now warned about), for a
+  new reference every table and sequence; a refresh that changes the file
+  warns that hand edits are gone. A schema that is no dependency yet is
+  added to `schemaDependencies` as a stored reference (checked before
+  anything is read); the project's own schema and a linked one are
+  refused; routines, triggers and events are refused.
+- `edit_schema(..., schema)`: the edits run on the reference file through
+  `mariadb-lsp edit` with the request's `schema` null (the file names
+  none); `base_hash` = the file's hash, which is the snapshot entry's
+  `source_hash` while it is current; no migration, no pending update
+  script; ops of routines, triggers, events and schemas refused. A new
+  object goes after the last one of its kind, else after the file's last
+  object, else after its header (`form` `create`).
+- `set_schema_statements`: a CREATE or DROP qualified with a stored
+  reference's schema goes into its file (tables, sequences and views
+  only); `expect` takes `schema`; statement entries carry `schema`. A
+  call may mix the project's and references' statements: one write.
+  Renames and dropped columns (`renames`, `dropped_columns`) are the
+  project's own tables'.
+- Refused before anything is written: renames and drops of a referenced
+  table or column the project's own foreign keys point at, also a
+  `replace_table` without such a column (`refuse_referenced`).
+- Renames in a reference move that schema's figures (`rename_in_diagram`
+  with `in_schema`, `sakila.film` names too).
+- A linked project's schema: `LinkedSchemaError` (a ValueError with
+  `project_path`, absolute), text fixed for the extension: "The schema
+  `<schema>` is kept in the linked project `<absolute path>`; change it
+  there." The extension does not send edits for linked schemas (it reads
+  `schemaDependencies` from `msm.get_project_information`), so the text is
+  a fallback.
+
+### PR 3b: foreign keys into referenced schemas
+
+lsp-server #78 (decided 2026-12-16): the edit request's optional
+`referenced_schemas` (the outline's shape; names of tables and columns
+read, the rest ignored; `"referenced_schemas": true` in `edit --ops`; an
+entry named like the request's schema is a bad request; written text in
+the referenced entry's spelling). msm sends the snapshot's entries
+unchanged where the binary has the flag; a key into a schema that is no
+dependency gets msm's own message naming `schemaDependencies`.
 
 ## PR 4 (vscode-extension), PR 5 (ai-plugins)
 

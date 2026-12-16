@@ -232,6 +232,12 @@ def edit_schema(edits: list = None, base_hash: str = None, **kwargs) -> dict:
     in development/<schema>_update_next.sql, whose sections msm.prepareRelease moves into the
     next release's update script. Everything is written, or nothing.
 
+    With schema, a schema the project refers to as a stored reference (see
+    msm.importSchemaReference), the edits change its tables, sequences and views in
+    development/references/<schema>.sql instead, and keep nothing for an update script. A
+    table or column the project's own foreign keys point at is not renamed or dropped. A
+    schema the project links is changed in the linked project.
+
     On the command line give the edits as a JSON file with --editsFile.
 
     Args:
@@ -243,11 +249,14 @@ def edit_schema(edits: list = None, base_hash: str = None, **kwargs) -> dict:
             docs/edit-format.md gives them (modify_column takes new_column, the whole column).
             An add op gives no at or form: msm puts a new object next to those of its kind.
         base_hash (str): The source_hash of the schema snapshot the edits were made against. They
-            are refused when the project's snapshot was made again since.
+            are refused when the project's snapshot was made again since. With schema, the
+            source_hash of that schema's entry in the snapshot's referenced_schemas.
         **kwargs: Additional options.
 
     Keyword Args:
         edits_file (str): A JSON file holding the edits, instead of edits.
+        schema (str): A schema the project refers to as a stored reference, whose objects the
+            edits change. Defaults to the project's own schema.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
@@ -260,7 +269,8 @@ def edit_schema(edits: list = None, base_hash: str = None, **kwargs) -> dict:
     if base_hash is None:
         raise ValueError("No base_hash given: the source_hash of the snapshot the edits are for.")
     return _warned(
-        lib.editing.edit_schema, _project(kwargs), _plain(edits), base_hash, kwargs.get("lsp_path")
+        lib.editing.edit_schema, _project(kwargs), _plain(edits), base_hash, kwargs.get("lsp_path"),
+        schema=kwargs.get("schema"),
     )
 
 
@@ -362,6 +372,11 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
     refused. A DROP removes the object's statements (DROP TABLE t, u both; with IF EXISTS, one
     the project lacks is left out); once released, the DROP is kept for the update script.
 
+    A CREATE or DROP of a table, sequence or view qualified with a schema the project refers to
+    as a stored reference (CREATE TABLE sakila.film ...) goes into that reference's file,
+    development/references/<schema>.sql, and keeps nothing for an update script. A schema the
+    project links is changed in the linked project.
+
     REST statements go into MSM Section 180: a REST schema names its service (ON SERVICE
     /svc), an object its service and schema (ON SERVICE /svc SCHEMA /schema, FROM for a DROP).
     A CREATE is written as CREATE OR REPLACE and replaces an item the section has where it
@@ -386,9 +401,10 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
 
     Keyword Args:
         statements_file (str): A JSON file holding the statements, instead of statements.
-        expect (list): One {kind, name, table} or null per statement. A CREATE of a schema
-            object that creates another object (a trigger on another table) is refused before
-            anything is written.
+        expect (list): One {kind, name, table, schema} or null per statement. A CREATE of a
+            schema object that creates another object (a trigger on another table, an object of
+            another schema than schema, by default the project's) is refused before anything is
+            written.
         renames (dict): {table: {old column: new column}}: the columns renamed in the new
             definitions of tables the project has.
         dropped_columns (dict): {table: [column]}: the columns whose drop is meant where a
@@ -406,7 +422,8 @@ def set_schema_statements(statements: list = None, base_hash: str = None, **kwar
         removed) and statements: for each one, in order, its action (added, replaced,
         unchanged, dropped, or skipped for a DROP IF EXISTS of nothing) and what it is about:
         kind and name, file, line (1-based), replaced and changed for a CREATE of a schema
-        object; kind, names and skipped for a DROP of schema objects; kind, service, schema,
+        object; kind, names and skipped for a DROP of schema objects (both with schema for a
+        stored reference's); kind, service, schema,
         object (and file, line, replaced for a CREATE) for a REST item.
     """
     statements = _json_argument(statements, kwargs, "statements", "statements")
@@ -811,6 +828,52 @@ def list_live_schema_objects(schema: str, **kwargs) -> dict:
     result = lib.live_schema.list_schema_objects(session, schema, kwargs.get("lsp_path"))
     if lib.core.get_interactive_default():
         print(json.dumps(result, indent=4))
+        return None
+    return result
+
+
+@plugin_function("msm.importSchemaReference", shell=True, cli=True, web=True)
+def import_schema_reference(schema: str, **kwargs) -> dict:
+    """Stores the tables, sequences and views of another schema on a server in a schema project
+
+    A project whose tables refer to another schema keeps that schema's objects as a stored
+    reference: their CREATE statements in development/references/<schema>.sql, read for the
+    diagrams and the foreign keys, never released or deployed. This writes that file from the
+    schema on the server, as msm.importLiveSchema writes a project: DEFINER clauses, the
+    schema's own name in qualified names and AUTO_INCREMENT counters are left out, and so are
+    foreign keys to tables the reference does not hold. The whole file is written again, so
+    a second import refreshes it. The schema is added to the project's schemaDependencies
+    setting where it is not there yet, and the schema snapshot's referenced schemas are made
+    again.
+
+    Args:
+        schema (str): The schema on the server.
+        **kwargs: Additional options.
+
+    Keyword Args:
+        objects (dict): The objects to store, {tables, sequences, views: [names]}; a kind left
+            out stores none of it. Defaults to the objects the reference holds already, and
+            for a new one to every table and sequence.
+        session (object): The database session to use. Defaults to the global session.
+        schema_project_path (str): The path to the schema project. Defaults to the working directory.
+        lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
+            the shell, on the PATH and in ~/.local/bin.
+
+    Returns:
+        The schema, the file written, whether the schema was added to schemaDependencies, the
+        numbers of tables, sequences and views, the files written and warnings on what was
+        left out.
+    """
+    session = lib.core.get_current_session(kwargs.get("session", None))
+    result = _warned(
+        lib.reference_editing.import_schema_reference, session, _project(kwargs), schema,
+        objects=_plain(kwargs.get("objects")), lsp_path=kwargs.get("lsp_path"),
+    )
+    if lib.core.get_interactive_default():
+        print(
+            f"Stored {result['tables']} table(s), {result['sequences']} sequence(s) and "
+            f"{result['views']} view(s) of `{result['schema']}` in `{result['file']}`."
+        )
         return None
     return result
 

@@ -187,6 +187,8 @@ def test_stdio_deploy_schema_requires_the_db_group():
     assert "msm.online_alter_table" not in with_db and "task.get" in with_db
     assert "msm.import_live_schema" in with_db and "msm.list_live_schema_objects" in with_db
     assert "msm.compare_schema" in with_db and "msm.compare_schema" not in msm_only
+    assert "msm.import_schema_reference" in with_db
+    assert "msm.import_schema_reference" not in msm_only
     assert "msm.generate_deployment_script" in with_db
     assert "db.connect" in with_db
 
@@ -745,7 +747,7 @@ AGENT_TOOLS = {
     "msm.set_section_sql_content", "msm.set_schema_statements", "msm.edit_schema",
     "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
     "msm.list_live_schema_objects", "msm.import_live_schema", "msm.compare_schema",
-    "msm.get_schema_diagrams", "msm.edit_schema_diagram", "msm.import_workbench_model",
+    "msm.import_schema_reference", "msm.get_schema_diagrams", "msm.edit_schema_diagram", "msm.import_workbench_model",
 }
 
 

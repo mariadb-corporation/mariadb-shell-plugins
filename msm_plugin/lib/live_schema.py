@@ -401,11 +401,15 @@ def _reference_name(reference: str) -> tuple:
     return (None, names[0]) if len(names) == 1 else (names[0], names[1])
 
 
-def table_sql(sql: str, schema: str, tables: Optional[set]) -> tuple:
+def table_sql(
+    sql: str, schema: str, tables: Optional[set], other_schemas: bool = True
+) -> tuple:
     """A CREATE TABLE statement of SHOW CREATE TABLE without its AUTO_INCREMENT
     counter and without the foreign keys to tables of the schema that are
     not imported (tables None: every foreign key is kept); and the (name,
-    table) of the foreign keys left out.
+    table) of the foreign keys left out. Without other_schemas the foreign
+    keys to other schemas' tables are left out too, their table given as
+    `schema`.`table`.
 
     SHOW CREATE TABLE writes one definition per line, so a foreign key is
     left out by its line."""
@@ -417,9 +421,13 @@ def table_sql(sql: str, schema: str, tables: Optional[set]) -> tuple:
         match = _FOREIGN_KEY_LINE.match(line)
         if match:
             ref_schema, ref_table = _reference_name(match.group("ref"))
-            if tables is not None and ref_schema in (None, schema) and ref_table not in tables:
+            own = ref_schema in (None, schema)
+            if (tables is not None and own and ref_table not in tables) or (
+                not own and not other_schemas
+            ):
                 name = re.match(r"\s*CONSTRAINT\s+(`(?:[^`]|``)+`|\w+)", line, re.IGNORECASE)
-                left_out.append((name.group(1).strip("`") if name else "", ref_table))
+                left_out.append((name.group(1).strip("`") if name else "",
+                                 ref_table if own else f"{ref_schema}`.`{ref_table}"))
                 continue
         kept.append(line)
     # The last definition before the table options ends without a comma

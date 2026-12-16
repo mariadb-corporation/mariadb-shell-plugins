@@ -1408,7 +1408,7 @@ def test_a_released_project_keeps_nothing_for_a_replaced_view(project):
     ("CREATE VIEW `v` AS SELECT 1", [{"kind": "view", "name": "w"}], "creates `v`, not `w`"),
     ("CREATE TRIGGER `t` BEFORE INSERT ON `customer` FOR EACH ROW SET @x = 1",
      [{"kind": "trigger", "name": "t", "table": "orders"}], "on `customer`, not on `orders`"),
-    ("CREATE VIEW `other`.`v` AS SELECT 1", None, "names the schema `other`"),
+    ("CREATE VIEW `other`.`v` AS SELECT 1", None, "does not refer to the schema `other`"),
     ("DROP VIEW `v`", None, "must be one CREATE"),
     ("CREATE VIEW `v` AS SELEC 1", None, "must be one CREATE"),
     ("", None, "must be one CREATE"),

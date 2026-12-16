@@ -105,7 +105,7 @@ def register_msm_tools(server, function_groups=()) -> None:
     tool_registrar.serves_gui_only_tools). Those
     that need a database connection opened with db.connect
     (msm.deploy_schema, msm.online_alter_table, msm.list_live_schema_objects,
-    msm.compare_schema, msm.import_live_schema) are only registered when the db function group
+    msm.compare_schema, msm.import_live_schema, msm.import_schema_reference) are only registered when the db function group
     is served as well - they would have no way to obtain a connection
     otherwise.
 
@@ -662,6 +662,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         edits: list,
         base_hash: str,
         schema_project_path: Optional[str] = None,
+        schema: Optional[str] = None,
     ) -> dict:
         """Changes schema objects in the SQL of a schema project, by structured edits.
 
@@ -676,6 +677,14 @@ def register_msm_tools(server, function_groups=()) -> None:
         take a deployed schema along are kept for the next release's update
         script. Everything is written, or nothing. To add, replace or drop
         objects with SQL, use msm.set_schema_statements.
+
+        With schema, a schema the project refers to as a stored reference
+        (schemaDependencies; msm.import_schema_reference), the edits change
+        its tables, sequences and views in development/references/<schema>.sql
+        instead and keep nothing for an update script; a table or column
+        the project's own foreign keys point at is not renamed or dropped.
+        A schema the project links ({schema, project}) is refused: change
+        it in the linked project.
 
         Args:
             edits: The edits, applied in order (a later one uses the names
@@ -707,9 +716,14 @@ def register_msm_tools(server, function_groups=()) -> None:
                 against: msm.get_schema_diagrams' summary has it as
                 schema_definition.source_hash (and the snapshot row as its
                 document's source_hash). Refused when the snapshot was made
-                again since: read it again and redo the edits.
+                again since: read it again and redo the edits. With schema,
+                the source_hash of that schema's entry in the snapshot's
+                referenced_schemas.
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
+            schema: A schema the project refers to as a stored reference,
+                whose objects the edits change. Defaults to the project's
+                own.
 
         Returns:
             rows (the diagrams VIEW afterwards, the new snapshot first, with
@@ -727,7 +741,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             msm_modeling.edit_schema,
             edits,
             base_hash,
-            **_kwargs(lsp_path=_lsp_path()),
+            **_kwargs(lsp_path=_lsp_path(), schema=schema),
         )
         result["rows"] = msm_diagrams.elide_row_images(msm_diagrams.with_hashes(result["rows"]))
         return result
@@ -906,6 +920,13 @@ def register_msm_tools(server, function_groups=()) -> None:
           what is on it goes. No DROP is written: the next release's update
           script drops what the release no longer defines.
 
+        - CREATE or DROP of a table, sequence or view qualified with a
+          schema the project refers to as a stored reference (CREATE TABLE
+          sakila.film ...): written into that reference's file,
+          development/references/<schema>.sql, and nothing is kept for an
+          update script. A schema the project links is refused (change it
+          in the linked project), and so is one it does not refer to.
+
         Anything else (ALTER, RENAME, SELECT, DELIMITER lines) is refused,
         naming the statement. A column a table's new definition lacks is
         dropped, with its data on a deployed server: name a renamed column
@@ -919,11 +940,12 @@ def register_msm_tools(server, function_groups=()) -> None:
             base_hash: The source_hash of the schema snapshot the caller
                 knows: refused where the snapshot was made again since.
                 Left out, the change is made against the project as it is.
-            expect: One {kind, name, table?} or null per statement (kind:
-                table, sequence, view, procedure, function, trigger or
-                event; table for a trigger): a CREATE of a schema object that
-                creates another object is refused before anything is
-                written. Only for CREATEs of schema objects.
+            expect: One {kind, name, table?, schema?} or null per statement
+                (kind: table, sequence, view, procedure, function, trigger
+                or event; table for a trigger; schema for a stored
+                reference's object, else the project's own): a CREATE of a
+                schema object that creates another object is refused before
+                anything is written. Only for CREATEs of schema objects.
             renames: {table: {old column: new column}}: the columns renamed
                 in the new definitions of tables the project has.
             dropped_columns: {table: [column]}: the columns whose drop is
@@ -945,7 +967,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             unchanged, dropped, or skipped for a DROP IF EXISTS of nothing):
             {kind, name, file, line, replaced, changed} for a CREATE of a
             schema object, {kind, names, skipped} for a DROP of schema
-            objects, {kind, service, schema, object} for a REST item (with
+            objects (both with schema for a stored reference's), {kind, service, schema, object} for a REST item (with
             file, line and replaced for a CREATE).
         """
         from msm_plugin.lib import diagrams as msm_diagrams
@@ -1624,6 +1646,63 @@ def register_msm_tools(server, function_groups=()) -> None:
                         raise tool_error(str(error)) from error
 
             return await anyio.to_thread.run_sync(_list)
+
+        @tool(name="msm.import_schema_reference")
+        async def import_schema_reference(
+            ctx: Context,
+            connection_id: str,
+            schema: str,
+            objects: Optional[dict[str, list[str]]] = None,
+            schema_project_path: Optional[str] = None,
+        ) -> dict:
+            """Stores the tables, sequences and views of another schema on a server in a schema project.
+
+            A project whose tables refer to another schema (a foreign key
+            REFERENCES sakila.film) keeps that schema's objects as a stored
+            reference: their CREATE statements in
+            development/references/<schema>.sql, read for the diagrams and
+            the foreign keys, never released or deployed. This writes that
+            file from the schema on the server: DEFINER clauses, the
+            schema's own name and AUTO_INCREMENT counters are left out, and
+            so are foreign keys to tables the reference does not hold. The
+            whole file is written again, so a second call refreshes it. The
+            schema is added to the project's schemaDependencies where it is
+            not there yet. Afterwards change the stored objects with
+            msm.set_schema_statements (qualified with the schema) or
+            msm.edit_schema (with schema).
+
+            Args:
+                connection_id: The UUID returned by db.connect.
+                schema: The schema on the server; not the project's own,
+                    nor one it links to another project.
+                objects: {tables, sequences, views: [names]} to store; a
+                    kind left out stores none of it. Defaults to the
+                    objects the reference holds already, and for a new one
+                    to every table and sequence.
+                schema_project_path: The path to the schema project.
+                    Defaults to the current working directory.
+
+            Returns:
+                {schema, file, dependency_added, tables, sequences, views
+                (the numbers stored), files (written), warnings?}.
+            """
+            client = general.get_client_identity(ctx)
+            lsp_path = _lsp_path()
+
+            def _import(path):
+                with db_functions.use_session(connection_id, client) as session:
+                    try:
+                        return msm_modeling.import_schema_reference(
+                            schema, session=session, schema_project_path=path,
+                            **_kwargs(objects=objects, lsp_path=lsp_path),
+                        )
+                    except ValueError as error:
+                        raise tool_error(str(error)) from error
+
+            await _authorize_project(ctx, schema_project_path)
+            return await _with_checked_includes(
+                client.user, _import, schema_project_path or os.getcwd()
+            )
 
         @tool(name="msm.compare_schema", read_only=True)
         async def compare_schema(
