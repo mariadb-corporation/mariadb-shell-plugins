@@ -1249,7 +1249,9 @@ def register_msm_tools(server, function_groups=()) -> None:
         parser), the pending update script, the README/CHANGELOG lines the
         template wrote, the schema snapshot of the diagrams and - where it
         still has msm's name for the old schema - the project folder, which
-        the project lists follow.
+        the project lists follow. The other listed projects that link to this
+        one follow too: their link, the SQL and diagrams that name the schema,
+        their snapshot.
 
         Ask with dry_run first: it changes nothing and answers a refusal
         instead of raising it. Without new_schema_name it only checks what
@@ -1264,7 +1266,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         Returns:
             {allowed, reason, message, project_path, previous_project_path,
-            files, migration, warnings}. allowed is false only for a refused
+            files, migration, warnings, dependents}. allowed is false only for a refused
             dry run, with reason released (the project has a release),
             invalid-name, same-name, folder-exists (the new folder exists),
             lsp-missing (no mariadb-lsp that renames schemas) or restricted
@@ -1274,7 +1276,9 @@ def register_msm_tools(server, function_groups=()) -> None:
             keeps its name); files are those written (or that would be), at
             their new paths; migration is empty, as there is no release;
             warnings are what the user has to check by hand (names in strings,
-            projects depending on the schema).
+            projects with a stored reference of the schema, linking projects
+            this server may not change); dependents the linking projects
+            changed (or that would be), each {project_path, files, warnings}.
         """
         from msm_plugin.lib import renaming as msm_renaming
 
@@ -1292,6 +1296,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             user, msm_renaming.rename_schema, path, new_schema_name,
             dry_run=dry_run, lsp_path=_lsp_path(), owner=user,
             mcp_access_only=not general.is_gui_mode(),
+            may_change=lambda folder: general.path_refusal(folder, user) is None,
         )
 
     @tool(name="msm.get_online_alter_defaults", gui_only=True, read_only=True)

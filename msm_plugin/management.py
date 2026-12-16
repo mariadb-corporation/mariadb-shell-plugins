@@ -982,7 +982,8 @@ def rename_schema(new_schema_name: str = None, **kwargs) -> dict:
         allowed, reason (released, invalid-name, same-name, folder-exists or lsp-missing where
         a dry run is refused), message, project_path (the folder afterwards),
         previous_project_path, files (written, or that would be), migration (none: there is no
-        release) and warnings.
+        release), warnings and dependents (the other listed projects that link to this one and
+        follow the rename, each with its project_path, files and warnings).
     """
     result = lib.renaming.rename_schema(
         kwargs.get("schema_project_path") or lib.core.get_working_dir(),
@@ -1003,6 +1004,11 @@ def rename_schema(new_schema_name: str = None, **kwargs) -> dict:
         print(f"{len(result['files'])} file(s) {verb} written.")
         for warning in result["warnings"]:
             print(f"Warning: {warning}")
+        for dependent in result["dependents"]:
+            print(f"The project {dependent['project_path']} {verb} changed to follow: "
+                  f"{len(dependent['files'])} file(s).")
+            for warning in dependent["warnings"]:
+                print(f"Warning: {warning}")
     else:
         return result
 

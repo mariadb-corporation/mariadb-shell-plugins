@@ -299,8 +299,9 @@ def test_projects_depending_on_the_schema_are_named(project, tmp_path):
     management.set_project_settings(other, {"schemaDependencies": ["shop"]})
     projects.add_project(other)
     answer = rename(project, "store", dry_run=True)
-    assert any(other in warning and "schemaDependencies" in warning
+    assert any(other in warning and "stored reference of `shop`" in warning
                for warning in answer["warnings"])
+    assert answer["dependents"] == []
 
 
 @needs_rename_lsp
@@ -420,6 +421,148 @@ def test_a_project_kept_from_llms_is_not_named_to_them(project, tmp_path):
     for mcp_access_only, named in ((False, True), (True, False)):
         answer = rename(project, "store", dry_run=True, mcp_access_only=mcp_access_only)
         assert any(other in warning for warning in answer["warnings"]) is named
+
+
+# -----------------------------------------------------------------------------
+# Projects that link to the renamed one
+
+INVOICE_SQL = """CREATE TABLE IF NOT EXISTS invoice (
+    id INT UNSIGNED NOT NULL PRIMARY KEY,
+    customer_id INT UNSIGNED NOT NULL,
+    CONSTRAINT fk_invoice_customer FOREIGN KEY (customer_id)
+        REFERENCES `shop`.`customer` (id)
+);
+
+CREATE OR REPLACE VIEW invoice_view AS
+    SELECT i.id, c.note FROM invoice AS i JOIN shop.customer AS c ON c.id = i.customer_id;"""
+
+
+def linking_project(tmp_path, project, link=None, mcp_access=True) -> str:
+    """A listed project `billing` that links to the project, with a key
+    and a view into it, a diagram showing its customer and a current
+    snapshot."""
+    path = create_schema_project_folder(
+        schema_name="billing", target_path=str(tmp_path / "work"), copyright_holder="X",
+        license="MIT",
+    )
+    management.set_section_sql_content(
+        "140", "\n" + INVOICE_SQL + "\n", management.get_schema_development_file_path(path)
+    )
+    management.set_project_settings(path, {"schemaDependencies": [
+        {"schema": "shop", "project": link or os.path.relpath(project, path)},
+    ]})
+    modeling.create_diagram(path, "Billing", lsp_path=LSP, referenced={"shop": ["customer"]})
+    modeling.update_schema_definition(path, LSP)
+    projects.add_project(path, mcp_access=mcp_access)
+    return path
+
+
+def referenced_figures(path) -> list:
+    return [
+        (figure.get("schema"), figure.get("name"))
+        for row in modeling.read_diagram_rows(path) if row["format"] == "msm-diagram/1"
+        for figure in row["document"]["figures"] if figure.get("schema")
+    ]
+
+
+@needs_rename_lsp
+def test_a_linking_project_follows_the_rename(project, tmp_path):
+    billing = linking_project(tmp_path, project)
+    assert referenced_figures(billing) == [("shop", "shop.customer")]
+    answer = rename(project, "store")
+    new_path = answer["project_path"]
+
+    (dependent,) = answer["dependents"]
+    assert dependent["project_path"] == billing and dependent["warnings"] == []
+    settings = management.get_project_settings(billing)
+    assert settings["schemaDependencies"] == [
+        {"schema": "store", "project": os.path.relpath(new_path, billing)}
+    ]
+    script = read(management.get_schema_development_file_path(billing))
+    assert "REFERENCES `store`.`customer`" in script and "JOIN store.customer" in script
+    assert "`shop`" not in script and "shop.customer" not in script
+    assert referenced_figures(billing) == [("store", "store.customer")]
+    assert modeling.snapshot_is_current(billing)
+    listed = modeling.list_diagrams(billing)["schema_definition"]["referenced_schemas"]
+    assert [entry["name"] for entry in listed] == ["store"]
+    assert all(entry["current"] for entry in listed)
+    assert os.path.join(billing, "msm.project.json") in dependent["files"]
+    assert all(file.startswith(billing) for file in dependent["files"])
+    # Its own files only
+    assert all(file.startswith(new_path) for file in answer["files"])
+
+
+@needs_rename_lsp
+def test_a_dry_run_lists_a_linking_project_unchanged(project, tmp_path):
+    billing = linking_project(tmp_path, project)
+    before = {
+        name: read(billing, name) for name in ("msm.project.json",)
+    }
+    script = read(management.get_schema_development_file_path(billing))
+    answer = rename(project, "store", dry_run=True)
+    (dependent,) = answer["dependents"]
+    assert dependent["project_path"] == billing
+    assert management.get_schema_development_file_path(billing) in dependent["files"]
+    assert os.path.join(billing, "msm.project.json") in dependent["files"]
+    assert read(billing, "msm.project.json") == before["msm.project.json"]
+    assert read(management.get_schema_development_file_path(billing)) == script
+    assert not any(name.startswith(".") for name in os.listdir(os.path.dirname(billing)))
+
+
+@needs_rename_lsp
+def test_an_absolute_link_stays_absolute(project, tmp_path):
+    billing = linking_project(tmp_path, project, link=project)
+    answer = rename(project, "store")
+    assert management.get_project_settings(billing)["schemaDependencies"] == [
+        {"schema": "store", "project": answer["project_path"]}
+    ]
+
+
+@needs_rename_lsp
+def test_a_linking_project_with_releases_is_warned_about(project, tmp_path):
+    billing = linking_project(tmp_path, project)
+    with open(os.path.join(billing, "releases", "versions", "billing_1.0.0.sql"), "w",
+              encoding="utf-8") as f:
+        f.write("-- released\n")
+    (dependent,) = rename(project, "store")["dependents"]
+    assert any("next release" in warning for warning in dependent["warnings"])
+
+
+@needs_rename_lsp
+def test_a_linking_project_kept_from_llms_is_only_counted(project, tmp_path):
+    billing = linking_project(tmp_path, project, mcp_access=False)
+    settings = read(billing, "msm.project.json")
+    answer = rename(project, "store", mcp_access_only=True)
+    assert answer["dependents"] == []
+    assert any(warning.startswith("1 other project links") for warning in answer["warnings"])
+    assert not any(billing in warning for warning in answer["warnings"])
+    assert read(billing, "msm.project.json") == settings
+
+
+@needs_rename_lsp
+def test_a_linking_project_the_caller_may_not_change_is_only_counted(project, tmp_path):
+    billing = linking_project(tmp_path, project)
+    settings = read(billing, "msm.project.json")
+    answer = rename(project, "store", may_change=lambda folder: folder != billing)
+    assert answer["dependents"] == []
+    assert any(warning.startswith("1 other project links") for warning in answer["warnings"])
+    assert read(billing, "msm.project.json") == settings
+
+
+@needs_rename_lsp
+def test_a_linking_project_that_fails_is_left_as_it_was(project, tmp_path, monkeypatch):
+    billing = linking_project(tmp_path, project)
+    settings = read(billing, "msm.project.json")
+
+    def failing(*args, **kwargs):
+        raise ValueError("no diagrams today")
+
+    monkeypatch.setattr(renaming, "_rename_figures", failing)
+    answer = rename(project, "store")
+    assert os.path.basename(answer["project_path"]) == "store.msm.project"
+    (dependent,) = answer["dependents"]
+    assert dependent["files"] == [] and "no diagrams today" in dependent["warnings"][0]
+    assert read(billing, "msm.project.json") == settings
 
 
 @pytest.fixture
