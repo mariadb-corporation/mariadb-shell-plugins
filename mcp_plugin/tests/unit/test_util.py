@@ -822,7 +822,18 @@ def test_stdio_dump_load_export_import(allowed_temp_dir, sandbox):
                     "output_url": os.path.join(allowed_temp_dir, "cancelled"),
                     "options": {"threads": 1, "maxRate": "50k"},
                 }))
-                await asyncio.sleep(1)
+                # cancelled once it dumps data: the task's shell takes a while to
+                # start and connect, and a cancel that lands in the connect ends
+                # with "Cancelled" instead
+                since = 0
+                for _ in range(60):
+                    state = payload(await call("task.get", {"task_id": started["task_id"], "since": since, "wait_ms": 1000}))
+                    since = state["next_since"]
+                    if "Dumping data" in [stage["name"] for stage in state["stages"]]:
+                        break
+                    assert state["status"] == "running", state["error"]
+                else:
+                    raise AssertionError("the dump did not start dumping data")
                 cancelled = payload(await call("task.cancel", {"task_id": started["task_id"]}))
                 assert cancelled["cancel_requested"] is True
                 state, _, _ = await follow(started["task_id"])
