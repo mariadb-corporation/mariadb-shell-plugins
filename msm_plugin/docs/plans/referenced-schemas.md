@@ -5,7 +5,7 @@ Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
 PR 3 split in two on 2026-12-16: 3a (writing references) merged
 (plugins #201); 3b (foreign keys into referenced schemas) merged
 (plugins #202). The drift side of compare_schema merged (plugins #203);
-the deployment check built 2026-12-16, see "After".
+the deployment check merged (plugins #204); references_only built, see "After".
 
 ## Why
 
@@ -297,5 +297,10 @@ schema-management skills.
     that is a linked project names that project to deploy first; logged.
   - A release without a catalog row: a WARNING in the update log, the
     deployment goes on.
+- Refreshing the references of a project after a project it links changed
+  (asked by the extension): no new MCP tool; `references_only: true` on
+  msm.update_schema_definition reads only the referenced schemas that are
+  not current again, answering {files, warnings}; a project without a
+  snapshot is refused (user decision 2026-12-16).
 - `renameSchema` of a linked project updates the links of the projects
   that name it (today: a warning).

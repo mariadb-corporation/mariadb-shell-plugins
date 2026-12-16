@@ -1231,6 +1231,20 @@ def test_a_linked_project_kept_from_llms_is_not_read(project_lists, allowed_temp
     schema = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]
     assert [table["name"] for table in schema["referenced_schemas"][0]["tables"]] == ["film"]
 
+    # Only the references read again, after the linked project changed
+    management.set_section_sql_content(
+        "140", "\nCREATE TABLE `film` (`film_id` INT PRIMARY KEY);\n"
+        "CREATE TABLE `actor` (`actor_id` INT PRIMARY KEY);\n", linked_script
+    )
+    result = _call(tools, "msm.update_schema_definition", path, references_only=True)
+    assert set(result) == {"files", "warnings"} and result["files"]
+    schema = _call(tools, "msm.get_schema_diagrams", path, all_rows=True)[0]["document"]
+    assert [table["name"] for table in schema["referenced_schemas"][0]["tables"]] == [
+        "film", "actor"
+    ]
+    assert _call(tools, "msm.update_schema_definition", path, references_only=True)[
+        "files"] == []
+
     project_lists.add_project(linked, mcp_access=False)
     with open(linked_script, "a", encoding="utf-8") as script:
         script.write("\n-- changed\n")
@@ -1239,7 +1253,7 @@ def test_a_linked_project_kept_from_llms_is_not_read(project_lists, allowed_temp
     entry = schema["referenced_schemas"][0]
     assert "keeps to the MariaDB VS Code extension" in entry["error"]
     # What was read before stays, as for any reference that cannot be read
-    assert [table["name"] for table in entry["tables"]] == ["film"]
+    assert [table["name"] for table in entry["tables"]] == ["film", "actor"]
 
 
 @pytest.mark.skipif(msm_lsp.find_lsp() is None, reason="no mariadb-lsp binary")

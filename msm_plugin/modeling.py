@@ -171,24 +171,34 @@ def update_schema_definition(**kwargs) -> dict:
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
+        references_only (bool): Only read again the referenced schemas (schemaDependencies)
+            that changed since, e.g. after a linked project was edited; the project's own
+            objects stay as the snapshot has them. Refused for a project without a snapshot.
 
     Returns:
         The number of tables, views, routines, triggers, events and sequences, the diagrams that
         changed, the files written and warnings, e.g. about a MySQL collation MariaDB before
-        11.4.5 refuses.
+        11.4.5 refuses; with references_only the files written (none where every referenced
+        schema was current) and warnings.
     """
-    result = lib.modeling.update_schema_definition(_project(kwargs), kwargs.get("lsp_path"))
-    if lib.core.get_interactive_default():
+    references_only = kwargs.get("references_only", False)
+    if references_only:
+        result = lib.modeling.update_references_only(_project(kwargs), kwargs.get("lsp_path"))
+    else:
+        result = lib.modeling.update_schema_definition(_project(kwargs), kwargs.get("lsp_path"))
+    if not lib.core.get_interactive_default():
+        return result
+    if references_only:
+        print(f"{len(result['files'])} file(s) written.")
+    else:
         print(
             f"The schema snapshot holds {result['tables']} table(s), {result['views']} view(s), "
             f"{result['routines']} routine(s) and {result['triggers']} trigger(s)."
         )
         if result["changed_diagrams"]:
             print("Diagrams that lost objects: " + ", ".join(result["changed_diagrams"]))
-        for warning in result["warnings"]:
-            print(f"WARNING: {warning}")
-    else:
-        return result
+    for warning in result["warnings"]:
+        print(f"WARNING: {warning}")
 
 
 @plugin_function("msm.set.schemaDiagram", shell=True, cli=True, web=True)

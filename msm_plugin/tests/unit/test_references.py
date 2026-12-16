@@ -21,6 +21,7 @@
 in the development snapshot (modeling's referenced_schemas)."""
 
 import os
+import shutil
 
 import pytest
 
@@ -312,6 +313,41 @@ def test_a_stale_linked_project_is_outlined_not_written(tmp_path, project):
         "current"] is False
     modeling.update_referenced_schemas(project)
     assert table_names(referenced(project)["sakila"]) == ["film", "language", "actor"]
+
+
+@needs_lsp
+def test_references_only_reads_the_referenced_schemas_again(tmp_path, project):
+    with pytest.raises(ValueError, match="has no schema snapshot yet.*without references_only"):
+        modeling.update_references_only(project)
+    sakila = new_project(tmp_path, "sakila", SAKILA_SQL)
+    management.set_project_settings(
+        project,
+        {"schemaDependencies": [{"schema": "sakila", "project": os.path.relpath(sakila, project)}]},
+    )
+    modeling.update_schema_definition(project)
+    assert modeling.update_references_only(project) == {
+        "files": [], "warnings": []
+    }
+
+    # The linked project and the project's own script change
+    actor = "\nCREATE TABLE `actor` (`actor_id` INT PRIMARY KEY);\n"
+    management.set_section_sql_content(
+        "140", "\n" + SAKILA_SQL + actor, management.get_schema_development_file_path(sakila)
+    )
+    management.set_section_sql_content(
+        "140", "\n" + SHOP_SQL + actor, management.get_schema_development_file_path(project)
+    )
+    result = modeling.update_references_only(project)
+    assert helpers.snapshot_path(project) in result["files"] and result["warnings"] == []
+    assert table_names(referenced(project)["sakila"]) == ["film", "language", "actor"]
+    # The project's own objects stay as the snapshot had them
+    assert "actor" not in [table["name"] for table in helpers.snapshot_file(project)["tables"]]
+
+    shutil.rmtree(sakila)
+    result = modeling.update_references_only(project)
+    assert any("`sakila` could not be read" in warning for warning in result["warnings"])
+    entry = referenced(project)["sakila"]
+    assert "error" in entry and table_names(entry) == ["film", "language", "actor"]
 
 
 @needs_lsp

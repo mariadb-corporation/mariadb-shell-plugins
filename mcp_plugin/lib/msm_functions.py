@@ -586,7 +586,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 
     @tool(name="msm.update_schema_definition", gui_only=True)
     async def update_schema_definition(
-        ctx: Context, schema_project_path: Optional[str] = None
+        ctx: Context, schema_project_path: Optional[str] = None, references_only: bool = False
     ) -> dict:
         """Makes the schema snapshot of a project's diagrams again.
 
@@ -600,6 +600,12 @@ def register_msm_tools(server, function_groups=()) -> None:
         Args:
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
+            references_only: Only read again the snapshot's referenced
+                schemas (schemaDependencies) that are not current, e.g.
+                after a linked project's tables were edited (msm.list_diagrams
+                says `current: false` for one); the project's own objects
+                stay as the snapshot has them and its script is not read.
+                Refused for a project without a snapshot.
 
         Returns:
             The counts of tables, views, routines, triggers, events and
@@ -607,12 +613,15 @@ def register_msm_tools(server, function_groups=()) -> None:
             warnings: a MySQL collation (utf8mb4_0900_ai_ci and the like)
             the schema, a table or a column uses, which MariaDB before
             11.4.5 refuses, with the MariaDB collation to use instead.
+            With references_only: {files: the files written, none where
+            every referenced schema was current, warnings: a referenced
+            schema that could not be read, which keeps its objects}.
         """
         return await _in_project(
             ctx,
             schema_project_path,
             msm_modeling.update_schema_definition,
-            **_kwargs(lsp_path=_lsp_path()),
+            **_kwargs(lsp_path=_lsp_path(), references_only=references_only or None),
         )
 
     @tool(name="msm.split_sections", gui_only=True)

@@ -871,6 +871,31 @@ def update_referenced_schemas(schema_project_path: str, lsp_path: str = None) ->
     return _write(project, rows)
 
 
+def update_references_only(schema_project_path: str, lsp_path: str = None) -> dict:
+    """update_referenced_schemas() for update_schema_definition's
+    `references_only`: after a linked project or a stored reference
+    changed, without outlining the project's own script. One that cannot
+    be read keeps its objects, marked with `error`, and is warned about.
+
+    Not a changes_project function itself, so a call that writes nothing
+    leaves the copyright years alone.
+
+    Returns:
+        {files: those written, none where every entry was current, warnings}.
+
+    Raises:
+        ValueError: For a project without a snapshot.
+    """
+    with collected_warnings() as warnings:
+        if _schema_row(_rows(_Project.load(schema_project_path))) is None:
+            raise ValueError(
+                "The project has no schema snapshot yet, so it has no referenced schemas to "
+                "update: make it with msm.update_schema_definition (without references_only)."
+            )
+        files = update_referenced_schemas(schema_project_path, lsp_path)
+    return {"files": files, "warnings": warnings}
+
+
 def _current_hash(project: _Project) -> str:
     """The hash the snapshot of the development script as it is now would have."""
     return _source_hash(project, _outline_input(project)[1])
