@@ -206,7 +206,7 @@ def test_a_foreign_key_left_out_keeps_the_statement_valid():
         ") ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4"
     )
     table, left_out = live_schema.table_sql(sql, "shop", {"orders"})
-    assert left_out == [("orders_note", "note")]
+    assert left_out == [("orders_note", None, "note")]
     assert table == (
         "CREATE TABLE `orders` (\n"
         "  `id` int(11) NOT NULL AUTO_INCREMENT,\n"

@@ -45,21 +45,21 @@ project's own foreign keys point at renamed or dropped (refuse_referenced).
 import os
 from typing import Optional
 
-from msm_plugin.lib import diagrams, editing, lsp, management, modeling, references, source
+from msm_plugin.lib import diagrams, editing, lsp, management, modeling, references
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib import statements as statements_lib
 from msm_plugin.lib.diagrams import StaleSchemaError
 from msm_plugin.lib.project_changes import changes_project
 
 # The kinds a stored reference holds: what diagrams draw and foreign keys
-# point at
+# point at; their snapshot members; those imported when nothing says which
 REFERENCE_KINDS = ("table", "sequence", "view")
-# The kinds a reference is imported with when nothing says which
+_MEMBERS = tuple(kind + "s" for kind in REFERENCE_KINDS)
 DEFAULT_IMPORT_KINDS = ("tables", "sequences")
-_IMPORT_KINDS = ("tables", "sequences", "views")
 
 # The edit ops of other kinds, refused on a reference
 _REFUSED_OP_SUFFIXES = ("_routine", "_trigger", "_event", "_schema")
+_ADD_OPS = tuple("add_" + kind for kind in REFERENCE_KINDS)
 
 
 class LinkedSchemaError(ValueError):
@@ -81,34 +81,48 @@ class LinkedSchemaError(ValueError):
         )
 
 
-def is_own_schema(project, schema: Optional[str]) -> bool:
-    """Whether schema names the project's own schema: None, its name, or
-    its name with the substitutions at their defaults."""
+def is_own_schema(settings: dict, schema: Optional[str]) -> bool:
+    """Whether schema names the project's own schema (settings: the
+    project's): None, its name, or its name with the substitutions at their
+    defaults."""
     if schema is None:
         return True
-    names = (project.settings.get("schemaName"),
-             management.get_effective_schema_name(project.settings))
+    names = (settings.get("schemaName"), management.get_effective_schema_name(settings))
     return any(isinstance(name, str) and diagrams.same_name(schema, name) for name in names)
 
 
-def stored_dependency(project, schema: str) -> references.Dependency:
-    """The project's stored reference of schema.
+def find_dependency(project_path: str, settings: dict,
+                    schema: str) -> Optional[references.Dependency]:
+    """The project's stored reference of schema; None where it does not
+    refer to it.
+
+    Raises:
+        LinkedSchemaError: Where the project links a project for it.
+    """
+    for dependency in references.dependencies(settings):
+        if diagrams.same_name(dependency.schema, schema):
+            if dependency.project is not None:
+                raise LinkedSchemaError(
+                    dependency.schema, references.linked_project_path(project_path, dependency)
+                )
+            return dependency
+    return None
+
+
+def stored_dependency(project_path: str, settings: dict, schema: str) -> references.Dependency:
+    """find_dependency, refusing a schema the project does not refer to.
 
     Raises:
         LinkedSchemaError: Where the project links a project for it.
         ValueError: Where the project does not refer to it.
     """
-    for dependency in references.dependencies(project.settings):
-        if diagrams.same_name(dependency.schema, schema):
-            if dependency.project is not None:
-                raise LinkedSchemaError(
-                    dependency.schema, references.linked_project_path(project.path, dependency)
-                )
-            return dependency
-    raise ValueError(
-        f"The project does not refer to the schema `{schema}`: add it to the project's "
-        f"{references.SETTING} setting, or import it from a server as a stored reference."
-    )
+    dependency = find_dependency(project_path, settings, schema)
+    if dependency is None:
+        raise ValueError(
+            f"The project does not refer to the schema `{schema}`: add it to the project's "
+            f"{references.SETTING} setting, or import it from a server as a stored reference."
+        )
+    return dependency
 
 
 def reference_header(project_settings: dict, schema: str) -> str:
@@ -123,14 +137,16 @@ def reference_header(project_settings: dict, schema: str) -> str:
     )
 
 
-def _objects_by_kind(outlined: dict) -> dict:
-    """{tables, views, sequences} of an outline of a reference file, every
-    schema's part together (the file names none), as the snapshot's
-    lookups (editing._snapshot_object) take them."""
-    found = {"tables": [], "views": [], "sequences": []}
-    for schema in outlined.get("schemas", []):
-        for member in found:
-            found[member].extend(schema.get(member, []))
+def _objects_by_kind(outlined: dict, schema: str) -> dict:
+    """{tables, views, sequences} of an outline of a reference file, as the
+    snapshot's entry keeps them (diagrams.schema_document_from_outline: the
+    part that names no schema and the part of schema) and as its lookups
+    (editing._snapshot_object) take them."""
+    found = {member: [] for member in _MEMBERS}
+    for part in outlined.get("schemas", []):
+        if part.get("name") is None or diagrams.same_name(part["name"], schema):
+            for member in found:
+                found[member].extend(part.get(member, []))
     return found
 
 
@@ -140,88 +156,87 @@ def _end(item: dict) -> tuple:
 
 
 class ReferenceFile:
-    """A stored reference's file, read for a change.
+    """A stored reference's file, read for a change (as the snapshot reads
+    it, modeling._ReferenceSource).
 
     Attributes:
         dependency: The stored reference.
+        project: The project it was read from.
         path: Its file.
         old: The file's text; None where there is none yet.
+        hash: The snapshot's source_hash of the file; None without one.
         text: What the change starts from: the text, or a new file's header.
         member: The file as the snapshot names it.
     """
 
     def __init__(self, project, dependency: references.Dependency):
-        self.dependency = dependency
-        self.path = source.checked_include_path(
-            references.reference_file(project.development, dependency.schema)
-        )
-        self.old = sections_lib.read_if_exists(self.path)
-        self.text = (self.old if self.old is not None
-                     else reference_header(project.settings, dependency.schema))
-        if self.text and not self.text.endswith("\n"):
-            self.text += "\n"
+        read = modeling._ReferenceSource.read(project, dependency)
+        self.dependency, self.project = dependency, project
+        self.path, self.old, self.hash = read.path, read.text, read.hash
         self.member = references.reference_file_member(dependency.schema)
         # The binary's source folder: the file includes nothing, and its
         # own folder may not be there yet
         self.development = project.development
-        if source.contains_source_directive(self.text):
-            raise ValueError(f"`{self.member}` has a SOURCE directive; a stored reference "
-                             "is one file.")
-        self._outlined = None
-        self.after = None
+        self.set_text(self.old if self.old is not None
+                      else reference_header(project.settings, dependency.schema))
+
+    def set_text(self, text: str) -> None:
+        """Starts the change from text instead."""
+        references.refuse_source_directive(text, self.member)
+        self.text, self._outlined = text, None
 
     def outline(self, binary: str) -> dict:
-        """The binary's outline of the text, read once."""
+        """The binary's outline of the text, read once; refused where a
+        statement is not read."""
         if self._outlined is None:
             self._outlined = lsp.outline(binary, self.text, self.development)
             diagrams.refuse_unread(self._outlined, self.member)
         return self._outlined
 
     def objects(self, binary: str) -> dict:
-        return _objects_by_kind(self.outline(binary))
+        return _objects_by_kind(self.outline(binary), self.dependency.schema)
 
     def _at(self, binary: str, kind: str) -> dict:
         """Where a new object of kind goes: after the last one of its kind,
         else after the file's last object, else at the end of the file."""
         objects = self.objects(binary)
-        same = objects[kind + "s"]
         anywhere = [item for items in objects.values() for item in items]
-        last = max(same or anywhere, key=_end, default=None)
+        last = max(objects[kind + "s"] or anywhere, key=_end, default=None)
         if last is not None:
             return {"file": "", "after": dict(last["range"]["end"])}
         # The binary takes `after` at a statement's end only: a file of
-        # comments gets the line after them (the text ends with a line break)
+        # comments gets the line after them, so it has to end with a line
+        # break (appended at the end, the outline's positions hold)
+        if not self.text.endswith("\n"):
+            self.text += "\n"
         return {"file": "", "line": self.text.count("\n")}
 
     def check(self, binary: str, edits: list) -> None:
         """Refuses, before anything is written, edits a reference does not
-        take: ops of other kinds, `at` and `form`, ops the binary lacks.
-        """
+        take: ops of other kinds, and what editing.check_edit_request
+        refuses (`at`, `form`, ops the binary lacks)."""
         for index, edit in enumerate(edits):
             if edit.get("op", "").endswith(_REFUSED_OP_SUFFIXES):
                 raise ValueError(
                     f"Edit {index + 1} (`{edit['op']}`): the stored reference of "
                     f"`{self.dependency.schema}` holds tables, sequences and views only."
                 )
-            if "at" in edit or "form" in edit:
-                raise ValueError(f"Edit {index + 1} gives `at` or `form`: msm says where a "
-                                 "new object's statement goes.")
         editing.check_edit_request(binary, edits)
 
     def plan(self, binary: str, edits: list, where: str = "The edits") -> tuple:
-        """(the new text, the binary's answer) of edits on the file, which
-        check() passed.
+        """(the new text, the binary's answer, the objects of the new text
+        as _objects_by_kind gives them) of edits on the file, which check()
+        passed.
 
         Raises:
             ValueError: For edits the binary refuses or that leave a
                 statement it cannot read.
         """
-        placed = []
-        for edit in edits:
-            op = edit["op"]
-            if op in ("add_table", "add_view", "add_sequence"):
-                edit = {**edit, "at": self._at(binary, op[len("add_"):]), "form": "create"}
-            placed.append(edit)
+        placed = [
+            {**edit, "at": self._at(binary, edit["op"][len("add_"):]), "form": "create"}
+            if edit["op"] in _ADD_OPS else edit
+            for edit in edits
+        ]
         request = {"format": lsp.EDIT_FORMAT, "schema": None, "edits": placed}
         try:
             answer = lsp.edit(binary, self.text, self.development, request)
@@ -237,13 +252,15 @@ class ReferenceFile:
         if outlined is None:
             outlined = lsp.outline(binary, new, self.development)
         diagrams.refuse_unread(outlined, self.member)
-        self.after = _objects_by_kind(outlined)
-        return new, answer
+        return new, answer, _objects_by_kind(outlined, self.dependency.schema)
 
-    def place_of(self, kind: str, name: str) -> Optional[int]:
-        """The 1-based line an object starts at in the planned text."""
-        item = editing._snapshot_object(self.after, kind, name)
-        return None if item is None or "range" not in item else item["range"]["start"]["line"] + 1
+
+def _reread(reference: ReferenceFile, project) -> ReferenceFile:
+    """The reference read again where the project was (its copyright years
+    moved, which rewrites the notices of the reference files too)."""
+    return reference if project is reference.project else ReferenceFile(
+        project, reference.dependency
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -335,60 +352,45 @@ def check_reference_hash(reference: ReferenceFile, base_hash: str) -> None:
     Raises:
         StaleSchemaError: Where the file is another one.
     """
-    current = None if reference.old is None else diagrams.source_hash(reference.old)
-    if current is None:
+    if reference.hash is None:
         raise StaleSchemaError(
             f"The stored reference of `{reference.dependency.schema}` has no file yet, so no "
             "base_hash matches: import it, or add its objects with their CREATE statements."
         )
-    if base_hash != current:
+    if base_hash != reference.hash:
         raise StaleSchemaError(
             f"The stored reference of `{reference.dependency.schema}` changed since the "
-            f"version the edits were made against (`{base_hash}`, now `{current}`): make the "
-            "schema snapshot again, read it and redo the edits."
+            f"version the edits were made against (`{base_hash}`, now `{reference.hash}`): "
+            "make the schema snapshot again, read it and redo the edits."
         )
 
 
-def follow_reference_renames(schema: str, edits: list):
-    """Makes the diagrams' figures of schema follow its renamed objects."""
-
-    def follow(rows) -> None:
-        own = modeling._schema_row(rows)
-        own_name = own["document"].get("schema") if own else None
-        for row in rows:
-            if modeling._is_diagram(row):
-                for edit in edits:
-                    editing.rename_in_diagram(row["document"], edit, own_name, in_schema=schema)
-
-    return follow
-
-
-def edit_reference(project, schema: str, edits: list, base_hash: Optional[str],
-                   lsp_path: str = None) -> dict:
+def edit_reference(schema_project_path: str, settings: dict, schema: str, edits: list,
+                   base_hash: Optional[str], lsp_path: str = None) -> dict:
     """editing.edit_schema for a stored reference: the edits run on its
     file. Called with the project lock held (edit_schema is marked).
 
     Returns:
         editing.edit_result with schema (as the dependency names it).
     """
-    dependency = stored_dependency(project, schema)
-    reference = ReferenceFile(project, dependency)
+    dependency = stored_dependency(schema_project_path, settings, schema)
     if base_hash is None:
         raise ValueError("No base_hash given: the source_hash of the referenced schema's "
                          "snapshot entry the edits were made against.")
+    # The project's foreign keys, for refuse_referenced
+    project, rows = editing._project_at(schema_project_path, None, lsp_path)
+    reference = ReferenceFile(project, dependency)
     check_reference_hash(reference, base_hash)
     binary = lsp.require_lsp(lsp_path)
     reference.check(binary, edits)
-    project, rows = editing._project_at(project.path, None, lsp_path)
-    snapshot = modeling._schema_row(rows)["document"] if rows else None
-    refuse_referenced(snapshot, dependency.schema, edits)
+    refuse_referenced(modeling._schema_row(rows)["document"] if rows else None,
+                      dependency.schema, edits)
     # Refused before here, the copyright years included
-    project = editing.move_years(project)
-    reference = ReferenceFile(project, dependency)
-    new, answer = reference.plan(binary, edits)
+    reference = _reread(reference, editing.move_years(project))
+    new, answer, _ = reference.plan(binary, edits)
     rows, written, _ = editing.write_texts(
-        project, {reference.path: (reference.old, new)}, lsp_path, None,
-        follow_reference_renames(dependency.schema, edits),
+        reference.project, {reference.path: (reference.old, new)}, lsp_path, None,
+        lambda rows: editing.follow_renames(rows, edits, dependency.schema),
     )
     return editing.edit_result(rows, written, answer.get("notes", []), schema=dependency.schema)
 
@@ -398,91 +400,75 @@ def edit_reference(project, schema: str, edits: list, base_hash: Optional[str],
 
 class ReferenceStatements:
     """The CREATE and DROP statements of one stored reference in a
-    change_statements call, planned against its file.
+    change_statements call: prepare() works them out and refuses, plan()
+    makes them once the copyright years moved.
 
     Attributes:
-        schema: The schema as the dependency names it.
+        dependency: The stored reference.
         reads: [(index into the call's schema creates, kind, item)].
         drops: [(index into the call's schema drops, drop)].
+        entries: Per read, {kind, name, schema, replaced, changed}, and
+            file and line once planned.
+        dropped: Per drop, whether it is made (one IF EXISTS of what the
+            file lacks is not).
+        notes: The binary's notes once planned, each with schema and its
+            edit numbered as the call numbers it.
     """
 
     def __init__(self, dependency: references.Dependency):
         self.dependency = dependency
-        self.schema = dependency.schema
         self.reads, self.drops = [], []
-        self.notes = []
+        self.entries, self.dropped, self.notes = [], [], []
+        self._edits, self._numbers, self._reference = [], [], None
 
     def prepare(self, project, binary: str, snapshot: Optional[dict], where,
                 creates: int) -> None:
         """Works out the edits, refusing what the file or the project
-        refuses; writes nothing. Sets edits, entries ([{index, kind, name,
-        schema, replaced, changed}] per create), dropped (per drop whether
-        it is made) and numbers (the call's number of each edit; creates:
-        the number of the call's schema creates, before its drops).
+        refuses; writes nothing.
+
+        Args:
+            snapshot: The project's (for refuse_referenced).
+            where: Names a statement by its index into the call's creates.
+            creates: The number of the call's schema creates, which its
+                drops are numbered after.
 
         Raises:
             ValueError: For what the file or the project refuses.
         """
-        reference = ReferenceFile(project, self.dependency)
-        objects = reference.objects(binary)
-        edits, entries = [], []
-        for index, kind, item in self.reads:
-            name = item.get("name")
-            existing = editing._snapshot_object(objects, kind, name)
-            if existing is not None and kind == "sequence":
-                raise ValueError(
-                    f"{where(index)}: the stored reference of `{self.schema}` has the "
-                    f"sequence `{name}` already, and msm does not replace a sequence: drop it "
-                    "with a DROP SEQUENCE statement, then add the new definition in a call "
-                    "of its own."
-                )
-            object_type = editing._object_type(kind)
-            op = "replace" if existing is not None else "add"
-            edits.append({"op": f"{op}_{object_type}", object_type: item})
-            entries.append({"index": index, "kind": kind,
-                            "name": existing["name"] if existing else name,
-                            "schema": self.schema, "replaced": existing is not None,
-                            "changed": True})
-        dropped = []
-        # The call's number of each edit
-        numbers = [index for index, _, _ in self.reads]
-        for drop_index, drop in self.drops:
-            made = (not drop.get("if_exists")
-                    or editing._snapshot_object(objects, drop["kind"], drop["name"]) is not None)
-            dropped.append(made)
-            if made:
-                edits.append(editing.schema_drop_edit(drop["kind"], drop["name"]))
-                numbers.append(creates + drop_index)
-        refuse_referenced(snapshot, self.schema, edits)
-        if edits:
-            reference.check(binary, edits)
-        self.edits, self.entries, self.dropped, self.numbers = edits, entries, dropped, numbers
+        schema = self.dependency.schema
+        self._reference = ReferenceFile(project, self.dependency)
+        objects = self._reference.objects(binary)
+        edits, self.entries, _ = editing.schema_statement_edits(
+            binary, [(kind, item) for _, kind, item in self.reads], objects, {},
+            lambda position: where(self.reads[position][0]), reference=schema,
+        )
+        for entry in self.entries:
+            entry["schema"] = schema
+        self.dropped, drop_edits = editing.drop_edits(objects, [drop for _, drop in self.drops])
+        self._edits = edits + drop_edits
+        self._numbers = [index for index, _, _ in self.reads] + [
+            creates + index for (index, _), made in zip(self.drops, self.dropped) if made
+        ]
+        refuse_referenced(snapshot, schema, self._edits)
+        if self._edits:
+            self._reference.check(binary, self._edits)
 
     def plan(self, project, binary: str) -> tuple:
-        """(path, old, new) of the file with the prepared edits made, the
-        project's copyright years moved; the entries get file and line, and
-        the binary's notes go to notes, each with schema, its edit numbered
-        as the call numbers it.
-        """
-        reference = ReferenceFile(project, self.dependency)
-        entries, numbers = self.entries, self.numbers
-        if not self.edits:
+        """(path, old, new) of the file with the prepared edits made in the
+        project as it is now (its copyright years moved)."""
+        reference = _reread(self._reference, project)
+        if not self._edits:
             return reference.path, reference.old, reference.old
-        new, answer = reference.plan(binary, self.edits, f"The statements of `{self.schema}`")
-        for note in answer.get("notes", []):
-            if (note.get("kind") == "unchanged" and isinstance(note.get("edit"), int)
-                    and note["edit"] < len(entries)):
-                entries[note["edit"]]["changed"] = False
-        for entry in entries:
-            entry["file"], entry["line"] = reference.path, reference.place_of(
-                entry["kind"], entry["name"]
-            )
-        self.notes = [
-            {**note, "schema": self.schema,
-             **({"edit": numbers[note["edit"]]} if isinstance(note.get("edit"), int)
-                and 0 <= note["edit"] < len(numbers) else {})}
-            for note in answer.get("notes", []) if note.get("kind") != "unchanged"
-        ]
+        new, answer, after = reference.plan(
+            binary, self._edits, f"The statements of `{self.dependency.schema}`"
+        )
+        for entry in self.entries:
+            entry["file"] = reference.path
+            entry["line"] = editing._object_place(
+                reference.development, after, entry["kind"], entry["name"]
+            )[1]
+        self.notes = [{**note, "schema": self.dependency.schema}
+                      for note in editing._renumbered(answer, self._numbers)["notes"]]
         return reference.path, reference.old, new
 
 
@@ -501,17 +487,17 @@ def _import_objects(listed: dict, objects: Optional[dict], reference: Optional[d
     if objects is not None:
         if not isinstance(objects, dict):
             raise ValueError("objects has to be an object of {tables, sequences, views: [names]}.")
-        other = sorted(set(objects) - set(_IMPORT_KINDS))
+        other = sorted(set(objects) - set(_MEMBERS))
         if other:
             raise ValueError(
                 f"A stored reference holds tables, sequences and views only, not {other[0]}."
             )
-        return {kind: list(objects.get(kind) or []) for kind in _IMPORT_KINDS}
+        return {kind: list(objects.get(kind) or []) for kind in _MEMBERS}
     if reference is None:
         return {kind: [item["name"] for item in listed[kind]] if kind in DEFAULT_IMPORT_KINDS
-                else [] for kind in _IMPORT_KINDS}
+                else [] for kind in _MEMBERS}
     wanted = {}
-    for kind in _IMPORT_KINDS:
+    for kind in _MEMBERS:
         on_server = {item["name"].lower(): item["name"] for item in listed[kind]}
         wanted[kind] = []
         for item in reference[kind]:
@@ -533,7 +519,7 @@ def reference_sql(session, schema: str, selected: dict) -> tuple:
     # Imported here: it needs the shell (lib/core.py)
     from msm_plugin.lib import live_schema
 
-    created, counts = [], {kind: 0 for kind in _IMPORT_KINDS}
+    created, counts = [], {kind: 0 for kind in _MEMBERS}
     tables = set(selected["tables"])
 
     def show(kind: str, name: str) -> Optional[str]:
@@ -554,9 +540,10 @@ def reference_sql(session, schema: str, selected: dict) -> tuple:
         if not sql:
             continue
         sql, left_out = live_schema.table_sql(sql, schema, tables, other_schemas=False)
-        for key, target in left_out:
+        for key, ref_schema, ref_table in left_out:
+            target = f"`{ref_schema}`.`{ref_table}`" if ref_schema else f"`{ref_table}`"
             modeling._warn(f"The foreign key `{key}` of `{schema}`.`{name}` refers to "
-                           f"`{target}`, which is not in the stored reference; it was left out.")
+                           f"{target}, which is not in the stored reference; it was left out.")
         created.append(sql + ";")
         counts["tables"] += 1
     for name in selected["views"]:
@@ -598,35 +585,32 @@ def import_schema_reference(
     from msm_plugin.lib import live_schema
 
     project = modeling._Project.load(schema_project_path)
-    if is_own_schema(project, schema):
+    if is_own_schema(project.settings, schema):
         raise ValueError(f"`{schema}` is the project's own schema, not one it refers to.")
     binary = lsp.require_lsp(lsp_path)
-    try:
-        dependency = stored_dependency(project, schema)
-        new_value = None
-    except LinkedSchemaError:
-        raise
-    except ValueError:
-        # Not a dependency yet: added as a stored reference
+    dependency = find_dependency(project.path, project.settings, schema)
+    new_value = None
+    if dependency is None:
+        # Not a dependency yet: added as a stored reference, checked before
+        # anything is read or written
         stored = project.settings.get(references.SETTING)
         new_value = (list(stored) if isinstance(stored, list) else []) + [schema]
-        # Checked before anything is read or written
         dependency = references.checked(
             new_value, management.get_effective_schema_name(project.settings)
         )[-1]
 
     listed = {**live_schema.listing(session, schema), "schema": schema}
     reference = ReferenceFile(project, dependency)
-    existing = reference.objects(binary) if reference.old is not None else None
+    existing = (reference.objects(binary) if objects is None and reference.old is not None
+                else None)
     wanted = _import_objects(listed, objects, existing)
-    selected = live_schema.selected_objects(
-        listed, {**wanted, "triggers": []}
-    )
-    created, counts = reference_sql(session, listed["schema"], selected)
+    selected = live_schema.selected_objects(listed, {**wanted, "triggers": []})
+    created, counts = reference_sql(session, schema, selected)
     text = reference_header(project.settings, dependency.schema)
-    text += "\n" + "\n\n".join(created) + "\n" if created else ""
-    outlined = lsp.outline(binary, text, reference.development)
-    diagrams.refuse_unread(outlined, reference.member)
+    if created:
+        text += "\n" + "\n\n".join(created) + "\n"
+    reference.set_text(text)
+    reference.outline(binary)
     if reference.old is not None and reference.old != text:
         modeling._warn(f"`{reference.member}` was written anew from the server; changes made "
                        "to it in the project since are gone.")

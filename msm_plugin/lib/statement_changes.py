@@ -49,7 +49,9 @@ each routed by what the mariadb-lsp binary's `describe` command says it is
 
 from typing import Callable, Optional
 
-from msm_plugin.lib import editing, lsp, modeling, placement, reference_editing, rest_editing
+from msm_plugin.lib import (
+    editing, lsp, management, modeling, placement, reference_editing, rest_editing,
+)
 from msm_plugin.lib.project_changes import changes_project
 
 
@@ -160,7 +162,7 @@ def change_statements(
     binary = (editing.require_object_lsp(lsp_path) if schema_creates
               else lsp.require_lsp(lsp_path))
     read_all = (editing.read_schema_statements(binary, schema_creates, expect,
-                                               _labels(where, "schema"), qualified=True)
+                                               _labels(where, "schema"))
                 if schema_creates else [])
     created = {(kind, (item.get("name") or "").lower(), (qualifier or "").lower())
                for kind, item, qualifier in read_all}
@@ -178,43 +180,42 @@ def change_statements(
         rest_keys = [rest_editing.rest_drop_key(drop) for drop in rest_drops]
         rest = rest_editing.RestChange(given, renamed, list(zip(rest_keys, rest_drops)))
 
-    project = modeling._Project.load(schema_project_path)
     # The statements of other schemas, by stored reference; refused before
-    # anything is written
-    by_reference, own_reads, own_drops = {}, [], []
+    # anything is written. own_creates / own_drops: the indexes of the
+    # project's own
+    schema_label = _labels(where, "schema")
+    by_reference, settings = {}, None
 
-    def reference_of(schema: str, what: str):
-        if reference_editing.is_own_schema(project, schema):
+    def reference_of(schema: str, kind: str, name: str, what: str):
+        nonlocal settings
+        if settings is None:
+            settings = management.get_project_settings(schema_project_path)
+        if reference_editing.is_own_schema(settings, schema):
             raise ValueError(
                 f"{what} names the schema `{schema}`: an MSM script names its objects "
                 "unqualified, after its USE."
             )
-        dependency = reference_editing.stored_dependency(project, schema)
+        if kind not in reference_editing.REFERENCE_KINDS:
+            raise ValueError(f"{what}: a stored reference holds tables, sequences and views "
+                             f"only; `{name}` is a {kind}.")
+        dependency = reference_editing.stored_dependency(schema_project_path, settings, schema)
         return by_reference.setdefault(dependency.schema.lower(),
                                        reference_editing.ReferenceStatements(dependency))
 
+    own_creates, own_drops = [], []
     for index, (kind, item, qualifier) in enumerate(read_all):
         if qualifier is None:
-            own_reads.append((index, kind, item))
-            continue
-        if kind not in reference_editing.REFERENCE_KINDS:
-            raise ValueError(
-                f"{_labels(where, 'schema')(index)}: a stored reference holds tables, "
-                f"sequences and views only; `{item.get('name')}` is a {kind}."
-            )
-        reference_of(qualifier, _labels(where, "schema")(index)).reads.append((index, kind, item))
+            own_creates.append(index)
+        else:
+            reference_of(qualifier, kind, item.get("name"),
+                         schema_label(index)).reads.append((index, kind, item))
     for index, drop in enumerate(schema_drops):
         if drop.get("schema") is None:
             own_drops.append(index)
-            continue
-        if drop["kind"] not in reference_editing.REFERENCE_KINDS:
-            raise ValueError(
-                f"The drop of `{drop['name']}`: a stored reference holds tables, sequences and "
-                "views only."
-            )
-        reference_of(drop["schema"], f"The drop of `{drop['name']}`").drops.append((index, drop))
-    read = [(kind, item) for _, kind, item in own_reads]
-    own_drop_list = [schema_drops[index] for index in own_drops]
+        else:
+            reference_of(drop["schema"], drop["kind"], drop["name"],
+                         f"The drop of `{drop['name']}`").drops.append((index, drop))
+    read = [read_all[index][:2] for index in own_creates]
 
     project, rows = editing._project_at(
         schema_project_path, base_hash, lsp_path,
@@ -224,20 +225,14 @@ def change_statements(
     snapshot = modeling._schema_row(rows)["document"] if rows is not None else None
     # A drop IF EXISTS of an object the project lacks is left out
     schema_dropped = [True] * len(schema_drops)
-    for index in own_drops:
-        drop = schema_drops[index]
-        schema_dropped[index] = (
-            not drop.get("if_exists")
-            or editing._snapshot_object(snapshot, drop["kind"], drop["name"]) is not None
-        )
-    drop_edits = [editing.schema_drop_edit(drop["kind"], drop["name"])
-                  for index, drop in zip(own_drops, own_drop_list) if schema_dropped[index]]
+    own_made, drop_edits = editing.drop_edits(snapshot, [schema_drops[i] for i in own_drops])
+    for index, made in zip(own_drops, own_made):
+        schema_dropped[index] = made
     edits, entries = [], []
     if read:
-        own_where = _labels(where, "schema")
         edits, entries, replaced_tables = editing.schema_statement_edits(
             binary, read, snapshot, renames,
-            lambda position: own_where(own_reads[position][0]),
+            lambda position: schema_label(own_creates[position]),
         )
     else:
         replaced_tables = set()
@@ -264,10 +259,9 @@ def change_statements(
         rest.check_request(outlined)
 
     for statements in by_reference.values():
-        statements.prepare(project, binary, snapshot, _labels(where, "schema"),
-                           len(schema_creates))
-        for (index, _), was_made in zip(statements.drops, statements.dropped):
-            schema_dropped[index] = was_made
+        statements.prepare(project, binary, snapshot, schema_label, len(schema_creates))
+        for (index, _), made in zip(statements.drops, statements.dropped):
+            schema_dropped[index] = made
 
     moved = editing.move_years(project)
     if moved is not project:
@@ -287,13 +281,10 @@ def change_statements(
     texts, outline = editing.merged_texts(*parts), None
     if plan is not None:
         texts, outline = plan.finish(texts, outline_holds=rest is None)
-    reference_entries, reference_notes = [], []
     for statements in by_reference.values():
         path, old, new = statements.plan(project, binary)
         if new != old:
             texts[path] = (old, new)
-        reference_entries += statements.entries
-        reference_notes += statements.notes
     rows, written, after_outline = editing.write_texts(
         project, texts, lsp_path, outline,
         plan.follow_renames if plan is not None else None,
@@ -304,34 +295,30 @@ def change_statements(
         # The notes' edit indexes: those of the schema creates, then of the
         # schema drops given (one left out by IF EXISTS has none), as the
         # caller numbers them
-        given_index = [index for index, _, _ in own_reads] + [
+        given_index = own_creates + [
             len(schema_creates) + index for index in own_drops if schema_dropped[index]
         ]
         result = editing._renumbered(plan.result(rows, written),
                                      [given_index[index] for index in order])
     else:
         result = editing.edit_result(rows, written)
-    # A replace that changes nothing writes nothing, and the binary says so
-    # (the notes are numbered as schema_creates, then schema_drops)
-    own_entry = {index: entry for (index, _, _), entry in zip(own_reads, entries)}
-    for note in result.get("notes", []):
-        if note.get("kind") == "unchanged" and note.get("edit") in own_entry:
-            own_entry[note["edit"]]["changed"] = False
     if entries:
         snapshot = modeling._schema_row(result["rows"])["document"]
         for entry in entries:
             entry["file"], entry["line"] = editing._object_place(
                 project.development, snapshot, entry["kind"], entry["name"]
             )
-    # Every create's entry, in the order of schema_creates
-    ordered = [None] * len(schema_creates)
-    for (index, _, _), entry in zip(own_reads, entries):
-        ordered[index] = entry
-    for entry in reference_entries:
-        ordered[entry.pop("index")] = entry
-    entries = ordered
-    if reference_notes:
-        result["notes"] = list(result.get("notes", [])) + reference_notes
+    # Every create's entry by its index; the notes, numbered as
+    # schema_creates then schema_drops, the references' too
+    by_index = dict(zip(own_creates, entries))
+    for statements in by_reference.values():
+        by_index.update(zip((index for index, _, _ in statements.reads), statements.entries))
+        result["notes"] = list(result.get("notes", [])) + statements.notes
+    # A replace that changes nothing writes nothing, and the binary says so
+    for note in result.get("notes", []):
+        if note.get("kind") == "unchanged" and note.get("edit") in by_index:
+            by_index[note["edit"]]["changed"] = False
+    entries = [by_index[index] for index in range(len(schema_creates))]
     return {
         **result,
         "rest_notes": rest.notes if rest is not None else [],

@@ -111,15 +111,16 @@ def test_a_schema_the_project_does_not_refer_to_is_refused(tmp_path):
     management.set_project_settings(
         path, {"schemaDependencies": [{"schema": "sakila", "project": "../sakila.msm.project"}]}
     )
-    project = modeling._Project.load(path)
+    settings = management.get_project_settings(path)
     with pytest.raises(LinkedSchemaError) as error:
-        reference_editing.stored_dependency(project, "SAKILA")
+        reference_editing.stored_dependency(path, settings, "SAKILA")
     assert error.value.project_path == os.path.normpath(
         os.path.join(path, "..", "sakila.msm.project"))
     with pytest.raises(ValueError, match="does not refer to the schema `world`"):
-        reference_editing.stored_dependency(project, "world")
-    assert reference_editing.is_own_schema(project, "SHOP")
-    assert not reference_editing.is_own_schema(project, "sakila")
+        reference_editing.stored_dependency(path, settings, "world")
+    assert reference_editing.find_dependency(path, settings, "world") is None
+    assert reference_editing.is_own_schema(settings, "SHOP")
+    assert not reference_editing.is_own_schema(settings, "sakila")
 
 
 SNAPSHOT = {"tables": [{"name": "orders", "foreign_keys": [{
@@ -177,7 +178,7 @@ def test_a_reference_keeps_no_foreign_key_into_another_schema():
            ") ENGINE=InnoDB AUTO_INCREMENT=7")
     kept, left_out = live_schema.table_sql(sql, "sakila", {"rental", "film"}, other_schemas=False)
     assert "fk_film" in kept and "fk_order" not in kept
-    assert left_out == [("fk_order", "shop`.`orders")]
+    assert left_out == [("fk_order", "shop", "orders")]
     # The live import keeps them
     kept, left_out = live_schema.table_sql(sql, "sakila", {"rental", "film"})
     assert "fk_order" in kept and left_out == []

@@ -407,9 +407,9 @@ def table_sql(
     """A CREATE TABLE statement of SHOW CREATE TABLE without its AUTO_INCREMENT
     counter and without the foreign keys to tables of the schema that are
     not imported (tables None: every foreign key is kept); and the (name,
-    table) of the foreign keys left out. Without other_schemas the foreign
-    keys to other schemas' tables are left out too, their table given as
-    `schema`.`table`.
+    schema or None, table) of the foreign keys left out. Without
+    other_schemas the foreign keys to other schemas' tables are left out
+    too.
 
     SHOW CREATE TABLE writes one definition per line, so a foreign key is
     left out by its line."""
@@ -427,7 +427,7 @@ def table_sql(
             ):
                 name = re.match(r"\s*CONSTRAINT\s+(`(?:[^`]|``)+`|\w+)", line, re.IGNORECASE)
                 left_out.append((name.group(1).strip("`") if name else "",
-                                 ref_table if own else f"{ref_schema}`.`{ref_table}"))
+                                 None if own else ref_schema, ref_table))
                 continue
         kept.append(line)
     # The last definition before the table options ends without a comma
@@ -524,7 +524,7 @@ def schema_sql(
             create.append(statements_lib.unqualified(sql, schema) + ";")
         for name in _ordered(selected["tables"], references):
             sql, left_out = table_sql(show_create("TABLE", name), schema, tables)
-            for foreign_key, referenced in left_out:
+            for foreign_key, _, referenced in left_out:
                 result.warnings.append(
                     f"The foreign key `{foreign_key}` of `{name}` refers to `{referenced}`, "
                     "which is not imported; it was left out."

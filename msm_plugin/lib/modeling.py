@@ -692,10 +692,7 @@ def _stored_reference(
     if read.text is None:
         return _reference_entry(dependency)
     member = references.reference_file_member(dependency.schema)
-    if source.contains_source_directive(read.text):
-        raise ValueError(
-            f"`{member}` has a SOURCE directive; a stored reference is one file."
-        )
+    references.refuse_source_directive(read.text, member)
     binary = lsp.require_lsp(lsp_path)
     outlined = lsp.outline(binary, read.text, os.path.dirname(read.path))
     diagrams.refuse_unread(outlined, member)

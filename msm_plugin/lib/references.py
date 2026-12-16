@@ -218,6 +218,15 @@ def reference_file_member(schema: str) -> str:
     return f"{REFERENCES_FOLDER}/{reference_file_name(schema)}"
 
 
+def refuse_source_directive(text: str, member: str) -> None:
+    """Refuses a stored reference's text with a SOURCE directive: a stored
+    reference is one file (member: the file as the snapshot names it)."""
+    from msm_plugin.lib import source
+
+    if source.contains_source_directive(text):
+        raise ValueError(f"`{member}` has a SOURCE directive; a stored reference is one file.")
+
+
 def linked_project_path(project_path: str, dependency: Dependency) -> str:
     """The folder of a linked project: its stored path, taken relative to
     the project's folder, normalized."""
