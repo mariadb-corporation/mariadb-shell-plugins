@@ -227,6 +227,31 @@ def follow_renames(rows: list, edits: list, in_schema: str = None) -> None:
                 rename_in_diagram(row["document"], edit, schema_name, in_schema)
 
 
+
+def follow_schema_rename(rows: list, old_name: str, new_name: str) -> bool:
+    """Makes the diagrams of the VIEW's rows show the referenced schema
+    old_name as new_name: its figures' `schema`, and their `sakila.film`
+    names (figure_label) where they have msm's.
+
+    Returns:
+        Whether a diagram changed.
+    """
+    changed = False
+    for row in rows:
+        if not modeling._is_diagram(row):
+            continue
+        for figure in row["document"].get("figures", []):
+            if diagrams.figure_schema(figure, None) != old_name.lower():
+                continue
+            # Taken before: the label's `sakila.` is the schema's
+            name = diagrams.figure_object_name(figure)
+            labelled = diagrams.same_name(figure.get("name"), diagrams.figure_label(figure, None))
+            figure["schema"] = new_name
+            if labelled:
+                figure["name"] = f"{new_name}.{name}"
+            changed = True
+    return changed
+
 # -----------------------------------------------------------------------------
 # The pending update script
 

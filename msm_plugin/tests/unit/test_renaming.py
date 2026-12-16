@@ -27,11 +27,12 @@ before the binary is asked run everywhere.
 
 import json
 import os
+from contextlib import nullcontext
 
 import pytest
 
 from msm_plugin import management as msm
-from msm_plugin.lib import core, lsp, management, modeling, projects, renaming
+from msm_plugin.lib import core, editing, lsp, management, modeling, projects, renaming, source
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
 
@@ -98,8 +99,9 @@ def folder_contents(path) -> list:
     return sorted(os.listdir(os.path.dirname(path)))
 
 
-def release(path) -> None:
-    with open(os.path.join(path, "releases", "versions", "shop_1.0.0.sql"), "w", encoding="utf-8") as f:
+def release(path, schema="shop") -> None:
+    with open(os.path.join(path, "releases", "versions", f"{schema}_1.0.0.sql"), "w",
+              encoding="utf-8") as f:
         f.write("-- released\n")
 
 
@@ -495,16 +497,15 @@ def test_a_linking_project_follows_the_rename(project, tmp_path):
 @needs_rename_lsp
 def test_a_dry_run_lists_a_linking_project_unchanged(project, tmp_path):
     billing = linking_project(tmp_path, project)
-    before = {
-        name: read(billing, name) for name in ("msm.project.json",)
-    }
+    settings = read(billing, "msm.project.json")
     script = read(management.get_schema_development_file_path(billing))
     answer = rename(project, "store", dry_run=True)
     (dependent,) = answer["dependents"]
-    assert dependent["project_path"] == billing
+    assert dependent["project_path"] == billing and dependent["warnings"] == []
     assert management.get_schema_development_file_path(billing) in dependent["files"]
+    assert helpers.snapshot_path(billing) in dependent["files"]
     assert os.path.join(billing, "msm.project.json") in dependent["files"]
-    assert read(billing, "msm.project.json") == before["msm.project.json"]
+    assert read(billing, "msm.project.json") == settings
     assert read(management.get_schema_development_file_path(billing)) == script
     assert not any(name.startswith(".") for name in os.listdir(os.path.dirname(billing)))
 
@@ -521,31 +522,33 @@ def test_an_absolute_link_stays_absolute(project, tmp_path):
 @needs_rename_lsp
 def test_a_linking_project_with_releases_is_warned_about(project, tmp_path):
     billing = linking_project(tmp_path, project)
-    with open(os.path.join(billing, "releases", "versions", "billing_1.0.0.sql"), "w",
-              encoding="utf-8") as f:
-        f.write("-- released\n")
+    release(billing, "billing")
     (dependent,) = rename(project, "store")["dependents"]
     assert any("next release" in warning for warning in dependent["warnings"])
 
 
+def _refusing(folder):
+    """An include check that refuses the folder, as the MCP server's does."""
+    def check(path):
+        if os.path.realpath(path) == os.path.realpath(folder):
+            raise ValueError("not allowed")
+        return path
+    return source.checked_includes(check)
+
+
 @needs_rename_lsp
-def test_a_linking_project_kept_from_llms_is_only_counted(project, tmp_path):
-    billing = linking_project(tmp_path, project, mcp_access=False)
+@pytest.mark.parametrize("kept_from_llms", [True, False])
+def test_a_linking_project_the_caller_may_not_change_is_only_counted(
+    project, tmp_path, kept_from_llms
+):
+    billing = linking_project(tmp_path, project, mcp_access=not kept_from_llms)
     settings = read(billing, "msm.project.json")
-    answer = rename(project, "store", mcp_access_only=True)
+    with nullcontext() if kept_from_llms else _refusing(billing):
+        answer = rename(project, "store", mcp_access_only=kept_from_llms)
     assert answer["dependents"] == []
-    assert any(warning.startswith("1 other project links") for warning in answer["warnings"])
+    assert "1 other project links to this one but may not be changed here; " \
+        "open it to follow the rename." in answer["warnings"]
     assert not any(billing in warning for warning in answer["warnings"])
-    assert read(billing, "msm.project.json") == settings
-
-
-@needs_rename_lsp
-def test_a_linking_project_the_caller_may_not_change_is_only_counted(project, tmp_path):
-    billing = linking_project(tmp_path, project)
-    settings = read(billing, "msm.project.json")
-    answer = rename(project, "store", may_change=lambda folder: folder != billing)
-    assert answer["dependents"] == []
-    assert any(warning.startswith("1 other project links") for warning in answer["warnings"])
     assert read(billing, "msm.project.json") == settings
 
 
@@ -557,7 +560,7 @@ def test_a_linking_project_that_fails_is_left_as_it_was(project, tmp_path, monke
     def failing(*args, **kwargs):
         raise ValueError("no diagrams today")
 
-    monkeypatch.setattr(renaming, "_rename_figures", failing)
+    monkeypatch.setattr(editing, "follow_schema_rename", failing)
     answer = rename(project, "store")
     assert os.path.basename(answer["project_path"]) == "store.msm.project"
     (dependent,) = answer["dependents"]

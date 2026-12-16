@@ -196,19 +196,6 @@ def links_projects(settings: dict) -> bool:
     return isinstance(value, list) and any(isinstance(entry, dict) for entry in value)
 
 
-def schema_names(value) -> list:
-    """The schemas a schemaDependencies value names, read leniently (another
-    project's settings): an entry that is neither a name nor an object with
-    a `schema` name is left out."""
-    names = []
-    for entry in value if isinstance(value, list) else []:
-        if isinstance(entry, dict):
-            entry = entry.get("schema")
-        if isinstance(entry, str):
-            names.append(entry)
-    return names
-
-
 def _added_keys(edits: list) -> list:
     """[(table name, foreign key)] of the foreign keys edits add: those of
     add_foreign_key, and of the tables add_table and replace_table write."""
@@ -307,3 +294,41 @@ def linked_project_path(project_path: str, dependency: Dependency) -> str:
     """The folder of a linked project: its stored path, taken relative to
     the project's folder, normalized."""
     return os.path.normpath(os.path.join(project_path, os.path.expanduser(dependency.project)))
+
+
+def _same_folder(a: str, b: str) -> bool:
+    """Whether two paths name one folder, either of which may be gone."""
+    from msm_plugin.lib import projects
+
+    try:
+        return projects._real_path(a) == projects._real_path(b)
+    except (OSError, ValueError):
+        return False
+
+
+def links_to(project_path: str, dependency: Dependency, folder: str) -> bool:
+    """Whether a dependency of a project is a link to the project folder
+    folder, which may be gone (moved) already."""
+    return dependency.project is not None and _same_folder(
+        linked_project_path(project_path, dependency), folder
+    )
+
+
+def relinked(value, project_path: str, folder: str, schema: str, new_folder: str) -> list:
+    """A project's schemaDependencies value with each link to folder naming
+    schema at new_folder: relative to the project's folder where it was
+    relative. Other entries stay as they are."""
+    entries = []
+    for entry in value if isinstance(value, list) else []:
+        if isinstance(entry, dict) and links_to(
+            project_path, Dependency(entry.get("schema"), entry.get("project")), folder
+        ):
+            stored = os.path.expanduser(entry["project"])
+            entry = {
+                **entry,
+                "schema": schema,
+                "project": new_folder if os.path.isabs(stored)
+                else os.path.relpath(new_folder, project_path),
+            }
+        entries.append(entry)
+    return entries

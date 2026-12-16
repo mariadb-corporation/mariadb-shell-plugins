@@ -1296,7 +1296,6 @@ def register_msm_tools(server, function_groups=()) -> None:
             user, msm_renaming.rename_schema, path, new_schema_name,
             dry_run=dry_run, lsp_path=_lsp_path(), owner=user,
             mcp_access_only=not general.is_gui_mode(),
-            may_change=lambda folder: general.path_refusal(folder, user) is None,
         )
 
     @tool(name="msm.get_online_alter_defaults", gui_only=True, read_only=True)
