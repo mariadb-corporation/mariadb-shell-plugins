@@ -40,6 +40,6 @@ Part of the [msm_plugin context](../PROJECT_CONTEXT.md). Design and the user's d
 
 ## Next steps
 
-1. VS Code extension: the table editor on stored references, the hand-off to a linked project, cards and diagram tools for referenced views and sequences, a compare action on a referenced schema (`compare_schema` with `reference`).
+1. VS Code extension: the table editor on stored references, the hand-off to a linked project, cards and diagram tools for referenced views and sequences, a compare action on a referenced schema (`compare_schema` with `reference`), `check_references` in the deploy dialog, and after an edit of a linked project `update_schema_definition` with `references_only` on the projects linking it.
 2. ai-plugins: the schema-management skills (import a reference, keys into it).
 3. `renameSchema` of a linked project updates the links of the projects naming it (today a warning).
