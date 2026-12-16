@@ -54,7 +54,7 @@ from msm_plugin.lib.project_changes import changes_project
 # The kinds a stored reference holds: what diagrams draw and foreign keys
 # point at; their snapshot members; those imported when nothing says which
 REFERENCE_KINDS = ("table", "sequence", "view")
-_MEMBERS = tuple(kind + "s" for kind in REFERENCE_KINDS)
+REFERENCE_MEMBERS = tuple(kind + "s" for kind in REFERENCE_KINDS)
 DEFAULT_IMPORT_KINDS = ("tables", "sequences")
 
 # The edit ops of other kinds, refused on a reference
@@ -99,14 +99,12 @@ def find_dependency(project_path: str, settings: dict,
     Raises:
         LinkedSchemaError: Where the project links a project for it.
     """
-    for dependency in references.dependencies(settings):
-        if diagrams.same_name(dependency.schema, schema):
-            if dependency.project is not None:
-                raise LinkedSchemaError(
-                    dependency.schema, references.linked_project_path(project_path, dependency)
-                )
-            return dependency
-    return None
+    dependency = references.find(settings, schema)
+    if dependency is not None and dependency.project is not None:
+        raise LinkedSchemaError(
+            dependency.schema, references.linked_project_path(project_path, dependency)
+        )
+    return dependency
 
 
 def stored_dependency(project_path: str, settings: dict, schema: str) -> references.Dependency:
@@ -118,10 +116,7 @@ def stored_dependency(project_path: str, settings: dict, schema: str) -> referen
     """
     dependency = find_dependency(project_path, settings, schema)
     if dependency is None:
-        raise ValueError(
-            f"The project does not refer to the schema `{schema}`: add it to the project's "
-            f"{references.SETTING} setting, or import it from a server as a stored reference."
-        )
+        raise references.not_referred(schema)
     return dependency
 
 
@@ -142,7 +137,7 @@ def _objects_by_kind(outlined: dict, schema: str) -> dict:
     snapshot's entry keeps them (diagrams.schema_document_from_outline: the
     part that names no schema and the part of schema) and as its lookups
     (editing._snapshot_object) take them."""
-    found = {member: [] for member in _MEMBERS}
+    found = {member: [] for member in REFERENCE_MEMBERS}
     for part in outlined.get("schemas", []):
         if part.get("name") is None or diagrams.same_name(part["name"], schema):
             for member in found:
@@ -514,23 +509,23 @@ def _import_objects(listed: dict, objects: Optional[dict], reference: Optional[d
     if objects is not None:
         if not isinstance(objects, dict):
             raise ValueError("objects has to be an object of {tables, sequences, views: [names]}.")
-        other = sorted(set(objects) - set(_MEMBERS))
+        other = sorted(set(objects) - set(REFERENCE_MEMBERS))
         if other:
             raise ValueError(
                 f"A stored reference holds tables, sequences and views only, not {other[0]}."
             )
-        for kind in _MEMBERS:
+        for kind in REFERENCE_MEMBERS:
             names = objects.get(kind)
             if names is not None and not (
                 isinstance(names, list) and all(isinstance(name, str) for name in names)
             ):
                 raise ValueError(f"objects.{kind} has to be a list of names.")
-        return {kind: list(objects.get(kind) or []) for kind in _MEMBERS}
+        return {kind: list(objects.get(kind) or []) for kind in REFERENCE_MEMBERS}
     if reference is None:
         return {kind: [item["name"] for item in listed[kind]] if kind in DEFAULT_IMPORT_KINDS
-                else [] for kind in _MEMBERS}
+                else [] for kind in REFERENCE_MEMBERS}
     wanted = {}
-    for kind in _MEMBERS:
+    for kind in REFERENCE_MEMBERS:
         on_server = {item["name"].lower(): item["name"] for item in listed[kind]}
         wanted[kind] = []
         for item in reference[kind]:
@@ -552,7 +547,7 @@ def reference_sql(session, schema: str, selected: dict) -> tuple:
     # Imported here: it needs the shell (lib/core.py)
     from msm_plugin.lib import live_schema
 
-    created, counts = [], {kind: 0 for kind in _MEMBERS}
+    created, counts = [], {kind: 0 for kind in REFERENCE_MEMBERS}
     tables = set(selected["tables"])
 
     def show(kind: str, name: str) -> Optional[str]:

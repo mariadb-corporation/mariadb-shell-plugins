@@ -737,6 +737,22 @@ def _linked_reference(
     return _reference_entry(dependency, document)
 
 
+def read_referenced_schema(
+    project: _Project, dependency: references.Dependency, previous, lsp_path: str = None
+) -> dict:
+    """A referenced schema's entry: previous where it is current, else read
+    again from its file or linked project.
+
+    Raises:
+        ValueError, OSError: Where it cannot be read.
+    """
+    read = _ReferenceSource.read(project, dependency)
+    if _entry_is_current(previous, dependency, read.hash):
+        return previous
+    make = _stored_reference if dependency.project is None else _linked_reference
+    return make(dependency, read, lsp_path)
+
+
 def _referenced_schema(
     project: _Project, dependency: references.Dependency, previous, lsp_path: str = None
 ) -> dict:
@@ -745,11 +761,7 @@ def _referenced_schema(
     with `error` and a warning, so a missing binary or a project moved away
     takes nothing from the diagrams."""
     try:
-        read = _ReferenceSource.read(project, dependency)
-        if _entry_is_current(previous, dependency, read.hash):
-            return previous
-        make = _stored_reference if dependency.project is None else _linked_reference
-        return make(dependency, read, lsp_path)
+        return read_referenced_schema(project, dependency, previous, lsp_path)
     except (ValueError, OSError) as e:
         _warn(f"The referenced schema `{dependency.schema}` could not be read: {e}")
         if _same_dependency(previous, dependency):

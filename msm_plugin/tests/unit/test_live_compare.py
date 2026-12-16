@@ -1051,9 +1051,9 @@ def test_a_view_compared_by_itself_is_keyed_with_what_it_reads(deployed, monkeyp
     read = []
     live_catalog = live_schema.live_catalog
 
-    def recorded(session, schema, lsp_path=None, objects=None, listed=None):
+    def recorded(session, schema, lsp_path=None, objects=None, listed=None, *args):
         read.append(objects)
-        return live_catalog(session, schema, lsp_path, objects, listed)
+        return live_catalog(session, schema, lsp_path, objects, listed, *args)
 
     monkeypatch.setattr(live_schema, "live_catalog", recorded)
     result = compare(session, objects={"views": ["v"]})
@@ -1088,3 +1088,125 @@ def test_a_release_is_outlined_once_per_content(deployed, monkeypatch):
     assert first is second and second["tables"] and len(calls) == 1
     warnings.append("mine")
     assert live_compare._release_catalog(path, "1.0.0", LSP)[1] == []
+
+
+# -----------------------------------------------------------------------------
+# A referenced schema against the server
+
+def _referring_project(tmp_path, dependencies: list) -> str:
+    """A project of its own schema that refers to SCHEMA."""
+    path = create_schema_project_folder(
+        schema_name="msm_compare_shop", target_path=str(tmp_path),
+        copyright_holder="Example Ltd.", license="MIT",
+    )
+    management.set_project_settings(path, {"schemaDependencies": dependencies}, LSP)
+    return path
+
+
+def compare_reference(session, path, **kwargs) -> dict:
+    return live_compare.compare_schema(
+        session, schema_project_path=path, reference=SCHEMA, lsp_path=LSP, **kwargs
+    )
+
+
+@needs_lsp
+def test_a_stored_reference_is_compared_on_what_it_holds(deployed, tmp_path):
+    from msm_plugin.lib import reference_editing
+
+    session, _ = deployed
+    path = _referring_project(tmp_path, [SCHEMA])
+    reference_editing.import_schema_reference(
+        session, path, SCHEMA, {"tables": ["parent", "child"], "sequences": ["numbers"]}, LSP
+    )
+    result = compare_reference(session, path)
+    assert result["equal"] is True and result["warnings"] == []
+    assert result["schema"] == SCHEMA and "partial" not in result
+    assert (result["expected"], result["actual"]) == ("development", "live")
+    assert result["reference"] == {"name": SCHEMA, "origin": "file"}
+    assert live_compare.summary_lines(result)[0].startswith(
+        f"The schema `{SCHEMA}` (version 1.0.0) compared with the project's stored reference "
+        f"of `{SCHEMA}`"
+    )
+
+    session.run_sql(f"USE `{SCHEMA}`")
+    session.run_sql("ALTER TABLE `child` ADD COLUMN `extra` INT")
+    # Not held by the reference: no difference
+    session.run_sql("ALTER TABLE `lonely` ADD COLUMN `extra` INT")
+    try:
+        result = compare_reference(session, path)
+        assert differences(result["diff"]) == [("tables", "child", "columns", "extra", "added")]
+        (warning,) = result["warnings"]
+        assert "msm.import_schema_reference stores the server's objects again" in warning
+        # objects narrows what the reference holds; a kind it never holds is none
+        result = compare_reference(session, path, objects={"tables": ["parent", "t"],
+                                                           "procedures": ["p"]})
+        assert result["equal"] is True and result["partial"] is True
+        # child read by itself keeps its key to parent, which the reference holds
+        result = compare_reference(session, path, objects={"tables": ["child"]})
+        assert differences(result["diff"]) == [("tables", "child", "columns", "extra", "added")]
+    finally:
+        session.run_sql("ALTER TABLE `child` DROP COLUMN `extra`")
+        session.run_sql("ALTER TABLE `lonely` DROP COLUMN `extra`")
+
+
+@needs_lsp
+def test_a_stored_reference_keeps_the_keys_between_its_own_tables(deployed, tmp_path):
+    from msm_plugin.lib import reference_editing
+
+    session, _ = deployed
+    path = _referring_project(tmp_path, [SCHEMA])
+    # child's keys point at parent, which the reference does not hold
+    reference_editing.import_schema_reference(session, path, SCHEMA, {"tables": ["child"]}, LSP)
+    session.run_sql("CREATE SCHEMA IF NOT EXISTS `msm_compare_other`")
+    session.run_sql("CREATE TABLE IF NOT EXISTS `msm_compare_other`.`x` (id INT PRIMARY KEY)")
+    session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` ADD CONSTRAINT `fk_other` "
+                    "FOREIGN KEY (`v`) REFERENCES `msm_compare_other`.`x` (`id`)")
+    try:
+        assert compare_reference(session, path)["equal"] is True
+        reference_editing.import_schema_reference(
+            session, path, SCHEMA, {"tables": ["child", "lonely"]}, LSP
+        )
+        assert compare_reference(session, path)["equal"] is True
+    finally:
+        session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` DROP FOREIGN KEY `fk_other`")
+        session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` DROP INDEX `fk_other`")
+        session.run_sql("DROP SCHEMA `msm_compare_other`")
+
+
+@needs_lsp
+def test_a_linked_project_is_compared_on_all_its_objects(deployed, tmp_path):
+    session, linked = deployed
+    path = _referring_project(tmp_path, [{"schema": SCHEMA, "project": linked}])
+    result = compare_reference(session, path)
+    assert result["equal"] is True
+    assert result["reference"] == {"name": SCHEMA, "origin": "project", "project": linked}
+    assert not any("import_schema_reference" in warning for warning in result["warnings"])
+    assert f"compared with the linked project `{linked}`" in live_compare.summary_lines(result)[0]
+    session.run_sql(f"USE `{SCHEMA}`")
+    session.run_sql("CREATE TABLE `by_hand` (id INT)")
+    try:
+        result = compare_reference(session, path)
+        assert differences(result["diff"]) == [("tables", "by_hand", "added")]
+    finally:
+        session.run_sql("DROP TABLE `by_hand`")
+
+
+@needs_lsp
+def test_what_a_referenced_schema_cannot_be_compared_with_is_refused(deployed, tmp_path):
+    session, _ = deployed
+    path = _referring_project(tmp_path, [SCHEMA])
+    with pytest.raises(ValueError, match="has no file yet.*msm.import_schema_reference"):
+        compare_reference(session, path)
+    with pytest.raises(ValueError, match="`expected` development.*`actual` live"):
+        compare_reference(session, path, expected="deployed")
+    with pytest.raises(ValueError, match="`expected` development.*`actual` live"):
+        compare_reference(session, path, actual="development")
+    with pytest.raises(ValueError, match="`substitutions` are not given with `reference`"):
+        compare_reference(session, path, substitutions={"x": "y"})
+    with pytest.raises(ValueError, match="does not refer to the schema `elsewhere`: add it"):
+        live_compare.compare_schema(session, schema_project_path=path, reference="elsewhere",
+                                    lsp_path=LSP)
+    assert live_compare.needs(None, None, SCHEMA) == (True, True)
+    with pytest.raises(ValueError, match="needs a connection to the server and the project"):
+        live_compare.compare_schema(None, schema_project_path=path, reference=SCHEMA,
+                                    lsp_path=LSP)

@@ -40,6 +40,11 @@ deployed against live tells what was changed on the server by hand since;
 a release against development what the next release changes, with no
 server at all. With `objects`, only the objects named are compared.
 
+With `reference`, one of the project's referenced schemas (its
+schemaDependencies) is compared instead: its development state, a stored
+reference's file or a linked project's development snapshot (`development`),
+with the schema of its name on the server (`live`).
+
 Nothing is written, on the server or in the project.
 """
 
@@ -49,8 +54,8 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
-from msm_plugin.lib import core, diagrams, live_schema, lsp, management, modeling, rest_removal
-from msm_plugin.lib import schema_diff, script_format, source
+from msm_plugin.lib import core, diagrams, live_schema, lsp, management, modeling, reference_editing
+from msm_plugin.lib import references, rest_removal, schema_diff, script_format, source
 from msm_plugin.lib.statements import quote_identifier
 
 # The sides besides a release's version (x.y.z)
@@ -63,10 +68,11 @@ _SERVER_SIDES = ("deployed", "live")
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
 
 
-def needs(expected: Optional[str], actual: Optional[str]) -> tuple:
+def needs(expected: Optional[str], actual: Optional[str], reference: Optional[str] = None) -> tuple:
     """(whether the server is needed, whether the project is) to compare
-    two sides, their defaults (deployed, live) where left out."""
-    sides = (expected or "deployed", actual or "live")
+    two sides, their defaults (deployed, live; development with a
+    reference) where left out."""
+    sides = (expected or ("development" if reference else "deployed"), actual or "live")
     return (
         any(side in _SERVER_SIDES or side == "release" for side in sides),
         any(side not in _SERVER_SIDES for side in sides),
@@ -242,6 +248,64 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
     return catalog, list(warnings)
 
 
+def _reference_catalog(project, dependency: references.Dependency,
+                       lsp_path: Optional[str]) -> tuple:
+    """(catalog, warnings) of one of a project's referenced schemas: its
+    development state, read now as the project's snapshot reads it (the
+    snapshot's entry where that is current). Nothing is written.
+
+    Raises:
+        ValueError: For a stored reference without its file, or one that
+            cannot be read.
+    """
+    previous = None
+    if project.snapshot_text is not None:
+        try:
+            snapshot = diagrams.load_snapshot(project.snapshot_text, project.snapshot_file)
+            previous = diagrams.referenced_entries(snapshot).get(dependency.schema.lower())
+        except ValueError:
+            pass  # Damaged or of another version: read anew
+    with modeling.collected_warnings() as warnings:
+        try:
+            entry = modeling.read_referenced_schema(project, dependency, previous, lsp_path)
+        except (ValueError, OSError) as e:
+            raise ValueError(
+                f"The referenced schema `{dependency.schema}` could not be read: {e}"
+            ) from e
+    if dependency.project is None and entry.get("source_hash") is None:
+        raise ValueError(
+            f"The stored reference of `{dependency.schema}` has no file yet "
+            f"(`{references.reference_file_member(dependency.schema)}`): store its tables "
+            "from the server with msm.import_schema_reference first."
+        )
+    catalog = diagrams.catalog_document(
+        {"schema": dependency.schema,
+         **{kind: entry.get(kind) or [] for kind in diagrams.SCHEMA_OBJECT_KINDS}}
+    )
+    if dependency.project is not None:
+        # The server has the linked project's script deployed with its
+        # placeholders replaced, by their defaults as far as msm can tell
+        values = management.resolve_substitutions(management.get_project_settings(
+            references.linked_project_path(project.path, dependency)
+        ))
+        if values:
+            catalog = _substituted(catalog, values)
+    return _without_own_objects(catalog), list(warnings)
+
+
+def _held_objects(catalog: dict, objects: Optional[dict]) -> dict:
+    """`objects` (checked) for a stored reference: the objects it holds, of
+    those named where objects is given; no routines, triggers or events."""
+    wanted = schema_diff.wanted_names(objects) if objects is not None else None
+    held = {kind: [] for kind in schema_diff.DIFF_KINDS}
+    for kind in reference_editing.REFERENCE_MEMBERS:
+        held[kind] = [
+            item["name"] for item in catalog.get(kind) or []
+            if wanted is None or schema_diff.is_wanted(wanted, kind, item["name"])
+        ]
+    return held
+
+
 def _previous_release(schema_project_path: str) -> str:
     """The last release of a project before its development version.
 
@@ -333,12 +397,13 @@ def _checked_side(name: str, side: str, sides: tuple) -> str:
 def compare_schema(
     session=None,
     schema: Optional[str] = None,
-    expected: str = "deployed",
-    actual: str = "live",
+    expected: Optional[str] = None,
+    actual: Optional[str] = None,
     schema_project_path: Optional[str] = None,
     lsp_path: Optional[str] = None,
     substitutions: Optional[dict] = None,
     objects: Optional[dict] = None,
+    reference: Optional[str] = None,
 ) -> dict:
     """Compares two versions of a schema.
 
@@ -366,6 +431,15 @@ def compare_schema(
             each kind optional; the tables bring their triggers without a
             `triggers` list. A name only one side has is added or dropped,
             one neither has is left out. None for all.
+        reference: One of the project's referenced schemas (a name of its
+            schemaDependencies), compared instead of the project's own:
+            expected is its development state (`development`, the default
+            then), actual the schema on the server (`live`); `schema`
+            defaults to the reference's name. A stored reference is
+            compared on the objects it holds only (tables, views,
+            sequences), the server's tables with their foreign keys between
+            those tables only, as msm.import_schema_reference stores them;
+            a linked project's development snapshot on all objects.
 
     Returns:
         {schema, expected, actual: the two sides, a release named by its
@@ -378,7 +452,9 @@ def compare_schema(
         `added` being what only the actual side has, equal: diff.equal,
         uncertain: the texts that may only be written differently (a
         view's SELECT, an expression), as compare_catalogs lists them,
-        warnings}. With a mariadb-lsp that keys texts (`canonical`), a
+        warnings; with reference also reference: {name, origin: file or
+        project, project: a linked project's folder as stored}}. With a
+        mariadb-lsp that keys texts (`canonical`), a
         pair of texts that mean the same is no longer listed, one whose
         meanings differ is a change in `diff`, and only those it could not
         key stay `uncertain`, each with the binary's `reason`.
@@ -390,8 +466,34 @@ def compare_schema(
             schema the server does not have, a side that is missing (no
             catalog on the server, no snapshot, no such release, no
             release before the development version), malformed `objects`,
-            or without the mariadb-lsp binary.
+            or without the mariadb-lsp binary; with reference, another
+            side than development against live, substitutions, or a schema
+            the project does not refer to or that cannot be read.
     """
+    if reference:
+        if (expected or "development") != "development" or (actual or "live") != "live":
+            raise ValueError(
+                "A referenced schema is compared as the project keeps it (`expected` "
+                "development) with the server (`actual` live) only."
+            )
+        if substitutions:
+            raise ValueError(
+                "`substitutions` are not given with `reference`: a referenced schema has no "
+                "placeholders of the project."
+            )
+        if session is None or not schema_project_path:
+            raise ValueError(
+                f"Comparing the referenced schema `{reference}` with the server needs a "
+                "connection to the server and the project (schema_project_path)."
+            )
+        project = modeling._Project.load(schema_project_path)
+        dependency = references.find(project.settings, reference)
+        if dependency is None:
+            raise references.not_referred(reference)
+        schema = schema or live_schema.server_schema_name(session, dependency.schema)
+        expected = "development"
+    else:
+        dependency = None
     expected = _checked_side("expected", expected or "deployed", EXPECTED)
     actual = _checked_side("actual", actual or "live", ACTUAL)
     on_server, of_project = needs(expected, actual)
@@ -415,8 +517,20 @@ def compare_schema(
             "placeholders."
         )
     objects = schema_diff.checked_objects(objects)
+    partial = objects is not None
     if on_server and not core.db_schema_exists(session, schema):
         raise ValueError(f"The server has no schema `{schema}`, or this account cannot see it.")
+    stored_reference = dependency is not None and dependency.project is None
+    warnings, live_warnings = [], []
+    # A stored reference's tables keep their keys between the tables it holds
+    keys_within = None
+    if dependency is not None:
+        reference_catalog, warnings = _reference_catalog(project, dependency, lsp_path)
+        if stored_reference:
+            objects = _held_objects(reference_catalog, objects)
+            keys_within = {
+                table["name"].lower() for table in reference_catalog.get("tables") or []
+            }
 
     deployed_version = live_schema.deployed_version(session, schema) if on_server else None
     if expected == "release":
@@ -440,16 +554,23 @@ def compare_schema(
               "version": deployed_version}
     if _VERSION.fullmatch(expected):
         result["expected_version"] = expected
-    if objects is not None:
+    if partial:
         result["partial"] = True
-    warnings, live_warnings = [], []
+    if dependency is not None:
+        result["reference"] = {"name": dependency.schema, "origin": dependency.origin}
+        if dependency.project is not None:
+            result["reference"]["project"] = dependency.project
     listed = live_schema.listing(session, schema) if actual == "live" else None
 
     def catalog_of(side: str) -> dict:
+        if dependency is not None and side == "development":
+            return reference_catalog
         if side == "deployed":
             return _without_own_objects(_deployed_catalog(session, schema))
         if side == "live":
-            catalog, found = live_schema.live_catalog(session, schema, lsp_path, objects, listed)
+            catalog, found = live_schema.live_catalog(
+                session, schema, lsp_path, objects, listed, keys_within
+            )
             live_warnings.extend(found)
             return catalog
         if side == "development":
@@ -515,6 +636,12 @@ def compare_schema(
             f"{count - views} expression(s)):{why} They are listed as `uncertain` and not "
             "counted as differences" + ending
         )
+    if stored_reference and not result["equal"]:
+        warnings.append(
+            f"The stored reference of `{dependency.schema}` differs from the server: "
+            "msm.import_schema_reference stores the server's objects again (it replaces the "
+            "file, and changes made to it in the project are gone)."
+        )
     result["warnings"] = warnings + live_warnings
     return result
 
@@ -527,7 +654,11 @@ _SIDE_TEXT = {
 }
 
 
-def _side_text(side: str) -> str:
+def _side_text(side: str, reference: Optional[dict] = None) -> str:
+    if reference and side == "development":
+        if reference.get("origin") == references.PROJECT_ORIGIN:
+            return f"the linked project `{reference.get('project')}`"
+        return f"the project's stored reference of `{reference.get('name')}`"
     return _SIDE_TEXT.get(side, f"release {side} of the project")
 
 
@@ -554,7 +685,7 @@ def summary_lines(result: dict) -> list:
         head, where = head + " ", "on the server"
     else:
         head, where = head + f": {_side_text(actual)} ", f"in {_side_text(actual)}"
-    head += f"compared with {_side_text(result['expected'])}: "
+    head += f"compared with {_side_text(result['expected'], result.get('reference'))}: "
     only, missing = f"only {where}", f"missing {where}"
     diff = result["diff"]
     lines = []

@@ -915,6 +915,11 @@ def compare_schema(schema: str = None, **kwargs) -> dict:
         objects (dict): Only these objects, on both sides: lists of names by kind (tables, views,
             procedures, functions, triggers, events, sequences). The tables bring their triggers
             without a triggers list. Defaults to all.
+        reference (str): One of the project's referenced schemas (a name of its
+            schemaDependencies), compared instead of the project's own: its development state
+            (a stored reference's file, on the objects it holds, or a linked project's
+            development snapshot) with the schema of that name on the server. Then expected is
+            `development` and actual `live`, and schema defaults to the reference's name.
         session (object): The database session to use. Defaults to the global session.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
@@ -928,7 +933,8 @@ def compare_schema(schema: str = None, **kwargs) -> dict:
         it could not key, each with its reason), and warnings.
     """
     expected, actual = kwargs.get("expected"), kwargs.get("actual")
-    on_server, of_project = lib.live_compare.needs(expected, actual)
+    reference = kwargs.get("reference")
+    on_server, of_project = lib.live_compare.needs(expected, actual, reference)
     result = lib.live_compare.compare_schema(
         lib.core.get_current_session(kwargs.get("session", None)) if on_server else None,
         schema,
@@ -938,6 +944,7 @@ def compare_schema(schema: str = None, **kwargs) -> dict:
         lsp_path=kwargs.get("lsp_path"),
         substitutions=_plain(kwargs.get("substitutions")),
         objects=_plain(kwargs.get("objects")),
+        reference=reference,
     )
     if lib.core.get_interactive_default():
         for line in lib.live_compare.summary_lines(result):

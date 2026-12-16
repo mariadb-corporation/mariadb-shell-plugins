@@ -24,6 +24,10 @@ Part of the [msm_plugin context](../PROJECT_CONTEXT.md). Design and the user's d
 - `editing.referenced_schemas_request` (called by `plan_edit`, so by `edit_schema` and `set_schema_statements`): where `lsp.takes_referenced_schemas` (`"referenced_schemas": true` in `edit --ops`, lsp-server #78) and the project has dependencies, sends the entries made current (`_refresh_references`), with the tables a stored reference gets in the same call (`pending`), reduced to schema/table/column names (`references.edit_request_entries`, never the request's own schema).
 - Refused in msm before the binary runs, for a key an edit adds (`references.keys_into_other_schemas`, through `diagrams.foreign_key_parent`): a schema that is no dependency, or a dependency with a binary without the flag. A key the snapshot's table has already is kept as is: the binary keeps an unchanged key into an unknown schema too. A missing target table or column is the binary's `unknown-object`.
 
+## Drift of a referenced schema
+
+- `compare_schema(..., reference=name)` (`lib/live_compare.py`): `_reference_catalog` reads the dependency's entry (`references.find`) through `modeling.read_referenced_schema` (raising; `_referenced_schema` is its lenient wrapper for the snapshot) and makes it a catalog named after the dependency; expected `development` against `live` only, no substitutions, `needs()` says both server and project. A stored reference narrows `objects` to what it holds (`_held_objects`; routines, triggers and events none) and reads the server with `live_catalog(..., keys_within=held tables)` (keys between the tables it holds only, whichever `objects` reads, as `import_schema_reference`); a linked project compares every object, its substitutions' defaults put in (`_substituted`). A stored reference that differs gets the re-import hint.
+
 ## Gotchas
 
 - A key into a schema with a table named like one of the project's own (`sakila.film` beside the project's `film`) needs lsp-server #79 for renames, column changes and index drops on the project's table; `edit --ops` has no flag for it.
@@ -32,8 +36,7 @@ Part of the [msm_plugin context](../PROJECT_CONTEXT.md). Design and the user's d
 
 ## Next steps
 
-1. VS Code extension: the table editor on stored references, the hand-off to a linked project, cards and diagram tools for referenced views and sequences.
+1. VS Code extension: the table editor on stored references, the hand-off to a linked project, cards and diagram tools for referenced views and sequences, a compare action on a referenced schema (`compare_schema` with `reference`).
 2. ai-plugins: the schema-management skills (import a reference, keys into it).
-3. Drift: a `compare_schema` side for a referenced schema against the live one.
-4. An optional deployment check (`check_references` on `deploy_schema`) refusing a deployment where a referenced schema or table is missing.
-5. `renameSchema` of a linked project updates the links of the projects naming it (today a warning).
+3. An optional deployment check (`check_references` on `deploy_schema`) refusing a deployment where a referenced schema or table is missing.
+4. `renameSchema` of a linked project updates the links of the projects naming it (today a warning).

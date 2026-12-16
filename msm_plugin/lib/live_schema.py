@@ -638,7 +638,7 @@ def _wanted_listing(listed: dict, objects: dict) -> dict:
 
 def live_catalog(
     session, schema: str, lsp_path: Optional[str] = None, objects: Optional[dict] = None,
-    listed: Optional[dict] = None,
+    listed: Optional[dict] = None, keys_within: Optional[set] = None,
 ) -> tuple:
     """The catalog (msm-catalog/1) of a schema on a server, and warnings.
 
@@ -660,6 +660,11 @@ def live_catalog(
             None for all.
         listed: The schema's listing (listing()), where the caller has
             it; else it is listed here.
+        keys_within: The lower-cased names of the tables the tables keep
+            their foreign keys to (those to other schemas left out), as a
+            stored reference is imported (reference_editing.reference_sql):
+            the tables it holds, whether objects reads them or not; None
+            keeps every foreign key.
 
     Returns:
         (catalog, warnings): the document, its `source_hash` empty and
@@ -677,6 +682,9 @@ def live_catalog(
     binary = lsp.require_lsp(lsp_path)
     if listed is None:
         listed = listing(session, schema)
+    kept_tables = None if keys_within is None else {
+        table["name"] for table in listed["tables"] if table["name"].lower() in keys_within
+    }
     if objects is not None:
         listed = _wanted_listing(listed, objects)
     warnings = []
@@ -705,7 +713,7 @@ def live_catalog(
     for table in listed["tables"]:
         sql = created("TABLE", table["name"])
         if sql:
-            plain.append(table_sql(sql, schema, None)[0])
+            plain.append(table_sql(sql, schema, kept_tables, keys_within is None)[0])
     delimited = []
     for kind, show in _DELIMITED_KINDS:
         for item in listed[kind]:

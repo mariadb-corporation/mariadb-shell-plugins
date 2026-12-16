@@ -1719,11 +1719,12 @@ def register_msm_tools(server, function_groups=()) -> None:
             ctx: Context,
             connection_id: Optional[str] = None,
             schema: Optional[str] = None,
-            expected: str = "deployed",
-            actual: str = "live",
+            expected: Optional[str] = None,
+            actual: Optional[str] = None,
             schema_project_path: Optional[str] = None,
             substitutions: Optional[dict] = None,
             objects: Optional[dict] = None,
+            reference: Optional[str] = None,
         ) -> dict:
             """Compares two versions of a schema: its drift on a server, or
             what changed between two versions of its project.
@@ -1773,6 +1774,20 @@ def register_msm_tools(server, function_groups=()) -> None:
                     has is added or dropped (an object renamed: both
                     names), one neither has is left out. On the server only
                     these are read. Defaults to all.
+                reference: One of the project's referenced schemas (a name
+                    of its schemaDependencies), compared instead of its own
+                    schema: its development state with the schema of that
+                    name on the server, to see whether the reference still
+                    matches the server. expected is then development (the
+                    default) and actual live; schema defaults to the
+                    reference's name, connection_id and the project are
+                    needed, substitutions refused. A stored reference is
+                    compared on the objects it holds only (tables, views,
+                    sequences; the server's foreign keys between those
+                    tables only, as msm.import_schema_reference stores
+                    them): a warning says to import it again where it
+                    differs. A linked project is compared with all its
+                    objects.
 
             Returns:
                 {schema, expected, actual: the sides compared, a release by
@@ -1784,7 +1799,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                 side is development; when false, run
                 msm.update_schema_definition first), partial: true where
                 objects was given (merge it into a full comparison by
-                object), equal, diff, uncertain, warnings}.
+                object), reference: {name, origin: file or project,
+                project: the linked project's folder as stored} where
+                reference was given, equal, diff, uncertain, warnings}.
 
                 diff: {tables, views, procedures, functions, triggers,
                 events, sequences: {added: [name], dropped: [name],
@@ -1817,7 +1834,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             """
             from msm_plugin.lib import live_compare as msm_live_compare
 
-            on_server, of_project = msm_live_compare.needs(expected, actual)
+            on_server, of_project = msm_live_compare.needs(expected, actual, reference)
             if on_server and not connection_id:
                 raise tool_error(
                     "Comparing with deployed, live or release needs a `connection_id`."
@@ -1835,7 +1852,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                     return msm_live_compare.compare_schema(
                         session, schema, expected, actual, schema_project_path=path,
                         lsp_path=lsp_path,
-                        substitutions=substitutions, objects=objects,
+                        substitutions=substitutions, objects=objects, reference=reference,
                     )
                 except ValueError as error:
                     raise tool_error(str(error)) from error

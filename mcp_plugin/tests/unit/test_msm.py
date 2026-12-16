@@ -452,6 +452,16 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                     )
                     assert refused.is_error is True
                     assert "has no release 9.9.9" in str(helpers.tool_payload(refused))
+                    # A referenced schema: the project refers to none
+                    refused = await call(
+                        "msm.compare_schema",
+                        {"connection_id": connection_id, "reference": "sakila",
+                         "schema_project_path": project_path},
+                    )
+                    assert refused.is_error is True
+                    assert "does not refer to the schema `sakila`" in str(
+                        helpers.tool_payload(refused)
+                    )
                 # Refused before a task starts, as msm.create_project refuses
                 refused = await call(
                     "msm.import_live_schema",

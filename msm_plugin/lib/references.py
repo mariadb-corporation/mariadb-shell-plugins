@@ -147,6 +147,21 @@ def checked(value, schema_name: Optional[str] = None) -> list:
     return found
 
 
+def find(settings: dict, schema: str) -> Optional[Dependency]:
+    """The project's dependency of a schema (case ignored), stored or
+    linked; None where it does not refer to it."""
+    key = schema.lower()
+    return next((each for each in dependencies(settings) if each.schema.lower() == key), None)
+
+
+def not_referred(schema: str) -> ValueError:
+    """The error for a schema the project does not refer to."""
+    return ValueError(
+        f"The project does not refer to the schema `{schema}`: add it to the project's "
+        f"{SETTING} setting, or import it from a server as a stored reference."
+    )
+
+
 def dependencies(settings: dict) -> list:
     """The project's dependencies, see checked(), read leniently: the stored
     setting may predate checked() (format 1 took any non-empty string) or be

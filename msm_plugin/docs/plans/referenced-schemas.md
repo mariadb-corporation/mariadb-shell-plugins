@@ -3,8 +3,9 @@
 Status: planned and agreed 2026-12-15. PR 1 merged (#196, review fixes
 #198), 2026-12-15. PR 2 merged (plugins #200; vscode-extension #102).
 PR 3 split in two on 2026-12-16: 3a (writing references) merged
-(plugins #201); 3b (foreign keys into referenced schemas) built after
-lsp-server #78 merged, see its section.
+(plugins #201); 3b (foreign keys into referenced schemas) merged
+(plugins #202). The drift side of compare_schema built 2026-12-16, see
+"After".
 
 ## Why
 
@@ -261,7 +262,25 @@ schema-management skills.
 
 ## After: drift and the deployment check
 
-- `compare_schema` side for a referenced schema against the live one.
+- `compare_schema` side for a referenced schema against the live one:
+  built, as follows (user decisions 2026-12-16).
+  - `reference` (a name of `schemaDependencies`) on `compare_schema`
+    (shell `reference`, mcp `reference`): expected is the reference's
+    development state (`development`), actual `live`; other sides and
+    `substitutions` are refused; `schema` defaults to the reference's name
+    in the server's spelling. The answer has `reference: {name, origin,
+    project?}`.
+  - The development state is read now as the snapshot reads it
+    (`modeling.read_referenced_schema`, the snapshot's entry where
+    current); nothing is written. A stored reference without its file is
+    refused (import it first).
+  - Stored references: compared on the objects they hold only (an import
+    may select some); the server's tables keep their foreign keys between
+    those tables only (`live_catalog(..., keys_within=held tables)`, as the
+    import). Routines, triggers, events, keys into third schemas: left out,
+    no warning. Not equal: a warning names msm.import_schema_reference.
+  - Linked projects: compared on all objects, their substitution
+    placeholders replaced by their defaults; no hint.
 - An optional deployment check (`check_references` on `deploy_schema`) that
   refuses a deployment where a referenced schema or table is missing.
 - `renameSchema` of a linked project updates the links of the projects
