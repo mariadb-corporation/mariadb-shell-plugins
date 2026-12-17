@@ -1176,7 +1176,7 @@ def foreign_key_parent(foreign_key: dict, holder: Optional[str], schema_name) ->
 
 
 def _match_connections(
-    connections: list, figures: dict, catalogs: Catalogs, schema_name
+    connections: list, figures: dict, catalogs: Catalogs, schema_name, own_objects: bool = True
 ) -> list:
     """Matches the connections to the foreign keys they draw (see
     reconcile_diagram).
@@ -1187,6 +1187,8 @@ def _match_connections(
         catalogs: The Catalogs of the snapshot: a connection from a figure
             of one of its unread schemas is kept as it is.
         schema_name: The snapshot's schema.
+        own_objects: False keeps a connection from a figure of the own
+            schema as it is, as one from an unread schema.
 
     Returns:
         (connection, foreign key name, child table name) for each connection
@@ -1207,7 +1209,7 @@ def _match_connections(
         if not (start and end and is_table_figure(start) and is_table_figure(end)):
             continue
         holder = figure_schema(start, schema_name)
-        if holder in catalogs.unread:
+        if holder in catalogs.unread or (holder is None and not own_objects):
             matched[index] = (
                 connection, connection.get("foreignKey"), connection.get("table")
             )
@@ -1247,7 +1249,7 @@ def _match_connections(
     return [item for item in matched if item is not None]
 
 
-def reconcile_diagram(diagram: dict, schema_document: dict) -> bool:
+def reconcile_diagram(diagram: dict, schema_document: dict, own_objects: bool = True) -> bool:
     """Drops the figures and connections of objects the schema no longer has.
 
     A table figure shows a table, a view figure a view, a sequence figure a
@@ -1276,6 +1278,11 @@ def reconcile_diagram(diagram: dict, schema_document: dict) -> bool:
     Args:
         diagram: The msm-diagram/1 document, changed in place.
         schema_document: The msm-schema/1 snapshot.
+        own_objects: False leaves the figures of the project's own schema
+            (its groups and REST objects too) and the connections starting
+            at them alone, as those of a schema that could not be read: for
+            a snapshot whose own objects may be stale, when only its
+            referenced schemas were read again.
 
     Returns:
         Whether anything was dropped or a connection's names rewritten.
@@ -1289,6 +1296,9 @@ def reconcile_diagram(diagram: dict, schema_document: dict) -> bool:
     kept_figures = []
     rest = rest_objects(schema_document)
     for figure in figures:
+        if not own_objects and figure_schema(figure, schema_name) is None:
+            kept_figures.append(figure)
+            continue
         if figure_type(figure) == REST_OBJECT_FIGURE:
             if rest is None or figure_rest_object_key(figure) in rest:
                 kept_figures.append(figure)
@@ -1312,7 +1322,7 @@ def reconcile_diagram(diagram: dict, schema_document: dict) -> bool:
         kept_figures.append(figure)
     kept_by_id = {figure.get("id"): figure for figure in kept_figures}
 
-    matches = _match_connections(connections, kept_by_id, found, schema_name)
+    matches = _match_connections(connections, kept_by_id, found, schema_name, own_objects)
     for connection, key_name, table_name in matches:
         if (connection.get("foreignKey"), connection.get("table")) != (key_name, table_name):
             connection.update(foreignKey=key_name, table=table_name)

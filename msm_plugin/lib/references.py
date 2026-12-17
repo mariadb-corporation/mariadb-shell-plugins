@@ -188,6 +188,54 @@ def _entries_of(found: list) -> list:
     ]
 
 
+def removed(old_settings: dict, new_settings: dict) -> list:
+    """The dependencies of old_settings that new_settings loses: a schema
+    no longer referenced, and a stored reference that becomes a linked
+    project of the same schema (whose file goes while the schema stays
+    referenced)."""
+    return [
+        dependency for dependency in dependencies(old_settings)
+        if (now := find(new_settings, dependency.schema)) is None
+        or (dependency.project is None and now.project is not None)
+    ]
+
+
+def stored_file(development: str, dependency: Dependency) -> Optional[str]:
+    """The file of a stored reference (reference_file()); None for a
+    linked project, which has none here."""
+    return None if dependency.project is not None else reference_file(
+        development, dependency.schema
+    )
+
+
+def files_lost(development: str, removed_dependencies: list, new_settings: dict) -> list:
+    """The stored reference files of removed_dependencies (removed()) that
+    go: not one new_settings still keeps (another spelling of a schema
+    name can map to the same file name)."""
+    kept = {stored_file(development, each) for each in dependencies(new_settings)}
+    return [
+        path for path in (stored_file(development, each) for each in removed_dependencies)
+        if path is not None and path not in kept
+    ]
+
+
+def project_keys(snapshot: Optional[dict], schema: str) -> list:
+    """(own table, foreign key name, referenced table, referenced columns)
+    of the project's foreign keys into schema."""
+    from msm_plugin.lib import diagrams
+
+    keys = []
+    for table in (snapshot or {}).get("tables", []):
+        for key in table.get("foreign_keys", []):
+            target = key.get("references") or {}
+            if isinstance(target.get("schema"), str) and diagrams.same_name(
+                target["schema"], schema
+            ):
+                keys.append((table.get("name"), key.get("name"), target.get("table") or "",
+                             [str(column) for column in target.get("columns") or []]))
+    return keys
+
+
 def links_projects(settings: dict) -> bool:
     """Whether the settings link a project: an older msm would read the
     object entries as names, so such a project has a later format

@@ -2251,7 +2251,6 @@ def _license_block_texts(schema_project_path: str, old: dict, new: dict) -> tupl
     return [(dev_file, new_script, script), *texts], moved
 
 
-@changes_project
 def set_project_settings(
     schema_project_path: str, settings: dict, lsp_path: str = None, preview: bool = False
 ):
@@ -2302,13 +2301,22 @@ def set_project_settings(
             holder format, an unknown one) or a value msm refuses on reading
             it.
     """
+    if preview:
+        # Not through changes_project: a preview writes nothing, years neither
+        old = get_project_settings(schema_project_path)
+        new = _checked_settings(old, settings)
+        return lib.modeling.referenced_schema_removal(
+            schema_project_path, references_lib.removed(old, new), new
+        )
+    return _changed_project_settings(schema_project_path, settings, lsp_path)
+
+
+@changes_project
+def _changed_project_settings(schema_project_path: str, settings: dict, lsp_path: str) -> list:
+    """set_project_settings() without preview: the files written or deleted."""
     old = get_project_settings(schema_project_path)
     new = _checked_settings(old, settings)
-    removed, relinked = _removed_dependencies(old, new)
-    if preview:
-        return lib.modeling.referenced_schema_removal(
-            schema_project_path, removed, relinked
-        )
+    removed = references_lib.removed(old, new)
     if new == old:
         return []
     written = _set_project_settings(schema_project_path, old, new, "copyrights" in settings, lsp_path)
@@ -2321,39 +2329,17 @@ def set_project_settings(
         except (ValueError, OSError):
             pass  # The settings are written; the next snapshot reads the references
     development = os.path.join(schema_project_path, "development")
-    for dependency in removed:
-        if dependency.project is not None:
-            continue
-        path = references_lib.reference_file(development, dependency.schema)
+    for path in references_lib.files_lost(development, removed, new):
         try:
             os.remove(path)
         except FileNotFoundError:
             continue
+        except OSError as error:
+            # The settings are written already; a file left behind does no harm
+            lib.modeling._warn(f"`{path}` could not be deleted: {error}")
+            continue
         written.append(path)
     return written
-
-
-def _removed_dependencies(old: dict, new: dict) -> tuple:
-    """The schemaDependencies entries of old that new loses: a schema no
-    longer referenced, or a stored reference that becomes a linked project.
-
-    Returns:
-        The references.Dependency entries of old that go, and the new
-        entries of the schemas that stay referenced (the linked projects).
-    """
-    remaining = {
-        dependency.schema.lower(): dependency
-        for dependency in references_lib.dependencies(new)
-    }
-    removed, relinked = [], []
-    for dependency in references_lib.dependencies(old):
-        now = remaining.get(dependency.schema.lower())
-        if now is None:
-            removed.append(dependency)
-        elif dependency.project is None and now.project is not None:
-            removed.append(dependency)
-            relinked.append(now)
-    return removed, relinked
 
 
 def _set_project_settings(

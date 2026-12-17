@@ -876,3 +876,49 @@ def test_a_preview_without_a_snapshot_warns(project):
         "schema": "sakila", "origin": "file", "diagrams": [], "foreign_keys": [], "views": [],
     }]
     assert "no schema snapshot" in preview["warnings"][0]
+
+
+def test_a_preview_moves_no_copyright_years(project, monkeypatch):
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    before = management.get_project_settings(project)
+    later = str(int(management.current_year()) + 1)
+    monkeypatch.setattr(management, "current_year", lambda: later)
+
+    management.set_project_settings(project, {"schemaDependencies": None}, preview=True)
+    assert management.get_project_settings(project) == before
+
+
+def test_a_stored_reference_spelled_anew_keeps_its_file(project):
+    development = os.path.join(project, "development")
+    management.set_project_settings(project, {"schemaDependencies": ["my schema"]})
+    file = references.reference_file(development, "my schema")
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    with open(file, "w", encoding="utf-8") as f:
+        f.write("CREATE TABLE `t` (`id` INT PRIMARY KEY);\n")
+    assert file == references.reference_file(development, "my_schema")
+
+    preview = management.set_project_settings(
+        project, {"schemaDependencies": ["my_schema"]}, preview=True
+    )
+    assert "file" not in preview["removed_schemas"][0]
+    written = management.set_project_settings(project, {"schemaDependencies": ["my_schema"]})
+    assert file not in written and os.path.isfile(file)
+
+
+@needs_lsp
+def test_removing_a_reference_leaves_own_figures_of_a_stale_snapshot_alone(project):
+    _shop_with_view(project)
+    # An own figure the snapshot does not know: added by hand, or the
+    # snapshot is stale
+    rows = modeling._rows(modeling._Project.load(project))
+    diagram = next(row for row in rows if row["name"] == "d")["document"]
+    diagram["figures"].append(_figure("ghost", "ghost"))
+    modeling.write_diagram_rows(project, rows)
+
+    preview = management.set_project_settings(project, {"schemaDependencies": None}, preview=True)
+    assert preview["removed_schemas"][0]["diagrams"][0]["figures"] == [
+        "sakila.film", "sakila.language"]
+
+    management.set_project_settings(project, {"schemaDependencies": None})
+    assert [figure["name"] for figure in _stored_diagram(project, "d")["figures"]
+            if not figure.get("schema")] == ["orders", "ghost"]

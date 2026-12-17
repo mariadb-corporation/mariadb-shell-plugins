@@ -281,22 +281,7 @@ def _reread(reference: ReferenceFile, project) -> ReferenceFile:
 
 
 # -----------------------------------------------------------------------------
-# What the project's own foreign keys point at
-
-def _project_keys(snapshot: Optional[dict], schema: str) -> list:
-    """(own table, foreign key name, referenced table, referenced columns)
-    of the project's foreign keys into schema."""
-    keys = []
-    for table in (snapshot or {}).get("tables", []):
-        for key in table.get("foreign_keys", []):
-            target = key.get("references") or {}
-            if isinstance(target.get("schema"), str) and diagrams.same_name(
-                target["schema"], schema
-            ):
-                keys.append((table.get("name"), key.get("name"), target.get("table") or "",
-                             [str(column) for column in target.get("columns") or []]))
-    return keys
-
+# What the project's own foreign keys point at (references.project_keys)
 
 def _columns_lost(edit: dict) -> tuple:
     """(table, [columns]) an edit takes away from a table under their
@@ -326,7 +311,7 @@ def refuse_referenced(snapshot: Optional[dict], schema: str, edits: list) -> Non
         schema: The referenced schema.
         edits: The edits on its file.
     """
-    keys = _project_keys(snapshot, schema)
+    keys = references.project_keys(snapshot, schema)
     if not keys:
         return
     for edit in edits:
