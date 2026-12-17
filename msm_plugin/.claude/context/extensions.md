@@ -86,6 +86,29 @@ to write one.
   MCP tools: the `--gui` server serves every extension; a server without
   `--gui` serves only those named in `mcp setup --msmExtensions`. Details are
   in mcp_plugin's `context/extensions.md`.
+- **Two MCP tools (user decision).** `msm.list_extensions` (read-only) and
+  `msm.run_extension` stay separate, not one `msm.extension(action=...)`: the
+  read-only hint is per tool, and clients auto-approve by it. Later write
+  actions (removing an extension's output, resetting its state) go into one
+  write tool with `action`, as `msm.edit_schema_diagram` does.
+- **The selection is the whole state (user decision).** A run regenerates
+  the extension's file from the selection it gets, so an object left out
+  loses its generated part. The wizard pre-selects `lastRun.objects` plus the
+  item it was started from (`docs/plans/extensions.md` § "Contract for the
+  wizard"); msm needs no merge rule. What a client relies on:
+  - `lastRun` is not filtered: a name the schema lacks makes the run fail
+    ("The schema has no table x.") before anything is written, so the
+    client checks names against the snapshot.
+  - An empty selection (`{tables: []}`) is valid: it removes every
+    generated trigger. `objects` null means the extension's default and is
+    stored as a null `lastRun.objects`, so clients send the explicit list.
+  - A required parameter refuses both a missing value and null; an optional
+    one left out takes its default.
+  - The run holds the project lock (a blocking flock), so a concurrent
+    diagram save waits instead of being refused.
+  - Extensions and their `targets` are the same for every project (they
+    come from the loaded plugins); a plugin installed later needs a server
+    restart.
 
 ## The audit log extension (`extensions/msm_audit_log_plugin/`)
 
@@ -139,18 +162,14 @@ to write one.
    `development/wb/Audit_Log_Triggers_grt.py`, and take the project's
    one-time move of the snapshot into `schema_definition.json` with it. This
    keeps the project's versions (memory: project updates keep versions).
-2. VS Code extension: a puzzle-piece icon on the project, schema and object
-   tree items, and a wizard editor built from `msm.list_extensions` (contract
-   in `docs/plans/extensions.md`). Handed to a vscode-extension session.
-3. Automatic re-runs of stale extensions, for example before
+2. Automatic re-runs of stale extensions, for example before
    `prepareRelease`. For now there is only the `stale` hint (user decision
    2026-12-17).
-4. The VS Code wizard (briefed to the vscode-extension session
-   2026-12-17). The selection is the whole state (user decision): the
-   wizard pre-selects `lastRun.objects` plus the item it was started from,
-   and an unticked table loses its triggers in the run; msm needs no merge
-   rule. See docs/plans/extensions.md § "Contract for the wizard".
-5. Possibly: refuse rename/replace edits of objects inside a generated file
+3. The VS Code extension's MSM Extension wizard (vscode-extension
+   repository): the puzzle-piece action on tree items and diagram figures,
+   shown only where an installed extension targets the item's kind, over
+   the contract in `docs/plans/extensions.md`.
+4. Possibly: refuse rename/replace edits of objects inside a generated file
    (today placement only skips them as anchors).
 
 ## Gotchas
@@ -159,8 +178,8 @@ to write one.
   `@plugin_function(..., msm=...)` raises a TypeError. The bundled audit
   plugin checks for the parameter and raises ImportError, so it is skipped
   and msm itself still loads. Tests need a shell build with the new
-  registrar. In this session that was a scratch copy of the build with the
-  file replaced.
+  registrar: after pulling mariadb-shell, build its `python_extensions`
+  target, which copies the Python packages into the build.
 - **Never hand-edit a generated file.** The next run replaces everything
   after the header. Change the extension's input (selection, options,
   table comments) instead.
