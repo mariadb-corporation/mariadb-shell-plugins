@@ -30,6 +30,7 @@ import zipfile
 import filecmp
 import datetime
 import difflib
+import contextlib
 import tempfile
 
 from rest_plugin.services import *
@@ -151,7 +152,7 @@ CREATE OR REPLACE REST VIEW /Contacts
     AUTHENTICATION REQUIRED;"""
 
 
-def test_service_as_project(phone_book, table_contents):
+def test_service_as_project(phone_book, table_contents, temp_folder):
     session = phone_book["session"]
 
     create_test_db(session, "MyTestDb1")
@@ -234,7 +235,7 @@ def test_service_as_project(phone_book, table_contents):
     )
 
     # Test storing the project into a directory
-    with tempfile.TemporaryDirectory(delete=False) as directory_1:
+    with contextlib.nullcontext(temp_folder()) as directory_1:
         project_settings["icon_path"] = os.path.join(directory_1, "icon1.svg")
         project_file_path = os.path.join(directory_1, "mrs.package.json")
         service1_service_path = os.path.join(directory_1, "myService1.service.mrs.sql")
@@ -295,7 +296,7 @@ def test_service_as_project(phone_book, table_contents):
         assert os.path.isdir(test_schema2_dir)
 
     # Test storing the project into a zip file
-    with tempfile.TemporaryDirectory(delete=False) as directory_zip_1:
+    with contextlib.nullcontext(temp_folder()) as directory_zip_1:
         project_settings["icon_path"] = os.path.join(directory_zip_1, "icon1.svg")
         project_file_path = os.path.join(directory_zip_1, "mrs.package.json")
         service1_service_path = os.path.join(
@@ -376,7 +377,7 @@ def test_service_as_project(phone_book, table_contents):
 
     load_service_project(source=directory_1)
 
-    with tempfile.TemporaryDirectory(delete=False) as directory_2:
+    with contextlib.nullcontext(temp_folder()) as directory_2:
         dump_service_as_project(
             destination=directory_2,
             services=services,
