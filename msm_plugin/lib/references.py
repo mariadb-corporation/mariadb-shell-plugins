@@ -368,18 +368,14 @@ def changed_sources(project_path: str, old_settings: dict, new_settings: dict) -
     the reverse, or a link to another folder. The snapshot's entry of such
     a schema is read again from the new source, so its objects may differ.
     """
-    changed = []
-    for dependency in dependencies(new_settings):
-        before = find(old_settings, dependency.schema)
-        if before is None:
-            continue
-        if (before.project is None) != (dependency.project is None) or (
+    return [
+        dependency for dependency in dependencies(new_settings)
+        if (before := find(old_settings, dependency.schema)) is not None
+        and (before.origin != dependency.origin or (
             dependency.project is not None
-            and not _same_folder(linked_project_path(project_path, before),
-                                 linked_project_path(project_path, dependency))
-        ):
-            changed.append(dependency)
-    return changed
+            and not links_to(project_path, dependency, linked_project_path(project_path, before))
+        ))
+    ]
 
 
 def relinked(value, project_path: str, folder: str, schema: str, new_folder: str) -> list:

@@ -927,6 +927,7 @@ def test_removing_a_reference_leaves_own_figures_of_a_stale_snapshot_alone(proje
             if not figure.get("schema")] == ["orders", "ghost"]
 
 
+@needs_lsp
 def test_a_link_to_another_folder_is_warned_about_in_a_preview(tmp_path, project):
     for name in ("a", "b"):
         (tmp_path / name).mkdir()
@@ -935,13 +936,20 @@ def test_a_link_to_another_folder_is_warned_about_in_a_preview(tmp_path, project
     management.set_project_settings(
         project, {"schemaDependencies": [{"schema": "sakila", "project": a}]}
     )
+    modeling.update_schema_definition(project)
+    to_b = {"schemaDependencies": [{"schema": "sakila", "project": b}]}
 
-    preview = management.set_project_settings(
-        project, {"schemaDependencies": [{"schema": "sakila", "project": b}]}, preview=True
-    )
+    # No diagram shows sakila: nothing to lose
+    assert management.set_project_settings(project, to_b, preview=True) == {
+        "removed_schemas": [], "warnings": []}
+
+    modeling.create_diagram(project, "d", referenced={"sakila": ["film"]})
+    modeling.create_diagram(project, "plain")
+    preview = management.set_project_settings(project, to_b, preview=True)
     assert preview["removed_schemas"] == []
     assert len(preview["warnings"]) == 1
     assert f"the linked project `{b}`" in preview["warnings"][0]
+    assert "on the diagrams `d` follow" in preview["warnings"][0]
 
     # The same folder, spelled another way, is no new source
     same = os.path.join(a, "..", "sakila.msm.project")

@@ -953,7 +953,7 @@ def set_project_settings(settings: dict, **kwargs):
         (name, figures, connections: what each loses), foreign_keys and views (the
         project's own that use the schema)) and warnings (also for a schema read from a new
         source, a stored reference becoming a linked project or a link to another folder,
-        whose figures follow the new source's objects).
+        naming the diagrams whose figures of it follow the new source's objects).
     """
     return lib.management.set_project_settings(
         kwargs.get("schema_project_path") or lib.core.get_working_dir(), settings,

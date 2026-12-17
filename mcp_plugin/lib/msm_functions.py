@@ -1405,8 +1405,9 @@ def register_msm_tools(server, function_groups=()) -> None:
             references: {schema, table}}] and views: [{name}] (the project's
             own that use the schema)}], warnings}. A schema read from a new
             source (a stored reference becoming a linked project, a link to
-            another folder) gets a warning: the diagrams follow the new
-            source's objects, which the preview does not read.
+            another folder) shown on diagrams gets a warning naming them:
+            they follow the new source's objects, which the preview does
+            not read.
         """
         return await _in_project(
             ctx, schema_project_path, msm.set_project_settings, settings,

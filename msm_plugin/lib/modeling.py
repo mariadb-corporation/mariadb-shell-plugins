@@ -967,7 +967,9 @@ def _schema_uses(document: dict, schema: str) -> tuple:
     return keys, views
 
 
-def referenced_schema_removal(schema_project_path: str, removed: list, settings: dict) -> dict:
+def referenced_schema_removal(
+    schema_project_path: str, removed: list, settings: dict, changed: list = ()
+) -> dict:
     """What removing referenced schemas from schemaDependencies does, for
     set_project_settings' preview: read from the snapshot, nothing written.
 
@@ -976,7 +978,11 @@ def referenced_schema_removal(schema_project_path: str, removed: list, settings:
         removed: The references.Dependency entries that go
             (references.removed()).
         settings: The new settings: a schema they still reference (a stored
-            reference become a linked project) loses its file only.
+            reference become a linked project) loses its file here, and is
+            one of changed.
+        changed: The Dependency entries read from a new source
+            (references.changed_sources()), which is not read here: the
+            diagrams showing figures of such a schema are warned about.
 
     Returns:
         {removed_schemas: [{schema, origin, project? (as stored), file? (the
@@ -985,7 +991,7 @@ def referenced_schema_removal(schema_project_path: str, removed: list, settings:
         {schema, table}}] (the project's own keys into it), views: [{name}]
         (the project's own views that read it)}], warnings}.
     """
-    if not removed:
+    if not removed and not changed:
         return {"removed_schemas": [], "warnings": []}
     project = _Project.load(schema_project_path)
     rows = _rows(project)
@@ -993,11 +999,12 @@ def referenced_schema_removal(schema_project_path: str, removed: list, settings:
     document = schema_row["document"] if schema_row else None
     warnings = []
     if document is None:
-        warnings.append(
-            "The project has no schema snapshot yet, so the diagrams, foreign keys and views "
-            "that use the removed schemas are not known."
-        )
-    elif not _snapshot_is_current(project, schema_row):
+        if removed:
+            warnings.append(
+                "The project has no schema snapshot yet, so the diagrams, foreign keys and "
+                "views that use the removed schemas are not known."
+            )
+    elif removed and not _snapshot_is_current(project, schema_row):
         warnings.append(
             "The schema snapshot is not current with the development script, so the foreign "
             "keys and views listed are those of the snapshot: make it again with "
@@ -1018,7 +1025,39 @@ def referenced_schema_removal(schema_project_path: str, removed: list, settings:
             continue
         item["diagrams"] = _removal_diagrams(rows, document, dependency.schema)
         item["foreign_keys"], item["views"] = _schema_uses(document, dependency.schema)
+    if document is not None:
+        warnings += filter(None, (
+            _changed_source_warning(rows, document, dependency) for dependency in changed
+        ))
     return {"removed_schemas": found, "warnings": warnings}
+
+
+def _changed_source_warning(rows: list, document: dict, dependency) -> Optional[str]:
+    """The preview's warning for a referenced schema read from a new source,
+    which the preview does not read: naming the diagrams that show figures
+    of it, which follow the new source's objects. None where no diagram
+    shows one."""
+    schema_name = document.get("schema")
+    shown = [
+        row["name"] for row in rows
+        if _is_diagram(row) and any(
+            diagrams.figure_schema(figure, schema_name) == dependency.schema.lower()
+            for figure in row["document"].get("figures", [])
+        )
+    ]
+    if not shown:
+        return None
+    source = (
+        f"the linked project `{dependency.project}`" if dependency.project is not None
+        else f"its stored reference `{references.reference_file_member(dependency.schema)}`"
+    )
+    return (
+        f"The referenced schema `{dependency.schema}` is read from {source} from now on, "
+        "which this preview does not read: the figures of its objects on the diagrams "
+        + ", ".join(f"`{name}`" for name in shown)
+        + " follow the new source, so those of objects it does not have go, with their "
+        "connections."
+    )
 
 
 def _current_hash(project: _Project) -> str:
