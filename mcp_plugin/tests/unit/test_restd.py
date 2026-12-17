@@ -581,6 +581,29 @@ def test_a_daemon_is_started_and_stopped(fake_restd, tmp_path):
     assert restd.stop(directory)["status"] == "stopped"
 
 
+def test_a_daemon_in_a_folder_with_spaces_is_known_after_a_restart(
+    fake_restd, tmp_path, monkeypatch
+):
+    """After the shell or MCP server restarts, the daemon is told by the
+    configuration file on its command line, whose path can hold spaces: a
+    sandbox folder like "My Sandboxes"."""
+    executable, _ = fake_restd
+    directory = str(tmp_path / "My Sandboxes" / "3307" / "mariadb-restd")
+    port = _set_up(executable, directory)
+
+    try:
+        started = restd.start(executable, directory)
+        assert started["status"] == "running"
+        # What a restarted process knows: nothing it started itself.
+        monkeypatch.setattr(restd, "_started", {})
+        assert restd.running_pid(directory) == started["pid"]
+    finally:
+        stopped = restd.stop(directory)
+
+    assert stopped["status"] == "stopped"
+    assert not restd.is_listening(port)
+
+
 def test_a_pid_file_left_by_a_killed_daemon_does_not_stop_a_start(fake_restd, tmp_path):
     """mariadb-restd itself would refuse: 'PID file ... found. Already running?'."""
     executable, _ = fake_restd

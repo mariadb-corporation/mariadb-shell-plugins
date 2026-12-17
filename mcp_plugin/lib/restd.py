@@ -1050,7 +1050,12 @@ def _is_alive(pid: int) -> bool:
 
 
 def _command_line(pid: int) -> Optional[list]:
-    """A process's command line, or None where it cannot be read."""
+    """A process's command line, or None where it cannot be read.
+
+    Linux keeps the arguments apart (/proc/<pid>/cmdline); ps, which macOS
+    needs, joins them with spaces, so there it is one string: an argument
+    holding a space could not be told from two.
+    """
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -1072,6 +1077,12 @@ def _command_line(pid: int) -> Optional[list]:
             kernel32.CloseHandle(handle)
 
     try:
+        with open(f"/proc/{pid}/cmdline", "rb") as file:
+            raw = file.read()
+        return [argument.decode("utf-8", "replace") for argument in raw.split(b"\0") if argument]
+    except OSError:
+        pass
+    try:
         completed = subprocess.run(
             ["ps", "-ww", "-o", "args=", "-p", str(pid)],
             capture_output=True,
@@ -1085,7 +1096,7 @@ def _command_line(pid: int) -> Optional[list]:
         return None
     if completed.returncode != 0:
         return None
-    return completed.stdout.split()
+    return [completed.stdout.strip()]
 
 
 def _is_daemon(pid: int, directory: str) -> bool:
@@ -1104,7 +1115,12 @@ def _is_daemon(pid: int, directory: str) -> bool:
     config = os.path.realpath(os.path.join(directory, CONFIG_FILE))
     if os.name == "nt":
         return os.path.basename(arguments[0]).lower().startswith(RESTD_NAME)
-    return any(os.path.realpath(argument) == config for argument in arguments)
+    if any(os.path.realpath(argument) == config for argument in arguments):
+        return True
+    # A command line ps joined: the daemon is started with the configuration
+    # file last, after -c, so all that follows the last " -c " is its path.
+    _, found, rest = " ".join(arguments).rpartition(" -c ")
+    return bool(found) and os.path.realpath(rest) == config
 
 
 def running_pid(directory: str) -> Optional[int]:
