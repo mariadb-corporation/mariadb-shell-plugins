@@ -31,6 +31,10 @@ on:
 
 # The default token may write; every job gets read only unless it asks for
 # more, as the code a job runs can be a pull request's.
+#
+# A pull_request run is ours when its head repository is this one - the test
+# devtools-ci-start.yml makes, in ensure-runner, result and fork below, to be
+# changed together. Not the fork flag: it is null when the fork is gone.
 permissions:
   contents: read
 
@@ -182,15 +186,13 @@ jobs:
               base="$PUSH_BEFORE_SHA"
             fi
 
-            # New branch, force push, or manual run: fall back to the parent commit.
-            # A maintainer's run of a PR runs every suite instead: the parent
-            # alone would miss what the PR's earlier commits change.
+            # New branch, force push, or manual run: fall back to the parent
+            # commit. Not in a maintainer's run of a PR, which runs every suite
+            # then: the parent alone would miss what its earlier commits change.
             if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
                || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
               base=""
-              if [ -z "$PR_RUN_BASE_SHA" ]; then
-                base="$(git rev-parse --verify --quiet HEAD~1 || true)"
-              fi
+              [ -n "$PR_RUN_BASE_SHA" ] || base="$(git rev-parse --verify --quiet HEAD~1 || true)"
             fi
 
             if [ -z "$base" ]; then

@@ -12,11 +12,10 @@
 # request has moved on by then, and posts the "Shell Plugins CI" status that
 # main requires on the commit it tested.
 #
-# What there is to read: the whole pull request the first time; after that,
-# only what changed since the newest of its commits that has a Shell Plugins
-# CI status - a maintainer read up to there. Changes that came from main, as
-# when the branch was updated, are left out. It fetches the pull request into
-# refs/ci-pr/<pr>/ of the clone it runs in, so the diff can be read there.
+# What there is to read: the whole pull request, or, once one of its commits
+# has a Shell Plugins CI status - tested on our CI, so read by a maintainer
+# or ours - only what changed since the newest such commit, main's changes
+# left out. The pull request is fetched into refs/ci-pr/ of this clone.
 #
 # --ref runs the workflow of another branch of this repository instead of
 # main's, to try a change to the workflow itself.
@@ -69,59 +68,44 @@ if [ "$(git rev-parse "$head_ref")" != "$sha" ]; then
     exit 1
 fi
 
-tested_state() {
-    gh api "repos/$repo/commits/$1/status" \
-        --jq '.statuses[] | select(.context == "Shell Plugins CI") | .state'
-}
-head_state="$(tested_state "$sha")"
+# Each commit of the pull request, oldest first, with its Shell Plugins CI
+# state if it has one: the head's, and the newest one tested before it.
+# shellcheck disable=SC2016 # $n is the GraphQL query's variable.
+states="$(gh api graphql -F n="$pr" -f query='
+    query($n: Int!) { repository(owner: "mariadb-corporation", name: "mariadb-shell-plugins") {
+      pullRequest(number: $n) { commits(last: 100) { nodes { commit {
+        oid status { context(name: "Shell Plugins CI") { state } } } } } } } }' \
+    --jq '.data.repository.pullRequest.commits.nodes[].commit
+          | "\(.oid) \(.status.context.state // "" | ascii_downcase)"')"
+head_state="$(awk -v head="$sha" '$1 == head { print $2 }' <<< "$states")"
+tested="$(awk -v head="$sha" '$1 != head && $2 != "" { last = $1 } END { print last }' <<< "$states")"
 if [ -n "$head_state" ]; then
     echo "This head commit has been tested already: $head_state."
     echo
 fi
 
-# The newest commit of the pull request, before its head, that a run tested.
-tested=""
-for commit in $(git rev-list --max-count=50 "$head_ref" --not "$main_ref"); do
-    [ "$commit" != "$sha" ] || continue
-    if [ -n "$(tested_state "$commit")" ]; then
-        tested="$commit"
-        break
-    fi
-done
-
+# From where to read: the pull request's base on main, or the tested commit
+# rebuilt on that base - the diff from there to the head is then the pull
+# request's own, main's changes left out.
+main_base="$(git merge-base "$main_ref" "$head_ref")"
+from="$main_base"
+since="every change"
 if [ -z "$tested" ]; then
     echo "No commit of it before its head was tested: read the whole pull request."
-    echo
-    echo "Files it changes:"
-    gh pr diff "$pr" -R "$repo" --name-only | sed 's/^/  /'
-    echo
-    echo "To read it: gh pr diff $pr"
-    since="every change"
-else
-    # What the tested commit would be with the main the head is based on: the
-    # diff from there to the head is the pull request's own, main's left out.
-    main_base="$(git merge-base "$main_ref" "$head_ref")"
-    from=""
-    if [ "$(git merge-base "$main_ref" "$tested")" = "$main_base" ]; then
-        from="$tested"
-    elif merged="$(git merge-tree --write-tree "$tested" "$main_base" 2>/dev/null)"; then
-        from="${merged%%$'\n'*}"
-    fi
+elif merged="$(git merge-tree --write-tree "$tested" "$main_base" 2>/dev/null)"; then
+    from="${merged%%$'\n'*}"
+    since="every change since ${tested:0:12}"
     echo "Tested before: ${tested:0:12}. New since then:"
     git log --format='  %h %an: %s' "$tested..$head_ref" --not "$main_ref"
-    echo
-    if [ -n "$from" ]; then
-        echo "What they change, main's changes left out:"
-        git diff --stat "$from" "$head_ref" | sed 's/^/  /'
-        echo
-        echo "To read it: git diff $from $head_ref"
-        since="every change since ${tested:0:12}"
-    else
-        echo "Main came in with conflicts, so its changes cannot be told apart:"
-        echo "read the whole pull request (gh pr diff $pr)."
-        since="every change"
-    fi
+else
+    echo "Main came in with conflicts since ${tested:0:12}, so its changes cannot"
+    echo "be told apart: read the whole pull request."
 fi
+echo
+echo "What there is to read:"
+git diff --stat "$from" "$head_ref" | sed 's/^/  /'
+echo
+echo "To read it: git diff $from $head_ref"
 
 echo
 echo "The run executes this commit's code on the CI VM. Start it only if you"
