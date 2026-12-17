@@ -130,7 +130,8 @@ jobs:
       needs: bypass
       if: >-
         needs.bypass.outputs.bypass != 'true'
-        && !github.event.pull_request.head.repo.fork
+        && (github.event_name != 'pull_request'
+            || github.event.pull_request.head.repo.full_name == github.repository)
       uses: ./.github/workflows/devtools-ci-start.yml
       secrets: inherit
       # What its job asks for: the VM is started through workload identity.
@@ -182,9 +183,14 @@ jobs:
             fi
 
             # New branch, force push, or manual run: fall back to the parent commit.
+            # A maintainer's run of a PR runs every suite instead: the parent
+            # alone would miss what the PR's earlier commits change.
             if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
                || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-              base="$(git rev-parse --verify --quiet HEAD~1 || true)"
+              base=""
+              if [ -z "$PR_RUN_BASE_SHA" ]; then
+                base="$(git rev-parse --verify --quiet HEAD~1 || true)"
+              fi
             fi
 
             if [ -z "$base" ]; then
@@ -288,7 +294,10 @@ jobs:
   result:
     name: CI result
     needs: [ bypass, lint, ensure-runner, changes, build ]
-    if: ${{ always() && !github.event.pull_request.head.repo.fork }}
+    if: >-
+      always()
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       statuses: write
@@ -338,7 +347,9 @@ jobs:
   # A fork's own PR run tests nothing and posts no status: it says so.
   fork:
     name: Tests need a maintainer
-    if: ${{ github.event.pull_request.head.repo.fork }}
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Say how the PR gets tested
