@@ -787,3 +787,92 @@ def test_a_linked_projects_tables_are_drawn(tmp_path, project):
     diagram = _stored_diagram(project, "d")
     assert [figure["name"] for figure in diagram["figures"]] == ["orders"]
     assert diagram["connections"] == []
+
+
+# -----------------------------------------------------------------------------
+# Removing a referenced schema (set_project_settings, its preview)
+
+ORDER_TITLES_SQL = """CREATE VIEW `order_titles` AS
+    SELECT o.`id`, f.`title` FROM `orders` o JOIN `sakila`.`film` f ON f.`film_id` = o.`film_id`;"""
+
+
+def _shop_with_view(project):
+    """The sakila project, a view of shop reading sakila's film and a
+    diagram showing film and language."""
+    dev_file = management.get_schema_development_file_path(project)
+    management.set_section_sql_content("140", "\n" + SHOP_SQL + "\n", dev_file)
+    management.set_section_sql_content("150", "\n" + ORDER_TITLES_SQL + "\n", dev_file)
+    _sakila_project(project)
+    modeling.create_diagram(project, "d", referenced={"sakila": ["film", "language"]})
+    return references.reference_file(os.path.join(project, "development"), "sakila")
+
+
+@needs_lsp
+def test_a_preview_tells_what_removing_a_stored_reference_does(project):
+    file = _shop_with_view(project)
+    before = helpers.snapshot_file(project), _stored_diagram(project, "d")
+
+    preview = management.set_project_settings(
+        project, {"schemaDependencies": None}, preview=True
+    )
+    assert preview == {
+        "removed_schemas": [{
+            "schema": "sakila", "origin": "file", "file": os.path.abspath(file),
+            "diagrams": [{"name": "d", "figures": ["sakila.film", "sakila.language"],
+                          "connections": 2}],
+            "foreign_keys": [{"table": "orders", "name": "fk_orders_film",
+                              "references": {"schema": "sakila", "table": "film"}}],
+            "views": [{"name": "order_titles"}],
+        }],
+        "warnings": [],
+    }
+    # Nothing written
+    assert management.get_project_settings(project)["schemaDependencies"] == ["sakila"]
+    assert os.path.isfile(file)
+    assert (helpers.snapshot_file(project), _stored_diagram(project, "d")) == before
+
+    assert management.set_project_settings(
+        project, {"checkReferences": True}, preview=True
+    ) == {"removed_schemas": [], "warnings": []}
+
+
+@needs_lsp
+def test_removing_a_stored_reference_drops_its_figures_and_file(project):
+    file = _shop_with_view(project)
+
+    written = management.set_project_settings(project, {"schemaDependencies": None})
+    assert file in written
+    assert not os.path.exists(file)
+    diagram = _stored_diagram(project, "d")
+    assert not any(figure.get("schema") for figure in diagram["figures"])
+    assert diagram["connections"] == []
+    assert diagrams.REFERENCED_SCHEMAS_MEMBER not in helpers.snapshot_file(project)
+
+
+@needs_lsp
+def test_a_stored_reference_that_becomes_a_linked_project_loses_its_file(tmp_path, project):
+    file = _shop_with_view(project)
+    (tmp_path / "other").mkdir()
+    linked = new_project(tmp_path / "other", "sakila", SAKILA_SQL)
+    link = [{"schema": "sakila", "project": os.path.relpath(linked, project)}]
+
+    preview = management.set_project_settings(project, {"schemaDependencies": link}, preview=True)
+    assert preview["removed_schemas"] == [{
+        "schema": "sakila", "origin": "file", "file": os.path.abspath(file),
+        "diagrams": [], "foreign_keys": [], "views": [],
+    }]
+
+    written = management.set_project_settings(project, {"schemaDependencies": link})
+    assert file in written and not os.path.exists(file)
+    # The linked project has the same tables: the figures stay
+    assert [figure["name"] for figure in _stored_diagram(project, "d")["figures"]
+            if figure.get("schema")] == ["sakila.film", "sakila.language"]
+
+
+def test_a_preview_without_a_snapshot_warns(project):
+    management.set_project_settings(project, {"schemaDependencies": ["sakila"]})
+    preview = management.set_project_settings(project, {"schemaDependencies": []}, preview=True)
+    assert preview["removed_schemas"] == [{
+        "schema": "sakila", "origin": "file", "diagrams": [], "foreign_keys": [], "views": [],
+    }]
+    assert "no schema snapshot" in preview["warnings"][0]

@@ -1137,6 +1137,22 @@ def test_project_settings_are_changed_through_the_tool(project_lists, allowed_te
         _call(tools, "msm.set_project_settings", {"schemaName": "other"}, path)
 
 
+def test_project_settings_preview_a_removed_reference(project_lists, allowed_temp_dir):
+    tools = helpers.msm_tools()
+    path = _diagram_project(tools, allowed_temp_dir)
+    _call(tools, "msm.set_project_settings", {"schemaDependencies": ["sakila"]}, path)
+
+    preview = _call(tools, "msm.set_project_settings", {"schemaDependencies": None}, path,
+                    preview=True)
+    assert [entry["schema"] for entry in preview["removed_schemas"]] == ["sakila"]
+    # Nothing written
+    info = _call(tools, "msm.get_project_information", path)
+    assert info["schemaDependencies"] == ["sakila"]
+
+    written = _call(tools, "msm.set_project_settings", {"schemaDependencies": None}, path)
+    assert os.path.join(path, "msm.project.json") in written
+
+
 def _diagram_names(rows: list) -> list:
     """The diagrams' names of rows; a diagram write makes the schema
     snapshot where it can (with a mariadb-lsp binary), so it may be among them."""

@@ -912,7 +912,7 @@ def get_online_alter_settings(**kwargs) -> dict:
 
 
 @plugin_function("msm.set.projectSettings", shell=True, cli=True, web=True)
-def set_project_settings(settings: dict, **kwargs) -> list:
+def set_project_settings(settings: dict, **kwargs):
     """Changes settings of a schema project's msm.project.json
 
     Only the keys given change; null removes an optional one (customLicense, onlineAlter,
@@ -920,7 +920,10 @@ def set_project_settings(settings: dict, **kwargs) -> list:
     the stored one as a whole. Everything is checked first, and nothing is
     written when anything is refused. Changed copyright years, holders or a
     changed license are brought into the notices and license blocks of the
-    development files; released files stay as released.
+    development files; released files stay as released. A schema no longer
+    in schemaDependencies loses its figures on the diagrams, and a stored
+    reference that goes (or becomes a linked project) loses its file in
+    development/references.
 
     Args:
         settings (dict): The settings to change: copyrights (a list of
@@ -941,13 +944,18 @@ def set_project_settings(settings: dict, **kwargs) -> list:
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The MariaDB SQL language server binary to make the schema snapshot
             again with. Defaults to looking for it.
+        preview (bool): Check the settings and write nothing; tell what removing
+            referenced schemas would do instead.
 
     Returns:
-        The files written.
+        The files written or deleted. With preview, removed_schemas (each with schema,
+        origin, project, file (the stored reference's file that is deleted), diagrams
+        (name, figures, connections: what each loses), foreign_keys and views (the
+        project's own that use the schema)) and warnings.
     """
     return lib.management.set_project_settings(
         kwargs.get("schema_project_path") or lib.core.get_working_dir(), settings,
-        lsp_path=kwargs.get("lsp_path"))
+        lsp_path=kwargs.get("lsp_path"), preview=bool(kwargs.get("preview")))
 
 
 @plugin_function("msm.renameSchema", shell=True, cli=True, web=True)

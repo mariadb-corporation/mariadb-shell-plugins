@@ -2252,7 +2252,9 @@ def _license_block_texts(schema_project_path: str, old: dict, new: dict) -> tupl
 
 
 @changes_project
-def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str = None) -> list:
+def set_project_settings(
+    schema_project_path: str, settings: dict, lsp_path: str = None, preview: bool = False
+):
     """Changes settings of a project's msm.project.json.
 
     Only the keys given change; None removes an optional one (customLicense, onlineAlter,
@@ -2270,7 +2272,9 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
     where no line moved, made again (lsp_path) where one did; one that
     cannot be made again is left stale, as an editSchema then says. A
     changed schemaDependencies makes the snapshot's referenced schemas again
-    (modeling.update_referenced_schemas).
+    (modeling.update_referenced_schemas), and the diagrams lose the figures
+    of a schema no longer referenced. A stored reference that goes, or
+    becomes a linked project, loses its file in development/references.
 
     Args:
         schema_project_path: The project folder.
@@ -2285,9 +2289,12 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
             schemas by default (lib/reference_check.py)}.
         lsp_path: The MariaDB SQL language server binary to make the
             snapshot again with; None looks for it.
+        preview: Check the settings, write nothing and tell what removing
+            referenced schemas would do (modeling.referenced_schema_removal).
 
     Returns:
-        The files written; none where nothing changed.
+        The files written or deleted; none where nothing changed. With
+        preview, {removed_schemas, warnings}.
 
     Raises:
         ValueError: For a key that cannot be set (schemaName, schemaFileName,
@@ -2297,6 +2304,11 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
     """
     old = get_project_settings(schema_project_path)
     new = _checked_settings(old, settings)
+    removed, relinked = _removed_dependencies(old, new)
+    if preview:
+        return lib.modeling.referenced_schema_removal(
+            schema_project_path, removed, relinked
+        )
     if new == old:
         return []
     written = _set_project_settings(schema_project_path, old, new, "copyrights" in settings, lsp_path)
@@ -2308,7 +2320,40 @@ def set_project_settings(schema_project_path: str, settings: dict, lsp_path: str
             ]
         except (ValueError, OSError):
             pass  # The settings are written; the next snapshot reads the references
+    development = os.path.join(schema_project_path, "development")
+    for dependency in removed:
+        if dependency.project is not None:
+            continue
+        path = references_lib.reference_file(development, dependency.schema)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            continue
+        written.append(path)
     return written
+
+
+def _removed_dependencies(old: dict, new: dict) -> tuple:
+    """The schemaDependencies entries of old that new loses: a schema no
+    longer referenced, or a stored reference that becomes a linked project.
+
+    Returns:
+        The references.Dependency entries of old that go, and the new
+        entries of the schemas that stay referenced (the linked projects).
+    """
+    remaining = {
+        dependency.schema.lower(): dependency
+        for dependency in references_lib.dependencies(new)
+    }
+    removed, relinked = [], []
+    for dependency in references_lib.dependencies(old):
+        now = remaining.get(dependency.schema.lower())
+        if now is None:
+            removed.append(dependency)
+        elif dependency.project is None and now.project is not None:
+            removed.append(dependency)
+            relinked.append(now)
+    return removed, relinked
 
 
 def _set_project_settings(

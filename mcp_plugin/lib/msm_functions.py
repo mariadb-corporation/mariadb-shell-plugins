@@ -1342,7 +1342,8 @@ def register_msm_tools(server, function_groups=()) -> None:
         ctx: Context,
         settings: dict,
         schema_project_path: Optional[str] = None,
-    ) -> list:
+        preview: bool = False,
+    ) -> Union[list, dict]:
         """Changes settings of a schema project's msm.project.json.
 
         Only the keys given change; null removes an optional one (customLicense, onlineAlter,
@@ -1353,7 +1354,10 @@ def register_msm_tools(server, function_groups=()) -> None:
         anything is refused. Changed copyright years, holders or a changed
         license are brought into the notices and license blocks of the
         development files (released files stay as released), and a schema
-        snapshot that was current is kept current.
+        snapshot that was current is kept current. A schema no longer in
+        schemaDependencies loses its figures and their connections on the
+        diagrams, and a stored reference that goes (or becomes a linked
+        project) loses its file in development/references.
 
         Args:
             settings: The keys to change:
@@ -1388,13 +1392,22 @@ def register_msm_tools(server, function_groups=()) -> None:
                 formatVersion, which msm writes.
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
+            preview: Check the settings and write nothing; answer what
+                removing referenced schemas would do instead.
 
         Returns:
-            The files written; none where nothing changed.
+            The files written or deleted; none where nothing changed. With
+            preview: {removed_schemas: [{schema, origin (file or project),
+            project (a linked one, as stored), file (the stored reference's
+            file that is deleted, also when it becomes a linked project),
+            diagrams: [{name, figures (their labels), connections (how
+            many)}] (what each diagram loses), foreign_keys: [{table, name,
+            references: {schema, table}}] and views: [{name}] (the project's
+            own that use the schema)}], warnings}.
         """
         return await _in_project(
             ctx, schema_project_path, msm.set_project_settings, settings,
-            **_kwargs(lsp_path=_lsp_path()),
+            **_kwargs(lsp_path=_lsp_path(), preview=preview or None),
         )
 
     @tool(name="msm.get_section_sql_content", read_only=True)
