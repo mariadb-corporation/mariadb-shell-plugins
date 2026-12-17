@@ -7,10 +7,16 @@
 #
 #   tools/ci-pr.sh <pr number> [--ref <branch>]
 #
-# It shows the pull request's head commit and the files it changes, asks, and
+# It shows the pull request's head commit and what there is to read, asks, and
 # starts Shell Plugins CI for exactly that commit. The run refuses if the pull
 # request has moved on by then, and posts the "Shell Plugins CI" status that
 # main requires on the commit it tested.
+#
+# What there is to read: the whole pull request the first time; after that,
+# only what changed since the newest of its commits that has a Shell Plugins
+# CI status - a maintainer read up to there. Changes that came from main, as
+# when the branch was updated, are left out. It fetches the pull request into
+# refs/ci-pr/<pr>/ of the clone it runs in, so the diff can be read there.
 #
 # --ref runs the workflow of another branch of this repository instead of
 # main's, to try a change to the workflow itself.
@@ -52,11 +58,74 @@ echo "Pull request #$pr: $title"
 echo "Author:       $author$([ "$fork" = "true" ] && echo " (from a fork)")"
 echo "Head commit:  $sha"
 echo
-echo "Files it changes:"
-gh pr diff "$pr" -R "$repo" --name-only | sed 's/^/  /'
+
+# The pull request and main, in refs of their own.
+head_ref="refs/ci-pr/$pr/head"
+main_ref="refs/ci-pr/main"
+git fetch --quiet --no-tags "https://github.com/$repo.git" \
+    "+refs/pull/$pr/head:$head_ref" "+refs/heads/main:$main_ref"
+if [ "$(git rev-parse "$head_ref")" != "$sha" ]; then
+    echo "Pull request #$pr moved on while it was fetched; start again." >&2
+    exit 1
+fi
+
+tested_state() {
+    gh api "repos/$repo/commits/$1/status" \
+        --jq '.statuses[] | select(.context == "Shell Plugins CI") | .state'
+}
+head_state="$(tested_state "$sha")"
+if [ -n "$head_state" ]; then
+    echo "This head commit has been tested already: $head_state."
+    echo
+fi
+
+# The newest commit of the pull request, before its head, that a run tested.
+tested=""
+for commit in $(git rev-list --max-count=50 "$head_ref" --not "$main_ref"); do
+    [ "$commit" != "$sha" ] || continue
+    if [ -n "$(tested_state "$commit")" ]; then
+        tested="$commit"
+        break
+    fi
+done
+
+if [ -z "$tested" ]; then
+    echo "No commit of it before its head was tested: read the whole pull request."
+    echo
+    echo "Files it changes:"
+    gh pr diff "$pr" -R "$repo" --name-only | sed 's/^/  /'
+    echo
+    echo "To read it: gh pr diff $pr"
+    since="every change"
+else
+    # What the tested commit would be with the main the head is based on: the
+    # diff from there to the head is the pull request's own, main's left out.
+    main_base="$(git merge-base "$main_ref" "$head_ref")"
+    from=""
+    if [ "$(git merge-base "$main_ref" "$tested")" = "$main_base" ]; then
+        from="$tested"
+    elif merged="$(git merge-tree --write-tree "$tested" "$main_base" 2>/dev/null)"; then
+        from="${merged%%$'\n'*}"
+    fi
+    echo "Tested before: ${tested:0:12}. New since then:"
+    git log --format='  %h %an: %s' "$tested..$head_ref" --not "$main_ref"
+    echo
+    if [ -n "$from" ]; then
+        echo "What they change, main's changes left out:"
+        git diff --stat "$from" "$head_ref" | sed 's/^/  /'
+        echo
+        echo "To read it: git diff $from $head_ref"
+        since="every change since ${tested:0:12}"
+    else
+        echo "Main came in with conflicts, so its changes cannot be told apart:"
+        echo "read the whole pull request (gh pr diff $pr)."
+        since="every change"
+    fi
+fi
+
 echo
 echo "The run executes this commit's code on the CI VM. Start it only if you"
-echo "have read every change up to $sha."
+echo "have read $since, up to $sha."
 read -r -p "Start the CI run for #$pr at ${sha:0:12}? [y/N] " answer
 case "$answer" in
     y|Y|yes) ;;
