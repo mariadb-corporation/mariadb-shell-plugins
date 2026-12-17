@@ -861,6 +861,9 @@ def test_a_stored_reference_that_becomes_a_linked_project_loses_its_file(tmp_pat
         "schema": "sakila", "origin": "file", "file": os.path.abspath(file),
         "diagrams": [], "foreign_keys": [], "views": [],
     }]
+    # The new source is not read: its objects may differ
+    assert len(preview["warnings"]) == 1
+    assert "`sakila` is read from the linked project" in preview["warnings"][0]
 
     written = management.set_project_settings(project, {"schemaDependencies": link})
     assert file in written and not os.path.exists(file)
@@ -922,3 +925,26 @@ def test_removing_a_reference_leaves_own_figures_of_a_stale_snapshot_alone(proje
     management.set_project_settings(project, {"schemaDependencies": None})
     assert [figure["name"] for figure in _stored_diagram(project, "d")["figures"]
             if not figure.get("schema")] == ["orders", "ghost"]
+
+
+def test_a_link_to_another_folder_is_warned_about_in_a_preview(tmp_path, project):
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        new_project(tmp_path / name, "sakila", SAKILA_SQL)
+    a, b = (os.path.relpath(tmp_path / name / "sakila.msm.project", project) for name in "ab")
+    management.set_project_settings(
+        project, {"schemaDependencies": [{"schema": "sakila", "project": a}]}
+    )
+
+    preview = management.set_project_settings(
+        project, {"schemaDependencies": [{"schema": "sakila", "project": b}]}, preview=True
+    )
+    assert preview["removed_schemas"] == []
+    assert len(preview["warnings"]) == 1
+    assert f"the linked project `{b}`" in preview["warnings"][0]
+
+    # The same folder, spelled another way, is no new source
+    same = os.path.join(a, "..", "sakila.msm.project")
+    assert management.set_project_settings(
+        project, {"schemaDependencies": [{"schema": "sakila", "project": same}]}, preview=True
+    ) == {"removed_schemas": [], "warnings": []}

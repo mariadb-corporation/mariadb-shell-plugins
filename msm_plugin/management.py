@@ -951,7 +951,9 @@ def set_project_settings(settings: dict, **kwargs):
         The files written or deleted. With preview, removed_schemas (each with schema,
         origin, project, file (the stored reference's file that is deleted), diagrams
         (name, figures, connections: what each loses), foreign_keys and views (the
-        project's own that use the schema)) and warnings.
+        project's own that use the schema)) and warnings (also for a schema read from a new
+        source, a stored reference becoming a linked project or a link to another folder,
+        whose figures follow the new source's objects).
     """
     return lib.management.set_project_settings(
         kwargs.get("schema_project_path") or lib.core.get_working_dir(), settings,

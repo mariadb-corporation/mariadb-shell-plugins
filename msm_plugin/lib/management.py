@@ -2289,7 +2289,9 @@ def set_project_settings(
         lsp_path: The MariaDB SQL language server binary to make the
             snapshot again with; None looks for it.
         preview: Check the settings, write nothing and tell what removing
-            referenced schemas would do (modeling.referenced_schema_removal).
+            referenced schemas would do (modeling.referenced_schema_removal),
+            with a warning for each schema read from a new source
+            (references.changed_sources), which it does not read.
 
     Returns:
         The files written or deleted; none where nothing changed. With
@@ -2305,10 +2307,29 @@ def set_project_settings(
         # Not through changes_project: a preview writes nothing, years neither
         old = get_project_settings(schema_project_path)
         new = _checked_settings(old, settings)
-        return lib.modeling.referenced_schema_removal(
+        result = lib.modeling.referenced_schema_removal(
             schema_project_path, references_lib.removed(old, new), new
         )
+        result["warnings"] += [
+            _changed_source_warning(dependency)
+            for dependency in references_lib.changed_sources(schema_project_path, old, new)
+        ]
+        return result
     return _changed_project_settings(schema_project_path, settings, lsp_path)
+
+
+def _changed_source_warning(dependency) -> str:
+    """The preview's warning for a referenced schema read from a new source
+    (references.changed_sources), which the preview does not read."""
+    source = (
+        f"the linked project `{dependency.project}`" if dependency.project is not None
+        else f"its stored reference `{references_lib.reference_file_member(dependency.schema)}`"
+    )
+    return (
+        f"The referenced schema `{dependency.schema}` is read from {source} from now on, "
+        "which this preview does not read: the diagrams follow its objects, so the figures "
+        "of objects it does not have go, with their connections."
+    )
 
 
 @changes_project
