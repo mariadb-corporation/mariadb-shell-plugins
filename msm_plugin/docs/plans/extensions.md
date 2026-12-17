@@ -78,6 +78,21 @@ extension.
 description, caption, choices}], last_run: {objects, object, options} |
 null, stale}], problems: [text]}`. The wizard shows the extensions whose
 `targets` hold the item's kind (`project`, `schema`, or the object kind),
-pre-selects the item's object, else `last_run`, else `default`, and calls
-`msm.run_extension(extension, schema_project_path, objects | object,
+calls `msm.run_extension(extension, schema_project_path, objects | object,
 options)` -> `{extension, message, files, warnings, result}`.
+
+The selection is the whole state, not a change (user decision 2026-12-17):
+the wizard pre-selects exactly `last_run.objects` (what the extension covers
+now), `objects.default` only without a last run, and adds the item's object
+ticked when it was started from one the selection lacks. The user ticks new
+objects and unticks covered ones; the run sends the whole selection, and the
+extension regenerates its file from it: the audit log adds triggers for new
+tables, regenerates those of the others, and drops those of the unticked
+ones (`DROP TRIGGER IF EXISTS` in the pending update once released). The
+wizard shows what a run removes before it runs. An `object` extension gets
+the item's object. Options pre-fill from `last_run.options`, else `default`.
+
+The puzzle-piece action (tree items, and the diagram figures' menus) shows
+only where an installed extension's `targets` hold the item's kind, from one
+cached `msm.list_extensions` call per project; never on a figure of a
+referenced schema.

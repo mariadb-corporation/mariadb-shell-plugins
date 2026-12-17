@@ -145,10 +145,11 @@ to write one.
 3. Automatic re-runs of stale extensions, for example before
    `prepareRelease`. For now there is only the `stale` hint (user decision
    2026-12-17).
-4. Open: when an extension that replaces its whole selection (audit log) is
-   started from a `table` target, the selection should merge the table into
-   `lastRun` instead of replacing it. This is the wizard's pre-selection or
-   a merge rule; the code review skipped it as a behaviour change.
+4. The VS Code wizard (briefed to the vscode-extension session
+   2026-12-17). The selection is the whole state (user decision): the
+   wizard pre-selects `lastRun.objects` plus the item it was started from,
+   and an unticked table loses its triggers in the run; msm needs no merge
+   rule. See docs/plans/extensions.md § "Contract for the wizard".
 5. Possibly: refuse rename/replace edits of objects inside a generated file
    (today placement only skips them as anchors).
 
