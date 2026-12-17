@@ -34,10 +34,10 @@ done
 [[ "$pr" =~ ^[0-9]+$ ]] || usage
 
 repo="mariadb-corporation/mariadb-shell-plugins"
-read -r state base sha fork author < <(gh pr view "$pr" -R "$repo" \
-    --json state,baseRefName,headRefOid,isCrossRepository,author \
-    --jq '"\(.state) \(.baseRefName) \(.headRefOid) \(.isCrossRepository) \(.author.login)"')
-title="$(gh pr view "$pr" -R "$repo" --json title --jq .title)"
+# The title last: read gives it the rest of the line, spaces and all.
+read -r state base sha fork author title < <(gh pr view "$pr" -R "$repo" \
+    --json state,baseRefName,headRefOid,isCrossRepository,author,title \
+    --jq '"\(.state) \(.baseRefName) \(.headRefOid) \(.isCrossRepository) \(.author.login) \(.title)"')
 
 if [ "$state" != "OPEN" ]; then
     echo "Pull request #$pr is $state." >&2
@@ -63,7 +63,6 @@ case "$answer" in
     *) echo "Not started."; exit 1 ;;
 esac
 
+# gh prints the run's address.
 gh workflow run shell-plugins-ci.yml -R "$repo" --ref "$ref" -f pr="$pr" -f sha="$sha"
-echo "Started. The run and its result:"
-echo "  https://github.com/$repo/actions/workflows/shell-plugins-ci.yml?query=event%3Aworkflow_dispatch"
-echo "  https://github.com/$repo/pull/$pr/checks"
+echo "Its result shows as the Shell Plugins CI status on https://github.com/$repo/pull/$pr"
