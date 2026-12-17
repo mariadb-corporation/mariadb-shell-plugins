@@ -30,8 +30,9 @@
 #
 # If not configured, they will be set as follows:
 # MARIADB_SHELL to the mariadb-shell in PATH
-# MARIADB_SHELL_USER_CONFIG_HOME to /tmp/dot_mariadb_shell
+# MARIADB_SHELL_USER_CONFIG_HOME to a temporary folder, removed after the run
 # MARIADB_SHELL_PLUGIN_SOURCE_DIR to ../../
+import atexit
 import shutil
 import shlex
 import os
@@ -219,6 +220,14 @@ assert (
 ), "Could not find the MariaDB Shell binary. Please specify it using the --shell parameter or the MARIADB_SHELL environment variable."
 
 
+def _temporary_folder(prefix: str) -> Path:
+    """A new folder in the temp directory, removed when the runner ends
+    (after the shell log of a failed run is printed), however it ends."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
 class MyPaths:
     def __init__(self, debug_mode, portable_path, shell_path, userhome_path: Path):
         class MyPathsBase:
@@ -237,9 +246,9 @@ class MyPaths:
             )
             shutil.rmtree(self.runtime.root, ignore_errors=True)
         elif userhome_path is None:
-            self.runtime.root = Path(
-                os.path.join(tempfile.TemporaryDirectory().name, "dot_mariadb_shell")
-            )
+            # The runner's own config home is removed when it ends; one the
+            # caller names (--userhome, MARIADB_SHELL_USER_CONFIG_HOME) is kept
+            self.runtime.root = _temporary_folder("msm_dot_mariadb_shell_") / "dot_mariadb_shell"
         else:
             self.runtime.root = Path(userhome_path)
 
@@ -344,7 +353,7 @@ with pushd(paths.source.plugin):
 
     # The test tools go into a folder of their own, never into the shell's
     # site-packages: see _install_test_dependencies.
-    test_deps = Path(tempfile.mkdtemp(prefix="test_python_deps_")) / "site"
+    test_deps = _temporary_folder("test_python_deps_") / "site"
     returncode = _install_test_dependencies(
         paths.shell, paths.source.plugin / "requirements.txt", test_deps, env
     )
