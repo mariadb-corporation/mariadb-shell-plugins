@@ -360,7 +360,7 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.set_project_settings` | `set_project_settings` |
 | `msm.rename_schema` | `lib/renaming.rename_schema` (dry_run; refusal reasons) |
 | `msm.list_extensions` | `list_extensions` (`msm_plugin/extension_functions.py`): the MSM extensions of installed shell plugins, with their parameters and last run in the project |
-| `msm.run_extension` | `run_extension` (`msm_plugin/extension_functions.py`): runs one on a project |
+| `msm.run_extension` | `run_extension` (`msm_plugin/extension_functions.py`): runs one on a project, with its `objects`, `object` or `diagram` (the diagram and the figures selected); the answer names the diagrams it changed |
 | `msm.list_projects` | `list_projects` |
 | `msm.add_project` | `add_project` |
 | `msm.update_project` | `update_project` |

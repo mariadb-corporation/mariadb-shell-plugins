@@ -84,13 +84,15 @@ def run_extension(extension: str, **kwargs) -> dict:
         objects (dict): For an extension that works on a selection of objects, the names by
             kind, e.g. {"tables": ["orders"]}. Defaults to the extension's own selection.
         object (dict): For an extension that works on one object, {kind, name, table?}.
+        diagram (dict): For an extension that works on a diagram, {name, figures: [figure ids]}.
         options (dict): The extension's other parameters, by name.
         options_file (str): The options as a JSON file, for the command line.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
 
     Returns:
-        extension, message, the files written, warnings and the extension's own result.
+        extension, message, the files written, warnings, the diagrams changed and the
+        extension's own result.
     """
     options = _json_argument(kwargs.get("options"), kwargs, "options", "options")
     result = lib.extensions.run_extension(
@@ -98,6 +100,7 @@ def run_extension(extension: str, **kwargs) -> dict:
         _project(kwargs),
         objects=_plain(kwargs.get("objects")),
         object=_plain(kwargs.get("object")),
+        diagram=_plain(kwargs.get("diagram")),
         options=_plain(options),
         lsp_path=kwargs.get("lsp_path"),
     )

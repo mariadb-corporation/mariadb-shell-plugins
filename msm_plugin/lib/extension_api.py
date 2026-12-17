@@ -34,6 +34,8 @@ Reading:
   memory where the stored snapshot is stale; nothing is written.
 * :func:`get_state` / :func:`set_state`: the extension's own JSON in
   msm.project.json.
+* :func:`list_diagrams` / :func:`get_diagram`: the project's diagrams
+  (msm-diagram/1), each with its hash.
 
 Changing:
 
@@ -45,6 +47,11 @@ Changing:
   generates and owns, included into a section of the development script.
   msm never places another object into it, and drops what left it in the
   pending update script.
+* :func:`create_diagram`, :func:`layout_diagram`, :func:`edit_diagram`:
+  diagrams, through msm's own diagram code (msm.edit_schema_diagram's
+  create, layout and edit), so msm keeps placing and checking figures; an
+  extension never writes a diagram document itself. The diagrams changed
+  are named in the run's answer (`diagrams`).
 """
 
 import copy
@@ -52,7 +59,7 @@ import os
 import re
 from typing import Optional
 
-from msm_plugin.lib import editing, extensions, lsp, management, modeling, projects
+from msm_plugin.lib import diagrams, editing, extensions, lsp, management, modeling, projects
 from msm_plugin.lib import sections as sections_lib
 from msm_plugin.lib import source, statement_changes
 from msm_plugin.lib.statements import quote_identifier
@@ -134,6 +141,35 @@ def get_state(schema_project_path: str, extension_id: str = None):
     return copy.deepcopy(entry.get("state"))
 
 
+def list_diagrams(schema_project_path: str) -> list:
+    """The project's diagrams: [{name, hash}], in the order they are stored."""
+    return [
+        {"name": row["name"], "hash": row["hash"]}
+        for row in modeling.get_diagram_rows(schema_project_path)
+        if row["format"] == diagrams.DIAGRAM_FORMAT
+    ]
+
+
+def get_diagram(schema_project_path: str, name: str) -> dict:
+    """A diagram as msm.get_schema_diagrams gives it.
+
+    Returns:
+        {document (msm-diagram/1, a copy), hash (what edit_diagram's
+        base_hash takes), schema: the stored schema snapshot or None}.
+
+    Raises:
+        ValueError: Where the project has no diagram of that name.
+    """
+    rows = modeling.get_diagram_rows(schema_project_path, name)
+    row = next(row for row in rows if row["format"] == diagrams.DIAGRAM_FORMAT)
+    schema = next((row for row in rows if row["format"] == diagrams.SCHEMA_FORMAT), None)
+    return {
+        "document": copy.deepcopy(row["document"]),
+        "hash": row["hash"],
+        "schema": copy.deepcopy(schema["document"]) if schema else None,
+    }
+
+
 def set_state(schema_project_path: str, state, extension_id: str = None) -> list:
     """Stores the extension's own state (any JSON value) in msm.project.json;
     None removes it.
@@ -171,6 +207,69 @@ def apply_statements(schema_project_path: str, statements: list, lsp_path: str =
     )
     _note(result.get("files"))
     return result
+
+
+def _changed_diagram(name: str, result: dict) -> dict:
+    _note(result.get("files"))
+    run = extensions.current_run()
+    if run is not None and result.get("files"):
+        run.changed_diagram(name)
+    return result
+
+
+def create_diagram(schema_project_path: str, name: str, lsp_path: str = None, **objects) -> dict:
+    """Adds a diagram, laid out, as msm.edit_schema_diagram's create does.
+
+    Args:
+        schema_project_path: The project folder.
+        name: The new diagram's name.
+        lsp_path: The mariadb-lsp binary or its folder; the run's by default.
+        **objects: tables (all by default), views, routines, events,
+            sequences, referenced ({schema: [names]}).
+
+    Returns:
+        {name, figures, connections, files, hash}.
+    """
+    return _changed_diagram(name, modeling.create_diagram(
+        schema_project_path, name, lsp_path=_lsp_path(lsp_path), **objects))
+
+
+def layout_diagram(schema_project_path: str, name: str, keep_placed: bool = True,
+                   lsp_path: str = None, **objects) -> dict:
+    """Adds objects to a diagram and lays out its figures, as
+    msm.edit_schema_diagram's layout does.
+
+    Args:
+        schema_project_path: The project folder.
+        name: The diagram.
+        keep_placed: Whether figures with a position keep it.
+        lsp_path: The mariadb-lsp binary or its folder; the run's by default.
+        **objects: tables, views, routines, events, sequences, referenced to
+            add; none by default.
+
+    Returns:
+        {name, added, placed, connections_added, files, hash}.
+    """
+    return _changed_diagram(name, modeling.layout_diagram(
+        schema_project_path, name, keep_placed=keep_placed, lsp_path=_lsp_path(lsp_path),
+        **objects))
+
+
+def edit_diagram(schema_project_path: str, name: str, edits: list, base_hash: str = None) -> dict:
+    """Applies edits to a diagram, all or nothing, as msm.edit_schema_diagram's
+    edit does (the same ops; figures named by their object, `name` or `id`).
+
+    Args:
+        schema_project_path: The project folder.
+        name: The diagram.
+        edits: The edits, each {op, ...}.
+        base_hash: The hash the edits were made against (get_diagram); a
+            stale one is refused. None edits the diagram as it is stored.
+
+    Returns:
+        {files, changed, hash}.
+    """
+    return _changed_diagram(name, modeling.edit_diagram(schema_project_path, name, edits, base_hash))
 
 
 def _generated_objects(binary: str, sql: str) -> dict:

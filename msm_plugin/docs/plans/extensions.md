@@ -73,13 +73,15 @@ extension.
 
 `msm.list_extensions(schema_project_path, target?)` ->
 `{extensions: [{extension, caption, description, icon, targets, objects:
-{kinds, default} | null, object: {kinds} | null, parameters: [{name, type
-(string|integer|boolean|number|object|array|any), required, default,
-description, caption, choices}], last_run: {objects, object, options} |
-null, stale}], problems: [text]}`. The wizard shows the extensions whose
-`targets` hold the item's kind (`project`, `schema`, or the object kind),
-calls `msm.run_extension(extension, schema_project_path, objects | object,
-options)` -> `{extension, message, files, warnings, result}`.
+{kinds, default} | null, object: {kinds} | null, diagram: {} | null,
+parameters: [{name, type (string|integer|boolean|number|object|array|any),
+required, default, description, caption, choices}], last_run: {objects,
+object, diagram: {name} | null, options} | null, stale}], problems:
+[text]}`. The wizard shows the extensions whose `targets` hold the item's
+kind (`project`, `schema`, the object kind, or `diagram`), calls
+`msm.run_extension(extension, schema_project_path, objects | object,
+options, diagram?)` -> `{extension, message, files, warnings, diagrams,
+result}`.
 
 The selection is the whole state, not a change (user decision 2026-12-17):
 the wizard pre-selects exactly `last_run.objects` (what the extension covers
@@ -91,6 +93,19 @@ tables, regenerates those of the others, and drops those of the unticked
 ones (`DROP TRIGGER IF EXISTS` in the pending update once released). The
 wizard shows what a run removes before it runs. An `object` extension gets
 the item's object. Options pre-fill from `last_run.options`, else `default`.
+
+**Diagrams (user decision 2026-12-17).** An extension declared with
+`diagram={}` (and the parameter `diagram`, default None) is offered on the
+target `diagram`: the diagram's own menu and its Diagrams row. The wizard
+sends `diagram: {name, figures: [the ids of the figures selected]}`; msm
+checks the diagram exists, drops ids it lacks (with a warning) and hands the
+extension `{name, figures, objects}`, the objects those figures show. Only
+the diagram's name goes into `lastRun`. With `objects` too, the wizard
+pre-selects the last run's objects plus the selected figures' objects. The
+extension changes diagrams only through `extension_api`'s `create_diagram`,
+`layout_diagram` and `edit_diagram`; the answer's `diagrams` names those
+changed, for the viewer to reload. A run's diagram changes are not undoable
+from the viewer, and no inverse edits are returned.
 
 The puzzle-piece action (tree items, and the diagram figures' menus) shows
 only where an installed extension's `targets` hold the item's kind, from one

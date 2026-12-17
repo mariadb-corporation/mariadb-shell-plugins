@@ -84,9 +84,9 @@ import contextvars
 import inspect
 import os
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
-from msm_plugin.lib import management, project_changes, projects
+from msm_plugin.lib import diagrams, management, project_changes, projects
 from msm_plugin.lib.project_changes import changes_project
 
 # The key of msm.project.json msm keeps the extensions' entries under
@@ -95,14 +95,18 @@ SETTINGS_KEY = "extensions"
 PROJECT_PARAMETER = "schema_project_path"
 OBJECTS_PARAMETER = "objects"
 OBJECT_PARAMETER = "object"
+DIAGRAM_PARAMETER = "diagram"
+# The arguments msm fills in, never options
+_FILLED_IN = (PROJECT_PARAMETER, OBJECTS_PARAMETER, OBJECT_PARAMETER, DIAGRAM_PARAMETER)
 
 # The kinds of an object selection, and of one object
 OBJECTS_KINDS = ("tables", "views", "procedures", "functions", "triggers", "events", "sequences")
 OBJECT_KINDS = ("table", "view", "procedure", "function", "trigger", "event", "sequence")
-TARGETS = ("project", "schema", *OBJECT_KINDS)
+TARGETS = ("project", "schema", *OBJECT_KINDS, "diagram")
 SELECTION_DEFAULTS = ("all", "none")
 
-_KEYS = ("caption", "icon", "targets", OBJECTS_PARAMETER, OBJECT_PARAMETER, "parameters")
+_KEYS = ("caption", "icon", "targets", OBJECTS_PARAMETER, OBJECT_PARAMETER, DIAGRAM_PARAMETER,
+         "parameters")
 _PARAMETER_KEYS = ("caption", "choices")
 
 # The parameter types of the shell's docstring grammar, as a client is told them
@@ -185,9 +189,17 @@ def check_definition(msm) -> dict:
         single = {"kinds": _strings(single.get("kinds"), OBJECT_KINDS, "the 'kinds' of its msm option 'object'")}
     checked[OBJECT_PARAMETER] = single
 
+    diagram = msm.get(DIAGRAM_PARAMETER)
+    if diagram is not None and diagram != {}:
+        raise ValueError("its msm option 'diagram' must be {}")
+    checked[DIAGRAM_PARAMETER] = diagram
+
     targets = msm.get("targets")
     if targets is not None:
         targets = _strings(targets, TARGETS, "its msm option 'targets'")
+        if "diagram" in targets and diagram is None:
+            # Started from a diagram, the wizard has nothing else to pass
+            raise ValueError("its target 'diagram' needs its msm option 'diagram'")
     checked["targets"] = targets
 
     parameters = msm.get("parameters") or {}
@@ -258,24 +270,26 @@ class Extension:
                 raise ValueError(f"its parameter {name} is positional-only")
             if parameter.kind == inspect.Parameter.VAR_KEYWORD:
                 for option in getattr(documented.get(name), "options", []):
-                    if option.name in (PROJECT_PARAMETER, OBJECTS_PARAMETER, OBJECT_PARAMETER):
+                    if option.name in _FILLED_IN:
                         raise ValueError(f"its option {option.name} is a name msm fills in")
                     parameters.append(self._parameter(
                         option.name, option.type, option.docs.brief,
                         inspect.Parameter.empty if option.required else None,
                     ))
                 continue
-            if name in (OBJECTS_PARAMETER, OBJECT_PARAMETER):
-                if name == OBJECTS_PARAMETER and parameter.default is inspect.Parameter.empty:
-                    # A run without a selection passes no objects
-                    raise ValueError(f"its parameter {OBJECTS_PARAMETER} has no default (None)")
+            if name in _FILLED_IN:
+                if name in (OBJECTS_PARAMETER, DIAGRAM_PARAMETER) and (
+                        parameter.default is inspect.Parameter.empty):
+                    # A run without a selection, or not started from a
+                    # diagram, passes none
+                    raise ValueError(f"its parameter {name} has no default (None)")
                 continue
             doc = documented.get(name)
             parameters.append(self._parameter(
                 name, doc.type if doc else "", doc.docs.brief if doc else "",
                 parameter.default,
             ))
-        for selection in (OBJECTS_PARAMETER, OBJECT_PARAMETER):
+        for selection in (OBJECTS_PARAMETER, OBJECT_PARAMETER, DIAGRAM_PARAMETER):
             if (self.msm[selection] is not None) != (selection in names):
                 raise ValueError(
                     f"its msm option '{selection}' and its parameter {selection} go together: "
@@ -311,6 +325,8 @@ class Extension:
             return self.msm["targets"]
         if self.msm[OBJECT_PARAMETER] is not None:
             return list(self.msm[OBJECT_PARAMETER]["kinds"])
+        if self.msm[DIAGRAM_PARAMETER] is not None:
+            return ["diagram"]
         return ["project"]
 
     def description(self) -> str:
@@ -339,10 +355,11 @@ class Extension:
             "targets": self.targets,
             OBJECTS_PARAMETER: self.msm[OBJECTS_PARAMETER],
             OBJECT_PARAMETER: self.msm[OBJECT_PARAMETER],
+            DIAGRAM_PARAMETER: self.msm[DIAGRAM_PARAMETER],
             "parameters": [dict(parameter) for parameter in self.parameters],
         }
 
-    def arguments(self, objects, single, options) -> dict:
+    def arguments(self, objects, single, options, diagram=None) -> dict:
         """The keyword arguments of a run, checked against what the extension takes.
 
         Raises:
@@ -360,6 +377,10 @@ class Extension:
             raise ValueError(f"The extension {self.id} works on no single object.")
         if spec is not None:
             arguments[OBJECT_PARAMETER] = _checked_object(self.id, single, spec["kinds"])
+        if diagram is not None:
+            if self.msm[DIAGRAM_PARAMETER] is None:
+                raise ValueError(f"The extension {self.id} works on no diagram.")
+            arguments[DIAGRAM_PARAMETER] = _checked_diagram(diagram)
 
         options = dict(options or {})
         known = {parameter["name"]: parameter for parameter in self.parameters}
@@ -431,6 +452,66 @@ def _checked_object(extension_id: str, single, kinds: list) -> dict:
             raise ValueError("`table` of `object` is the table of a trigger.")
         checked["table"] = single["table"]
     return checked
+
+
+def _checked_diagram(diagram) -> dict:
+    if (not isinstance(diagram, dict) or set(diagram) - {"name", "figures"}
+            or not isinstance(diagram.get("name"), str) or not diagram["name"]):
+        raise ValueError("`diagram` must be {\"name\": ..., \"figures\": [figure ids]}.")
+    figures = diagram.get("figures") or []
+    if not isinstance(figures, (list, tuple)) or not all(
+            isinstance(figure, str) and figure for figure in figures):
+        raise ValueError("The figures of `diagram` must be a list of figure ids.")
+    return {"name": diagram["name"], "figures": list(dict.fromkeys(figures))}
+
+
+def resolved_diagram(schema_project_path: str, diagram: dict, warn: Callable) -> dict:
+    """A run's `diagram` with the objects its figures show: {name, figures
+    (the ids the diagram has, in the order given), objects: {kind: [names]}}.
+
+    A figure of the project's own table, view or sequence gives that
+    object, a routine or event group the routines and events it lists; a
+    figure of another schema, a note, an image or a REST object gives no
+    object (its id stays in `figures`). An id the diagram does not have is
+    left out, with a warning.
+
+    Raises:
+        ValueError: Where the project has no diagram of that name.
+    """
+    from msm_plugin.lib import extension_api  # it imports this module
+
+    stored = extension_api.get_diagram(schema_project_path, diagram["name"])
+    document = stored["document"]
+    routine_kinds = {
+        (routine.get("name") or "").lower(): routine.get("kind")
+        for routine in (stored["schema"] or {}).get("routines", [])
+    }
+    schema_name = management.get_effective_schema_name(
+        management.get_project_settings(schema_project_path))
+    by_id = {figure.get("id"): figure for figure in document.get("figures", [])}
+    figures, objects = [], {}
+    for figure_id in diagram["figures"]:
+        figure = by_id.get(figure_id)
+        if figure is None:
+            warn(f"The diagram `{diagram['name']}` has no figure {figure_id}; it is left out.")
+            continue
+        figures.append(figure_id)
+        kind = diagrams.figure_kind(figure)
+        if kind is None or diagrams.figure_schema(figure, schema_name) is not None:
+            continue
+        names = diagrams.figure_members(figure) if kind.many else [
+            diagrams.figure_object_name(figure)]
+        for name in names:
+            # A routine group's members are split into the run's procedures
+            # and functions; every other kind's snapshot list is the run's
+            member = kind.objects if kind.objects != "routines" else (
+                "functions" if routine_kinds.get(name.lower()) == "function" else "procedures")
+            objects.setdefault(member, []).append(name)
+    return {
+        "name": diagram["name"],
+        "figures": figures,
+        OBJECTS_PARAMETER: {kind: list(dict.fromkeys(names)) for kind, names in objects.items()},
+    }
 
 
 # The folder of the MSM extensions that come with msm, each a shell plugin
@@ -611,6 +692,11 @@ class Run:
     lsp_path: Optional[str] = None
     files: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    diagrams: list = field(default_factory=list)
+
+    def changed_diagram(self, name: str) -> None:
+        if name not in self.diagrams:
+            self.diagrams.append(name)
 
     def wrote(self, paths) -> None:
         for path in paths or []:
@@ -656,7 +742,7 @@ def list_extensions(schema_project_path: str = None, target: str = None) -> dict
 
     Args:
         schema_project_path: A project: each extension then comes with its
-            `last_run` there (objects, options; None before the first run)
+            `last_run` there (objects, object, diagram name, options; None before the first run)
             and `stale`, whether the development script changed since.
         target: Only the extensions offered for this target (TARGETS).
 
@@ -683,6 +769,7 @@ def list_extensions(schema_project_path: str = None, target: str = None) -> dict
             info["last_run"] = None if last is None else {
                 OBJECTS_PARAMETER: last.get(OBJECTS_PARAMETER),
                 OBJECT_PARAMETER: last.get(OBJECT_PARAMETER),
+                DIAGRAM_PARAMETER: last.get(DIAGRAM_PARAMETER),
                 "options": last.get("options") or {},
             }
             info["stale"] = False
@@ -702,6 +789,7 @@ def run_extension(
     object: dict = None,  # noqa: A002 - the extension's own parameter name
     options: dict = None,
     lsp_path: str = None,
+    diagram: dict = None,
 ) -> dict:
     """Runs an extension on a project.
 
@@ -719,10 +807,15 @@ def run_extension(
             name, table?}.
         options: The extension's other parameters, by name.
         lsp_path: The mariadb-lsp binary or its folder, for extension_api.
+        diagram: The diagram an extension that works on one was started
+            from, {name, figures: [the ids of the figures selected]}; the
+            function gets it with the objects those figures show
+            (resolved_diagram). Only its name is recorded in lastRun.
 
     Returns:
         {extension, message, files (written, the extension's own and
-        msm.project.json), warnings, result: what the function returned
+        msm.project.json), warnings, diagrams (the names of those it
+        changed through extension_api), result: what the function returned
         beyond message and warnings}.
 
     Raises:
@@ -730,8 +823,11 @@ def run_extension(
     """
     extension = get_extension(extension_id)
     management.require_project_folder(schema_project_path)
-    arguments = extension.arguments(objects, object, options)
+    arguments = extension.arguments(objects, object, options, diagram)
     with running(extension.id, schema_project_path, lsp_path) as run:
+        if DIAGRAM_PARAMETER in arguments:
+            arguments[DIAGRAM_PARAMETER] = resolved_diagram(
+                schema_project_path, arguments[DIAGRAM_PARAMETER], run.warn)
         returned = extension.definition.function(schema_project_path, **arguments)
         if isinstance(returned, dict):
             result = dict(returned)
@@ -744,9 +840,11 @@ def run_extension(
             key: arguments[key]
             for key in (OBJECTS_PARAMETER, OBJECT_PARAMETER) if key in arguments
         }
+        if DIAGRAM_PARAMETER in arguments:
+            # The figures selected only mean something when they are chosen
+            last[DIAGRAM_PARAMETER] = {"name": arguments[DIAGRAM_PARAMETER]["name"]}
         last["options"] = {
-            key: value for key, value in arguments.items()
-            if key not in (OBJECTS_PARAMETER, OBJECT_PARAMETER)
+            key: value for key, value in arguments.items() if key not in _FILLED_IN
         }
         last.update(result.pop("last_run", None) or {})
         last["source_hash"] = _current_hash(schema_project_path)
@@ -757,5 +855,6 @@ def run_extension(
             "message": str(message) if message is not None else f"{extension.caption}: done.",
             "files": list(run.files),
             "warnings": list(run.warnings),
+            "diagrams": list(run.diagrams),
             "result": result,
         }

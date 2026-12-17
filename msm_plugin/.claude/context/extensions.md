@@ -72,6 +72,22 @@ to write one.
     routines into 260. Tables and sequences are only warned about.
   - A snapshot that was current is made again.
   - Allowed sections: `GENERATED_SECTIONS` 130/140/150/170/180/190.
+- **Diagram target (user decision).** `msm={"diagram": {}}` plus a
+  `diagram` parameter (default None) makes an extension work on a diagram;
+  only such an extension may list the target `diagram`, which is its default
+  target when it has no `object`. A run's `diagram: {name, figures}` is
+  checked (`_checked_diagram`), then `resolved_diagram` refuses an unknown
+  diagram, drops figure ids the diagram lacks with a warning, and adds
+  `objects`: the own-schema tables, views and sequences the figures show and
+  the routines (split into procedures and functions by the snapshot) and
+  events of group figures; other schemas' figures, notes, images and REST
+  objects give none. It combines with `objects`. `lastRun` keeps only
+  `{"diagram": {"name"}}`. Diagram changes go through `extension_api`'s
+  `create_diagram`, `layout_diagram` and `edit_diagram`, thin wrappers of
+  modeling's (nested `@changes_project` runs inside the run's change), which
+  note the files and the diagram for the answer's `diagrams`; reading is
+  `list_diagrams` / `get_diagram`. No inverse edits: a run's diagram changes
+  are not undoable in the viewer.
 - **Placement skips generated files** (`lib/placement.py`). `_Placer` builds
   `generated_includes` from `extensions.generated_paths`, and objects in
   those files are no anchors. `section_includes` leaves them out, so a
@@ -144,7 +160,7 @@ to write one.
 
 - `lib/extensions.py`: registry, checks, project entries, `Run`,
   `list_extensions`, `run_extension`, `load_bundled_extensions`.
-- `lib/extension_api.py`: what extensions call.
+- `lib/extension_api.py`: what extensions call, the diagram calls too.
 - `extension_functions.py`: shell `msm.listExtensions`, `msm.runExtension`
   (`objects`, `object`, `options`, `options_file`, `lsp_path`).
 - `extensions/msm_audit_log_plugin/`: `init.py`, `extension.py`,
