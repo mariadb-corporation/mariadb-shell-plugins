@@ -7,9 +7,12 @@ PR 3 split in two on 2026-12-16: 3a (writing references) merged
 (plugins #202). The drift side of compare_schema merged (plugins #203);
 the deployment check merged (plugins #204); references_only merged
 (plugins #205); compare_schema answers the `source_hash` of its development
-side (plugins #206). The extension side merged (vscode-extension #107-#110,
-#112, #114). Open: the skills (ai-plugins) and the rename of a linked
-project, see "After".
+side (plugins #206). Renaming a linked project merged (plugins #209;
+vscode-extension #118, 2026-12-17). The extension side merged
+(vscode-extension #102, #107-#118; #116 adds the Referenced Schemas tab of
+Edit MSM Project, #117 the Overview's referenced schemas). The skills
+merged (ai-plugins #118, 2026-12-17); renaming a linked project needs a
+shell newer than 26.12.1. Open: only a shell release that contains #209.
 
 ## Why
 
