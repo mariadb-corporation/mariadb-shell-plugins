@@ -266,6 +266,7 @@ _READS = {
     "msm.get_schema_diagram_image", "msm.get_object_templates",
     "msm.get_object_script", "msm.get_object_script_templates",
     "msm.get_online_alter_defaults", "msm.get_online_alter_settings",
+    "msm.list_extensions",
 }
 
 

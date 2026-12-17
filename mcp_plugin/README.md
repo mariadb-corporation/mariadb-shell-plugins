@@ -119,6 +119,7 @@ nothing else. Run `mariadb-shell -- mcp setup --help` for the generated list.
 | `--dbaApiKeyStdin` | Read the API key from the first line of stdin. |
 | `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
 | `--extensionGroups=<list>` | The [extension groups](#tools-of-other-shell-plugins-extension-groups) a server serves when started without `--functionGroups`. Empty serves none. |
+| `--msmExtensions=<list>` | The [MSM extensions](#msm-extensions) agents may list and run (`msm.list_extensions`, `msm.run_extension`) on a server started without `--gui`. Empty allows none. |
 | `--nonInteractive` | Never prompt; a missing password is an error, not a question. |
 | `--show` | Print the configuration and do nothing else. |
 | `--json` | Print what `--show` reports as JSON. Only applies to `--show`. |
@@ -358,6 +359,8 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.get_online_alter_settings` | `get_online_alter_settings` |
 | `msm.set_project_settings` | `set_project_settings` |
 | `msm.rename_schema` | `lib/renaming.rename_schema` (dry_run; refusal reasons) |
+| `msm.list_extensions` | `list_extensions` (`msm_plugin/extension_functions.py`): the MSM extensions of installed shell plugins, with their parameters and last run in the project |
+| `msm.run_extension` | `run_extension` (`msm_plugin/extension_functions.py`): runs one on a project |
 | `msm.list_projects` | `list_projects` |
 | `msm.add_project` | `add_project` |
 | `msm.update_project` | `update_project` |
@@ -1117,6 +1120,22 @@ mariadb-shell -- mcp start-server --host=0.0.0.0 --port=8443 \
 
 Switching the mode moves nothing: single-tenant connections stay where they are
 and come back when the mode is turned off again.
+
+### MSM extensions
+
+Shell plugins can also extend the schema management tools: a function declared
+with `@plugin_function(..., msm={...})` works on an MSM schema project, e.g. the
+audit log extension that comes with msm writes the triggers that log every change
+of a schema's tables (msm_plugin `docs/extensions.md`). `msm.list_extensions` lists
+them with their parameters and last run in a project; `msm.run_extension` runs one.
+
+A server started with `--gui` (the VS Code extension's) lists and runs every one
+installed. Any other server only those the user allows, and offers the two tools
+only when there is one:
+
+```sh
+mariadb-shell -- mcp setup --msmExtensions=msmAuditLog.generateTriggers
+```
 
 ### OAuth2
 

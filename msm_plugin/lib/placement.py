@@ -47,16 +47,21 @@ object goes:
    above its comments and the DROP ... IF EXISTS before it;
 5. else at the end of the section.
 
+The objects of a file an MSM extension generates (lib/extensions.py,
+extension_api.write_generated_part) count for none of these rules: its
+next run would lose an object placed there.
+
 A table or sequence is a plain CREATE; any other object CREATE OR REPLACE,
 unless the object of its kind it follows drops itself first, as its new
 neighbour then does too.
 """
 
 import bisect
+import os
 from dataclasses import dataclass
 from typing import Optional
 
-from msm_plugin.lib import diagrams, lsp, sections, source
+from msm_plugin.lib import diagrams, extensions, lsp, sections, source
 from msm_plugin.lib import statements as statements_lib
 
 # The add ops msm places, and the kind of object each one adds
@@ -142,7 +147,18 @@ class _Placer:
             for item in schema.get(kind + "s", [])
             if "range" in item
         ]
-        self.objects = [entry for _, entry in sorted(found, key=lambda pair: pair[0])]
+        # A file an MSM extension generates is no place for an object, nor
+        # are its objects anchors: the extension's next run would drop what
+        # msm placed there
+        generated = extensions.generated_paths(project.path, project.settings)
+        self.generated_includes = {
+            index for index, include in enumerate(self.includes)
+            if generated and os.path.realpath(include["file"]) in generated
+        }
+        self.objects = [
+            entry for _, entry in sorted(found, key=lambda pair: pair[0])
+            if entry.item.get("source") not in self.generated_includes
+        ]
 
     # -- Files
 
@@ -191,8 +207,8 @@ class _Placer:
     def section_includes(self, section_id: str) -> list:
         """The includes of a section's SOURCE lines, in order."""
         return [
-            include for include in self.includes
-            if not include.get("error")
+            include for index, include in enumerate(self.includes)
+            if not include.get("error") and index not in self.generated_includes
             and self._in_section(section_id, include["range"]["start"]["line"])
         ]
 

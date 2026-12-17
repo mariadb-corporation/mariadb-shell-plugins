@@ -20,10 +20,13 @@
 import asyncio
 import os
 
+import mysqlsh
+
 import pytest
 
 from mcp_plugin.lib import config
 from msm_plugin.lib import lsp as msm_lsp
+from msm_plugin.lib import management as management_lib
 import mcp_plugin.tests.unit.helpers as helpers
 
 SCHEMA_NAME = "mcp_pytest_schema"
@@ -1574,3 +1577,82 @@ def test_a_workbench_model_is_imported_through_the_tools(project_lists, allowed_
     listed = _call(tools, "msm.get_schema_diagrams", result["project_path"])
     assert listed["schema_definition"].pop("source_hash").startswith("sha256:")
     assert listed["schema_definition"] == {"tables": 1, "current": True}
+
+
+# --- MSM extensions ---------------------------------------------------------------
+
+
+def _greet(schema_project_path, greeting="hello"):
+    """Greets the project.
+
+    Args:
+        schema_project_path (str): The project.
+        greeting (str): What to say.
+    """
+    return {"message": f"{greeting} {os.path.basename(schema_project_path)}"}
+
+
+@pytest.fixture
+def msm_extensions(monkeypatch):
+    """Two MSM extensions in the registry msm reads."""
+    from mysqlsh.plugin_manager import registrar
+    from msm_plugin.lib import extensions
+
+    entries = []
+    for name in ("greeter.greet", "greeter.wave"):
+        entry = registrar.PluginRegistrar.FunctionData(_greet, fully_qualified_name=name, shell=False)
+        entry.msm = {"caption": name}
+        entries.append(entry)
+    monkeypatch.setattr(extensions, "_registry", lambda: list(entries))
+
+
+def _registered_tools():
+    from mcp_plugin.lib import msm_functions
+
+    recorder = helpers.ToolRecorder()
+    msm_functions.register_msm_tools(recorder, function_groups=["msm"])
+    return recorder.tools
+
+
+def test_the_gui_server_lists_and_runs_every_msm_extension(
+        msm_extensions, gui_mode, saved_settings, allowed_temp_dir):
+    tools = _registered_tools()
+    project = management_lib.create_schema_project_folder(
+        schema_name="shop", target_path=allowed_temp_dir, copyright_holder="X", license="MIT")
+    listed = _call(tools, "msm.list_extensions", schema_project_path=project)
+    assert [e["extension"] for e in listed["extensions"]] == ["greeter.greet", "greeter.wave"]
+    result = _call(tools, "msm.run_extension", "greeter.wave", schema_project_path=project,
+                   options={"greeting": "hi"})
+    assert result["message"] == "hi shop.msm.project"
+    [wave] = [e for e in _call(tools, "msm.list_extensions", schema_project_path=project)["extensions"]
+              if e["extension"] == "greeter.wave"]
+    assert wave["last_run"]["options"] == {"greeting": "hi"}
+
+
+def test_agents_get_only_the_msm_extensions_the_user_allows(
+        msm_extensions, gui_mode, saved_settings, allowed_temp_dir):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp_plugin.lib import general
+
+    general.set_gui_mode(False)
+    config.set_msm_extensions([])
+    # None allowed: the tools are not even offered
+    assert "msm.run_extension" not in _registered_tools()
+
+    config.set_msm_extensions(["greeter.greet"])
+    tools = _registered_tools()
+    project = management_lib.create_schema_project_folder(
+        schema_name="shop", target_path=allowed_temp_dir, copyright_holder="X", license="MIT")
+    listed = _call(tools, "msm.list_extensions", schema_project_path=project)
+    assert [e["extension"] for e in listed["extensions"]] == ["greeter.greet"]
+    assert _call(tools, "msm.run_extension", "greeter.greet",
+                 schema_project_path=project)["message"] == "hello shop.msm.project"
+    with pytest.raises(ToolError, match="greeter.wave is not allowed on this server"):
+        _call(tools, "msm.run_extension", "greeter.wave", schema_project_path=project)
+
+
+def test_msm_extension_ids_are_checked_when_allowed(saved_settings):
+    with pytest.raises(mysqlsh.Error, match="not an MSM extension id"):
+        config.set_msm_extensions(["greet"])
+    assert config.set_msm_extensions(["a.b", "a.b", "c.d"]) == ["a.b", "c.d"]
+    assert config.get_msm_extensions() == ["a.b", "c.d"]

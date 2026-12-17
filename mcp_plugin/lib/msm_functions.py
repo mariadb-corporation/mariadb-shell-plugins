@@ -842,6 +842,99 @@ def register_msm_tools(server, function_groups=()) -> None:
             lsp_path=_lsp_path(),
         )
 
+    # The MSM extensions this server lists and runs: all on the --gui server
+    # (None), else those `mcp setup --msmExtensions` allows, read once when
+    # the server starts, as the extension groups are. A server without --gui
+    # offers the extension tools only where the user allowed one: every tool
+    # counts against a client's limit, and installing a plugin alone gives
+    # agents nothing new.
+    if general.is_gui_mode():
+        served = None
+    else:
+        from mcp_plugin.lib import config
+
+        served = set(config.get_msm_extensions())
+    extension_tool = tool if served != set() else (lambda **_: (lambda f: f))
+
+    @extension_tool(name="msm.list_extensions", read_only=True)
+    async def list_extensions(
+        ctx: Context,
+        schema_project_path: Optional[str] = None,
+        target: Optional[str] = None,
+    ) -> dict:
+        """Lists the MSM extensions: functions of installed shell plugins
+        that work on a schema project, e.g. one generating audit log triggers.
+
+        Args:
+            schema_project_path: The path to the schema project, for each
+                extension's last run there. Defaults to the current working
+                directory.
+            target: Only the extensions offered for this target: project,
+                schema, table, view, procedure, function, trigger, event or
+                sequence.
+
+        Returns:
+            extensions: each one's id (`extension`, what msm.run_extension
+            takes), caption, description, icon, targets, the `objects`
+            (kinds) or `object` it works on, its `parameters` (name, type,
+            required, default, description, caption, choices), its
+            `last_run` in the project (objects/object/options) and `stale`
+            (the schema changed since that run); problems: why functions
+            are not offered.
+        """
+        from msm_plugin import extension_functions
+
+        result = await _in_project(
+            ctx, schema_project_path, extension_functions.list_extensions,
+            **_kwargs(target=target),
+        )
+        if served is not None:
+            result["extensions"] = [
+                extension for extension in result["extensions"]
+                if extension["extension"] in served
+            ]
+        return result
+
+    @extension_tool(name="msm.run_extension")
+    async def run_extension(
+        ctx: Context,
+        extension: str,
+        schema_project_path: Optional[str] = None,
+        objects: Optional[dict] = None,
+        object: Optional[dict] = None,  # noqa: A002 - the extensions' own name
+        options: Optional[dict] = None,
+    ) -> dict:
+        """Runs an MSM extension (see msm.list_extensions) on a schema project.
+
+        The extension changes the project's files, e.g. writes a part of a
+        section it generates, and its arguments are stored as its last run.
+
+        Args:
+            extension: The extension's id, e.g. msmAuditLog.generateTriggers.
+            schema_project_path: The path to the schema project. Defaults to
+                the current working directory.
+            objects: For an extension working on a selection, the names by
+                kind, e.g. {"tables": ["orders"]}; left out, its own default.
+            object: For an extension working on one object, {kind, name,
+                table?}.
+            options: Its other parameters, by name.
+
+        Returns:
+            extension, message, files (written), warnings and result (what
+            the extension returned beyond them).
+        """
+        if served is not None and extension not in served:
+            raise tool_error(
+                f"The MSM extension {extension} is not allowed on this server: "
+                "the user allows one with `mcp setup --msmExtensions`."
+            )
+        from msm_plugin import extension_functions
+
+        return await _in_project(
+            ctx, schema_project_path, extension_functions.run_extension, extension,
+            **_kwargs(objects=objects, object=object, options=options, lsp_path=_lsp_path()),
+        )
+
     @tool(name="msm.dump_rest_sdk", gui_only=True)
     async def dump_rest_sdk(
         ctx: Context,

@@ -160,6 +160,12 @@ def setup(**options) -> None:
             that a server started without function_groups serves. Empty
             serves none unless function_groups names it. show lists the
             groups the loaded plugins offer.
+        msm_extensions (str): Comma-separated MSM extensions - functions
+            other shell plugins offer with @plugin_function(msm=...), e.g.
+            msmAuditLog.generateTriggers - that agents may list and run with
+            msm.list_extensions and msm.run_extension on a server started
+            without --gui. Empty allows none; the --gui server runs every
+            one installed.
         set_dba_api_key (str): The cloud vendor, e.g. hetzner, to store the
             REST API key of, for the dba tools an agent gets. The key is read
             from dba_api_key_stdin or dba_api_key_env, or prompted for. Needs

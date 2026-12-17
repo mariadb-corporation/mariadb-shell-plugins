@@ -201,6 +201,9 @@ _LSP_PATH_SETTING = "lspPath"
 
 # The extension groups served by default (see get_extension_groups).
 _EXTENSION_GROUPS_SETTING = "extensionGroups"
+# The MSM extensions a server started without --gui serves (see
+# get_msm_extensions).
+_MSM_EXTENSIONS_SETTING = "msmExtensions"
 
 # Key used in settings.json for whether agents may create and delete cloud objects
 # with fixed or larger costs with the dba tools (mcp setup --allowDbaBilledObjects).
@@ -1510,11 +1513,74 @@ def get_extension_groups() -> list:
     started without ``--functionGroups``. A server reads it once, when it
     starts.
     """
-    groups = get_settings().get(_EXTENSION_GROUPS_SETTING, [])
-    if not isinstance(groups, list):
+    return _get_names(_EXTENSION_GROUPS_SETTING)
+
+
+def _get_names(setting: str) -> list:
+    """A settings list of names, without what is not a name."""
+    names = get_settings().get(setting, [])
+    if not isinstance(names, list):
         return []
 
-    return [group for group in groups if isinstance(group, str) and group]
+    return [name for name in names if isinstance(name, str) and name]
+
+
+def _set_names(setting: str, names, check) -> list:
+    """Stores a settings list of names, each once, checked by check (which
+    returns the name or raises ValueError); empty removes the setting."""
+    stored = []
+    for name in names:
+        try:
+            name = check(name)
+        except ValueError as e:
+            raise mysqlsh.Error(str(e)) from None
+        if name not in stored:
+            stored.append(name)
+
+    settings = get_settings()
+    if stored:
+        settings[setting] = stored
+    else:
+        settings.pop(setting, None)
+    save_settings(settings)
+
+    return stored
+
+
+def get_msm_extensions() -> list:
+    """Returns the MSM extensions agents may list and run.
+
+    MSM extensions are functions of other shell plugins that work on a
+    schema project (msm_plugin's lib/extensions.py), served by the
+    msm.list_extensions and msm.run_extension tools. The --gui server (the
+    VS Code extension's) serves every one installed; a server without --gui
+    only those of this list, set with ``mcp setup --msmExtensions``, so
+    installing a plugin alone gives agents nothing new to run.
+    """
+    return _get_names(_MSM_EXTENSIONS_SETTING)
+
+
+def set_msm_extensions(extensions) -> list:
+    """Persists the MSM extensions agents may run; empty clears them.
+
+    Args:
+        extensions (list): The extension ids, e.g. msmAuditLog.generateTriggers.
+
+    Returns:
+        list: The ids stored, each once, in the order given.
+
+    Raises:
+        mysqlsh.Error: If an id is not a dotted function name.
+    """
+    def check(extension):
+        extension = str(extension).strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+", extension):
+            raise ValueError(
+                f"{extension!r} is not an MSM extension id, such as msmAuditLog.generateTriggers."
+            )
+        return extension
+
+    return _set_names(_MSM_EXTENSIONS_SETTING, extensions, check)
 
 
 def set_extension_groups(groups) -> list:
@@ -1531,23 +1597,7 @@ def set_extension_groups(groups) -> list:
     """
     from mcp_plugin.lib import extension_functions
 
-    stored = []
-    for group in groups:
-        try:
-            group = extension_functions.check_group_name(group)
-        except ValueError as e:
-            raise mysqlsh.Error(str(e)) from None
-        if group not in stored:
-            stored.append(group)
-
-    settings = get_settings()
-    if stored:
-        settings[_EXTENSION_GROUPS_SETTING] = stored
-    else:
-        settings.pop(_EXTENSION_GROUPS_SETTING, None)
-    save_settings(settings)
-
-    return stored
+    return _set_names(_EXTENSION_GROUPS_SETTING, groups, extension_functions.check_group_name)
 
 
 def get_dba_allow_billed_objects() -> bool:

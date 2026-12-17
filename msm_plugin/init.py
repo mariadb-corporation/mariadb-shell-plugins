@@ -52,7 +52,12 @@ class msm:
         automatically register all decorated functions in the sub-modules
         """
         # Import all sub-modules to register the decorated functions there
-        from msm_plugin import general, management, modeling
+        from msm_plugin import extension_functions, general, management, modeling
+        from msm_plugin.lib import extensions
+
+        # The MSM extensions that come with msm (extensions/*), unless one
+        # is installed as a plugin of its own
+        extensions.load_bundled_extensions()
 
     class get:
         """Used to get detailed information about the database schema project.

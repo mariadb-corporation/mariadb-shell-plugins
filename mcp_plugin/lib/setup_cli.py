@@ -75,6 +75,7 @@ ACTION_OPTIONS = (
     "tool_name_separator",
     "lsp_path",
     "extension_groups",
+    "msm_extensions",
     "set_dba_api_key",
     "delete_dba_api_key",
     "allow_dba_billed_objects",
@@ -121,7 +122,8 @@ JSON_ACTION_OPTIONS = ("add_user", "rotate_api_key", "show_api_key")
 
 # The actions that are actions whenever they are given, false or empty too.
 PRESENCE_OPTIONS = (
-    "multi_tenant", "set_default_role", "lsp_path", "extension_groups", "allow_dba_billed_objects",
+    "multi_tenant", "set_default_role", "lsp_path", "extension_groups", "msm_extensions",
+    "allow_dba_billed_objects",
 )
 
 
@@ -671,6 +673,23 @@ def _set_lsp_path(options: dict) -> None:
     print("A running server keeps the one it found until it is restarted.")
 
 
+def _set_msm_extensions(options: dict) -> None:
+    """Sets the MSM extensions agents may run, as --msmExtensions says, and
+    says which of them a loaded plugin offers."""
+    stored = config.set_msm_extensions(_as_list(options["msm_extensions"]))
+    offered = _msm_extensions()["available"]
+    if not stored:
+        print("Agents run no MSM extension; the --gui server runs every one installed.")
+    for extension in stored:
+        if extension in offered:
+            print(f"Agents may run the MSM extension {extension}.")
+        else:
+            print(
+                f"Agents may run the MSM extension {extension} once a loaded plugin "
+                "offers it; none does now."
+            )
+
+
 def _set_extension_groups(options: dict) -> None:
     """Sets the extension groups served by default, as --extensionGroups says.
 
@@ -908,6 +927,7 @@ def configuration(all_users: bool = False, mcp_user_id=None) -> dict:
         "tool_name_separator": config.get_tool_name_separator(),
         "lsp_path": config.get_lsp_path(),
         "extension_groups": _extension_groups(),
+        "msm_extensions": _msm_extensions(),
         "connections": config.list_connection_uris(),
         "allowed_paths": config.get_allowed_paths(),
         "migrator": {
@@ -958,6 +978,23 @@ def _extension_groups() -> dict:
     }
 
 
+def _msm_extensions() -> dict:
+    """What --show reports about the MSM extensions.
+
+    Returns:
+        dict: ``allowed``, the msmExtensions setting (what agents may run),
+        and ``available``, the extensions the loaded plugins offer; empty
+        where msm_plugin is not installed.
+    """
+    try:
+        from msm_plugin.lib import extensions
+    except ImportError:
+        available = []
+    else:
+        available = list(extensions.extensions())
+    return {"allowed": config.get_msm_extensions(), "available": available}
+
+
 def _show(options: dict) -> None:
     """Prints the configuration, as JSON when --json was given."""
     current = configuration(
@@ -978,6 +1015,7 @@ def _show(options: dict) -> None:
     print(f"Tool names:        db{current['tool_name_separator']}list_connections")
     print(f"mariadb-lsp:       {current['lsp_path'] or '(searched: PATH, ~/.local/bin)'}")
     _print_extension_groups(current["extension_groups"])
+    _print_msm_extensions(current["msm_extensions"])
     if current["multi_tenant"]:
         print(f"Public URL:        {current['public_url'] or '(none)'}")
         print(f"OAuth mode:        {current['oauth_mode']} (mcp setup-oauth --show)")
@@ -1058,6 +1096,17 @@ def _print_extension_groups(groups: dict) -> None:
         print(f"  {group} ({state}): {offered}")
 
 
+def _print_msm_extensions(extensions: dict) -> None:
+    """Prints the MSM extensions part of --show, if there is any."""
+    allowed, available = extensions["allowed"], extensions["available"]
+    if allowed or available:
+        print("MSM extensions:")
+    for extension in sorted(set(allowed) | set(available)):
+        state = "agents may run it" if extension in allowed else "--gui only"
+        offered = "" if extension in available else ", no loaded plugin offers it"
+        print(f"  {extension} ({state}{offered})")
+
+
 def _print_users(current: dict) -> None:
     """Prints the users part of --show."""
     print("\nUsers:")
@@ -1117,6 +1166,8 @@ def apply(options: dict) -> None:
         _set_lsp_path(options)
     if "extension_groups" in options:
         _set_extension_groups(options)
+    if "msm_extensions" in options:
+        _set_msm_extensions(options)
     if options.get("remove_user"):
         _remove_users(options)
     if options.get("add_user"):

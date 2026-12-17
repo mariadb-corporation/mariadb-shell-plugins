@@ -87,17 +87,39 @@ the tasks in [util.md](util.md) and [dba.md](dba.md).
   per tool, one `... not served: <why>` per refusal. `gui` tools without
   `--gui` are left out silently.
 
+- **MSM extensions** (`msm=` on `@plugin_function`, msm_plugin's
+  `context/extensions.md`) are not extension groups. They are served by two
+  tools in `lib/msm_functions.py`: `msm.list_extensions` (read-only) and
+  `msm.run_extension` (both through `_in_project`, `lsp_path=_lsp_path()`).
+  They follow the same rule (user decision 2026-12-17): installing a plugin
+  gives agents nothing. The `--gui` server lists and runs every extension. A
+  server without `--gui` serves only the ids in the `msmExtensions` setting
+  (`mcp setup --msmExtensions`, `config.get/set_msm_extensions`). The setting
+  is read once when the server starts, like `extensionGroups`. With an empty
+  setting the two tools are not registered at all, since every tool counts
+  against a client's limit. A run of an id not on the list is refused with
+  "...not allowed on this server: the user allows one with `mcp setup
+  --msmExtensions`." The ai-plugins CLI guards map `msm list-extensions` and
+  `msm run-extension` to these tools, so the shell CLI is no way around the
+  list.
+- **`config._get_names` / `_set_names(setting, names, check)`** are shared by
+  `extensionGroups` and `msmExtensions`. They read leniently, store each name
+  once, and a `check` that raises ValueError becomes `mysqlsh.Error`. A third
+  list setting should use them too.
+
 ## Files that matter
 
 - mariadb-shell `python/packages/mysqlsh/plugin_manager/registrar.py`
-  (`_mcp_definition`, `_python_name`), refreshed into the build by the
+  (`_dict_definition` for `mcp=` and `msm=`, `_python_name`), refreshed into the build by the
   `python_extensions` target.
 - `lib/extension_functions.py` - everything above.
 - `lib/server.py` - `start()` (available groups read once, defaults, unknown
   names), `build_mcp_server` (built-ins by `_FUNCTION_GROUP_REGISTRARS`, the
   rest as extensions), `_default_extension_groups`, `_check_multi_tenant`.
-- `lib/config.py` `get/set_extension_groups`; `lib/setup_cli.py`
-  `_set_extension_groups`, `_extension_groups`, `_print_extension_groups`;
+- `lib/config.py` `get/set_extension_groups`, `get/set_msm_extensions`,
+  `_get_names`/`_set_names`; `lib/setup_cli.py` `_set_extension_groups`,
+  `_extension_groups`, `_print_extension_groups`, and `_set_msm_extensions`,
+  `_msm_extensions` ({allowed, available}), `_print_msm_extensions`;
   `lib/setup.py` `_extension_groups_menu_entries`, `_toggle_extension_group`.
 - `tests/unit/test_extension_tools.py` (22; `saved_settings` in conftest,
   `helpers.finished` shared with test_util) and the fixture plugin
