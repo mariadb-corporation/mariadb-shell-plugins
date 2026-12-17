@@ -1049,13 +1049,9 @@ def _is_alive(pid: int) -> bool:
     return True
 
 
-def _command_line(pid: int) -> Optional[list]:
-    """A process's command line, or None where it cannot be read.
-
-    Linux keeps the arguments apart (/proc/<pid>/cmdline); ps, which macOS
-    needs, joins them with spaces, so there it is one string: an argument
-    holding a space could not be told from two.
-    """
+def _command_line(pid: int) -> Optional[str]:
+    """A process's command line as ps shows it, its arguments joined with
+    spaces - on Windows its image only - or None where it cannot be read."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -1072,16 +1068,10 @@ def _command_line(pid: int) -> Optional[list]:
             ):
                 return None
             # The image only: enough to tell a daemon from what reused its pid.
-            return [buffer.value]
+            return buffer.value
         finally:
             kernel32.CloseHandle(handle)
 
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as file:
-            raw = file.read()
-        return [argument.decode("utf-8", "replace") for argument in raw.split(b"\0") if argument]
-    except OSError:
-        pass
     try:
         completed = subprocess.run(
             ["ps", "-ww", "-o", "args=", "-p", str(pid)],
@@ -1096,7 +1086,7 @@ def _command_line(pid: int) -> Optional[list]:
         return None
     if completed.returncode != 0:
         return None
-    return [completed.stdout.strip()]
+    return completed.stdout.strip()
 
 
 def _is_daemon(pid: int, directory: str) -> bool:
@@ -1109,18 +1099,20 @@ def _is_daemon(pid: int, directory: str) -> bool:
     """
     if pid in _started:
         return True
-    arguments = _command_line(pid)
-    if arguments is None:
+    command_line = _command_line(pid)
+    if command_line is None:
         return True
-    config = os.path.realpath(os.path.join(directory, CONFIG_FILE))
     if os.name == "nt":
-        return os.path.basename(arguments[0]).lower().startswith(RESTD_NAME)
-    if any(os.path.realpath(argument) == config for argument in arguments):
-        return True
-    # A command line ps joined: the daemon is started with the configuration
-    # file last, after -c, so all that follows the last " -c " is its path.
-    _, found, rest = " ".join(arguments).rpartition(" -c ")
-    return bool(found) and os.path.realpath(rest) == config
+        return os.path.basename(command_line).lower().startswith(RESTD_NAME)
+    # The daemon is started with its configuration file last, after -c: what
+    # follows a " -c " is its path, spaces and all - any of them, as the path
+    # can hold one too.
+    config = os.path.realpath(os.path.join(directory, CONFIG_FILE))
+    parts = command_line.split(" -c ")
+    return any(
+        os.path.realpath(" -c ".join(parts[index:])) == config
+        for index in range(1, len(parts))
+    )
 
 
 def running_pid(directory: str) -> Optional[int]:
