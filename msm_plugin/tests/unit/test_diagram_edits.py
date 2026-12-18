@@ -107,6 +107,24 @@ def test_set_figure_changes_only_what_it_may():
         edit(diagram(), {"op": "set_figure", "figure": "orders", "table": "invoice"})
 
 
+def test_a_toggled_section_sizes_the_figure_and_grows_its_layer():
+    sized = []
+
+    def size_figure(figure):
+        sized.append(figure["id"])
+        figure["height"] = 500.0
+
+    document, _ = diagram_edits.apply_edits(layered(), [
+        {"op": "set_figure", "figure": "customer", "color": "#00AA00"},
+        {"op": "set_figure", "figure": "customer", "indicesExpanded": True},
+    ], "shop", size_figure=size_figure)
+    # Only the flag change sizes; the layer grows to cover the taller card
+    assert sized == ["f-customer"]
+    layer = document["layers"][0]
+    assert layer["height"] == 20 + 500 + diagram_edits.LAYER_MARGIN
+    assert document["height"] >= layer["top"] + layer["height"]
+
+
 def test_removed_figures_take_their_connections_and_layer_places_along():
     document, changed = edit(layered(), {"op": "remove_figures", "figures": ["customer"]})
     assert [figure["id"] for figure in document["figures"]] == ["f-orders"]

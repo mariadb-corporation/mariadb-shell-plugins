@@ -728,6 +728,11 @@ def sequence_rows(sequence: dict) -> list:
     ]
 
 
+# The figure flags that decide which parts of a card show
+SECTION_FLAGS = ("expanded", "columnsExpanded", "indicesExpanded", "foreignKeysExpanded",
+                 "triggersExpanded")
+
+
 def _table_sections(table: dict, figure: dict) -> list:
     """The table card's sections, each (members, open): the columns and
     triggers open unless collapsed, the indexes and foreign keys open where

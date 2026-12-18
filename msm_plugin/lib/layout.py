@@ -133,10 +133,9 @@ def figure_height(table: dict, figure: Optional[dict] = None) -> float:
     """The height of a table's card with the figure's sections.
 
     As the card lays it out: the header, then the columns, the indexes, the
-    foreign keys and the triggers, each that has members a heading, with a
-    row per member where open: the columns and triggers unless collapsed,
-    the indexes and foreign keys where expanded. The triggers are those the
-    table of diagrams.catalog() lists; a snapshot's table lists none.
+    foreign keys and the triggers, open or closed as diagrams._table_sections
+    gives them. The triggers are those the table of diagrams.catalog()
+    lists; a snapshot's table lists none.
     """
     figure = figure or {}
     return _card_height(_TABLE.sections(table, figure), figure)

@@ -32,7 +32,7 @@ the page (the document's width and height).
 """
 
 import copy
-from typing import Optional
+from typing import Callable, Optional
 
 from msm_plugin.lib import diagrams, layout
 
@@ -46,11 +46,7 @@ _FIGURE_MEMBERS = {
     "color": str,
     "upright": bool,
     "depth": float,
-    "expanded": bool,
-    "columnsExpanded": bool,
-    "indicesExpanded": bool,
-    "foreignKeysExpanded": bool,
-    "triggersExpanded": bool,
+    **{flag: bool for flag in diagrams.SECTION_FLAGS},
 }
 # ...and only on these types
 _TYPE_MEMBERS = {
@@ -87,7 +83,8 @@ class EditError(ValueError):
     """An edit that cannot be applied; the message names it."""
 
 
-def apply_edits(document: dict, edits, schema_name: Optional[str]) -> tuple:
+def apply_edits(document: dict, edits, schema_name: Optional[str],
+                size_figure: Optional[Callable[[dict], None]] = None) -> tuple:
     """Applies edits to a copy of a diagram document.
 
     Args:
@@ -95,6 +92,8 @@ def apply_edits(document: dict, edits, schema_name: Optional[str]) -> tuple:
         edits: The edits, a list of {op, ...}.
         schema_name: The project's schema: a figure whose `schema` names
             it shows one of its objects (diagrams.figure_schema).
+        size_figure: Gives a figure the height its card needs; set_figure
+            calls it when the edit changes one of diagrams.SECTION_FLAGS.
 
     Returns:
         (the new document, changed): changed lists {type: figure, layer or
@@ -107,7 +106,7 @@ def apply_edits(document: dict, edits, schema_name: Optional[str]) -> tuple:
     """
     if not isinstance(edits, list) or not edits:
         raise EditError("edits has to be a list of at least one edit, each {op, ...}.")
-    diagram = _Diagram(copy.deepcopy(document), schema_name)
+    diagram = _Diagram(copy.deepcopy(document), schema_name, size_figure)
     for number, edit in enumerate(edits, 1):
         op = edit.get("op") if isinstance(edit, dict) else None
         try:
@@ -168,9 +167,11 @@ def _names(edit: dict, key: str) -> list:
 class _Diagram:
     """A diagram document being edited, with its figures and layers by id."""
 
-    def __init__(self, document: dict, schema_name: Optional[str]):
+    def __init__(self, document: dict, schema_name: Optional[str],
+                 size_figure: Optional[Callable[[dict], None]] = None):
         self.document = document
         self.schema_name = schema_name
+        self.size_figure = size_figure
         document.setdefault("layers", [])
         document.setdefault("figures", [])
         document.setdefault("connections", [])
@@ -362,6 +363,7 @@ class _Diagram:
         figure = self.figure(edit["figure"])
         changes = {key: value for key, value in edit.items() if key not in ("op", "figure")}
         kind = diagrams.figure_type(figure)
+        flags_before = _section_flags(figure)
         for key, value in changes.items():
             if key in _TYPE_MEMBERS:
                 value_kind, types = _TYPE_MEMBERS[key]
@@ -371,6 +373,13 @@ class _Diagram:
                 value_kind = _FIGURE_MEMBERS[key]
             figure[key] = _typed(key, value, value_kind)
         self._mark("figure", figure.get("id"), "changed")
+        # A figure opened, closed or a section of it toggled gets the height
+        # its card now needs (the hook keeps a height sized by hand)
+        if self.size_figure is not None and _section_flags(figure) != flags_before:
+            self.size_figure(figure)
+            layer = self.layer_of(figure)
+            if layer is not None and _placed(figure):
+                self._cover(layer)
 
     def remove_figures(self, edit: dict) -> None:
         figures = self.figure_list(edit)
@@ -522,6 +531,10 @@ def _find(items: list, ref, label, what: str, named_by: str) -> dict:
             + ", ".join(f"`{item.get('id')}`" for item in found) + "."
         )
     return found[0]
+
+
+def _section_flags(figure: dict) -> tuple:
+    return tuple(figure.get(flag) for flag in diagrams.SECTION_FLAGS)
 
 
 def _placed(figure: dict) -> bool:
