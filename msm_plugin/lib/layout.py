@@ -74,7 +74,7 @@ _ROW_HEIGHT = 18
 _HEADING_HEIGHT = 16
 _SECTION_GAP = 6
 # Between sections without headings: the separator line sits in its middle
-_SEPARATOR_HEIGHT = 12
+_SEPARATOR_HEIGHT = 8
 _ICON_SIZE = 10
 _ICON_GAP = 5
 _TITLE_LEFT = 10 + 15 + 5  # TITLE_INSET + TITLE_ICON + gap

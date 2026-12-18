@@ -598,7 +598,7 @@ def test_diagram_options_and_the_cards_they_size():
              "indexes": [{"name": "PRIMARY"}, {"name": "i"}], "triggers": [{"name": "tr"}]}
     assert layout.figure_height(table) == 156
     assert layout.figure_height(table, None, {"showIndexes": True}) == 178
-    assert layout.figure_height(table, None, {"showSectionNames": False}) == 130
+    assert layout.figure_height(table, None, {"showSectionNames": False}) == 126
     # Only table and view cards may go without headings
     assert [kind for kind, figure_kind in diagrams.FIGURE_KINDS.items()
             if figure_kind.optional_headings] == ["TableFigure", "ViewFigure"]

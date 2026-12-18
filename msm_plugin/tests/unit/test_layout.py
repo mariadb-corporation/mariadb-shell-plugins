@@ -170,10 +170,10 @@ def test_figure_sizes_follow_the_table_card():
     assert layout.figure_height(table, {"columnsExpanded": False}, shown) == 30 + 8 + 16 + 6 + 16 + 8
     assert layout.figure_height({"name": "t", "columns": [], "indexes": []}) == 30 + 8 + 8
     # Without headings only the open sections with members show, a
-    # separator of 12 between them; with none the card is its header
+    # separator of 8 between them; with none the card is its header
     unnamed = {**shown, "showSectionNames": False}
     assert layout.figure_height(table, None, unnamed) == 30 + 8 + 36 + 8
-    assert layout.figure_height(table, {"indicesExpanded": True}, unnamed) == 30 + 8 + 36 + 12 + 18 + 8
+    assert layout.figure_height(table, {"indicesExpanded": True}, unnamed) == 30 + 8 + 36 + 8 + 18 + 8
     assert layout.figure_height(table, {"columnsExpanded": False}, unnamed) == 30
     assert layout.figure_height({"name": "t", "columns": []}, None, unnamed) == 30
     assert layout.figure_width({"name": "t", "columns": [{"name": "id", "type": "INT"}]}) == (
