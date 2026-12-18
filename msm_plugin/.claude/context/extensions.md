@@ -97,7 +97,11 @@ to write one.
   not scan the subfolders of a plugin that has its own `init.py`. Each one
   runs with `runpy.run_path`, with its folder put on `sys.path` for the
   call. An extension already in `sys.modules` is skipped, and errors are
-  only logged.
+  only logged. A shell release ships them the same way: mariadb-shell's
+  `scripts/stage_external_plugins.sh` copies `msm_plugin` whole (it strips
+  only dot, `internal` and `__pycache__` folders, and tests and runner files
+  at the plugin's root, since msm has its own `init.py`), and
+  `install_bundled_plugins()` installs the tree recursively.
 - **Agents (user decision).** These follow the standard for other plugins'
   MCP tools: the `--gui` server serves every extension; a server without
   `--gui` serves only those named in `mcp setup --msmExtensions`. Details are
