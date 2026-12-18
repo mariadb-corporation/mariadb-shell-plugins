@@ -162,7 +162,7 @@ def setup(**options) -> None:
             groups the loaded plugins offer.
         msm_extensions (str): Comma-separated MSM extensions - functions
             other shell plugins offer with @plugin_function(msm=...), e.g.
-            msmAuditLog.generateTriggers - that agents may list and run with
+            msmCoreExt.generateAuditLogTriggers - that agents may list and run with
             msm.list_extensions and msm.run_extension on a server started
             without --gui. Empty allows none; the --gui server runs every
             one installed.

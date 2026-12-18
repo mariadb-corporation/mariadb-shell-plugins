@@ -2,9 +2,11 @@
 
 An MSM extension is a function of a MariaDB Shell plugin that works on an
 MSM schema project: it reads the project's schema objects and writes SQL into
-the project, as msm's own functions do. The audit log extension that comes
-with msm ([`extensions/msm_audit_log_plugin`](../extensions/msm_audit_log_plugin))
-writes, for each table of the schema, triggers that log every change.
+the project, as msm's own functions do. msm ships a collection of them in
+[`extensions/msm_core_extensions_plugin`](../extensions/msm_core_extensions_plugin)
+(`msmCoreExt`): audit log triggers for the schema's tables, a Markdown or
+HTML overview of the schema, and colouring the figures selected on a
+diagram.
 
 An extension is an ordinary shell plugin, kept and installed like any other
 (see "Publishing" below). It is offered in three places:
@@ -101,7 +103,7 @@ The function's id is its fully qualified name, `orderTools.addHistory`.
 | `objects` | `{"kinds": [...], "default": "all" \| "none"}`: it works on a selection of objects of these kinds (`tables`, `views`, `procedures`, `functions`, `triggers`, `events`, `sequences`); `default` is what the wizard selects at first. Needs the parameter `objects`. |
 | `object` | `{"kinds": [...]}`: it works on one object of these kinds (singular). Needs the parameter `object`. An extension takes `objects` or `object`, not both. |
 | `diagram` | `{}`: it works on the diagram it is started from and the figures selected there. Needs the parameter `diagram` (default None). |
-| `parameters` | `{name: {"caption": ..., "choices": [...]}}`: a label, and the values to choose from, for the parameters the wizard asks for. |
+| `parameters` | `{name: {"caption": ..., "choices": [...], "input": "directory"}}`: a label, the values to choose from, and how to ask, for the parameters the wizard asks for. `input: "directory"` is a folder: the wizard shows a folder picker, and msm passes the function the absolute folder (`~` expanded, a relative one the project folder's) while `lastRun` keeps it as given. |
 
 The shell stores the dictionary as given; msm checks it when it lists the
 extensions. A definition with a mistake is not offered, and
@@ -116,42 +118,21 @@ your plugin). Within a run, every file it writes is reported to the caller.
 | --- | --- |
 | `get_project_settings(path)` | msm.project.json, as msm reads it. |
 | `get_schema_snapshot(path)` | The schema objects of the development script as it is now: `tables` (with `columns`, `indexes`, `foreign_keys`, `options.comment`), `views`, `routines` (`kind` procedure or function), `triggers`, `events`, `sequences`, in the order the script creates them, as [mariadb-lsp's outline](https://github.com/mariadb-corporation/lsp-server/blob/main/docs/outline-format.md) describes them. Made again in memory where the stored snapshot is stale. |
+| `select_objects(snapshot, objects, kinds)` | The snapshot's objects a run's `objects` names, `{kind: [objects]}`, in the order named, else every object of the kinds; refuses a name the schema lacks. |
+| `get_object_sql(path, kind, name, snapshot=)` | An object's statement as the script writes it: `{sql, comment, file, line}`, `comment` being the comment lines right above it (msm's section banners, breakout headers and its banner naming the object left out). Pass the snapshot when reading many. |
+| `directory_path(path, directory)` | A folder as msm resolves a directory parameter, for a function also called directly. |
 | `get_state(path)` / `set_state(path, state)` | The extension's own JSON in msm.project.json. |
 | `apply_statements(path, statements, ...)` | CREATE and DROP statements of schema objects and REST items, as `msm.set.schemaStatements` takes them. msm decides where each goes and, once the project has a release, writes the migration into the pending update script. |
 | `write_generated_part(path, section_id, file_name, sql, title=)` | A part of a section the extension generates as a whole (below). |
 | `list_diagrams(path)` / `get_diagram(path, name)` | The diagrams, `[{name, hash}]`; one diagram's `document` (msm-diagram/1), `hash` and the stored `schema` snapshot. |
 | `create_diagram(path, name, tables=, views=, ...)` / `layout_diagram(path, name, tables=, ..., keep_placed=)` / `edit_diagram(path, name, edits, base_hash=)` | Diagrams through msm's own code, as `msm.edit_schema_diagram`'s create, layout and edit: msm places, checks and connects the figures, and `edit_diagram` takes the same edit ops and refuses a stale `base_hash`. Never write a diagram document yourself. The run's answer names the diagrams changed (`diagrams`). |
+| `wrote(paths)` | Files the extension writes itself (an export outside the project, say), named in the run's answer `files` as msm's own writes are. |
 | `warn(message)` | A warning for the run's answer. |
 
-An extension that colours the figures of the tables selected on a diagram:
-
-```python
-@plugin_function("diagramTools.markTables", shell=True, cli=True,
-                 msm={"caption": "Mark tables", "icon": "paintcan",
-                      "diagram": {}, "parameters": {"color": {"caption": "Colour"}}})
-def mark_tables(schema_project_path, diagram=None, color="#FF0000"):
-    """Colours the figures of the tables selected on a diagram.
-
-    Args:
-        schema_project_path (str): The path to the schema project.
-        diagram (dict): The diagram and the figures selected there.
-        color (str): The colour to give them.
-
-    Returns:
-        A message.
-    """
-    from msm_plugin.lib import extension_api
-
-    tables = diagram["objects"].get("tables", []) if diagram else []
-    if not tables:
-        raise ValueError("Select the table figures to mark on a diagram first.")
-    current = extension_api.get_diagram(schema_project_path, diagram["name"])
-    extension_api.edit_diagram(
-        schema_project_path, diagram["name"],
-        [{"op": "set_figure", "figure": name, "color": color} for name in tables],
-        current["hash"])
-    return {"message": f"{len(tables)} table(s) marked on {diagram['name']}."}
-```
+`msmCoreExt.colorFigures`
+([`figure_colors.py`](../extensions/msm_core_extensions_plugin/figure_colors.py))
+is an extension started from a diagram: it gives the figures selected there a
+colour through `edit_diagram`.
 
 Use `apply_statements` for objects a user may go on editing (a table the
 extension creates once), `write_generated_part` for what the extension writes
@@ -211,7 +192,7 @@ every installed extension. Any other server only those the user allows, as
 for the MCP tools of other plugins:
 
 ```sh
-mariadb-shell -- mcp setup --msmExtensions=msmAuditLog.generateTriggers
+mariadb-shell -- mcp setup --msmExtensions=msmCoreExt.generateAuditLogTriggers
 ```
 
 `mcp setup --show` lists the installed extensions and the allowed ones.

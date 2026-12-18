@@ -21,8 +21,8 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""MSM extensions (lib/extensions.py, lib/extension_api.py) and the audit log
-extension that comes with msm (extensions/msm_audit_log_plugin).
+"""MSM extensions (lib/extensions.py, lib/extension_api.py) and the extensions
+that come with msm (extensions/msm_core_extensions_plugin).
 
 The registry entries are made here, from the shell's FunctionData without
 the msm argument (which an older shell lacks) and the definition set after,
@@ -47,7 +47,8 @@ needs_lsp = pytest.mark.skipif(
 )
 
 sys.path.insert(0, extensions.BUNDLED_FOLDER)
-from msm_audit_log_plugin import audit_log, extension as audit_extension  # noqa: E402
+from msm_core_extensions_plugin import audit_log, audit_log_triggers as audit_extension  # noqa: E402
+from msm_core_extensions_plugin import figure_colors, schema_overview  # noqa: E402
 
 TABLES = """CREATE TABLE `customer` (
     `id` INT NOT NULL AUTO_INCREMENT,
@@ -152,7 +153,8 @@ def test_definitions_are_checked():
         ({"object": {"kinds": ["views"]}}, "names views"),
         ({"targets": ["everything"]}, "names everything"),
         ({"parameters": {"prefix": {"choices": []}}}, "list of values"),
-        ({"parameters": {"prefix": {"help": "x"}}}, "takes caption, choices"),
+        ({"parameters": {"prefix": {"help": "x"}}}, "takes caption, choices, input"),
+        ({"parameters": {"prefix": {"input": "file"}}}, "'input' of its parameter prefix must be one of directory"),
     ):
         with pytest.raises(ValueError, match=re.escape(message)):
             extensions.check_definition(wrong)
@@ -175,9 +177,9 @@ def test_extensions_are_listed_with_their_parameters(registry):
     assert tagger["objects"] == {"kinds": ["tables"], "default": "all"}
     assert tagger["parameters"] == [
         {"name": "prefix", "type": "string", "required": False, "default": "t_",
-         "description": "The tag.", "caption": "Prefix", "choices": ["t_", "x_"]},
+         "description": "The tag.", "caption": "Prefix", "choices": ["t_", "x_"], "input": None},
         {"name": "strict", "type": "boolean", "required": False, "default": False,
-         "description": "Whether to be strict.", "caption": None, "choices": None},
+         "description": "Whether to be strict.", "caption": None, "choices": None, "input": None},
     ]
     # One object: offered on the items of its kinds
     assert checker["targets"] == ["view"]
@@ -594,8 +596,8 @@ def test_audit_log_row_ids_fit_their_type():
 @pytest.mark.parametrize("row_id_type", ["BIGINT", None])
 def test_the_audit_log_extension_creates_its_table_and_triggers(tmp_path, row_id_type):
     path = make_project(tmp_path)
-    with extensions.running("msmAuditLog.generateTriggers", path, LSP) as run:
-        result = audit_extension.generate_triggers(path, None, row_id_type)
+    with extensions.running("msmCoreExt.generateAuditLogTriggers", path, LSP) as run:
+        result = audit_extension.generate_audit_log_triggers(path, None, row_id_type)
     assert result["tables"] == ["customer", "orders"]
     assert result["message"] == (
         "2 table(s) audited: 6 trigger(s) in sections/150-50_audit_log_triggers.sql.")
@@ -605,8 +607,8 @@ def test_the_audit_log_extension_creates_its_table_and_triggers(tmp_path, row_id
     assert len(snapshot["triggers"]) == 6
     assert os.path.join(path, "development", "sections", "150-50_audit_log_triggers.sql") in run.files
     # The audit_log table is not audited, and a second run keeps the file
-    with extensions.running("msmAuditLog.generateTriggers", path, LSP):
-        again = audit_extension.generate_triggers(path, None, "UUID" if row_id_type else None)
+    with extensions.running("msmCoreExt.generateAuditLogTriggers", path, LSP):
+        again = audit_extension.generate_audit_log_triggers(path, None, "UUID" if row_id_type else None)
     assert again["tables"] == ["customer", "orders"]
     assert again["warnings"] == ([
         "The audit_log table has row ids of type BIGINT, which it keeps; "
@@ -614,7 +616,7 @@ def test_the_audit_log_extension_creates_its_table_and_triggers(tmp_path, row_id
         "The primary key `id` of `orders` (UUID) does not fit the audit log's row ids "
         "(BIGINT): its rows are logged without an id.",
     ] if row_id_type else [])
-    state = settings_entry(path, "msmAuditLog.generateTriggers")
+    state = settings_entry(path, "msmCoreExt.generateAuditLogTriggers")
     assert state["state"] == {"file": "150-50_audit_log_triggers.sql"}
 
 
@@ -635,22 +637,217 @@ def test_the_audit_log_extension_writes_the_mrs_triggers_as_they_are(tmp_path):
     # The order of the tables is the triggers' as they were written
     order = [line.split("ON `")[1].split("`")[0]
              for line in expected.splitlines() if "AFTER INSERT ON" in line]
-    with extensions.running("msmAuditLog.generateTriggers", project, LSP):
-        result = audit_extension.generate_triggers(
+    with extensions.running("msmCoreExt.generateAuditLogTriggers", project, LSP):
+        result = audit_extension.generate_audit_log_triggers(
             project, {"tables": order}, None, "150-40_audit_log_triggers.sql")
     assert result["warnings"] == []
     assert read(project, MRS_TRIGGERS) == expected
     # And every table the script creates but those that opt out is in it
-    with extensions.running("msmAuditLog.generateTriggers", project, LSP):
-        result = audit_extension.generate_triggers(project)
+    with extensions.running("msmCoreExt.generateAuditLogTriggers", project, LSP):
+        result = audit_extension.generate_audit_log_triggers(project)
     assert sorted(result["tables"]) == sorted(order)
 
 
 def test_the_bundled_extensions_are_registered():
     from mysqlsh.plugin_manager import registrar
 
-    entries = [e for e in registrar.get_registry() if e.fully_qualified_name == "msmAuditLog.generateTriggers"]
+    ids = ("msmCoreExt.generateAuditLogTriggers", "msmCoreExt.exportSchemaOverview",
+           "msmCoreExt.colorFigures")
+    entries = [e for e in registrar.get_registry() if e.fully_qualified_name in ids]
     if not entries or getattr(entries[0], "msm", None) is None:
         pytest.skip("a shell without @plugin_function(msm=...)")
-    assert "msmAuditLog.generateTriggers" in extensions.extensions()
-    assert json.dumps(extensions.extensions()["msmAuditLog.generateTriggers"].info())
+    registered = extensions.extensions()
+    assert [i for i in ids if i in registered] == list(ids)
+    infos = {i: registered[i].info() for i in ids}
+    assert json.dumps(infos)
+    overview = {p["name"]: p for p in infos["msmCoreExt.exportSchemaOverview"]["parameters"]}
+    assert overview["directory"]["required"] is True and overview["directory"]["input"] == "directory"
+    assert overview["format"]["choices"] == ["markdown", "html"]
+    assert infos["msmCoreExt.colorFigures"]["targets"] == ["diagram"]
+
+
+# -----------------------------------------------------------------------------
+# The schema overview extension and get_object_sql
+
+OVERVIEW_TABLES = """-- -----------------------------------------------------
+-- Table `customer`
+-- The people who order.
+-- -----------------------------------------------------
+CREATE TABLE `customer` (
+    `id` INT NOT NULL AUTO_INCREMENT,
+    `name` VARCHAR(100) NOT NULL COMMENT 'Shown | on <invoices>',
+    PRIMARY KEY (`id`)
+) COMMENT = 'Who orders';
+
+CREATE TABLE `orders` (
+    `id` INT NOT NULL AUTO_INCREMENT,
+    `customer_id` INT NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `fk_orders_customer` FOREIGN KEY (`customer_id`) REFERENCES `customer` (`id`)
+);"""
+
+OVERVIEW_ROUTINES = """/* Counts the orders
+   of a customer. */
+DELIMITER %%
+CREATE FUNCTION `order_count`(`customer` INT) RETURNS INT
+BEGIN
+    RETURN (SELECT COUNT(*) FROM `orders` WHERE `customer_id` = `customer`);
+END%%
+
+-- -----------------------------------------------------------------------------
+-- PROCEDUREs
+-- -----------------------------------------------------------------------------
+
+DROP PROCEDURE IF EXISTS `no_op`%%
+CREATE PROCEDURE `no_op`()
+BEGIN
+END%%
+
+-- -----------------------------------------------------------------------------
+-- CREATE PROCEDURE `add_order`
+-- -----------------------------------------------------------------------------
+-- Adds an order of a customer.
+
+DROP PROCEDURE IF EXISTS `add_order`%%
+CREATE PROCEDURE `add_order`(IN `customer` INT)
+BEGIN
+    INSERT INTO `orders` (`customer_id`) VALUES (`customer`);
+END%%
+DELIMITER ;
+"""
+
+
+def overview_project(tmp_path) -> str:
+    path = make_project(tmp_path, OVERVIEW_TABLES)
+    dev_file = management.get_schema_development_file_path(path)
+    management.set_section_sql_content("150", "\n" + OVERVIEW_ROUTINES, dev_file)
+    modeling.update_schema_definition(path, lsp_path=LSP)
+    return path
+
+
+def test_comment_text_drops_the_marks_and_rules():
+    assert schema_overview.comment_text(
+        "-- ----------\n-- Table `customer`\n-- The people.\n-- ----------") == (
+        "Table `customer`\nThe people.")
+    assert schema_overview.comment_text("/* Counts the orders\n   of a customer. */") == (
+        "Counts the orders\nof a customer.")
+    assert schema_overview.comment_text("") == ""
+
+
+@needs_lsp
+def test_get_object_sql_reads_the_statement_and_its_comment(tmp_path):
+    path = overview_project(tmp_path)
+    snapshot = extension_api.get_schema_snapshot(path, LSP)
+    table = extension_api.get_object_sql(path, "table", "CUSTOMER", snapshot=snapshot)
+    assert table["sql"].startswith("CREATE TABLE `customer` (")
+    assert table["sql"].endswith("COMMENT = 'Who orders'")
+    # The comment right above it, without msm's section banner and without
+    # the banner naming the object with the rule above it
+    assert table["comment"].splitlines()[0] == "-- The people who order."
+    assert "MSM Section" not in table["comment"] and "####" not in table["comment"]
+    assert "`customer`" not in table["comment"]
+    assert table["file"] == os.path.join("development", os.path.basename(
+        management.get_schema_development_file_path(path)))
+    # A blank line ends the comment: orders has none
+    assert extension_api.get_object_sql(path, "table", "orders", snapshot=snapshot)["comment"] == ""
+    # The DELIMITER line between a routine and its comment is passed over
+    function = extension_api.get_object_sql(path, "function", "order_count", snapshot=snapshot)
+    assert function["sql"].startswith("CREATE FUNCTION `order_count`") and function["sql"].endswith("END")
+    assert function["comment"] == "/* Counts the orders\n   of a customer. */"
+    assert extension_api.get_object_sql(path, "procedure", "order_count", snapshot=snapshot) is None
+    # The object's DROP ... IF EXISTS and a blank line are passed over, as
+    # msm's placement does, and the banner naming it is left out
+    procedure = extension_api.get_object_sql(path, "procedure", "add_order", snapshot=snapshot)
+    assert procedure["comment"] == "-- Adds an order of a customer."
+    # A box of rules a blank line apart heads the group: no comment of no_op
+    assert extension_api.get_object_sql(path, "procedure", "no_op", snapshot=snapshot)["comment"] == ""
+    with pytest.raises(ValueError, match="no kind of schema object"):
+        extension_api.get_object_sql(path, "tables", "orders", snapshot=snapshot)
+
+
+@needs_lsp
+def test_the_schema_overview_is_exported_as_markdown_and_html(tmp_path):
+    path = overview_project(tmp_path)
+    with extensions.running("msmCoreExt.exportSchemaOverview", path, LSP) as run:
+        result = schema_overview.export_schema_overview(path, "docs")
+    target = os.path.join(path, "docs", "shop_overview.md")
+    # The template's msm_schema_version view is one of the schema's objects
+    assert result == {"message": f"The overview of 6 object(s) is in {target}.", "file": target}
+    # The file is named in the run's answer; nothing of the project changed
+    assert run.files == [target]
+    markdown = read(target)
+    assert markdown.startswith("# Schema shop\n")
+    assert "- [Tables](#section-tables) (2)" in markdown
+    assert "### Table `customer`" in markdown and "### Function `order_count`" in markdown
+    # A comment line that only names the object is left out
+    assert "Who orders" in markdown and "> The people who order.\n" in markdown
+    assert "> Table `customer`" not in markdown
+    assert "| name | VARCHAR(100) |  | NO |  | Shown \\| on <invoices> |" in markdown
+    assert "| fk_orders_customer | customer_id | customer (id) |" in markdown
+    assert "- **Parameters:** customer INT" in markdown and "- **Returns:** INT" in markdown
+    assert "```sql\nCREATE FUNCTION `order_count`" in markdown
+
+    # A selection, as HTML, into a folder given in full
+    folder = str(tmp_path / "out")
+    with extensions.running("msmCoreExt.exportSchemaOverview", path, LSP):
+        result = schema_overview.export_schema_overview(
+            path, folder, {"tables": ["customer"]}, "html", "schema")
+    page = read(os.path.join(folder, "schema.html"))
+    assert result["file"] == os.path.join(folder, "schema.html")
+    assert page.startswith("<!DOCTYPE html>") and "order_count" not in page
+    assert "Shown | on &lt;invoices&gt;" in page
+    # The statements are collapsed, the icons inline, the page filterable
+    assert '<details class="sql"><summary>SQL (development/' in page
+    assert "<pre><code>CREATE TABLE `customer`" in page
+    assert '.icon-table{background-image:url("data:image/svg+xml;base64,' in page
+    assert 'id="filter"' in page and "showSql(true)" in page
+
+    for objects, fmt, message in (
+        ({"tables": ["nope"]}, "markdown", "The schema has no table nope."),
+        (None, "pdf", "The format must be one of markdown, html"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            schema_overview.export_schema_overview(path, "docs", objects, fmt)
+
+
+@needs_lsp
+def test_msm_resolves_a_directory_parameter(registry, tmp_path):
+    registry.append(registry_entry(schema_overview.export_schema_overview, "msmCoreExt.exportSchemaOverview", {
+        "objects": {"kinds": list(schema_overview.KINDS)},
+        "parameters": {"directory": {"input": "directory"}}}))
+    path = make_project(tmp_path)
+    with pytest.raises(ValueError, match="`directory` of the extension msmCoreExt.exportSchemaOverview must name a folder"):
+        extensions.run_extension("msmCoreExt.exportSchemaOverview", path, options={"directory": " "})
+    result = extensions.run_extension(
+        "msmCoreExt.exportSchemaOverview", path, options={"directory": "out/docs"}, lsp_path=LSP)
+    target = os.path.join(path, "out", "docs", "shop_overview.md")
+    assert result["result"]["file"] == target and target in result["files"]
+    # lastRun keeps the folder as it was given, for the wizard to show
+    last = settings_entry(path, "msmCoreExt.exportSchemaOverview")["lastRun"]
+    assert last["options"]["directory"] == "out/docs"
+
+
+@needs_lsp
+def test_the_selected_figures_are_coloured(tmp_path):
+    path = make_project(tmp_path)
+    modeling.create_diagram(path, "main", tables=["customer", "orders"], lsp_path=LSP)
+    figures = {
+        figure.get("table"): figure
+        for figure in extension_api.get_diagram(path, "main")["document"]["figures"]
+    }
+    with extensions.running("msmCoreExt.colorFigures", path, LSP) as run:
+        result = figure_colors.color_figures(
+            path, {"name": "main", "figures": [figures["orders"]["id"]]}, "#00AA00")
+    assert result["message"] == "1 figure(s) coloured #00AA00 on main."
+    assert run.diagrams == ["main"]
+    colors = {
+        figure.get("table"): figure.get("color")
+        for figure in extension_api.get_diagram(path, "main")["document"]["figures"]
+    }
+    assert colors["orders"] == "#00AA00" and colors["customer"] == figures["customer"].get("color")
+    for diagram, color, message in (
+        ({"name": "main", "figures": []}, "#00AA00", "Select the figures"),
+        ({"name": "main", "figures": ["x"]}, "red", "#RRGGBB"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            figure_colors.color_figures(path, diagram, color)

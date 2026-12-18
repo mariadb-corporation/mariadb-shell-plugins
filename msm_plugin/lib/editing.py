@@ -1152,19 +1152,24 @@ def _snapshot_object(snapshot: dict, kind: str, name: str) -> Optional[dict]:
     )
 
 
+def object_file(development: str, snapshot: dict, item: dict) -> Optional[str]:
+    """The file a snapshot's object is written in; None where the snapshot
+    names none."""
+    # The snapshot's files are relative to the development folder; an
+    # object's source n is files[n + 1], one without it is in files[0]
+    files = snapshot.get("files", [])
+    source = item.get("source")
+    relative = files[source + 1] if isinstance(source, int) else (files[0] if files else None)
+    return os.path.normpath(os.path.join(development, relative)) if relative is not None else None
+
+
 def _object_place(development: str, snapshot: dict, kind: str, name: str) -> tuple:
     """(file, line (1-based)) where the snapshot's object starts; Nones
     where it has none."""
     item = _snapshot_object(snapshot, kind, name)
     if item is None or "range" not in item:
         return None, None
-    # The snapshot's files are relative to the development folder; an
-    # object's source n is files[n + 1], one without it is in files[0]
-    files = snapshot.get("files", [])
-    source = item.get("source")
-    relative = files[source + 1] if isinstance(source, int) else (files[0] if files else None)
-    file = os.path.normpath(os.path.join(development, relative)) if relative is not None else None
-    return file, item["range"]["start"]["line"] + 1
+    return object_file(development, snapshot, item), item["range"]["start"]["line"] + 1
 
 
 def _check_kind_and_name(kind, name, kinds) -> None:

@@ -75,7 +75,7 @@ def run_extension(extension: str, **kwargs) -> dict:
     again.
 
     Args:
-        extension (str): The extension's id, e.g. msmAuditLog.generateTriggers (see
+        extension (str): The extension's id, e.g. msmCoreExt.generateAuditLogTriggers (see
             msm.listExtensions).
         **kwargs: Additional options.
 

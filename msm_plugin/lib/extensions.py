@@ -51,8 +51,9 @@ docstring cannot say:
   ``{kind: [names]}``. ``default`` is what a client selects at first.
 * ``object``: ``{"kinds": [...]}``: it works on one object of one of these
   kinds (singular), its parameter ``object``, ``{kind, name, table?}``.
-* ``parameters``: ``{name: {"caption": ..., "choices": [...]}}`` for the
-  parameters a client asks for.
+* ``parameters``: ``{name: {"caption": ..., "choices": [...], "input":
+  "directory"}}`` for the parameters a client asks for; ``input``
+  ``directory`` asks for a folder (a folder picker).
 
 The function's first parameter is ``schema_project_path``. Every other one
 (but ``objects`` and ``object``) is a value the client asks the user for;
@@ -107,7 +108,11 @@ SELECTION_DEFAULTS = ("all", "none")
 
 _KEYS = ("caption", "icon", "targets", OBJECTS_PARAMETER, OBJECT_PARAMETER, DIAGRAM_PARAMETER,
          "parameters")
-_PARAMETER_KEYS = ("caption", "choices")
+_PARAMETER_KEYS = ("caption", "choices", "input")
+
+# How a client asks for a parameter's value where a plain field is not
+# enough: "directory", a folder of the user's machine (a folder picker)
+PARAMETER_INPUTS = ("directory",)
 
 # The parameter types of the shell's docstring grammar, as a client is told them
 _TYPES = {
@@ -217,8 +222,13 @@ def check_definition(msm) -> dict:
         caption = details.get("caption")
         if caption is not None and not isinstance(caption, str):
             raise ValueError(f"the 'caption' of its parameter {name} must be a text")
+        given_input = details.get("input")
+        if given_input is not None and given_input not in PARAMETER_INPUTS:
+            raise ValueError(
+                f"the 'input' of its parameter {name} must be one of {', '.join(PARAMETER_INPUTS)}"
+            )
         checked["parameters"][name] = {
-            "caption": caption, "choices": list(choices) if choices else None,
+            "caption": caption, "choices": list(choices) if choices else None, "input": given_input,
         }
     return checked
 
@@ -313,6 +323,7 @@ class Extension:
             "description": brief or "",
             "caption": details.get("caption"),
             "choices": details.get("choices"),
+            "input": details.get("input"),
         }
 
     @property
@@ -359,8 +370,12 @@ class Extension:
             "parameters": [dict(parameter) for parameter in self.parameters],
         }
 
-    def arguments(self, objects, single, options, diagram=None) -> dict:
+    def arguments(self, objects, single, options, diagram=None, schema_project_path=None) -> dict:
         """The keyword arguments of a run, checked against what the extension takes.
+
+        A parameter asked for as a directory (`input`) is given as the
+        absolute folder: `~` expanded, a relative one the project folder's
+        (schema_project_path), so every client means the same folder.
 
         Raises:
             ValueError: For an argument the extension does not take, a
@@ -411,8 +426,21 @@ class Extension:
                     f"`{name}` of the extension {self.id} must be one of "
                     f"{', '.join(str(choice) for choice in parameter['choices'])}."
                 )
+            if parameter["input"] == "directory" and value is not None:
+                if not str(value).strip():
+                    raise ValueError(f"`{name}` of the extension {self.id} must name a folder.")
+                value = directory_path(schema_project_path, value)
             arguments[name] = value
         return arguments
+
+
+def directory_path(schema_project_path: Optional[str], directory: str) -> str:
+    """A folder as a directory parameter means it: `~` expanded, a relative
+    one in the project folder."""
+    folder = os.path.expanduser(str(directory))
+    if not os.path.isabs(folder) and schema_project_path:
+        folder = os.path.join(schema_project_path, folder)
+    return os.path.normpath(os.path.abspath(folder))
 
 
 def _checked_objects(extension_id: str, objects, kinds: list) -> dict:
@@ -823,7 +851,7 @@ def run_extension(
     """
     extension = get_extension(extension_id)
     management.require_project_folder(schema_project_path)
-    arguments = extension.arguments(objects, object, options, diagram)
+    arguments = extension.arguments(objects, object, options, diagram, schema_project_path)
     with running(extension.id, schema_project_path, lsp_path) as run:
         if DIAGRAM_PARAMETER in arguments:
             arguments[DIAGRAM_PARAMETER] = resolved_diagram(
@@ -843,8 +871,10 @@ def run_extension(
         if DIAGRAM_PARAMETER in arguments:
             # The figures selected only mean something when they are chosen
             last[DIAGRAM_PARAMETER] = {"name": arguments[DIAGRAM_PARAMETER]["name"]}
+        # An option as it was given: a directory as typed, not resolved
         last["options"] = {
-            key: value for key, value in arguments.items() if key not in _FILLED_IN
+            key: (options or {}).get(key, value)
+            for key, value in arguments.items() if key not in _FILLED_IN
         }
         last.update(result.pop("last_run", None) or {})
         last["source_hash"] = _current_hash(schema_project_path)

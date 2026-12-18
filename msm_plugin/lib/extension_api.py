@@ -32,6 +32,9 @@ Reading:
 * :func:`get_schema_snapshot`: the schema objects of the development
   script as it is now (msm-schema/1, the outline's shape), made again in
   memory where the stored snapshot is stale; nothing is written.
+* :func:`select_objects`: the snapshot's objects a run's `objects` names.
+* :func:`get_object_sql`: the CREATE statement of a snapshot's object as
+  the script writes it, with the comment lines right above it.
 * :func:`get_state` / :func:`set_state`: the extension's own JSON in
   msm.project.json.
 * :func:`list_diagrams` / :func:`get_diagram`: the project's diagrams
@@ -47,6 +50,8 @@ Changing:
   generates and owns, included into a section of the development script.
   msm never places another object into it, and drops what left it in the
   pending update script.
+* :func:`wrote`: files the extension writes itself, named in the run's
+  answer as msm's own writes are.
 * :func:`create_diagram`, :func:`layout_diagram`, :func:`edit_diagram`:
   diagrams, through msm's own diagram code (msm.edit_schema_diagram's
   create, layout and edit), so msm keeps placing and checking figures; an
@@ -55,13 +60,15 @@ Changing:
 """
 
 import copy
+import functools
 import os
 import re
 from typing import Optional
 
 from msm_plugin.lib import diagrams, editing, extensions, lsp, management, modeling, projects
 from msm_plugin.lib import sections as sections_lib
-from msm_plugin.lib import source, statement_changes
+from msm_plugin.lib import script_format, source, statement_changes
+from msm_plugin.lib import statements as statements_lib
 from msm_plugin.lib.statements import quote_identifier
 from msm_plugin.lib.project_changes import changes_project
 
@@ -99,6 +106,13 @@ def _lsp_path(lsp_path: Optional[str]) -> Optional[str]:
     return run.lsp_path if run is not None else None
 
 
+def wrote(paths) -> None:
+    """Names files the extension wrote itself, not through these functions
+    (an export outside the project, for one), in the run's answer (`files`).
+    Outside a run, nothing."""
+    _note([os.path.abspath(path) for path in paths or []])
+
+
 def warn(message: str) -> None:
     """Adds a warning to the run's answer (outside a run, nothing)."""
     run = extensions.current_run()
@@ -108,6 +122,11 @@ def warn(message: str) -> None:
 
 # -----------------------------------------------------------------------------
 # Reading
+
+
+# A folder as msm passes a directory parameter (`input`): `~` expanded, a
+# relative one the project folder's
+directory_path = extensions.directory_path
 
 
 def get_project_settings(schema_project_path: str) -> dict:
@@ -133,6 +152,214 @@ def get_schema_snapshot(schema_project_path: str, lsp_path: str = None) -> dict:
         project, modeling._rows(project), _lsp_path(lsp_path), with_references=False
     )
     return copy.deepcopy(document)
+
+
+def select_objects(snapshot: dict, objects, kinds) -> dict:
+    """The snapshot's objects a run's selection names, by selection kind.
+
+    Args:
+        snapshot: get_schema_snapshot's answer.
+        objects: The run's `objects`, {kind: [names]}; None for every object.
+        kinds: The selection kinds to take (tables, views, procedures,
+            functions, triggers, events, sequences).
+
+    Returns:
+        {kind: [snapshot objects]}: those named, in their order, else every
+        one the script creates, in its order; a kind with none is left out.
+
+    Raises:
+        ValueError: Naming each object the schema does not have.
+    """
+    selected, unknown = {}, []
+    for plural in kinds:
+        kind = plural[:-1]
+        items = [
+            item for item in snapshot.get(editing._object_type(kind) + "s", [])
+            if editing._object_type(kind) != "routine" or item.get("kind") == kind
+        ]
+        if objects is not None:
+            chosen = []
+            for name in objects.get(plural) or []:
+                item = next((item for item in items if editing._is_object(kind, name, item)), None)
+                (unknown.append(f"{kind} {name}") if item is None else chosen.append(item))
+            items = chosen
+        if items:
+            selected[plural] = items
+    if unknown:
+        raise ValueError(f"The schema has no {', '.join(unknown)}.")
+    return selected
+
+
+# A line of a comment's own rules: ----, ####, ====
+_RULE_LINE = re.compile(r"^\s*(--|#)[\s\-#=*]*$")
+
+
+@functools.lru_cache(maxsize=32)
+def _file_lines(path: str, modified: int, size: int) -> tuple:
+    """A file as msm reads it, its line starts and the last line of each
+    section banner (script_format), kept while the file is unchanged."""
+    _, text = source.read_include(path)
+    starts = source.line_starts(text)
+    banner_ends = sorted(text.count("\n", 0, match.end()) for match in script_format.find_banners(text))
+    return text, starts, banner_ends
+
+
+def _read_lines(path: str) -> tuple:
+    # The check of checked_includes() runs on every read, cached or not
+    path = source.checked_include_path(path)
+    status = os.stat(path)
+    return _file_lines(path, status.st_mtime_ns, status.st_size)
+
+
+@functools.lru_cache(maxsize=8)
+def _include_starts(script_path: str, modified: int, size: int) -> dict:
+    """{real path of an included file: the start bound its SOURCE line's
+    slice writes ("" for none)}. Only the script is read: the included
+    files may change while the script does not."""
+    script, _, _ = _read_lines(script_path)
+    starts = {}
+    for _, path, start, _ in source.directive_slices(script):
+        try:
+            resolved = source.resolve_include_path(path, os.path.dirname(script_path))
+        except ValueError:
+            continue
+        starts[os.path.realpath(resolved)] = start
+    return starts
+
+
+def _include_floor(script_path: str, file: str, text: str) -> int:
+    """The last line (from 0) of an included file that its SOURCE line's
+    slice leaves out above, its header; -1 for none, as msm's placement
+    takes it. `text` is the file as read now."""
+    status = os.stat(script_path)
+    start = _include_starts(script_path, status.st_mtime_ns, status.st_size).get(
+        os.path.realpath(file), "")
+    try:
+        offset = source.get_source_slice_offset(text, start, False) if start else None
+    except ValueError:
+        offset = None
+    return -1 if offset is None else text.count("\n", 0, offset) - 1
+
+
+def _comment_above(text: str, starts: list, floor: int, first: int, kind: str,
+                   name: str) -> str:
+    """The comment right above line `first`: line comments
+    (statements._is_comment_line) and /* */ blocks up to a blank line,
+    never at or above `floor`. Blank lines, DELIMITER lines and the object's
+    DROP ... IF EXISTS between it and the statement are passed over; a
+    comment under a rule line, a blank line apart, heads a group and is no
+    comment of the object, and a banner naming the object (statements.banner's, `-- CREATE <KIND>
+    \`name\``) is left out."""
+
+    def line(number: int) -> str:
+        end = starts[number + 1] - 1 if number + 1 < len(starts) else len(text)
+        return text[starts[number]:end]
+
+    number = first - 1
+    # Passed over, as msm's placement does: the DROP ... IF EXISTS of the
+    # object right before it, DELIMITER lines, and blank lines
+    kinds = {kind.upper(), editing._object_type(kind).upper()}
+    apart = False
+    while number > floor:
+        current = line(number).strip()
+        if not current:
+            apart = True
+            number -= 1
+            continue
+        dropped = statements_lib.dropped_if_exists(current.rstrip(";%$/ ")) if current else None
+        if current.upper().startswith("DELIMITER") or (
+                dropped and dropped[0] in kinds and dropped[1].lower() == name.lower()):
+            number -= 1
+            continue
+        break
+    taken = []
+    while number > floor:
+        current = line(number)
+        if current.rstrip().endswith("*/") and not statements_lib._is_comment_line(current):
+            begin = number
+            while begin > floor and "/*" not in line(begin):
+                begin -= 1
+            if begin <= floor or not line(begin).lstrip().startswith("/*"):
+                break
+            taken.extend(line(index) for index in range(number, begin - 1, -1))
+            number = begin - 1
+            continue
+        # Line comments, as statements._is_comment_line takes them; a blank
+        # line ends the comment
+        if not current.strip() or not statements_lib._is_comment_line(current):
+            break
+        taken.append(current)
+        number -= 1
+    lines = list(reversed(taken))
+    # msm's banner of the object: its name line and the rules around it
+    banner = {
+        f"-- {create}{word} `{name}`".lower()
+        for word in (kind, editing._object_type(kind)) for create in ("", "create ")
+    }
+    for index, current in enumerate(lines):
+        if current.strip().lower() in banner:
+            low, high = index, index + 1
+            while low > 0 and _RULE_LINE.match(lines[low - 1]):
+                low -= 1
+            while high < len(lines) and _RULE_LINE.match(lines[high]):
+                high += 1
+            lines[low:high] = []
+            break
+    if apart and lines and _RULE_LINE.match(lines[0]):
+        # A comment under a rule, a blank line apart from the statement,
+        # heads a group of statements ("-- CREATE PROCEDUREs"): it is no
+        # one object's
+        return ""
+    return "\n".join(lines)
+
+
+def get_object_sql(schema_project_path: str, kind: str, name: str, snapshot: dict = None,
+                   lsp_path: str = None) -> Optional[dict]:
+    """The CREATE statement of a schema object as the development script
+    (or its breakout file) writes it.
+
+    Args:
+        schema_project_path: The project folder.
+        kind: table, view, procedure, function, trigger, event or sequence.
+        name: The object's name.
+        snapshot: The snapshot to find it in (get_schema_snapshot); made
+            when not given. Pass it when reading many objects.
+        lsp_path: The mariadb-lsp binary or its folder, instead of searching.
+
+    Returns:
+        {sql: the statement without its delimiter, comment: the comment
+        lines right above it as written ("" for none; msm's section banners,
+        breakout headers and its banner naming the object are left out),
+        file: its file relative to the project folder, line: where it
+        starts (from 1)}; None where the snapshot has no such object.
+    """
+    if kind not in extensions.OBJECT_KINDS:
+        raise ValueError(f"`{kind}` is no kind of schema object: one of {', '.join(extensions.OBJECT_KINDS)}.")
+    if snapshot is None:
+        snapshot = get_schema_snapshot(schema_project_path, lsp_path)
+    item = editing._snapshot_object(snapshot, kind, name)
+    if item is None or "range" not in item:
+        return None
+    development = os.path.join(schema_project_path, "development")
+    file = editing.object_file(development, snapshot, item)
+    if file is None:
+        return None
+    text, starts, banner_ends = _read_lines(file)
+    first = item["range"]["start"]["line"]
+    if isinstance(item.get("source"), int):
+        # In an included file: below the header its SOURCE line leaves out
+        script = os.path.normpath(os.path.join(development, snapshot["files"][0]))
+        floor = _include_floor(script, file, text)
+    else:
+        # In the script: below its section's banner
+        floor = max([end for end in banner_ends if end < first], default=-1)
+    return {
+        "sql": text[source.position_offset(text, starts, item["range"]["start"]):
+                    source.position_offset(text, starts, item["range"]["end"])],
+        "comment": _comment_above(text, starts, floor, first, kind, item.get("name") or name),
+        "file": os.path.relpath(file, schema_project_path),
+        "line": first + 1,
+    }
 
 
 def get_state(schema_project_path: str, extension_id: str = None):

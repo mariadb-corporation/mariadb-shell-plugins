@@ -1134,7 +1134,7 @@ installed. Any other server only those the user allows, and offers the two tools
 only when there is one:
 
 ```sh
-mariadb-shell -- mcp setup --msmExtensions=msmAuditLog.generateTriggers
+mariadb-shell -- mcp setup --msmExtensions=msmCoreExt.generateAuditLogTriggers
 ```
 
 ### OAuth2
