@@ -36,6 +36,7 @@
 
 # cSpell:ignore mysqlsh mariadb userhome
 
+import atexit
 import argparse
 import os
 import shlex
@@ -170,6 +171,14 @@ def _with_pythonpath(env: dict, folder: Path) -> None:
     env["PYTHONPATH"] = f"{folder}{os.pathsep}{existing}" if existing else str(folder)
 
 
+def _temporary_folder(prefix: str) -> Path:
+    """A new folder in the temp directory, removed when the runner ends
+    (after the shell log of a failed run is printed), however it ends."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -223,11 +232,11 @@ def main() -> int:
         "Please run this script inside the rest_plugin directory."
     )
 
-    user_home = Path(
-        args.userhome
-        or os.path.join(
-            tempfile.mkdtemp(prefix="mrs_dot_mariadb_shell_"), "dot_mariadb_shell"
-        )
+    # A config home the caller names (--userhome,
+    # MARIADB_SHELL_USER_CONFIG_HOME) is kept; the runner's own is removed
+    user_home = (
+        Path(args.userhome) if args.userhome
+        else _temporary_folder("mrs_dot_mariadb_shell_") / "dot_mariadb_shell"
     )
     plugins_dir = user_home / "plugins"
     plugins_dir.mkdir(parents=True, exist_ok=True)
@@ -264,7 +273,7 @@ def main() -> int:
 
     # The test tools go into a folder of their own, never into the shell's
     # site-packages: see _install_test_dependencies.
-    test_deps = Path(tempfile.mkdtemp(prefix="test_python_deps_")) / "site"
+    test_deps = _temporary_folder("test_python_deps_") / "site"
     returncode = _install_test_dependencies(
         shell, plugin_dir / "requirements.txt", test_deps, env
     )

@@ -71,6 +71,16 @@ The function's id is its fully qualified name, `orderTools.addHistory`.
   None when the caller gave none: the extension decides what "all" means.
 * `object` (with `msm={"object": ...}`): the one object it works on,
   `{"kind": "view", "name": "v_open"}` (`table` too, for a trigger).
+* `diagram` (with `msm={"diagram": {}}`): the diagram the user started it
+  from, `{"name": "main", "figures": [ids], "objects": {kind: [names]}}`:
+  the ids of the figures selected there and the objects they show (a
+  table, view or sequence figure of the project's own schema gives that
+  object, a routine or event group the routines and events it lists; a
+  note, an image, a REST object or another schema's figure gives none). An
+  id the diagram no longer has is left out with a warning. None when the
+  extension was not started from a diagram, so the parameter needs the
+  default None. It combines with `objects`: started from a diagram, the
+  wizard selects the last run's objects plus those of the figures selected.
 * Every other parameter, and each documented key of `**options`, is a value
   the wizard asks for and an MCP caller passes in `options`. Its type, text
   and default come from the docstring's `Args:` entry and the signature, as
@@ -87,9 +97,10 @@ The function's id is its fully qualified name, `orderTools.addHistory`.
 | --- | --- |
 | `caption` | The name shown in a list. The docstring's first line by default. |
 | `icon` | A [codicon](https://microsoft.github.io/vscode-codicons/dist/codicon.html) name, e.g. `history`. |
-| `targets` | Where it is offered: `project`, `schema`, or an object kind (`table`, `view`, `procedure`, `function`, `trigger`, `event`, `sequence`). `project` by default; the kinds of `object` where that is given. |
+| `targets` | Where it is offered: `project`, `schema`, an object kind (`table`, `view`, `procedure`, `function`, `trigger`, `event`, `sequence`), or `diagram` (needs `diagram`). `project` by default; the kinds of `object` where that is given, else `diagram` where that is. |
 | `objects` | `{"kinds": [...], "default": "all" \| "none"}`: it works on a selection of objects of these kinds (`tables`, `views`, `procedures`, `functions`, `triggers`, `events`, `sequences`); `default` is what the wizard selects at first. Needs the parameter `objects`. |
 | `object` | `{"kinds": [...]}`: it works on one object of these kinds (singular). Needs the parameter `object`. An extension takes `objects` or `object`, not both. |
+| `diagram` | `{}`: it works on the diagram it is started from and the figures selected there. Needs the parameter `diagram` (default None). |
 | `parameters` | `{name: {"caption": ..., "choices": [...]}}`: a label, and the values to choose from, for the parameters the wizard asks for. |
 
 The shell stores the dictionary as given; msm checks it when it lists the
@@ -108,7 +119,39 @@ your plugin). Within a run, every file it writes is reported to the caller.
 | `get_state(path)` / `set_state(path, state)` | The extension's own JSON in msm.project.json. |
 | `apply_statements(path, statements, ...)` | CREATE and DROP statements of schema objects and REST items, as `msm.set.schemaStatements` takes them. msm decides where each goes and, once the project has a release, writes the migration into the pending update script. |
 | `write_generated_part(path, section_id, file_name, sql, title=)` | A part of a section the extension generates as a whole (below). |
+| `list_diagrams(path)` / `get_diagram(path, name)` | The diagrams, `[{name, hash}]`; one diagram's `document` (msm-diagram/1), `hash` and the stored `schema` snapshot. |
+| `create_diagram(path, name, tables=, views=, ...)` / `layout_diagram(path, name, tables=, ..., keep_placed=)` / `edit_diagram(path, name, edits, base_hash=)` | Diagrams through msm's own code, as `msm.edit_schema_diagram`'s create, layout and edit: msm places, checks and connects the figures, and `edit_diagram` takes the same edit ops and refuses a stale `base_hash`. Never write a diagram document yourself. The run's answer names the diagrams changed (`diagrams`). |
 | `warn(message)` | A warning for the run's answer. |
+
+An extension that colours the figures of the tables selected on a diagram:
+
+```python
+@plugin_function("diagramTools.markTables", shell=True, cli=True,
+                 msm={"caption": "Mark tables", "icon": "paintcan",
+                      "diagram": {}, "parameters": {"color": {"caption": "Colour"}}})
+def mark_tables(schema_project_path, diagram=None, color="#FF0000"):
+    """Colours the figures of the tables selected on a diagram.
+
+    Args:
+        schema_project_path (str): The path to the schema project.
+        diagram (dict): The diagram and the figures selected there.
+        color (str): The colour to give them.
+
+    Returns:
+        A message.
+    """
+    from msm_plugin.lib import extension_api
+
+    tables = diagram["objects"].get("tables", []) if diagram else []
+    if not tables:
+        raise ValueError("Select the table figures to mark on a diagram first.")
+    current = extension_api.get_diagram(schema_project_path, diagram["name"])
+    extension_api.edit_diagram(
+        schema_project_path, diagram["name"],
+        [{"op": "set_figure", "figure": name, "color": color} for name in tables],
+        current["hash"])
+    return {"message": f"{len(tables)} table(s) marked on {diagram['name']}."}
+```
 
 Use `apply_statements` for objects a user may go on editing (a table the
 extension creates once), `write_generated_part` for what the extension writes
@@ -154,7 +197,10 @@ deployment.
 ```
 
 `lastRun` is written by msm after every successful run: the wizard offers its
-values again. `msm.listExtensions` says an extension is `stale` when the
+values again. For an extension that works on a diagram it keeps only the
+diagram's name (`"diagram": {"name": "main"}`): a selection of figures is the
+moment's. A run's diagram changes are not undone with the viewer's undo, as
+its SQL changes are not. `msm.listExtensions` says an extension is `stale` when the
 development script changed since that run, so the user knows to run it
 again. `state` is the extension's own, `files` the generated parts it owns.
 

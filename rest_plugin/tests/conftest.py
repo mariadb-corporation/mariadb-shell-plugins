@@ -63,6 +63,21 @@ def _remove_sandbox(port: int, sandbox_dir: str) -> None:
     shutil.rmtree(sandbox_dir, ignore_errors=True)
 
 
+@pytest.fixture
+def temp_folder():
+    """Makes temporary folders that outlive their `with` block within a test
+    and are removed after it: temp_folder() -> the folder's path."""
+    folders = []
+
+    def make() -> str:
+        folders.append(tempfile.mkdtemp(prefix="mrs_test_"))
+        return folders[-1]
+
+    yield make
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 @pytest.fixture(scope="session")
 def init_mrs():
     """Deploys the session's sandbox and configures MRS on it.

@@ -870,13 +870,14 @@ def register_msm_tools(server, function_groups=()) -> None:
                 extension's last run there. Defaults to the current working
                 directory.
             target: Only the extensions offered for this target: project,
-                schema, table, view, procedure, function, trigger, event or
-                sequence.
+                schema, table, view, procedure, function, trigger, event,
+                sequence or diagram.
 
         Returns:
             extensions: each one's id (`extension`, what msm.run_extension
             takes), caption, description, icon, targets, the `objects`
-            (kinds) or `object` it works on, its `parameters` (name, type,
+            (kinds) or `object` it works on, `diagram` ({} where it works
+            on one), its `parameters` (name, type,
             required, default, description, caption, choices), its
             `last_run` in the project (objects/object/options) and `stale`
             (the schema changed since that run); problems: why functions
@@ -903,6 +904,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         objects: Optional[dict] = None,
         object: Optional[dict] = None,  # noqa: A002 - the extensions' own name
         options: Optional[dict] = None,
+        diagram: Optional[dict] = None,
     ) -> dict:
         """Runs an MSM extension (see msm.list_extensions) on a schema project.
 
@@ -918,10 +920,14 @@ def register_msm_tools(server, function_groups=()) -> None:
             object: For an extension working on one object, {kind, name,
                 table?}.
             options: Its other parameters, by name.
+            diagram: For an extension working on a diagram (target
+                "diagram"), {name, figures: [ids of the figures selected]};
+                the extension gets the objects those figures show too.
 
         Returns:
-            extension, message, files (written), warnings and result (what
-            the extension returned beyond them).
+            extension, message, files (written), warnings, diagrams (the
+            names of those it changed) and result (what the extension
+            returned beyond them).
         """
         if served is not None and extension not in served:
             raise tool_error(
@@ -932,7 +938,8 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         return await _in_project(
             ctx, schema_project_path, extension_functions.run_extension, extension,
-            **_kwargs(objects=objects, object=object, options=options, lsp_path=_lsp_path()),
+            **_kwargs(objects=objects, object=object, options=options, diagram=diagram,
+                      lsp_path=_lsp_path()),
         )
 
     @tool(name="msm.dump_rest_sdk", gui_only=True)

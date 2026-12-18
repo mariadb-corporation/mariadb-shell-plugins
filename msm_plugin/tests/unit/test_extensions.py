@@ -250,6 +250,141 @@ def test_run_arguments_are_checked(registry, tmp_path):
     assert "extensions" not in helpers.read_project_settings_file(path)
 
 
+def test_diagram_extensions_are_checked(registry):
+    assert extensions.check_definition({"diagram": {}})["diagram"] == {}
+    for wrong, message in (
+        ({"diagram": {"figures": True}}, "'diagram' must be {}"),
+        ({"targets": ["diagram"]}, "target 'diagram' needs its msm option 'diagram'"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            extensions.check_definition(wrong)
+
+    def no_default(schema_project_path, diagram):
+        """A diagram it always needs.
+
+        Args:
+            schema_project_path (str): The project.
+            diagram (dict): The diagram.
+        """
+
+    def undeclared(schema_project_path, diagram=None):
+        """A diagram msm does not know of.
+
+        Args:
+            schema_project_path (str): The project.
+            diagram (dict): The diagram.
+        """
+
+    registry.append(registry_entry(no_default, "bad.noDefault", {"diagram": {}}))
+    registry.append(registry_entry(undeclared, "bad.undeclared", {}))
+    registry.append(registry_entry(mark_figures, "marker.markFigures", {
+        "diagram": {}, "objects": {"kinds": ["tables", "views"]}}))
+    listed = extensions.list_extensions()
+    assert listed["problems"] == [
+        "The MSM extension bad.noDefault is not offered: its parameter diagram has no default "
+        "(None).",
+        "The MSM extension bad.undeclared is not offered: its msm option 'diagram' and its "
+        "parameter diagram go together: it has one without the other.",
+    ]
+    [info] = listed["extensions"]
+    # A diagram extension is offered on diagrams unless it names its targets
+    assert info["targets"] == ["diagram"] and info["diagram"] == {}
+    assert [parameter["name"] for parameter in info["parameters"]] == []
+
+
+def mark_figures(schema_project_path, objects=None, diagram=None):
+    """Marks the figures selected on a diagram.
+
+    Args:
+        schema_project_path (str): The project.
+        objects (dict): The objects.
+        diagram (dict): The diagram and its figures.
+
+    Returns:
+        What it saw.
+    """
+    seen = extension_api.get_diagram(schema_project_path, diagram["name"])
+    edited = extension_api.edit_diagram(
+        schema_project_path, diagram["name"],
+        [{"op": "set_figure", "figure": "orders", "color": "#FF0000"}], seen["hash"])
+    return {"message": "marked", "diagram": diagram, "objects": objects,
+            "hash_changed": edited["hash"] != seen["hash"]}
+
+
+@needs_lsp
+def test_a_diagram_extension_gets_its_figures_objects_and_edits_the_diagram(registry, tmp_path):
+    registry.append(registry_entry(mark_figures, "marker.markFigures", {
+        "diagram": {}, "objects": {"kinds": ["tables", "views"]}, "targets": ["diagram", "table"]}))
+    path = make_project(tmp_path)
+    modeling.create_diagram(path, "main", tables=["customer", "orders"], lsp_path=LSP)
+    assert extension_api.list_diagrams(path) == [
+        {"name": "main", "hash": modeling.diagram_hash(path, "main")}]
+    figures = {
+        figure.get("table"): figure["id"]
+        for figure in extension_api.get_diagram(path, "main")["document"]["figures"]
+    }
+
+    with pytest.raises(ValueError, match="has no diagram `other`"):
+        extensions.run_extension("marker.markFigures", path, diagram={"name": "other"},
+                                 lsp_path=LSP)
+    with pytest.raises(ValueError, match="list of figure ids"):
+        extensions.run_extension("marker.markFigures", path,
+                                 diagram={"name": "main", "figures": "x"}, lsp_path=LSP)
+
+    result = extensions.run_extension(
+        "marker.markFigures", path, objects={"tables": ["orders"]},
+        diagram={"name": "main", "figures": [figures["customer"], "no-such-id"]}, lsp_path=LSP)
+    # The figures selected come with the objects they show; an id the diagram
+    # lacks is left out
+    assert result["result"]["diagram"] == {
+        "name": "main", "figures": [figures["customer"]], "objects": {"tables": ["customer"]}}
+    assert result["result"]["objects"] == {"tables": ["orders"]}
+    assert result["result"]["hash_changed"] is True
+    assert result["diagrams"] == ["main"]
+    assert any("no figure no-such-id" in warning for warning in result["warnings"])
+    # Only the diagram's name is recorded: a selection of figures is the moment's
+    last = settings_entry(path, "marker.markFigures")["lastRun"]
+    assert last["diagram"] == {"name": "main"}
+    [listed] = extensions.list_extensions(path)["extensions"]
+    assert listed["last_run"]["diagram"] == {"name": "main"}
+    assert listed["last_run"]["objects"] == {"tables": ["orders"]}
+
+    # An extension that works on no diagram refuses one
+    registry.append(registry_entry(tag_tables, "tagger.tagTables", {"objects": {"kinds": ["tables"]}}))
+    with pytest.raises(ValueError, match="works on no diagram"):
+        extensions.run_extension("tagger.tagTables", path, diagram={"name": "main"})
+
+
+ROUTINES = """DELIMITER %%
+
+CREATE FUNCTION `order_count`() RETURNS INT
+BEGIN
+    RETURN (SELECT COUNT(*) FROM `orders`);
+END%%
+
+CREATE PROCEDURE `add_order`(IN `note` TEXT)
+BEGIN
+    INSERT INTO `orders` (`id`, `note`) VALUES (UUID(), `note`);
+END%%
+
+DELIMITER ;
+"""
+
+
+@needs_lsp
+def test_a_routine_group_figure_gives_its_procedures_and_functions(tmp_path):
+    path = make_project(tmp_path)
+    dev_file = management.get_schema_development_file_path(path)
+    management.set_section_sql_content("150", ROUTINES, dev_file)
+    modeling.create_diagram(path, "main", tables=["orders"], routines=["ADD_ORDER", "order_count"],
+                            lsp_path=LSP)
+    ids = [figure["id"] for figure in extension_api.get_diagram(path, "main")["document"]["figures"]]
+    # The same figure twice gives its objects once
+    resolved = extensions.resolved_diagram(path, {"name": "main", "figures": ids + ids[:1]}, print)
+    assert resolved["objects"] == {
+        "tables": ["orders"], "procedures": ["add_order"], "functions": ["order_count"]}
+
+
 def test_a_run_is_recorded_as_the_last_one(registry, tmp_path):
     registry.append(registry_entry(tag_tables, "tagger.tagTables", {"objects": {"kinds": ["tables"]}}))
     registry.append(registry_entry(check_view, "checker.checkView", {"object": {"kinds": ["view"]}}))
@@ -269,7 +404,8 @@ def test_a_run_is_recorded_as_the_last_one(registry, tmp_path):
 
     listed = {e["extension"]: e for e in extensions.list_extensions(path)["extensions"]}
     assert listed["tagger.tagTables"]["last_run"] == {
-        "objects": {"tables": ["b", "a"]}, "object": None, "options": {"prefix": "x_"}}
+        "objects": {"tables": ["b", "a"]}, "object": None, "diagram": None,
+        "options": {"prefix": "x_"}}
     assert listed["checker.checkView"]["last_run"]["object"] == {"kind": "view", "name": "v"}
 
 

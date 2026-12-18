@@ -22,6 +22,7 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
+import contextlib
 import tempfile
 import os
 import json
@@ -105,7 +106,7 @@ def mock_github_archive(mocker, project_dir):
     os.getcwd() == "/environment/shell-plugins/rest_plugin",
     reason="Test skipped when running on jenkins",
 )
-def test_service_as_project(phone_book, table_contents, mocker):
+def test_service_as_project(phone_book, table_contents, mocker, temp_folder):
     session = phone_book["session"]
 
     create_test_db(session, "MyTestDb1")
@@ -194,7 +195,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
     )
 
     # Test storing the project into a directory
-    with tempfile.TemporaryDirectory(delete=False) as directory_1:
+    with contextlib.nullcontext(temp_folder()) as directory_1:
         project_settings["icon_path"] = os.path.join(directory_1, "icon1.svg")
         project_file_path = os.path.join(directory_1, "mrs.package.json")
         service1_service_path = os.path.join(directory_1, "myService1.service.mrs.sql")
@@ -250,7 +251,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
         assert os.path.isdir(test_schema2_dir)
 
     # Test storing the project into a zip file
-    with tempfile.TemporaryDirectory(delete=False) as directory_zip_1:
+    with contextlib.nullcontext(temp_folder()) as directory_zip_1:
         project_settings["icon_path"] = os.path.join(directory_zip_1, "icon1.svg")
         project_file_path = os.path.join(directory_zip_1, "mrs.package.json")
         service1_service_path = os.path.join(
@@ -324,7 +325,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
 
     lib.services.load_project(session, directory_1)
 
-    with tempfile.TemporaryDirectory(delete=False) as directory_2:
+    with contextlib.nullcontext(temp_folder()) as directory_2:
         lib.services.store_project(
             session, directory_2, services, schemas, project_settings, False
         )
@@ -380,7 +381,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
 
     lib.services.load_project(session, "github.com/mrs-tests/mrs-project|dev")
 
-    with tempfile.TemporaryDirectory(delete=False) as directory_3:
+    with contextlib.nullcontext(temp_folder()) as directory_3:
         lib.services.store_project(
             session, directory_3, services, schemas, project_settings, False
         )
@@ -439,7 +440,7 @@ def test_service_as_project(phone_book, table_contents, mocker):
         "https://github.com/mrs-tests/mrs-project/archive/refs/heads/main.zip",
     ]
 
-    with tempfile.TemporaryDirectory(delete=False) as directory_3:
+    with contextlib.nullcontext(temp_folder()) as directory_3:
         lib.services.store_project(
             session, directory_3, services, schemas, project_settings, False
         )
