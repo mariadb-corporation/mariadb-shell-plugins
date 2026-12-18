@@ -154,10 +154,15 @@ def test_figure_sizes_follow_the_table_card():
         "indexes": [{"name": "PRIMARY"}],
         "foreign_keys": [],
     }
-    # Header 30, padding 8, heading 16, two rows of 18, padding 8.
-    assert layout.figure_height(table) == 30 + 8 + 16 + 2 * 18 + 8
+    # Header 30, padding 8, the columns' heading 16 and two rows of 18, a
+    # gap of 6, the closed indexes' heading 16, padding 8. The empty
+    # foreign keys take no room.
+    assert layout.figure_height(table) == 30 + 8 + 16 + 2 * 18 + 6 + 16 + 8
     assert layout.figure_height(table, {"expanded": False}) == 30
     assert layout.figure_height(table, {"indicesExpanded": True}) == 30 + 8 + 16 + 36 + 6 + 16 + 18 + 8
+    # A closed section is its heading alone; an empty one stays hidden
+    assert layout.figure_height(table, {"columnsExpanded": False}) == 30 + 8 + 16 + 6 + 16 + 8
+    assert layout.figure_height({"name": "t", "columns": [], "indexes": []}) == 30 + 8 + 8
     assert layout.figure_width({"name": "t", "columns": [{"name": "id", "type": "INT"}]}) == (
         layout.MIN_FIGURE_WIDTH
     )
@@ -239,6 +244,31 @@ def diagram_document(project_path, name="Main"):
 
 
 @needs_lsp
+def test_a_toggled_section_sizes_the_figure_again(project):
+    modeling.create_diagram(project, "Main")
+
+    def customer():
+        return next(f for f in diagram_document(project)["figures"] if f.get("table") == "customer")
+
+    def set_customer(**members):
+        modeling.edit_diagram(project, "Main", [{"op": "set_figure", "figure": "customer", **members}])
+        return customer()["height"]
+
+    closed = 30 + 8 + 16 + 2 * 18 + 6 + 16 + 8
+    assert customer()["height"] == closed
+    # The indexes opened: the PRIMARY KEY's row shows
+    assert set_customer(indicesExpanded=True) == closed + 18
+    assert set_customer(columnsExpanded=False) == 30 + 8 + 16 + 6 + 16 + 18 + 8
+    assert set_customer(expanded=False) == 30
+    assert set_customer(expanded=True) == 30 + 8 + 16 + 6 + 16 + 18 + 8
+    # A figure sized by hand keeps its height, a section toggled or not
+    modeling.edit_diagram(project, "Main", [{"op": "resize_figure", "figure": "customer", "height": 250}])
+    modeling.edit_diagram(project, "Main", [{"op": "set_figure", "figure": "customer", "color": "#00AA00"}])
+    assert customer()["height"] == 250
+    assert set_customer(indicesExpanded=False) == 250
+
+
+@needs_lsp
 def test_a_new_diagram_shows_the_schema_laid_out(project):
     result = modeling.create_diagram(project, "Main")
     assert (result["figures"], result["connections"]) == (3, 3)
@@ -249,7 +279,8 @@ def test_a_new_diagram_shows_the_schema_laid_out(project):
     # customer above orders above invoice
     assert figure["customer"]["top"] < figure["orders"]["top"] < figure["invoice"]["top"]
     assert figure["customer"]["left"] >= layout.MARGIN
-    assert figure["customer"]["height"] == 30 + 8 + 16 + 2 * 18 + 8
+    # The columns open, the PRIMARY KEY's indexes closed
+    assert figure["customer"]["height"] == 30 + 8 + 16 + 2 * 18 + 6 + 16 + 8
     assert all(f["color"] == diagrams.FIGURE_COLOR for f in document["figures"])
     connections = {(c["table"], c["foreignKey"]) for c in document["connections"]}
     assert connections == {

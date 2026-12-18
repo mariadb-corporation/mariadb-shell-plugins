@@ -1380,9 +1380,24 @@ def edit_diagram(schema_project_path: str, name: str, edits: list, base_hash: st
     diagrams.check_diagram_hash(name, None if row is None else row["document"], base_hash)
     if row is None:
         raise ValueError(f"The project has no diagram `{name}`.")
+    flags_before = {
+        figure.get("id"): _section_flags(figure) for figure in row["document"].get("figures", [])
+    }
     row["document"], changed = diagram_edits.apply_edits(
         row["document"], edits, management.get_effective_schema_name(project.settings)
     )
+    # A figure opened, closed or a section of it toggled gets the height its
+    # card now needs, as the layout gives it, unless it was sized by hand
+    schema_row = _schema_row(rows)
+    snapshot = (schema_row or {}).get("document") or {}
+    catalogs = diagrams.Catalogs(snapshot) if snapshot else None
+    for figure in row["document"].get("figures", []):
+        before = flags_before.get(figure.get("id"))
+        if catalogs is None or before is None or before == _section_flags(figure):
+            continue
+        objects = diagrams.figure_objects(figure, catalogs, snapshot.get("schema"))
+        if objects is not None and figure.get("manualSizing") is not True:
+            _size_figure(figure, objects, schema_name=snapshot.get("schema"))
     return {
         "files": _write(project, rows) if changed else [],
         "changed": changed,
@@ -1696,6 +1711,15 @@ def _add_connections(
             )
             added += 1
     return added
+
+
+# The figure flags that decide which parts of a card show
+_SECTION_FLAGS = ("expanded", "columnsExpanded", "indicesExpanded", "foreignKeysExpanded",
+                  "triggersExpanded")
+
+
+def _section_flags(figure: dict) -> tuple:
+    return tuple(figure.get(flag) for flag in _SECTION_FLAGS)
 
 
 def _size_figure(figure: dict, objects, grow: bool = False, schema_name: str = None) -> None:

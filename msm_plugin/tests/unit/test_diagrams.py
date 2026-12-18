@@ -567,7 +567,7 @@ def test_a_sequence_card_shows_its_type_start_and_increment():
     assert rows({"name": "s", "type": "INT UNSIGNED", "start": "1000", "increment": "10",
                  "cache": "0", "cycle": True}) == [
         "INT UNSIGNED", "START WITH 1000", "INCREMENT BY 10"]
-    assert diagrams.FIGURE_KINDS["SequenceFigure"].sections({"name": "s"}, {}) == [3]
+    assert diagrams.FIGURE_KINDS["SequenceFigure"].sections({"name": "s"}, {}) == [(3, True)]
 
 
 def test_a_tables_card_counts_its_triggers():
@@ -578,9 +578,10 @@ def test_a_tables_card_counts_its_triggers():
     assert [trigger["name"] for trigger in tables["orders"]["triggers"]] == ["a", "b"]
     assert "triggers" not in schema["tables"][0]  # the snapshot stays as it is
     sections = diagrams.FIGURE_KINDS["TableFigure"].sections
-    assert sections(tables["orders"], {}) == [1, 2]
-    assert sections(tables["orders"], {"triggersExpanded": False}) == [1]
-    assert sections(tables["other"], {}) == [0, 0]
+    # (members, open): the columns and triggers open, indexes and foreign keys closed
+    assert sections(tables["orders"], {}) == [(1, True), (0, False), (0, False), (2, True)]
+    assert sections(tables["orders"], {"triggersExpanded": False})[3] == (2, False)
+    assert sections(tables["other"], {}) == [(0, True), (0, False), (0, False), (0, True)]
 
 
 def test_a_picture_is_read_by_its_figure(project):
