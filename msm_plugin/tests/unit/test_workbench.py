@@ -394,6 +394,30 @@ def test_a_diagram_s_pictures_are_capped_together(tmp_path, monkeypatch):
     ]
 
 
+def test_diagrams_get_the_models_page_settings(tmp_path):
+    model = workbench.read_model(os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "rest_plugin", "examples", "mrs_notes",
+        "db_schema", "mrs_notes.mwb"))
+    settings, warning = workbench.page_settings(model)
+    assert warning is None
+    assert settings == {"paper": "A4", "orientation": "portrait", "marginLeft": 6.35,
+                        "marginTop": 6.35, "marginRight": 6.35, "marginBottom": 14.46,
+                        "scale": 5.0}
+    documents, _ = workbench.diagram_documents(model, model.schema())
+    assert all(d["pageSettings"] == settings for d in documents)
+    # Workbench's own diagram is on whole pages of them
+    assert diagrams.page_count(documents[0])[1] * diagrams.printable_size(documents[0])[1] == (
+        pytest.approx(documents[0]["height"]))
+
+    document = shop_model()
+    document["pageSettings"] = obj("app.PageSettings", "{PAGES}", orientation="landscape",
+                                   paperType="com.mysql.wb.papertype.b5", scale=5.0)
+    model = workbench.read_model(write_mwb(tmp_path / "shop.mwb", document))
+    documents, warnings = workbench.diagram_documents(model, model.schema())
+    assert "pageSettings" not in documents[0]
+    assert "The model's paper `com.mysql.wb.papertype.b5` is none msm knows" in warnings[0]
+
+
 def test_diagram_names_are_made_unique(tmp_path):
     document = shop_model()
     physical = document["physicalModels"][0]

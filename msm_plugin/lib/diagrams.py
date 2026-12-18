@@ -47,6 +47,7 @@ made from an outline.
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from dataclasses import dataclass
@@ -655,6 +656,8 @@ def validate_diagram(document) -> None:
     for member in ("layers", "figures", "connections"):
         if not isinstance(document.get(member), list):
             raise ValueError(f"A diagram's `{member}` has to be a list.")
+    if "pageSettings" in document:
+        check_page_settings(document["pageSettings"])
     for option in DIAGRAM_OPTIONS:
         if option in document and not isinstance(document[option], bool):
             raise ValueError(f"A diagram's `{option}` has to be a boolean.")
@@ -908,16 +911,142 @@ def layer_box(layer: dict) -> Optional[tuple]:
             layer["top"] + layer["height"])
 
 
-def grow_page(diagram: dict, boxes: list, margin: float) -> None:
-    """Grows a diagram's page (width, height) to cover boxes ((left, top,
-    right, bottom) on the page) with a margin; it never shrinks."""
+# The papers a diagram's pages may have: (width, height) in mm, portrait
+PAPER_SIZES = {
+    "A3": (297.0, 420.0),
+    "A4": (210.0, 297.0),
+    "A5": (148.0, 210.0),
+    "Letter": (216.0, 279.0),
+    "Legal": (216.0, 356.0),
+    "Tabloid": (279.0, 432.0),
+}
+PAGE_ORIENTATIONS = ("portrait", "landscape")
+_PAGE_MARGINS = ("marginLeft", "marginTop", "marginRight", "marginBottom")
+# A diagram's pageSettings where it has none, or a member it leaves out:
+# Workbench's (app.PageSettings), margins in mm, scale in diagram units per
+# mm. Agreed with the VS Code extension, which draws the pages.
+DEFAULT_PAGE_SETTINGS = {
+    "paper": "A4",
+    "orientation": "portrait",
+    "marginLeft": 6.35,
+    "marginTop": 6.35,
+    "marginRight": 6.35,
+    "marginBottom": 14.46,
+    "scale": 5.0,
+}
+
+
+def page_settings(document: Optional[dict]) -> dict:
+    """The diagram's page settings, DEFAULT_PAGE_SETTINGS for what it leaves
+    out (check_page_settings tells whether the rest is right)."""
+    return _with_page_defaults((document or {}).get("pageSettings"))
+
+
+def _with_page_defaults(settings) -> dict:
+    settings = settings if isinstance(settings, dict) else {}
+    return {key: settings.get(key, default) for key, default in DEFAULT_PAGE_SETTINGS.items()}
+
+
+def check_page_settings(settings) -> None:
+    """Checks a diagram's pageSettings: members it does not know are kept
+    as they are.
+
+    Raises:
+        ValueError: Naming what is wrong.
+    """
+    if not isinstance(settings, dict):
+        raise ValueError("pageSettings has to be an object.")
+    full = _with_page_defaults(settings)
+    if not isinstance(full["paper"], str) or full["paper"] not in PAPER_SIZES:
+        raise ValueError(f"pageSettings' paper has to be one of {', '.join(PAPER_SIZES)}.")
+    if full["orientation"] not in PAGE_ORIENTATIONS:
+        raise ValueError(
+            f"pageSettings' orientation has to be one of {', '.join(PAGE_ORIENTATIONS)}.")
+    for margin in _PAGE_MARGINS:
+        if not _is_finite(full[margin]) or full[margin] < 0:
+            raise ValueError(f"pageSettings' {margin} has to be a number of mm, 0 or more.")
+    if not _is_finite(full["scale"]) or full["scale"] <= 0:
+        raise ValueError("pageSettings' scale has to be a positive number.")
+    if min(_printable(full)) <= 0:
+        raise ValueError("pageSettings' margins leave nothing of the paper to print on.")
+
+
+def _is_finite(value) -> bool:
+    return is_number(value) and math.isfinite(value)
+
+
+def _printable(settings: dict) -> tuple:
+    width, height = PAPER_SIZES[settings["paper"]]
+    if settings["orientation"] == "landscape":
+        width, height = height, width
+    return (
+        (width - settings["marginLeft"] - settings["marginRight"]) * settings["scale"],
+        (height - settings["marginTop"] - settings["marginBottom"]) * settings["scale"],
+    )
+
+
+def printable_size(document: Optional[dict]) -> tuple:
+    """The (width, height) of a page's printable area in diagram units: the
+    pages tile the diagram from its top left corner. Settings
+    check_page_settings refuses, as a hand-edited project file may store,
+    count as DEFAULT_PAGE_SETTINGS."""
+    settings = page_settings(document)
+    try:
+        check_page_settings(settings)
+    except ValueError:
+        settings = DEFAULT_PAGE_SETTINGS
+    return _printable(settings)
+
+
+def page_count(document: dict) -> tuple:
+    """The diagram's pages, (across, down), as its width and height give
+    them: rounded, at least 1."""
+    return _page_count((document.get("width"), document.get("height")), document, round)
+
+
+def pages_covered(document: dict) -> tuple:
+    """The whole pages, (across, down), the diagram's width and height
+    cover: a size between whole pages, as one stored before them, rounded
+    up; at least 1."""
+    return _page_count((document.get("width"), document.get("height")), document, _ceil)
+
+
+def _page_count(sizes: tuple, document: dict, whole: Callable) -> tuple:
+    """The pages (across, down) that sizes take on the diagram's pages, made
+    whole by whole (round, or _ceil to cover them), at least 1."""
+    return tuple(
+        max(1, whole(size / page)) if is_number(size) else 1
+        for size, page in zip(sizes, printable_size(document))
+    )
+
+
+def _ceil(pages: float) -> int:
+    """Whole pages that cover a size, a float's error left aside."""
+    return math.ceil(pages - 1e-9)
+
+
+def set_page_count(document: dict, across: int, down: int) -> None:
+    """Sizes the diagram to so many pages across and down."""
+    width, height = printable_size(document)
+    document["width"], document["height"] = float(across * width), float(down * height)
+
+
+def pages_needed(document: dict, boxes: list, margin: float) -> tuple:
+    """The fewest pages, (across, down), that cover boxes ((left, top,
+    right, bottom) on the page) with a margin."""
     if not boxes:
-        return
+        return 1, 1
     right = max(box[2] for box in boxes) + margin
     bottom = max(box[3] for box in boxes) + margin
-    width, height = diagram.get("width"), diagram.get("height")
-    diagram["width"] = float(max(right, width if is_number(width) else 0))
-    diagram["height"] = float(max(bottom, height if is_number(height) else 0))
+    return _page_count((right, bottom), document, _ceil)
+
+
+def grow_page(diagram: dict, boxes: list, margin: float) -> None:
+    """Grows a diagram (width, height) to whole pages (printable_size) that
+    cover boxes ((left, top, right, bottom) on the page) with a margin; it
+    never shrinks, and a size between whole pages, as one stored before
+    them, is rounded up."""
+    set_page_count(diagram, *map(max, pages_covered(diagram), pages_needed(diagram, boxes, margin)))
 
 
 def footprint(figure: dict) -> tuple:

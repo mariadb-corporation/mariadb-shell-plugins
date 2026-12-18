@@ -1883,6 +1883,7 @@ def create_diagram(
     events: list = None,
     sequences: list = None,
     referenced: dict = None,
+    setup: dict = None,
 ) -> dict:
     """Adds a diagram of the schema's tables, laid out.
 
@@ -1900,6 +1901,10 @@ def create_diagram(
         sequences: Sequences to show; none by default.
         referenced: Tables, views and sequences of the referenced schemas
             (schemaDependencies) to show, {schema: [names]}; none by default.
+        setup: The diagram's settings, what diagram_edits' set_diagram op
+            takes: pageSettings, pages ({horizontal, vertical}, 1 x 1 by
+            default; more where the figures need them), description and
+            the diagram options (diagrams.DIAGRAM_OPTIONS).
 
     Returns:
         {name, figures, connections, files, hash}: hash is the diagram's
@@ -1922,13 +1927,18 @@ def create_diagram(
         "figures": [],
         "connections": [],
     }
+    if setup:
+        try:
+            diagram, _ = diagram_edits.apply_edits(
+                diagram, [{**setup, "op": "set_diagram"}], document.get("schema")
+            )
+        except diagram_edits.EditError as e:
+            raise ValueError(f"setup: {e.reason}") from None
     names = [table["name"] for table in document["tables"]] if tables is None else list(tables)
     _fill(
         diagram, document, names, False, referenced,
         views=views, routines=routines, events=events, sequences=sequences,
     )
-    if not diagram["figures"]:
-        diagram["width"], diagram["height"] = 1000.0, 800.0
     rows.append({"name": name, "format": diagrams.DIAGRAM_FORMAT, "document": diagram})
     return {
         "name": name,

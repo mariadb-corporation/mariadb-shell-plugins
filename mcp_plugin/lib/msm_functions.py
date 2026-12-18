@@ -1116,6 +1116,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         sequences: Optional[list[str]] = None,
         referenced: Optional[dict[str, list[str]]] = None,
         keep_placed: Optional[bool] = None,
+        setup: Optional[dict] = None,
         document: Optional[dict] = None,
         edits: Optional[list[dict]] = None,
         base_hash: Optional[str] = None,
@@ -1191,8 +1192,15 @@ def register_msm_tools(server, function_groups=()) -> None:
                 project does not reference.
             keep_placed: layout: whether figures that have a position keep
                 it (true by default).
+            setup: create: the diagram's settings, what the set_diagram
+                edit takes (pageSettings, pages, description, showIndexes,
+                showForeignKeys, showSectionNames); 1 x 1 A4 portrait pages
+                by default, more where the figures need them.
             document: set: the msm-diagram/1 document: format "msm-diagram/1",
-                name, width, height, layers, figures and connections (each
+                name, width, height, optional pageSettings, description and
+                diagram options (as set_diagram takes them; set stores them
+                as given, refusing wrong pageSettings), layers, figures and
+                connections (each
                 id, foreignKey, table - the table owning the foreign key -,
                 startFigure, endFigure, visible). A figure has id, type, name,
                 left, top, width, height, color and layer; a figure without
@@ -1240,7 +1248,15 @@ def register_msm_tools(server, function_groups=()) -> None:
                 table and view cards head their sections, true by default,
                 without them a closed section is left out; a changed option
                 sizes every figure's height again unless it has
-                manualSizing).
+                manualSizing; description, "" removing it; pageSettings
+                {paper: A3, A4, A5, Letter, Legal or Tabloid, orientation:
+                portrait or landscape, marginLeft, marginTop, marginRight,
+                marginBottom in mm, scale in diagram units per mm}, A4
+                portrait, margins 6.35/6.35/6.35/14.46 and scale 5 where left
+                out, keeping the number of pages; pages {horizontal,
+                vertical}: the number of pages, refused where the figures
+                would not fit). The diagram's width and height are whole
+                pages: the page grows a page at a time.
             base_hash: set, edit: the diagram's hash the change was made
                 against.
             new_name: rename: the new name (surrounding whitespace is
@@ -1262,7 +1278,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             **_kwargs(
                 tables=tables, views=views, routines=routines, events=events,
                 sequences=sequences, referenced=referenced, keep_placed=keep_placed,
-                document=document,
+                setup=setup, document=document,
                 edits=edits, base_hash=base_hash, new_name=new_name,
             ),
             lsp_path=_lsp_path(),
