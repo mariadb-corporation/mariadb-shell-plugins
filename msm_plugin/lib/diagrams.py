@@ -728,20 +728,21 @@ def sequence_rows(sequence: dict) -> list:
     ]
 
 
+# The figure flags that decide which parts of a card show
+SECTION_FLAGS = ("expanded", "columnsExpanded", "indicesExpanded", "foreignKeysExpanded",
+                 "triggersExpanded")
+
+
 def _table_sections(table: dict, figure: dict) -> list:
-    """The table card's sections: the columns and triggers unless collapsed,
-    the indexes and foreign keys where expanded (Workbench's defaults, the
-    triggers shown like the columns)."""
-    sections = []
-    if figure.get("columnsExpanded") is not False:
-        sections.append(len(table.get("columns", [])))
-    if figure.get("indicesExpanded") is True:
-        sections.append(len(table.get("indexes", [])))
-    if figure.get("foreignKeysExpanded") is True:
-        sections.append(len(table.get("foreign_keys", [])))
-    if figure.get("triggersExpanded") is not False:
-        sections.append(len(table.get(TABLE_TRIGGERS, [])))
-    return sections
+    """The table card's sections, each (members, open): the columns and
+    triggers open unless collapsed, the indexes and foreign keys open where
+    expanded (Workbench's defaults, the triggers shown like the columns)."""
+    return [
+        (len(table.get("columns", [])), figure.get("columnsExpanded") is not False),
+        (len(table.get("indexes", [])), figure.get("indicesExpanded") is True),
+        (len(table.get("foreign_keys", [])), figure.get("foreignKeysExpanded") is True),
+        (len(table.get(TABLE_TRIGGERS, [])), figure.get("triggersExpanded") is not False),
+    ]
 
 
 @dataclass(frozen=True)
@@ -759,8 +760,10 @@ class FigureKind:
         many: Whether the figure lists several objects (a routine group).
         color: The colour a new figure gets.
         rows: The card's rows for the object (or the objects), a text each.
-        sections: The rows of each expanded section of the card, for the
-            object(s) and the figure's flags; an empty section takes no room.
+        sections: Each section of the card, (members, open), for the
+            object(s) and the figure's flags: a section with members shows
+            its heading, and its rows where open; an empty one takes no
+            room.
         group_name: The name of the group figure msm adds (many only).
     """
 
@@ -792,27 +795,26 @@ FIGURE_KINDS = {
     VIEW_FIGURE: FigureKind(
         "view", "view", "views", False, VIEW_FIGURE_COLOR,
         rows=lambda view: [str(column) for column in view.get("columns") or []],
-        sections=lambda view, figure: (
-            [len(view.get("columns") or [])] if figure.get("columnsExpanded") is not False
-            else []
-        ),
+        sections=lambda view, figure: [
+            (len(view.get("columns") or []), figure.get("columnsExpanded") is not False)
+        ],
     ),
     ROUTINE_GROUP_FIGURE: FigureKind(
         "routine", "routines", "routines", True, ROUTINE_FIGURE_COLOR,
         rows=lambda routines: [routine_label(routine) for routine in routines],
-        sections=lambda routines, figure: [len(routines)],
+        sections=lambda routines, figure: [(len(routines), True)],
         group_name=ROUTINE_GROUP_NAME,
     ),
     EVENT_GROUP_FIGURE: FigureKind(
         "event", "events", "events", True, EVENT_FIGURE_COLOR,
         rows=lambda events: [event_label(event) for event in events],
-        sections=lambda events, figure: [len(events)],
+        sections=lambda events, figure: [(len(events), True)],
         group_name=EVENT_GROUP_NAME,
     ),
     SEQUENCE_FIGURE: FigureKind(
         "sequence", "sequence", "sequences", False, SEQUENCE_FIGURE_COLOR,
         rows=sequence_rows,
-        sections=lambda sequence, figure: [len(sequence_rows(sequence))],
+        sections=lambda sequence, figure: [(len(sequence_rows(sequence)), True)],
     ),
 }
 

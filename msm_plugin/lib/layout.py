@@ -104,13 +104,15 @@ def _card_width(title: str, rows: list) -> float:
 
 
 def _card_height(sections: list, figure: Optional[dict]) -> float:
-    """The height of a card with these sections expanded, each a heading
-    and a row per member; empty ones take no room. A collapsed figure is
-    its header."""
+    """The height of a card with these sections, each (members, open): a
+    section with members is its heading, and a row per member where open (a
+    closed one is its heading alone, as in Workbench); an empty one takes no
+    room. A collapsed figure is its header."""
     if (figure or {}).get("expanded") is False:
         return float(_HEADER_HEIGHT)
-    shown = [rows for rows in sections if rows]
-    body = sum(_HEADING_HEIGHT + rows * _ROW_HEIGHT for rows in shown)
+    shown = [(members, is_open) for members, is_open in sections if members]
+    body = sum(_HEADING_HEIGHT + (members * _ROW_HEIGHT if is_open else 0)
+               for members, is_open in shown)
     gaps = _SECTION_GAP * max(len(shown) - 1, 0)
     return float(_HEADER_HEIGHT + 2 * _PADDING + body + gaps)
 
@@ -128,12 +130,12 @@ def figure_width(table: dict) -> float:
 
 
 def figure_height(table: dict, figure: Optional[dict] = None) -> float:
-    """The height of a table's card with the figure's sections expanded.
+    """The height of a table's card with the figure's sections.
 
-    As the card lays it out: the header, then the columns unless collapsed,
-    the indexes and the foreign keys where expanded, and the triggers unless
-    collapsed, each a heading and a row per member. The triggers are those
-    the table of diagrams.catalog() lists; a snapshot's table lists none.
+    As the card lays it out: the header, then the columns, the indexes, the
+    foreign keys and the triggers, open or closed as diagrams._table_sections
+    gives them. The triggers are those the table of diagrams.catalog()
+    lists; a snapshot's table lists none.
     """
     figure = figure or {}
     return _card_height(_TABLE.sections(table, figure), figure)

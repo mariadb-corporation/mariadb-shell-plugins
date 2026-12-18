@@ -1218,7 +1218,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                 manualSizing), set_figure (figure and any of color, upright,
                 depth, expanded, columnsExpanded, indicesExpanded,
                 foreignKeysExpanded, triggersExpanded; name for a note,
-                image or group figure, text for a note), remove_figures
+                image or group figure, text for a note; a changed expanded
+                or *Expanded flag sizes the figure's height again unless
+                it has manualSizing), remove_figures
                 (figures; their connections go too), add_note (text, left,
                 top, width?, height?, color?), add_layer (name, color?,
                 figures?, left?, top?, width?, height?: the rectangle all

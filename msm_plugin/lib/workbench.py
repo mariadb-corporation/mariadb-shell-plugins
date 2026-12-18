@@ -703,8 +703,7 @@ def _figure_base(figure: dict, kind: str, name: str, color: str) -> dict:
         "height": float(figure.get("height", 0)),
         "color": figure.get("color") or color,
     }
-    for key in ("expanded", "columnsExpanded", "indicesExpanded", "foreignKeysExpanded",
-                "triggersExpanded", "manualSizing", "keepAspectRatio"):
+    for key in (*diagrams.SECTION_FLAGS, "manualSizing", "keepAspectRatio"):
         if key in figure:
             result[key] = bool(figure[key])
     return result

@@ -1381,7 +1381,8 @@ def edit_diagram(schema_project_path: str, name: str, edits: list, base_hash: st
     if row is None:
         raise ValueError(f"The project has no diagram `{name}`.")
     row["document"], changed = diagram_edits.apply_edits(
-        row["document"], edits, management.get_effective_schema_name(project.settings)
+        row["document"], edits, management.get_effective_schema_name(project.settings),
+        size_figure=_figure_sizer(rows),
     )
     return {
         "files": _write(project, rows) if changed else [],
@@ -1696,6 +1697,27 @@ def _add_connections(
             )
             added += 1
     return added
+
+
+def _figure_sizer(rows: list):
+    """A function that sizes a figure as _size_figure does, by the stored
+    snapshot (catalogued at its first call), for diagram_edits; it leaves a
+    figure of an object the snapshot lacks, or any figure without one, as
+    it is."""
+    snapshot = (_schema_row(rows) or {}).get("document") or {}
+    catalogs = None
+
+    def size(figure: dict) -> None:
+        nonlocal catalogs
+        if not snapshot:
+            return
+        if catalogs is None:
+            catalogs = diagrams.Catalogs(snapshot)
+        objects = diagrams.figure_objects(figure, catalogs, snapshot.get("schema"))
+        if objects is not None:
+            _size_figure(figure, objects, schema_name=snapshot.get("schema"))
+
+    return size
 
 
 def _size_figure(figure: dict, objects, grow: bool = False, schema_name: str = None) -> None:
