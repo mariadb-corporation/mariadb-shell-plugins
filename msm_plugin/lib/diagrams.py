@@ -655,6 +655,9 @@ def validate_diagram(document) -> None:
     for member in ("layers", "figures", "connections"):
         if not isinstance(document.get(member), list):
             raise ValueError(f"A diagram's `{member}` has to be a list.")
+    for option in DIAGRAM_OPTIONS:
+        if option in document and not isinstance(document[option], bool):
+            raise ValueError(f"A diagram's `{option}` has to be a boolean.")
 
 
 TABLE_FIGURE = "TableFigure"

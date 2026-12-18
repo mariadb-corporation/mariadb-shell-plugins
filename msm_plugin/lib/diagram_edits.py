@@ -398,7 +398,7 @@ class _Diagram:
         for figure in resized:
             layer = self.layer_of(figure)
             if layer is not None and _placed(figure):
-                layers[layer.get("id")] = layer
+                layers[id(layer)] = layer
         for layer in layers.values():
             self._cover(layer)
 

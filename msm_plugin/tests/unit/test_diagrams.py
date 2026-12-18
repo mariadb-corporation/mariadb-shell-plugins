@@ -266,11 +266,13 @@ def test_the_snapshot_file_reads_back_and_is_checked():
 
 def test_a_diagram_is_checked():
     diagrams.validate_diagram(diagram())
+    diagrams.validate_diagram({**diagram(), "showIndexes": True, "showSectionNames": False})
     for change, message in (
         ({"format": "mwb-diagram/1"}, "format"),
         ({"name": ""}, "name"),
         ({"name": diagrams.SCHEMA_ROW_NAME}, "schema row"),
         ({"figures": None}, "figures"),
+        ({"showIndexes": "true"}, "showIndexes. has to be a boolean"),
     ):
         with pytest.raises(ValueError, match=message):
             diagrams.validate_diagram({**diagram(), **change})
