@@ -912,7 +912,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         section it generates, and its arguments are stored as its last run.
 
         Args:
-            extension: The extension's id, e.g. msmAuditLog.generateTriggers.
+            extension: The extension's id, e.g. msmCoreExt.generateAuditLogTriggers.
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
             objects: For an extension working on a selection, the names by

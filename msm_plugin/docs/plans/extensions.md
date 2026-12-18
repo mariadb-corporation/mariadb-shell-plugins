@@ -57,7 +57,7 @@ extension.
    lacks `msm=` until then (the bundled plugin refuses to load, msm stays).
 2. mariadb-shell-plugins: `lib/extensions.py`, `lib/extension_api.py`,
    placement skipping generated files, `msm.listExtensions` /
-   `msm.runExtension`, the bundled `extensions/msm_audit_log_plugin`
+   `msm.runExtension`, the bundled `extensions/msm_core_extensions_plugin`
    (loaded by msm's init), mcp `msm.list_extensions` / `msm.run_extension`
    and `mcp setup --msmExtensions`, docs/extensions.md.
 3. mariadb-shell: the MRS project regenerated with the extension (its
@@ -75,7 +75,8 @@ extension.
 `{extensions: [{extension, caption, description, icon, targets, objects:
 {kinds, default} | null, object: {kinds} | null, diagram: {} | null,
 parameters: [{name, type (string|integer|boolean|number|object|array|any),
-required, default, description, caption, choices}], last_run: {objects,
+required, default, description, caption, choices, input: "directory" |
+null}], last_run: {objects,
 object, diagram: {name} | null, options} | null, stale}], problems:
 [text]}`. The wizard shows the extensions whose `targets` hold the item's
 kind (`project`, `schema`, the object kind, or `diagram`), calls
@@ -111,3 +112,25 @@ The puzzle-piece action (tree items, and the diagram figures' menus) shows
 only where an installed extension's `targets` hold the item's kind, from one
 cached `msm.list_extensions` call per project; never on a figure of a
 referenced schema.
+
+## The core extensions (user decisions 2026-12-18)
+
+The bundled plugin is `msm_core_extensions_plugin`, class `msmCoreExt`: the
+collection of useful extensions that ship with msm, one module each. Its
+extensions are `generateAuditLogTriggers` (was `msmAuditLog.generateTriggers`;
+no release had it, so nothing migrates), `exportSchemaOverview` and
+`colorFigures` (the docs' diagram example made real).
+
+`exportSchemaOverview` writes Markdown or HTML into a folder that has to be
+given (no default; the wizard fills in the last run's). Its comments are the
+COMMENT clauses and the comment lines right above each statement in the
+script. The SQL comes from the new `extension_api.get_object_sql`. The HTML
+page is self-contained and interactive: inline SVG icons per kind as CSS data
+URIs, folded statements (`<details>`) with expand/collapse all, a name
+filter, light and dark themes.
+
+A parameter's `input: "directory"` asks the wizard for a folder picker; MCP
+and the shell pass a plain path. msm resolves it for the function (`~`, a
+relative path in the project folder) and keeps it as given in lastRun. A
+file an extension writes itself is named in the run's `files`
+(`extension_api.wrote`).

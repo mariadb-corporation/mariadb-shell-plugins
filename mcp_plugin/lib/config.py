@@ -1564,7 +1564,7 @@ def set_msm_extensions(extensions) -> list:
     """Persists the MSM extensions agents may run; empty clears them.
 
     Args:
-        extensions (list): The extension ids, e.g. msmAuditLog.generateTriggers.
+        extensions (list): The extension ids, e.g. msmCoreExt.generateAuditLogTriggers.
 
     Returns:
         list: The ids stored, each once, in the order given.
@@ -1576,7 +1576,7 @@ def set_msm_extensions(extensions) -> list:
         extension = str(extension).strip()
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+", extension):
             raise ValueError(
-                f"{extension!r} is not an MSM extension id, such as msmAuditLog.generateTriggers."
+                f"{extension!r} is not an MSM extension id, such as msmCoreExt.generateAuditLogTriggers."
             )
         return extension
 

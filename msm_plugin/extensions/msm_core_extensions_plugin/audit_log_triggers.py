@@ -14,39 +14,25 @@
 #
 # This program is distributed in the hope that it will be useful,  but
 
-"""The audit log extension's run: msm_plugin.lib.extension_api calls around audit_log."""
+"""msmCoreExt.generateAuditLogTriggers: msm_plugin.lib.extension_api calls around audit_log."""
 
-from msm_audit_log_plugin import audit_log
+from mysqlsh.plugin_manager import plugin_function
+
+from msm_core_extensions_plugin import audit_log
+from msm_core_extensions_plugin.common import api as _api
 
 DEFAULT_FILE_NAME = "150-50_audit_log_triggers.sql"
 SECTION_ID = "150"
 
 
-def _api():
-    # Imported at call time: when this plugin is installed on its own, the
-    # shell may load it before msm_plugin
-    from msm_plugin.lib import extension_api
-
-    return extension_api
-
-
 def selected_tables(snapshot: dict, objects, warnings: list) -> list:
     """The tables to audit: those named, in their order, else every table
     the script creates; never one that opts out (audit_log.opts_out)."""
-    names = None if objects is None else (objects.get("tables") or [])
-    if names is None:
-        tables = list(snapshot.get("tables", []))
-    else:
-        tables, unknown = [], []
-        for name in names:
-            table = audit_log.find_table(snapshot, name)
-            (unknown.append(name) if table is None else tables.append(table))
-        if unknown:
-            raise ValueError(f"The schema has no table {', '.join(unknown)}.")
+    tables = _api().select_objects(snapshot, objects, ["tables"]).get("tables", [])
     chosen = []
     for table in tables:
         if audit_log.opts_out(table):
-            if names is not None and table["name"].lower() != audit_log.AUDIT_LOG_TABLE:
+            if objects is not None and table["name"].lower() != audit_log.AUDIT_LOG_TABLE:
                 warnings.append(
                     f"`{table['name']}` is not audited: its comment says {audit_log.OPT_OUT_MARK}."
                 )
@@ -55,7 +41,45 @@ def selected_tables(snapshot: dict, objects, warnings: list) -> list:
     return chosen
 
 
-def generate_triggers(schema_project_path, objects=None, row_id_type=None, file_name=None) -> dict:
+@plugin_function(
+    "msmCoreExt.generateAuditLogTriggers",
+    shell=True,
+    cli=True,
+    msm={
+        "caption": "Generate audit log triggers",
+        "icon": "history",
+        "targets": ["project", "schema", "table"],
+        "objects": {"kinds": ["tables"], "default": "all"},
+        "parameters": {
+            "row_id_type": {"caption": "Row id type", "choices": list(audit_log.ROW_ID_TYPES)},
+            "file_name": {"caption": "Breakout file"},
+        },
+    },
+)
+def generate_audit_log_triggers(schema_project_path, objects=None, row_id_type=None, file_name=None):
+    """Generates the audit log triggers of an MSM schema project.
+
+    Creates the audit_log table where the schema has none, then writes an
+    AFTER INSERT, AFTER UPDATE and AFTER DELETE trigger for each audited
+    table into a breakout file of Section 150, which the extension owns and
+    writes again on every run. Each trigger logs the table, the kind of
+    change, the old and the new row as JSON, the row's id, the session user
+    and the time. A table whose comment contains no_audit_log is never
+    audited.
+
+    Args:
+        schema_project_path (str): The path to the schema project.
+        objects (dict): The tables to audit, {"tables": [names]}, in the
+            order their triggers are written. Defaults to every table.
+        row_id_type (str): The type of the row id columns of a new audit_log
+            table: UUID, BIGINT or VARCHAR(255). An existing table keeps
+            its own. Defaults to UUID.
+        file_name (str): The breakout file in development/sections. Defaults
+            to the file of the last run, else 150-50_audit_log_triggers.sql.
+
+    Returns:
+        A message, the warnings and the tables audited.
+    """
     api = _api()
     warnings = []
     if row_id_type is not None and row_id_type not in audit_log.ROW_ID_TYPES:

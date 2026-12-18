@@ -34,7 +34,7 @@ to write one.
   parameters; no `*args` and no positional-only parameters. A broken
   extension is listed under `problems` and never raises.
   `_offered_and_problems()` reads the registry once per request. The id is
-  the fully qualified name, e.g. `msmAuditLog.generateTriggers`.
+  the fully qualified name, e.g. `msmCoreExt.generateAuditLogTriggers`.
 - **Run** (`run_extension`, `@changes_project`: holds the project lock and
   moves the copyright years once). It checks the arguments
   (`Extension.arguments`: kinds, types, choices, required), runs the
@@ -126,11 +126,46 @@ to write one.
     come from the loaded plugins); a plugin installed later needs a server
     restart.
 
-## The audit log extension (`extensions/msm_audit_log_plugin/`)
+## The core extensions (`extensions/msm_core_extensions_plugin/`)
+
+- **A collection that ships by default** (user decision): class `msmCoreExt`
+  in `init.py`, one module per extension that carries its own
+  `@plugin_function` (init.py imports them after the msm= check);
+  `common.api()` imports `extension_api` at call time. New useful
+  extensions go here. Selections go through `extension_api.select_objects`.
+- **`exportSchemaOverview`** (`schema_overview.py`): Markdown or HTML of the
+  objects by kind, each with its COMMENT, the comment lines above its
+  statement, columns,
+  indexes, FKs, routine parameters, trigger/event facts, and its statement
+  from `extension_api.get_object_sql`. `directory` is required and has
+  `input: "directory"`: `Extension.arguments` resolves such a parameter
+  (`directory_path`: `~`, relative = the project folder's) and lastRun keeps
+  the raw value. The HTML is one file:
+  `icons/*.svg` (the VS Code extension's MSM view icons, minified) as CSS
+  data URIs, `<details>` per statement, filter and expand/collapse-all JS,
+  `prefers-color-scheme` dark theme. It writes nothing into the project.
+- **`get_object_sql`** cuts the statement by the snapshot object's `range`
+  (UTF-16 positions, `source.position_offset`) in its file
+  (`editing.object_file`), read through `source.read_include` and cached per
+  file while unchanged. The comment is the run of line comments
+  (`statements._is_comment_line`) and /* */ blocks right above, up to a
+  blank line; blank, DELIMITER and the object's `DROP ... IF EXISTS` lines
+  in between are passed over, as msm's placement does. It never goes above
+  the floor placement uses: the section banner (`script_format.find_banners`)
+  in the script, the header an include's SOURCE slice leaves out
+  (`source.directive_slices`). msm's object banner (`statements.banner`,
+  also `-- CREATE PROCEDURE \`x\`` and Workbench's `-- Table \`x\``) is
+  dropped with its rules, and a comment under a rule line a blank line
+  apart is a group heading (`-- CREATE PROCEDUREs`), not the object's. On
+  the MRS project only the real doc comments remain.
+- **`colorFigures`** (`figure_colors.py`): `set_figure` color on the
+  selected figure ids.
+
+### The audit log triggers
 
 - It is a port of the GRT script. `audit_log.py` is pure code that takes
-  snapshot dicts, so it is testable without lsp. `extension.py` holds the
-  run, and `init.py` holds the `@plugin_function("msmAuditLog.generateTriggers",
+  snapshot dicts, so it is testable without lsp. `audit_log_triggers.py`
+  holds the run, and `init.py` the `@plugin_function("msmCoreExt.generateAuditLogTriggers",
   msm={...})`, with targets project/schema/table and `objects` {kinds
   [tables], default all}.
 - Every selected table gets 3 triggers, `<table>_AFTER_{INSERT,UPDATE,DELETE}_AUDIT_LOG`,
@@ -163,35 +198,35 @@ to write one.
 - `lib/extension_api.py`: what extensions call, the diagram calls too.
 - `extension_functions.py`: shell `msm.listExtensions`, `msm.runExtension`
   (`objects`, `object`, `options`, `options_file`, `lsp_path`).
-- `extensions/msm_audit_log_plugin/`: `init.py`, `extension.py`,
-  `audit_log.py`, `README.md`.
+- `extensions/msm_core_extensions_plugin/`: `init.py`, `common.py`,
+  `audit_log.py` + `audit_log_triggers.py`, `schema_overview.py` +
+  `icons/`, `figure_colors.py`, `README.md` (the collection's list).
 - `tests/unit/test_extensions.py`: definitions, listing, runs, `lastRun` and
   stale, generated parts (new, included, released drops), placement, audit
-  rules, and the MRS byte-for-byte test.
+  rules, the MRS byte-for-byte test, `get_object_sql`, the overview and
+  the figure colours.
 - `docs/extensions.md` (authors), `docs/plans/extensions.md` (decisions, PRs,
   the wizard contract).
 
 ## Next steps
 
 1. MRS metadata project in mariadb-shell, after a shell release with `msm=`:
-   run the extension once to store `lastRun` and `state.file`, remove
+   run `msmCoreExt.generateAuditLogTriggers` once to store `lastRun` and
+   `state.file`, remove
    `development/wb/Audit_Log_Triggers_grt.py`, and take the project's
    one-time move of the snapshot into `schema_definition.json` with it. This
    keeps the project's versions (memory: project updates keep versions).
 2. Automatic re-runs of stale extensions, for example before
    `prepareRelease`. For now there is only the `stale` hint (user decision
    2026-12-17).
-3. The VS Code extension's MSM Extension wizard (vscode-extension
-   repository): the puzzle-piece action on tree items and diagram figures,
-   shown only where an installed extension targets the item's kind, over
-   the contract in `docs/plans/extensions.md`.
+3. More useful extensions for the `msmCoreExt` collection.
 4. Possibly: refuse rename/replace edits of objects inside a generated file
    (today placement only skips them as anchors).
 
 ## Gotchas
 
 - **The shell needs `msm=` in its registrar.** On an older shell,
-  `@plugin_function(..., msm=...)` raises a TypeError. The bundled audit
+  `@plugin_function(..., msm=...)` raises a TypeError. The bundled core
   plugin checks for the parameter and raises ImportError, so it is skipped
   and msm itself still loads. Tests need a shell build with the new
   registrar: after pulling mariadb-shell, build its `python_extensions`
