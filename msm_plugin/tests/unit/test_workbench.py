@@ -406,6 +406,8 @@ def test_diagram_names_are_made_unique(tmp_path):
     model = workbench.read_model(write_mwb(tmp_path / "shop.mwb", document))
     documents, _ = workbench.diagram_documents(model, model.schema())
     names = [d["name"] for d in documents]
+    # Workbench's cards show their indexes
+    assert all(d["showIndexes"] is True and "showForeignKeys" not in d for d in documents)
     assert names[0] == "schema_definition (2)"
     assert len(set(names)) == len(names) == 4
     assert names[1:3] == ["Shop", "Shop (2)"]

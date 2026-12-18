@@ -781,7 +781,8 @@ def diagram_documents(model: Model, schema: dict) -> tuple:
     Table, view and routine group figures of the schema's objects are kept,
     with notes and images (each picture embedded as a data URL); other
     schemas' objects and other kinds are left out. Figures on a layer keep
-    positions relative to it, as Workbench has them.
+    positions relative to it, as Workbench has them. Each diagram shows the
+    table cards' Indexes section, as Workbench does.
 
     Returns:
         The documents, and warnings on what was left out.
@@ -880,6 +881,9 @@ def _diagram_documents(model: Model, schema_ids: dict, archive) -> tuple:
             "width": float(diagram.get("width", 0)),
             "height": float(diagram.get("height", 0)),
             "zoom": float(diagram.get("zoom", 1)),
+            # Workbench's table cards have an Indexes section (and no
+            # Foreign Keys one): the imported heights count it
+            "showIndexes": True,
             "layers": layers,
             "figures": figures,
             "connections": connections,
