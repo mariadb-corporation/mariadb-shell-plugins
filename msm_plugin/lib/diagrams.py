@@ -939,7 +939,10 @@ DEFAULT_PAGE_SETTINGS = {
 def page_settings(document: Optional[dict]) -> dict:
     """The diagram's page settings, DEFAULT_PAGE_SETTINGS for what it leaves
     out (check_page_settings tells whether the rest is right)."""
-    settings = (document or {}).get("pageSettings")
+    return _with_page_defaults((document or {}).get("pageSettings"))
+
+
+def _with_page_defaults(settings) -> dict:
     settings = settings if isinstance(settings, dict) else {}
     return {key: settings.get(key, default) for key, default in DEFAULT_PAGE_SETTINGS.items()}
 
@@ -953,7 +956,7 @@ def check_page_settings(settings) -> None:
     """
     if not isinstance(settings, dict):
         raise ValueError("pageSettings has to be an object.")
-    full = page_settings({"pageSettings": settings})
+    full = _with_page_defaults(settings)
     if full["paper"] not in PAPER_SIZES:
         raise ValueError(f"pageSettings' paper has to be one of {', '.join(PAPER_SIZES)}.")
     if full["orientation"] not in PAGE_ORIENTATIONS:
@@ -987,11 +990,21 @@ def printable_size(document: Optional[dict]) -> tuple:
 def page_count(document: dict) -> tuple:
     """The diagram's pages, (across, down), as its width and height give
     them: rounded, at least 1."""
+    return _page_count((document.get("width"), document.get("height")), document, round)
+
+
+def _page_count(sizes: tuple, document: dict, whole: Callable) -> tuple:
+    """The pages (across, down) that sizes take on the diagram's pages, made
+    whole by whole (round, or _ceil to cover them), at least 1."""
     return tuple(
-        max(1, round(size / page)) if is_number(size) else 1
-        for size, page in zip((document.get("width"), document.get("height")),
-                              printable_size(document))
+        max(1, whole(size / page)) if is_number(size) else 1
+        for size, page in zip(sizes, printable_size(document))
     )
+
+
+def _ceil(pages: float) -> int:
+    """Whole pages that cover a size, a float's error left aside."""
+    return math.ceil(pages - 1e-9)
 
 
 def set_page_count(document: dict, across: int, down: int) -> None:
@@ -1007,8 +1020,7 @@ def pages_needed(document: dict, boxes: list, margin: float) -> tuple:
         return 1, 1
     right = max(box[2] for box in boxes) + margin
     bottom = max(box[3] for box in boxes) + margin
-    return tuple(_pages(extent, page) for extent, page in zip((right, bottom),
-                                                              printable_size(document)))
+    return _page_count((right, bottom), document, _ceil)
 
 
 def grow_page(diagram: dict, boxes: list, margin: float) -> None:
@@ -1016,17 +1028,8 @@ def grow_page(diagram: dict, boxes: list, margin: float) -> None:
     cover boxes ((left, top, right, bottom) on the page) with a margin; it
     never shrinks, and a size between whole pages, as one stored before
     them, is rounded up."""
-    needed = pages_needed(diagram, boxes, margin)
-    have = (
-        _pages(size, page) for size, page in zip((diagram.get("width"), diagram.get("height")),
-                                                 printable_size(diagram))
-    )
-    set_page_count(diagram, *(max(pages) for pages in zip(have, needed)))
-
-
-def _pages(size, page: float) -> int:
-    """The whole pages a size needs, at least 1."""
-    return max(1, math.ceil(size / page - 1e-9)) if is_number(size) else 1
+    have = _page_count((diagram.get("width"), diagram.get("height")), diagram, _ceil)
+    set_page_count(diagram, *map(max, have, pages_needed(diagram, boxes, margin)))
 
 
 def footprint(figure: dict) -> tuple:

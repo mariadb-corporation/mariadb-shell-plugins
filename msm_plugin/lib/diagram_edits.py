@@ -81,7 +81,12 @@ _NEEDS_ONE_MORE = {"resize_figure", "set_figure", "set_layer", "set_connection",
 
 
 class EditError(ValueError):
-    """An edit that cannot be applied; the message names it."""
+    """An edit that cannot be applied; the message names it. reason is
+    what is wrong, without the edit's number and op apply_edits puts first."""
+
+    def __init__(self, message: str, reason: Optional[str] = None):
+        super().__init__(message)
+        self.reason = message if reason is None else reason
 
 
 def apply_edits(document: dict, edits, schema_name: Optional[str],
@@ -131,7 +136,7 @@ def apply_edits(document: dict, edits, schema_name: Optional[str],
                 raise EditError(f"give at least one of {', '.join(sorted(may))}.")
             getattr(diagram, op)(edit)
         except EditError as e:
-            raise EditError(f"Edit {number} ({op or 'no op'}): {e}") from None
+            raise EditError(f"Edit {number} ({op or 'no op'}): {e}", e.reason) from None
     diagram.grow_page()
     return diagram.document, diagram.changes()
 

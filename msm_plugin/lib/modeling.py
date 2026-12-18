@@ -1933,14 +1933,12 @@ def create_diagram(
                 diagram, [{**setup, "op": "set_diagram"}], document.get("schema")
             )
         except diagram_edits.EditError as e:
-            raise ValueError("setup: " + str(e).split(": ", 1)[-1]) from None
+            raise ValueError(f"setup: {e.reason}") from None
     names = [table["name"] for table in document["tables"]] if tables is None else list(tables)
     _fill(
         diagram, document, names, False, referenced,
         views=views, routines=routines, events=events, sequences=sequences,
     )
-    # Whole pages, 1 x 1 at least, also for a diagram without figures
-    diagrams.grow_page(diagram, [], layout.MARGIN)
     rows.append({"name": name, "format": diagrams.DIAGRAM_FORMAT, "document": diagram})
     return {
         "name": name,
