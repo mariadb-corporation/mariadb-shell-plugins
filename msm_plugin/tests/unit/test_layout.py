@@ -26,6 +26,7 @@ createSchemaDiagram / layoutSchemaDiagram."""
 
 import pytest
 
+from msm_plugin import modeling as msm_modeling
 from msm_plugin.lib import diagrams, layout, management, modeling
 from msm_plugin.tests.unit import helpers
 # The project, its tables and a diagram of them, as the diagram tests have them.
@@ -291,6 +292,26 @@ def test_a_toggled_section_sizes_the_figure_again(project):
     modeling.edit_diagram(project, "Main", [{"op": "set_figure", "figure": "customer", "color": "#00AA00"}])
     assert customer()["height"] == 250
     assert set_customer(indicesExpanded=False) == 250
+
+
+@needs_lsp
+def test_a_new_diagram_takes_its_setup(project):
+    # Through the shell's action, as msm.edit_schema_diagram takes it
+    msm_modeling.edit_schema_diagram("create", "Pages", schema_project_path=project, setup={
+        "pageSettings": {"paper": "A3", "orientation": "landscape"},
+        "pages": {"horizontal": 2, "vertical": 1}, "description": "Two pages", "showIndexes": True,
+    })
+    document = diagram_document(project, "Pages")
+    assert document["pageSettings"] == {"paper": "A3", "orientation": "landscape"}
+    assert diagrams.page_count(document) == (2, 1)
+    assert document["width"] == pytest.approx(2 * diagrams.printable_size(document)[0])
+    assert (document["description"], document["showIndexes"]) == ("Two pages", True)
+    customer = next(f for f in document["figures"] if f.get("table") == "customer")
+    assert customer["height"] == 30 + 8 + 16 + 2 * 18 + 6 + 16 + 8  # the closed indexes
+    with pytest.raises(ValueError, match="^setup: pageSettings' paper has to be one of"):
+        modeling.create_diagram(project, "Wrong", setup={"pageSettings": {"paper": "B5"}})
+    with pytest.raises(ValueError, match="^setup: zoom does not go with it"):
+        modeling.create_diagram(project, "Wrong", setup={"zoom": 2})
 
 
 @needs_lsp

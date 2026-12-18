@@ -75,7 +75,7 @@ _OPS = {
     "remove_layer": ({"layer"}, set()),
     "put_on_layer": ({"figures", "layer"}, set()),
     "set_connection": ({"table", "foreignKey"}, set(_CONNECTION_MEMBERS)),
-    "set_diagram": (set(), set(diagrams.DIAGRAM_OPTIONS)),
+    "set_diagram": (set(), set(diagrams.DIAGRAM_OPTIONS) | {"pageSettings", "pages", "description"}),
 }
 _NEEDS_ONE_MORE = {"resize_figure", "set_figure", "set_layer", "set_connection", "set_diagram"}
 
@@ -325,12 +325,14 @@ class _Diagram:
             self._mark("layer", layer.get("id"), "changed")
         self.place(figure, *position)
 
-    def grow_page(self) -> None:
-        if not self._changed:
-            return
+    def boxes(self) -> list:
+        """What the page has to cover: the placed figures and the layers."""
         boxes = [self.box(figure) for figure in self.figures if _placed(figure)]
-        boxes += [box for box in map(diagrams.layer_box, self.layers) if box]
-        diagrams.grow_page(self.document, boxes, layout.MARGIN)
+        return boxes + [box for box in map(diagrams.layer_box, self.layers) if box]
+
+    def grow_page(self) -> None:
+        if self._changed:
+            diagrams.grow_page(self.document, self.boxes(), layout.MARGIN)
 
     # --- The ops ----------------------------------------------------------------
 
@@ -382,11 +384,43 @@ class _Diagram:
             self._resized(figure)
 
     def set_diagram(self, edit: dict) -> None:
+        document = self.document
+        if "description" in edit:
+            description = _typed("description", edit["description"], str)
+            if description:
+                document["description"] = description
+            else:
+                document.pop("description", None)
+        if "pageSettings" in edit:
+            settings = edit["pageSettings"]
+            try:
+                diagrams.check_page_settings(settings)
+            except ValueError as e:
+                raise EditError(str(e)) from None
+            # As many pages as before, of the new size; grow_page adds any
+            # the figures need
+            pages = diagrams.page_count(document)
+            document["pageSettings"] = copy.deepcopy(settings)
+            diagrams.set_page_count(document, *pages)
+        self._mark("diagram", document.get("name"), "changed")
+        self._set_options(edit)
+        if "pages" in edit:
+            pages = _page_count(edit["pages"], diagrams.page_count(document))
+            needed = diagrams.pages_needed(document, self.boxes(), layout.MARGIN)
+            if pages[0] < needed[0] or pages[1] < needed[1]:
+                raise EditError(
+                    f"{pages[0]} x {pages[1]} pages would cut figures off: they need at least "
+                    f"{needed[0]} across and {needed[1]} down."
+                )
+            diagrams.set_page_count(document, *pages)
+
+    def _set_options(self, edit: dict) -> None:
+        """Sets the diagram options the edit gives and sizes every figure for
+        them where they changed."""
         before = diagrams.diagram_options(self.document)
         for option in diagrams.DIAGRAM_OPTIONS:
             if option in edit:
                 self.document[option] = _typed(option, edit[option], bool)
-        self._mark("diagram", self.document.get("name"), "changed")
         options = diagrams.diagram_options(self.document)
         if options == before:
             return
@@ -572,6 +606,20 @@ def _find(items: list, ref, label, what: str, named_by: str) -> dict:
 
 def _section_flags(figure: dict) -> tuple:
     return tuple(figure.get(flag) for flag in diagrams.SECTION_FLAGS)
+
+
+def _page_count(pages, have: tuple) -> tuple:
+    """An edit's pages, {horizontal, vertical}, as (across, down); one it
+    leaves out stays as the diagram has it."""
+    if not isinstance(pages, dict) or not pages or set(pages) - {"horizontal", "vertical"}:
+        raise EditError("pages has to be {horizontal, vertical}, each a number of pages.")
+    count = []
+    for key, current in zip(("horizontal", "vertical"), have):
+        value = pages.get(key, current)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise EditError(f"pages' {key} has to be a whole number, 1 or more.")
+        count.append(value)
+    return tuple(count)
 
 
 def _placed(figure: dict) -> bool:

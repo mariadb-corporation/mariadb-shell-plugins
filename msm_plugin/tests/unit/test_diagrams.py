@@ -278,6 +278,47 @@ def test_a_diagram_is_checked():
             diagrams.validate_diagram({**diagram(), **change})
 
 
+def test_a_diagram_is_on_whole_pages():
+    # Workbench's A4 portrait page: (210 - 2 x 6.35) x 5 by (297 - 6.35 - 14.46) x 5
+    a4 = diagrams.printable_size({})
+    assert a4 == pytest.approx((986.5, 1380.95))
+    landscape = {"pageSettings": {"orientation": "landscape"}}
+    assert diagrams.printable_size(landscape) == pytest.approx((1421.5, 945.95))
+    letter = {"pageSettings": {"paper": "Letter", "marginLeft": 0, "marginRight": 0, "scale": 2}}
+    assert diagrams.printable_size(letter)[0] == 432
+    # Grown to whole pages that cover the boxes with the margin, never shrinking
+    document = {}
+    diagrams.grow_page(document, [], 40)
+    assert (document["width"], document["height"]) == pytest.approx(a4)
+    diagrams.grow_page(document, [(0, 0, 1000, 100)], 40)
+    assert diagrams.page_count(document) == (2, 1)
+    assert document["width"] == pytest.approx(2 * 986.5)
+    diagrams.grow_page(document, [(0, 0, 10, 10)], 40)
+    assert diagrams.page_count(document) == (2, 1)
+    # A size stored between whole pages is rounded up
+    document = {"width": 1500.0, "height": 1400.0}
+    diagrams.grow_page(document, [], 40)
+    assert diagrams.page_count(document) == (2, 2)
+    assert diagrams.pages_needed({}, [(0, 0, 1900, 1400)], 40) == (2, 2)
+
+
+def test_page_settings_are_checked():
+    diagrams.check_page_settings({})
+    diagrams.check_page_settings({"paper": "Legal", "orientation": "landscape", "future": 1})
+    for settings, message in (
+        ([], "an object"),
+        ({"paper": "B5"}, "paper has to be one of A3, A4"),
+        ({"orientation": "sideways"}, "orientation"),
+        ({"marginTop": -1}, "marginTop has to be a number"),
+        ({"scale": 0}, "scale has to be a positive number"),
+        ({"marginLeft": 150, "marginRight": 150}, "leave nothing of the paper"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            diagrams.check_page_settings(settings)
+    with pytest.raises(ValueError, match="paper"):
+        diagrams.validate_diagram({**diagram(), "pageSettings": {"paper": "B5"}})
+
+
 def test_foreign_keys_get_what_a_diagram_draws_them_with():
     outline = {
         "format": 1,
@@ -1097,7 +1138,10 @@ def test_an_upright_table_is_laid_out_by_its_footprint():
     (up,) = document["figures"]
     # Sized as a card, laid out by what it covers
     assert up["height"] > diagrams.UPRIGHT_DEPTH
-    assert document["height"] == up["top"] + diagrams.UPRIGHT_DEPTH + layout.MARGIN
+    # One page covers the footprint and the margin
+    assert document["height"] == pytest.approx(diagrams.printable_size(document)[1])
+    assert diagrams.pages_needed(
+        document, [(0, 0, 0, up["top"] + diagrams.UPRIGHT_DEPTH)], layout.MARGIN) == (1, 1)
 
 
 @needs_lsp

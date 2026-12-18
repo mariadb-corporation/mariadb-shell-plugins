@@ -85,9 +85,13 @@ def test_a_figure_moved_off_its_layer_grows_the_layer():
 
 def test_the_page_grows_and_never_shrinks():
     document, _ = edit(diagram(), {"op": "move_figures", "figures": ["orders"], "dx": 3000, "dy": 0})
-    assert document["width"] == 20 + 200 + 3000 + 160 + 40
+    # Whole pages: 4 of 986.5 cover the figure's right edge and the margin
+    page = diagrams.printable_size({})[0]
+    assert document["width"] == pytest.approx(4 * page)
+    assert document["width"] >= 20 + 200 + 3000 + 160 + 40
     document, _ = edit(diagram(), {"op": "move_figures", "figures": ["orders"], "dx": -100, "dy": 0})
-    assert document["width"] == 2000
+    # 2000, stored between pages, is rounded up, never down
+    assert document["width"] == pytest.approx(3 * page)
 
 
 def test_a_resized_figure_is_sized_by_hand():
@@ -148,6 +152,41 @@ def test_set_diagram_changes_the_options_and_sizes_every_figure():
         edit(diagram(), {"op": "set_diagram", "showIndexes": 1})
     with pytest.raises(ValueError, match="give at least one of"):
         edit(diagram(), {"op": "set_diagram"})
+
+
+def test_set_diagram_sets_the_pages_and_the_description():
+    a4 = diagrams.printable_size({})
+    document, changed = edit(diagram(), {"op": "set_diagram", "pages": {"horizontal": 1, "vertical": 1},
+                                         "description": "The shop"})
+    assert (document["width"], document["height"]) == pytest.approx(a4)
+    assert document["description"] == "The shop"
+    assert changed == [{"type": "diagram", "id": "Main", "action": "changed"}]
+    document, _ = edit(document, {"op": "set_diagram", "description": "", "pages": {"horizontal": 3}})
+    assert "description" not in document
+    assert diagrams.page_count(document) == (3, 1)
+    # Other paper keeps the number of pages
+    document, _ = edit(document, {"op": "set_diagram", "pageSettings": {"orientation": "landscape"}})
+    assert document["pageSettings"] == {"orientation": "landscape"}
+    assert diagrams.page_count(document) == (3, 1)
+    assert document["width"] == pytest.approx(3 * 1421.5)
+    # Too few pages for the figures: the message names the fewest
+    far = diagram()
+    far["figures"][1]["left"] = 1500.0
+    with pytest.raises(ValueError, match="1 x 1 pages would cut figures off: they need at least "
+                                         "2 across and 1 down"):
+        edit(far, {"op": "set_diagram", "pages": {"horizontal": 1, "vertical": 1}})
+    for pages in ({"horizontal": 0}, {"vertical": 1.5}, {"horizontal": True}, {"across": 2}, {}):
+        with pytest.raises(ValueError, match="pages"):
+            edit(diagram(), {"op": "set_diagram", "pages": pages})
+    with pytest.raises(ValueError, match="paper has to be one of"):
+        edit(diagram(), {"op": "set_diagram", "pageSettings": {"paper": "B5"}})
+
+
+def test_a_moved_figure_grows_the_page_a_page_at_a_time():
+    document, _ = edit(diagram(), {"op": "set_diagram", "pages": {"horizontal": 1, "vertical": 1}})
+    document, _ = edit(document, {"op": "move_figures", "figures": ["orders"], "left": 950, "top": 20})
+    assert diagrams.page_count(document) == (2, 1)
+    assert document["width"] == pytest.approx(2 * diagrams.printable_size({})[0])
 
 
 def test_removed_figures_take_their_connections_and_layer_places_along():

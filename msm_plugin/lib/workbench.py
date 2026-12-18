@@ -775,6 +775,39 @@ def _convert_figure(model: Model, figure: dict, schema_ids: dict, archive, budge
     return None
 
 
+# Workbench's paper types (app.PaperType ids) msm knows, by msm's paper
+_WORKBENCH_PAPERS = {
+    f"com.mysql.wb.papertype.{paper.lower()}": paper for paper in diagrams.PAPER_SIZES
+}
+
+
+def page_settings(model: Model) -> tuple:
+    """The model's page settings (app.PageSettings) as a diagram's
+    pageSettings, or None where it has none msm takes; and a warning where
+    it leaves them out."""
+    settings = (model.document or {}).get("pageSettings")
+    if not isinstance(settings, dict):
+        return None, None
+    paper_type = settings.get("paperType")
+    if isinstance(paper_type, dict):
+        paper_type = paper_type.get("_id")
+    paper = _WORKBENCH_PAPERS.get(str(paper_type or "").lower())
+    if paper is None:
+        return None, (
+            f"The model's paper `{paper_type}` is none msm knows "
+            f"({', '.join(diagrams.PAPER_SIZES)}): the diagrams get A4 portrait pages."
+        )
+    result = {"paper": paper}
+    for key in diagrams.DEFAULT_PAGE_SETTINGS:
+        if key != "paper" and key in settings:
+            result[key] = settings[key]
+    try:
+        diagrams.check_page_settings(result)
+    except ValueError as e:
+        return None, f"The model's page settings are left out: {e}"
+    return result, None
+
+
 def diagram_documents(model: Model, schema: dict) -> tuple:
     """The model's EER diagrams as msm-diagram/1 documents.
 
@@ -782,7 +815,8 @@ def diagram_documents(model: Model, schema: dict) -> tuple:
     with notes and images (each picture embedded as a data URL); other
     schemas' objects and other kinds are left out. Figures on a layer keep
     positions relative to it, as Workbench has them. Each diagram shows the
-    table cards' Indexes section, as Workbench does.
+    table cards' Indexes section, as Workbench does, and gets the model's
+    page settings (page_settings).
 
     Returns:
         The documents, and warnings on what was left out.
@@ -804,6 +838,9 @@ def diagram_documents(model: Model, schema: dict) -> tuple:
 
 def _diagram_documents(model: Model, schema_ids: dict, archive) -> tuple:
     documents, warnings = [], []
+    pages, warning = page_settings(model)
+    if warning:
+        warnings.append(warning)
     for diagram in model.physical_model.get("diagrams", []):
         diagram_name = diagram.get("name") or "Diagram"
         root_layer = model.objects.get(diagram.get("rootLayer"))
@@ -884,6 +921,7 @@ def _diagram_documents(model: Model, schema_ids: dict, archive) -> tuple:
             # Workbench's table cards have an Indexes section (and no
             # Foreign Keys one): the imported heights count it
             "showIndexes": True,
+            **({"pageSettings": dict(pages)} if pages else {}),
             "layers": layers,
             "figures": figures,
             "connections": connections,

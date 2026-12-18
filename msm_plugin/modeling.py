@@ -551,6 +551,11 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
         referenced (dict): Tables, views and sequences of the schemas the project references
             (schemaDependencies in msm.project.json) to show, by schema, for example
             {"sakila": ["film", "language"]}. Defaults to none.
+        setup (dict): The diagram's settings: pageSettings (paper A3, A4, A5, Letter, Legal or
+            Tabloid, orientation portrait or landscape, marginLeft, marginTop, marginRight and
+            marginBottom in mm, scale in diagram units per mm; A4 portrait by default), pages
+            ({"horizontal": n, "vertical": m}, 1 x 1 by default, more where the figures need
+            them), description, and showIndexes, showForeignKeys and showSectionNames.
         schema_project_path (str): The path to the schema project. Defaults to the working directory.
         lsp_path (str): The mariadb-lsp binary or its folder. By default it is looked for next to
             the shell, on the PATH and in ~/.local/bin.
@@ -569,6 +574,7 @@ def create_schema_diagram(name: str, **kwargs) -> dict:
         events=kwargs.get("events"),
         sequences=kwargs.get("sequences"),
         referenced=_plain(kwargs.get("referenced")),
+        setup=_plain(kwargs.get("setup")),
     )
     if lib.core.get_interactive_default():
         print(
@@ -646,7 +652,7 @@ def layout_schema_diagram(name: str, **kwargs) -> dict:
 # take besides
 _OBJECTS = {"tables", "views", "routines", "events", "sequences", "referenced"}
 _DIAGRAM_ACTIONS = {
-    "create": ({"name"}, _OBJECTS),
+    "create": ({"name"}, _OBJECTS | {"setup"}),
     "layout": ({"name"}, _OBJECTS | {"keep_placed"}),
     "set": ({"document"}, {"base_hash"}),
     "edit": ({"name", "edits"}, {"base_hash"}),
@@ -686,9 +692,10 @@ def _edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
     lsp_path = kwargs.pop("lsp_path", None)
     kwargs.pop("schema_project_path", None)
     given = {key: value for key, value in kwargs.items() if value is not None}
-    if "referenced" in given:
-        # The shell's dictionary and arrays, which the lib checks as Python's
-        given["referenced"] = _plain(given["referenced"])
+    for member in ("referenced", "setup"):
+        if member in given:
+            # The shell's dictionary and arrays, which the lib checks as Python's
+            given[member] = _plain(given[member])
     if name is not None:
         if action == "set":
             raise ValueError(
@@ -712,7 +719,7 @@ def _edit_schema_diagram(action: str, name: str = None, **kwargs) -> dict:
     if action == "create":
         return modeling.create_diagram(
             project, name, given.pop("tables", None), lsp_path,
-            **{key: given.get(key) for key in _OBJECTS - {"tables"}},
+            **{key: given.get(key) for key in _OBJECTS - {"tables"}}, setup=given.get("setup"),
         )
     if action == "layout":
         return modeling.layout_diagram(
