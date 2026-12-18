@@ -175,6 +175,20 @@ def test_set_diagram_sets_the_pages_and_the_description():
     with pytest.raises(ValueError, match="1 x 1 pages would cut figures off: they need at least "
                                          "2 across and 1 down"):
         edit(far, {"op": "set_diagram", "pages": {"horizontal": 1, "vertical": 1}})
+    # A size stored before pages, 1.4 across: the count left out covers it
+    far["width"] = 1.4 * diagrams.printable_size({})[0]
+    document, _ = edit(far, {"op": "set_diagram", "pages": {"vertical": 2}})
+    assert diagrams.page_count(document) == (2, 2)
+    with pytest.raises(ValueError, match="paper has to be one of"):
+        edit(diagram(), {"op": "set_diagram", "pageSettings": {"paper": ["A4"]}})
+    # Stored settings msm would refuse count as the default ones
+    stored = diagram()
+    stored["pageSettings"] = {"paper": "B5", "scale": 0}
+    document, _ = edit(stored, {"op": "set_diagram", "description": "x"})
+    assert diagrams.printable_size(document) == diagrams.printable_size({})
+    for margin in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="marginLeft"):
+            edit(diagram(), {"op": "set_diagram", "pageSettings": {"marginLeft": margin}})
     for pages in ({"horizontal": 0}, {"vertical": 1.5}, {"horizontal": True}, {"across": 2}, {}):
         with pytest.raises(ValueError, match="pages"):
             edit(diagram(), {"op": "set_diagram", "pages": pages})

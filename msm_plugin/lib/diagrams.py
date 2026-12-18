@@ -957,18 +957,22 @@ def check_page_settings(settings) -> None:
     if not isinstance(settings, dict):
         raise ValueError("pageSettings has to be an object.")
     full = _with_page_defaults(settings)
-    if full["paper"] not in PAPER_SIZES:
+    if not isinstance(full["paper"], str) or full["paper"] not in PAPER_SIZES:
         raise ValueError(f"pageSettings' paper has to be one of {', '.join(PAPER_SIZES)}.")
     if full["orientation"] not in PAGE_ORIENTATIONS:
         raise ValueError(
             f"pageSettings' orientation has to be one of {', '.join(PAGE_ORIENTATIONS)}.")
     for margin in _PAGE_MARGINS:
-        if not is_number(full[margin]) or full[margin] < 0:
+        if not _is_finite(full[margin]) or full[margin] < 0:
             raise ValueError(f"pageSettings' {margin} has to be a number of mm, 0 or more.")
-    if not is_number(full["scale"]) or full["scale"] <= 0:
+    if not _is_finite(full["scale"]) or full["scale"] <= 0:
         raise ValueError("pageSettings' scale has to be a positive number.")
     if min(_printable(full)) <= 0:
         raise ValueError("pageSettings' margins leave nothing of the paper to print on.")
+
+
+def _is_finite(value) -> bool:
+    return is_number(value) and math.isfinite(value)
 
 
 def _printable(settings: dict) -> tuple:
@@ -983,14 +987,28 @@ def _printable(settings: dict) -> tuple:
 
 def printable_size(document: Optional[dict]) -> tuple:
     """The (width, height) of a page's printable area in diagram units: the
-    pages tile the diagram from its top left corner."""
-    return _printable(page_settings(document))
+    pages tile the diagram from its top left corner. Settings
+    check_page_settings refuses, as a hand-edited project file may store,
+    count as DEFAULT_PAGE_SETTINGS."""
+    settings = page_settings(document)
+    try:
+        check_page_settings(settings)
+    except ValueError:
+        settings = DEFAULT_PAGE_SETTINGS
+    return _printable(settings)
 
 
 def page_count(document: dict) -> tuple:
     """The diagram's pages, (across, down), as its width and height give
     them: rounded, at least 1."""
     return _page_count((document.get("width"), document.get("height")), document, round)
+
+
+def pages_covered(document: dict) -> tuple:
+    """The whole pages, (across, down), the diagram's width and height
+    cover: a size between whole pages, as one stored before them, rounded
+    up; at least 1."""
+    return _page_count((document.get("width"), document.get("height")), document, _ceil)
 
 
 def _page_count(sizes: tuple, document: dict, whole: Callable) -> tuple:
@@ -1028,8 +1046,7 @@ def grow_page(diagram: dict, boxes: list, margin: float) -> None:
     cover boxes ((left, top, right, bottom) on the page) with a margin; it
     never shrinks, and a size between whole pages, as one stored before
     them, is rounded up."""
-    have = _page_count((diagram.get("width"), diagram.get("height")), diagram, _ceil)
-    set_page_count(diagram, *map(max, have, pages_needed(diagram, boxes, margin)))
+    set_page_count(diagram, *map(max, pages_covered(diagram), pages_needed(diagram, boxes, margin)))
 
 
 def footprint(figure: dict) -> tuple:

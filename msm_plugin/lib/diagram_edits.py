@@ -410,7 +410,7 @@ class _Diagram:
         self._mark("diagram", document.get("name"), "changed")
         self._set_options(edit)
         if "pages" in edit:
-            pages = _page_count(edit["pages"], diagrams.page_count(document))
+            pages = _page_count(edit["pages"], diagrams.pages_covered(document))
             needed = diagrams.pages_needed(document, self.boxes(), layout.MARGIN)
             if pages[0] < needed[0] or pages[1] < needed[1]:
                 raise EditError(
