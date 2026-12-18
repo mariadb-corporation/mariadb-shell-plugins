@@ -1731,10 +1731,8 @@ def _size_figure(figure: dict, objects, options: dict, grow: bool = False,
     its schema in the title."""
     kind = diagrams.figure_kind(figure)
     title = diagrams.figure_label(figure, schema_name, objects)
-    width, height = layout.card_size(
-        title, kind.rows(objects), kind.sections(objects, figure, options), figure,
-        options["showSectionNames"] or not kind.optional_headings,
-    )
+    sections, headings = diagrams.card_body(kind, objects, figure, options)
+    width, height = layout.card_size(title, kind.rows(objects), sections, figure, headings)
     manual = figure.get("manualSizing") is True
     if not diagrams.is_number(figure.get("width")) or (grow and not manual and figure["width"] < width):
         figure["width"] = width

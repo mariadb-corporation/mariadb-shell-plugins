@@ -752,13 +752,12 @@ def diagram_options(document: Optional[dict]) -> dict:
     }
 
 
-def _table_sections(table: dict, figure: dict, options: Optional[dict] = None) -> list:
+def _table_sections(table: dict, figure: dict, options: dict) -> list:
     """The table card's sections, each (members, open): the columns and
     triggers open unless collapsed, the indexes and foreign keys open where
     expanded (Workbench's defaults, the triggers shown like the columns).
     The indexes and the foreign keys are there only where the diagram's
     options (diagram_options) show them."""
-    options = diagram_options(options)
     sections = [(len(table.get("columns", [])), figure.get("columnsExpanded") is not False)]
     if options["showIndexes"]:
         sections.append((len(table.get("indexes", [])), figure.get("indicesExpanded") is True))
@@ -789,11 +788,10 @@ class FigureKind:
         rows: The card's rows for the object (or the objects), a text each.
         sections: Each section of the card, (members, open), for the
             object(s), the figure's flags and the diagram's options
-            (diagram_options): a section with members shows its heading,
-            and its rows where open; an empty one takes no room.
+            (diagram_options), see card_body.
         group_name: The name of the group figure msm adds (many only).
         optional_headings: Whether the diagram's showSectionNames applies
-            to the card; the others always show their headings.
+            to the card (card_body); the others always show their headings.
     """
 
     object: str
@@ -826,7 +824,7 @@ FIGURE_KINDS = {
     VIEW_FIGURE: FigureKind(
         "view", "view", "views", False, VIEW_FIGURE_COLOR,
         rows=lambda view: [str(column) for column in view.get("columns") or []],
-        sections=lambda view, figure, options=None: [
+        sections=lambda view, figure, options: [
             (len(view.get("columns") or []), figure.get("columnsExpanded") is not False)
         ],
         optional_headings=True,
@@ -834,19 +832,19 @@ FIGURE_KINDS = {
     ROUTINE_GROUP_FIGURE: FigureKind(
         "routine", "routines", "routines", True, ROUTINE_FIGURE_COLOR,
         rows=lambda routines: [routine_label(routine) for routine in routines],
-        sections=lambda routines, figure, options=None: [(len(routines), True)],
+        sections=lambda routines, figure, options: [(len(routines), True)],
         group_name=ROUTINE_GROUP_NAME,
     ),
     EVENT_GROUP_FIGURE: FigureKind(
         "event", "events", "events", True, EVENT_FIGURE_COLOR,
         rows=lambda events: [event_label(event) for event in events],
-        sections=lambda events, figure, options=None: [(len(events), True)],
+        sections=lambda events, figure, options: [(len(events), True)],
         group_name=EVENT_GROUP_NAME,
     ),
     SEQUENCE_FIGURE: FigureKind(
         "sequence", "sequence", "sequences", False, SEQUENCE_FIGURE_COLOR,
         rows=sequence_rows,
-        sections=lambda sequence, figure, options=None: [(len(sequence_rows(sequence)), True)],
+        sections=lambda sequence, figure, options: [(len(sequence_rows(sequence)), True)],
     ),
 }
 
@@ -855,6 +853,18 @@ def figure_type(figure: dict) -> str:
     """A figure's type: a table (the default), a view, a sequence, a group
     of routines or events, or something msm leaves alone."""
     return figure.get("type") or TABLE_FIGURE
+
+
+def card_body(kind: FigureKind, objects, figure: dict, options: Optional[dict]) -> tuple:
+    """What a card of this kind shows on a diagram with these options (see
+    diagram_options; the missing ones a new diagram's): (sections, headings),
+    each section (members, open) and headings whether they show. A section
+    with members shows its heading, and its rows where open; an empty one
+    takes no room. Without headings only the open sections with members
+    show."""
+    options = diagram_options(options)
+    return (kind.sections(objects, figure, options),
+            options["showSectionNames"] or not kind.optional_headings)
 
 
 def figure_kind(figure: dict) -> Optional[FigureKind]:

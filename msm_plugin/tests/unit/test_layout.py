@@ -190,7 +190,8 @@ def card_size(figure_type, objects, figure=None, title=None):
     """The size of a figure's card, as modeling sizes it: by the kind's rows and sections."""
     kind = diagrams.FIGURE_KINDS[figure_type]
     title = title if title is not None else objects.get("name", "")
-    return layout.card_size(title, kind.rows(objects), kind.sections(objects, figure or {}), figure)
+    sections, headings = diagrams.card_body(kind, objects, figure or {}, None)
+    return layout.card_size(title, kind.rows(objects), sections, figure, headings)
 
 
 def test_view_and_routine_cards_are_sized_like_table_cards():

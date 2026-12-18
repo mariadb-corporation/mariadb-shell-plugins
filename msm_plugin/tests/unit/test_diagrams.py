@@ -567,7 +567,8 @@ def test_a_sequence_card_shows_its_type_start_and_increment():
     assert rows({"name": "s", "type": "INT UNSIGNED", "start": "1000", "increment": "10",
                  "cache": "0", "cycle": True}) == [
         "INT UNSIGNED", "START WITH 1000", "INCREMENT BY 10"]
-    assert diagrams.FIGURE_KINDS["SequenceFigure"].sections({"name": "s"}, {}) == [(3, True)]
+    assert diagrams.card_body(diagrams.FIGURE_KINDS["SequenceFigure"], {"name": "s"}, {}, None) == (
+        [(3, True)], True)
 
 
 def test_a_tables_card_counts_its_triggers():
@@ -577,7 +578,9 @@ def test_a_tables_card_counts_its_triggers():
     tables = diagrams.catalog(schema)["tables"]
     assert [trigger["name"] for trigger in tables["orders"]["triggers"]] == ["a", "b"]
     assert "triggers" not in schema["tables"][0]  # the snapshot stays as it is
-    sections = diagrams.FIGURE_KINDS["TableFigure"].sections
+    def sections(table, figure, options=None):
+        return diagrams.card_body(diagrams.FIGURE_KINDS["TableFigure"], table, figure, options)[0]
+
     # (members, open): the columns and triggers open; the indexes and
     # foreign keys only where the diagram shows them, closed
     assert sections(tables["orders"], {}) == [(1, True), (2, True)]

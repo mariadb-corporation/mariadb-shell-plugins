@@ -359,10 +359,7 @@ class _Diagram:
         if height is not None:
             figure["height"] = height
         figure["manualSizing"] = True
-        self._mark("figure", figure.get("id"), "changed")
-        layer = self.layer_of(figure)
-        if layer is not None and _placed(figure):
-            self._cover(layer)
+        self._resized(figure)
 
     def set_figure(self, edit: dict) -> None:
         figure = self.figure(edit["figure"])
@@ -380,8 +377,9 @@ class _Diagram:
         self._mark("figure", figure.get("id"), "changed")
         # A figure opened, closed or a section of it toggled gets the height
         # its card now needs (the hook keeps a height sized by hand)
-        if _section_flags(figure) != flags_before:
-            self._resize(figure)
+        if _section_flags(figure) != flags_before and self._resize(
+                figure, diagrams.diagram_options(self.document)):
+            self._resized(figure)
 
     def set_diagram(self, edit: dict) -> None:
         before = diagrams.diagram_options(self.document)
@@ -389,19 +387,32 @@ class _Diagram:
             if option in edit:
                 self.document[option] = _typed(option, edit[option], bool)
         self._mark("diagram", self.document.get("name"), "changed")
-        if diagrams.diagram_options(self.document) != before:
-            for figure in self.figures:
-                self._resize(figure)
+        options = diagrams.diagram_options(self.document)
+        if options == before:
+            return
+        resized = [figure for figure in self.figures if self._resize(figure, options)]
+        for figure in resized:
+            self._mark("figure", figure.get("id"), "changed")
+        # Each layer covers its grown figures once
+        layers = {}
+        for figure in resized:
+            layer = self.layer_of(figure)
+            if layer is not None and _placed(figure):
+                layers[layer.get("id")] = layer
+        for layer in layers.values():
+            self._cover(layer)
 
-    def _resize(self, figure: dict) -> None:
-        """Sizes a figure for what its card shows now (size_figure), marks it
-        changed where its size did and covers it with its layer."""
+    def _resize(self, figure: dict, options: dict) -> bool:
+        """Sizes a figure for what its card shows on a diagram with these
+        options (size_figure); whether its size changed."""
         if self.size_figure is None:
-            return
+            return False
         size = (figure.get("width"), figure.get("height"))
-        self.size_figure(figure, diagrams.diagram_options(self.document))
-        if (figure.get("width"), figure.get("height")) == size:
-            return
+        self.size_figure(figure, options)
+        return (figure.get("width"), figure.get("height")) != size
+
+    def _resized(self, figure: dict) -> None:
+        """Marks a figure whose size changed and covers it with its layer."""
         self._mark("figure", figure.get("id"), "changed")
         layer = self.layer_of(figure)
         if layer is not None and _placed(figure):

@@ -105,7 +105,7 @@ def _card_width(title: str, rows: list) -> float:
     return float(min(MAX_FIGURE_WIDTH, max(MIN_FIGURE_WIDTH, width)))
 
 
-def _card_height(sections: list, figure: Optional[dict], headings: bool = True) -> float:
+def _card_height(sections: list, figure: Optional[dict], headings: bool) -> float:
     """The height of a card with these sections, each (members, open).
 
     With headings, a section with members is its heading, and a row per
@@ -117,24 +117,19 @@ def _card_height(sections: list, figure: Optional[dict], headings: bool = True) 
     """
     if (figure or {}).get("expanded") is False:
         return float(_HEADER_HEIGHT)
-    if headings:
-        shown = [(members, is_open) for members, is_open in sections if members]
-        body = sum(_HEADING_HEIGHT + (members * _ROW_HEIGHT if is_open else 0)
-                   for members, is_open in shown)
-        between = _SECTION_GAP
-    else:
-        shown = [(members, is_open) for members, is_open in sections if members and is_open]
-        body = sum(members * _ROW_HEIGHT for members, _ in shown)
-        between = _SEPARATOR_HEIGHT
-    if not shown:
-        return float(_HEADER_HEIGHT + (2 * _PADDING if headings else 0))
-    return float(_HEADER_HEIGHT + 2 * _PADDING + body + between * (len(shown) - 1))
+    shown = [(members, is_open) for members, is_open in sections
+             if members and (headings or is_open)]
+    if not shown and not headings:
+        return float(_HEADER_HEIGHT)
+    heading, between = (_HEADING_HEIGHT, _SECTION_GAP) if headings else (0, _SEPARATOR_HEIGHT)
+    body = sum(heading + (members * _ROW_HEIGHT if is_open else 0) for members, is_open in shown)
+    return float(_HEADER_HEIGHT + 2 * _PADDING + body + between * max(len(shown) - 1, 0))
 
 
-def card_size(title: str, rows: list, sections: list, figure: Optional[dict] = None,
-              headings: bool = True) -> tuple:
+def card_size(title: str, rows: list, sections: list, figure: Optional[dict],
+              headings: bool) -> tuple:
     """The width and height a card needs, see _card_width and _card_height.
-    What a figure kind's card shows is diagrams.FIGURE_KINDS' business."""
+    What a figure kind's card shows is diagrams.card_body's business."""
     return _card_width(title, rows), _card_height(sections, figure, headings)
 
 
@@ -151,14 +146,13 @@ def figure_height(table: dict, figure: Optional[dict] = None,
     diagram's).
 
     As the card lays it out: the header, then the columns, the indexes, the
-    foreign keys and the triggers, there, open or closed as
-    diagrams._table_sections gives them. The triggers are those the table
+    foreign keys and the triggers, there, open or closed and headed as
+    diagrams.card_body gives them. The triggers are those the table
     of diagrams.catalog() lists; a snapshot's table lists none.
     """
     figure = figure or {}
-    options = diagrams.diagram_options(options)
-    return _card_height(_TABLE.sections(table, figure, options), figure,
-                        options["showSectionNames"])
+    sections, headings = diagrams.card_body(_TABLE, table, figure, options)
+    return _card_height(sections, figure, headings)
 
 
 # -----------------------------------------------------------------------------
