@@ -8,7 +8,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 ## Project
 
 The shell's bundled Python — the one that matters for every "which version does this
-behave like" question — is the shell build's `lib/mariadb-shell/lib/python3.14/site-packages`.
+behave like" question — is the shell build's `lib/mariadb-shell/lib/python3.15/site-packages`.
 Read the SDK and uvicorn sources THERE, not upstream. (Ask the shell itself rather than
 `find /`: `mariadb-shell --py -f <script printing module __file__>`.)
 **There are TWO dependency trees** in the shell build: that site-packages one, which is
@@ -65,14 +65,14 @@ silently runs against whatever `mariadb-shell` is on PATH.
 - **Feasibility findings about the shell's bundled Python** (established by experiment
   before any of the above was written):
   - The shell ships a REAL CPython binary at
-    `<shell>/lib/mariadb-shell/bin/python3.14` (33KB, `Python 3.14.6`), with `venv`,
+    `<shell>/lib/mariadb-shell/bin/python3.15` (33KB, `Python 3.15.3`), with `venv`,
     `ensurepip` and `pip` importable.
   - `mariadb-shell --pym venv .venv` produces a fully standard venv: `pyvenv.cfg` `home`
-    points at that binary, `bin/python3.14` symlinks to it, `sys.prefix != sys.base_prefix`
-    inside it, and `bin/pip` is real pip 26.1.2.
+    points at that binary, `bin/python3.15` symlinks to it, `sys.prefix != sys.base_prefix`
+    inside it, and `bin/pip` is real pip 26.3.
   - **`mariadb-shell --pym <module>` does NOT see a venv, even an activated one.**
     `VIRTUAL_ENV` is visible in the environment but `sys.prefix` stays the shell's own and
-    the venv's site-packages never joins `sys.path`. `PYTHONPATH=<venv>/lib/python3.14/
+    the venv's site-packages never joins `sys.path`. `PYTHONPATH=<venv>/lib/python3.15/
     site-packages` DOES bridge it (verified) but is not what this uses — the shell's
     Python is the venv's BUILDER, the venv's own python3 is the RUNNER.
   - `useWizards` is TRUE under `--py -e` with piped stdin, which is why the interactive

@@ -7,8 +7,8 @@
 # a package the shell bundles with a version that breaks it. The packages the
 # plugin needs at run time come with the shell and are not listed here.
 
-# pytest 7.0 crashes on the shell's Python 3.14 (its assertion rewriter uses
-# ast.Str, removed in Python 3.12), so the floor is the oldest release verified
+# pytest 7.0 crashes on the shell's bundled Python (its assertion rewriter
+# uses ast.Str, removed in Python 3.12), so the floor is the oldest release verified
 # to work. Left open at the top end - 7.4, 8.4 and 9.1 all pass the suite.
 pytest >= 7.4
 pytest-cov >= 2.10.1

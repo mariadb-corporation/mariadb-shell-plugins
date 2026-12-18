@@ -390,7 +390,7 @@ described in [connections.md](connections.md).
    started after it; T1..T6, T8 and T9 are all done, committed and pushed.** If the user sends
    more items, follow the working agreement that has held for all sixteen: (a) VERIFY the
    claim against the bundled SDK/uvicorn source under
-   `/Users/mzinner/git/mariadb-shell/build/lib/mariadb-shell/lib/python3.14/site-packages`
+   `/Users/mzinner/git/mariadb-shell/build/lib/mariadb-shell/lib/python3.15/site-packages`
    or against the real shell, never against upstream docs or memory — and say plainly when
    the report's premise is partly wrong (S4, S6) instead of letting a fix take credit it has
    not earned; (b) fix it in code, not via an env var; (c) add a test and PROVE it

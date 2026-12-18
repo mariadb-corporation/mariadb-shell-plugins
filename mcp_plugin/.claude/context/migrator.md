@@ -238,7 +238,7 @@ installs it is in [setup.md](setup.md).
     `sys._base_executable` — a structural assertion on purpose, so a platform where the
     copy happens to run still catches the regression.
   - **The venv is built by the interpreter running this code**, i.e. the shell's bundled
-    CPython at `<shell>/lib/mariadb-shell/bin/python3.14`. `venv`, `ensurepip` and `pip`
+    CPython at `<shell>/lib/mariadb-shell/bin/python3.15`. `venv`, `ensurepip` and `pip`
     are all bundled. `pip` is given **`--require-virtualenv`** so a wrong venv path can
     never install into the shell's own site-packages.
   - **`MIGRATOR_VENV_DIR = ".venv"` is NOT free to rename** — the tooling's own launcher

@@ -6,6 +6,6 @@
 # a package the shell bundles with a version that breaks it. The packages the
 # plugin needs at run time come with the shell and are not listed here.
 
-# pytest 7.0 crashes on the shell's Python 3.14, see mcp_plugin/requirements.txt.
+# pytest 7.0 crashes on the shell's bundled Python, see mcp_plugin/requirements.txt.
 pytest >= 7.4
 pytest-cov >= 2.10.1
