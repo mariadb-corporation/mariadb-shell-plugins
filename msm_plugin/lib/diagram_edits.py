@@ -75,8 +75,9 @@ _OPS = {
     "remove_layer": ({"layer"}, set()),
     "put_on_layer": ({"figures", "layer"}, set()),
     "set_connection": ({"table", "foreignKey"}, set(_CONNECTION_MEMBERS)),
+    "set_diagram": (set(), set(diagrams.DIAGRAM_OPTIONS)),
 }
-_NEEDS_ONE_MORE = {"resize_figure", "set_figure", "set_layer", "set_connection"}
+_NEEDS_ONE_MORE = {"resize_figure", "set_figure", "set_layer", "set_connection", "set_diagram"}
 
 
 class EditError(ValueError):
@@ -84,7 +85,7 @@ class EditError(ValueError):
 
 
 def apply_edits(document: dict, edits, schema_name: Optional[str],
-                size_figure: Optional[Callable[[dict], None]] = None) -> tuple:
+                size_figure: Optional[Callable[[dict, dict], None]] = None) -> tuple:
     """Applies edits to a copy of a diagram document.
 
     Args:
@@ -92,12 +93,16 @@ def apply_edits(document: dict, edits, schema_name: Optional[str],
         edits: The edits, a list of {op, ...}.
         schema_name: The project's schema: a figure whose `schema` names
             it shows one of its objects (diagrams.figure_schema).
-        size_figure: Gives a figure the height its card needs; set_figure
-            calls it when the edit changes one of diagrams.SECTION_FLAGS.
+        size_figure: Gives a figure the height its card needs on a diagram
+            with the options given (diagrams.diagram_options), keeping one
+            sized by hand: set_figure calls it when the edit changes one of
+            diagrams.SECTION_FLAGS, set_diagram for every figure when the
+            edit changes an option.
 
     Returns:
-        (the new document, changed): changed lists {type: figure, layer or
-        connection, id, action: added, changed or removed}, in the order
+        (the new document, changed): changed lists {type: figure, layer,
+        connection or diagram, id, action: added, changed or removed}, in
+        the order
         first touched; a figure's page position that moved with its layer
         counts as changed.
 
@@ -168,7 +173,7 @@ class _Diagram:
     """A diagram document being edited, with its figures and layers by id."""
 
     def __init__(self, document: dict, schema_name: Optional[str],
-                 size_figure: Optional[Callable[[dict], None]] = None):
+                 size_figure: Optional[Callable[[dict, dict], None]] = None):
         self.document = document
         self.schema_name = schema_name
         self.size_figure = size_figure
@@ -375,11 +380,32 @@ class _Diagram:
         self._mark("figure", figure.get("id"), "changed")
         # A figure opened, closed or a section of it toggled gets the height
         # its card now needs (the hook keeps a height sized by hand)
-        if self.size_figure is not None and _section_flags(figure) != flags_before:
-            self.size_figure(figure)
-            layer = self.layer_of(figure)
-            if layer is not None and _placed(figure):
-                self._cover(layer)
+        if _section_flags(figure) != flags_before:
+            self._resize(figure)
+
+    def set_diagram(self, edit: dict) -> None:
+        before = diagrams.diagram_options(self.document)
+        for option in diagrams.DIAGRAM_OPTIONS:
+            if option in edit:
+                self.document[option] = _typed(option, edit[option], bool)
+        self._mark("diagram", self.document.get("name"), "changed")
+        if diagrams.diagram_options(self.document) != before:
+            for figure in self.figures:
+                self._resize(figure)
+
+    def _resize(self, figure: dict) -> None:
+        """Sizes a figure for what its card shows now (size_figure), marks it
+        changed where its size did and covers it with its layer."""
+        if self.size_figure is None:
+            return
+        size = (figure.get("width"), figure.get("height"))
+        self.size_figure(figure, diagrams.diagram_options(self.document))
+        if (figure.get("width"), figure.get("height")) == size:
+            return
+        self._mark("figure", figure.get("id"), "changed")
+        layer = self.layer_of(figure)
+        if layer is not None and _placed(figure):
+            self._cover(layer)
 
     def remove_figures(self, edit: dict) -> None:
         figures = self.figure_list(edit)

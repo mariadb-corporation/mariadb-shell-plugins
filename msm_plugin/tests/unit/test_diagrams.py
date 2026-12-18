@@ -578,10 +578,30 @@ def test_a_tables_card_counts_its_triggers():
     assert [trigger["name"] for trigger in tables["orders"]["triggers"]] == ["a", "b"]
     assert "triggers" not in schema["tables"][0]  # the snapshot stays as it is
     sections = diagrams.FIGURE_KINDS["TableFigure"].sections
-    # (members, open): the columns and triggers open, indexes and foreign keys closed
-    assert sections(tables["orders"], {}) == [(1, True), (0, False), (0, False), (2, True)]
-    assert sections(tables["orders"], {"triggersExpanded": False})[3] == (2, False)
-    assert sections(tables["other"], {}) == [(0, True), (0, False), (0, False), (0, True)]
+    # (members, open): the columns and triggers open; the indexes and
+    # foreign keys only where the diagram shows them, closed
+    assert sections(tables["orders"], {}) == [(1, True), (2, True)]
+    assert sections(tables["orders"], {"triggersExpanded": False})[1] == (2, False)
+    shown = {"showIndexes": True, "showForeignKeys": True}
+    assert sections(tables["orders"], {}, shown) == [(1, True), (0, False), (0, False), (2, True)]
+    assert sections(tables["other"], {}, {"showForeignKeys": True}) == [
+        (0, True), (0, False), (0, True)]
+
+
+def test_diagram_options_and_the_cards_they_size():
+    assert diagrams.diagram_options(None) == {
+        "showIndexes": False, "showForeignKeys": False, "showSectionNames": True}
+    assert diagrams.diagram_options({"showIndexes": True, "showSectionNames": "no"}) == {
+        "showIndexes": True, "showForeignKeys": False, "showSectionNames": True}
+    # 3 columns, 2 indexes, 1 trigger: the numbers agreed with the extension
+    table = {"name": "t", "columns": [{"name": c} for c in "abc"],
+             "indexes": [{"name": "PRIMARY"}, {"name": "i"}], "triggers": [{"name": "tr"}]}
+    assert layout.figure_height(table) == 156
+    assert layout.figure_height(table, None, {"showIndexes": True}) == 178
+    assert layout.figure_height(table, None, {"showSectionNames": False}) == 130
+    # Only table and view cards may go without headings
+    assert [kind for kind, figure_kind in diagrams.FIGURE_KINDS.items()
+            if figure_kind.optional_headings] == ["TableFigure", "ViewFigure"]
 
 
 def test_a_picture_is_read_by_its_figure(project):
