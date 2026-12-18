@@ -266,11 +266,13 @@ def test_the_snapshot_file_reads_back_and_is_checked():
 
 def test_a_diagram_is_checked():
     diagrams.validate_diagram(diagram())
+    diagrams.validate_diagram({**diagram(), "showIndexes": True, "showSectionNames": False})
     for change, message in (
         ({"format": "mwb-diagram/1"}, "format"),
         ({"name": ""}, "name"),
         ({"name": diagrams.SCHEMA_ROW_NAME}, "schema row"),
         ({"figures": None}, "figures"),
+        ({"showIndexes": "true"}, "showIndexes. has to be a boolean"),
     ):
         with pytest.raises(ValueError, match=message):
             diagrams.validate_diagram({**diagram(), **change})
@@ -567,7 +569,8 @@ def test_a_sequence_card_shows_its_type_start_and_increment():
     assert rows({"name": "s", "type": "INT UNSIGNED", "start": "1000", "increment": "10",
                  "cache": "0", "cycle": True}) == [
         "INT UNSIGNED", "START WITH 1000", "INCREMENT BY 10"]
-    assert diagrams.FIGURE_KINDS["SequenceFigure"].sections({"name": "s"}, {}) == [(3, True)]
+    assert diagrams.card_body(diagrams.FIGURE_KINDS["SequenceFigure"], {"name": "s"}, {}, None) == (
+        [(3, True)], True)
 
 
 def test_a_tables_card_counts_its_triggers():
@@ -577,11 +580,33 @@ def test_a_tables_card_counts_its_triggers():
     tables = diagrams.catalog(schema)["tables"]
     assert [trigger["name"] for trigger in tables["orders"]["triggers"]] == ["a", "b"]
     assert "triggers" not in schema["tables"][0]  # the snapshot stays as it is
-    sections = diagrams.FIGURE_KINDS["TableFigure"].sections
-    # (members, open): the columns and triggers open, indexes and foreign keys closed
-    assert sections(tables["orders"], {}) == [(1, True), (0, False), (0, False), (2, True)]
-    assert sections(tables["orders"], {"triggersExpanded": False})[3] == (2, False)
-    assert sections(tables["other"], {}) == [(0, True), (0, False), (0, False), (0, True)]
+    def sections(table, figure, options=None):
+        return diagrams.card_body(diagrams.FIGURE_KINDS["TableFigure"], table, figure, options)[0]
+
+    # (members, open): the columns and triggers open; the indexes and
+    # foreign keys only where the diagram shows them, closed
+    assert sections(tables["orders"], {}) == [(1, True), (2, True)]
+    assert sections(tables["orders"], {"triggersExpanded": False})[1] == (2, False)
+    shown = {"showIndexes": True, "showForeignKeys": True}
+    assert sections(tables["orders"], {}, shown) == [(1, True), (0, False), (0, False), (2, True)]
+    assert sections(tables["other"], {}, {"showForeignKeys": True}) == [
+        (0, True), (0, False), (0, True)]
+
+
+def test_diagram_options_and_the_cards_they_size():
+    assert diagrams.diagram_options(None) == {
+        "showIndexes": False, "showForeignKeys": False, "showSectionNames": True}
+    assert diagrams.diagram_options({"showIndexes": True, "showSectionNames": "no"}) == {
+        "showIndexes": True, "showForeignKeys": False, "showSectionNames": True}
+    # 3 columns, 2 indexes, 1 trigger: the numbers agreed with the extension
+    table = {"name": "t", "columns": [{"name": c} for c in "abc"],
+             "indexes": [{"name": "PRIMARY"}, {"name": "i"}], "triggers": [{"name": "tr"}]}
+    assert layout.figure_height(table) == 156
+    assert layout.figure_height(table, None, {"showIndexes": True}) == 178
+    assert layout.figure_height(table, None, {"showSectionNames": False}) == 126
+    # Only table and view cards may go without headings
+    assert [kind for kind, figure_kind in diagrams.FIGURE_KINDS.items()
+            if figure_kind.optional_headings] == ["TableFigure", "ViewFigure"]
 
 
 def test_a_picture_is_read_by_its_figure(project):

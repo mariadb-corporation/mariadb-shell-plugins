@@ -655,6 +655,9 @@ def validate_diagram(document) -> None:
     for member in ("layers", "figures", "connections"):
         if not isinstance(document.get(member), list):
             raise ValueError(f"A diagram's `{member}` has to be a list.")
+    for option in DIAGRAM_OPTIONS:
+        if option in document and not isinstance(document[option], bool):
+            raise ValueError(f"A diagram's `{option}` has to be a boolean.")
 
 
 TABLE_FIGURE = "TableFigure"
@@ -733,16 +736,42 @@ SECTION_FLAGS = ("expanded", "columnsExpanded", "indicesExpanded", "foreignKeysE
                  "triggersExpanded")
 
 
-def _table_sections(table: dict, figure: dict) -> list:
+# The diagram's own options for every card on it, top-level members of the
+# document, with the value a diagram without the member has: whether table
+# cards have an Indexes and a Foreign Keys section at all, and whether the
+# sections of table and view cards show their heading (without, a separator
+# line parts them and a closed section is left out). Agreed with the VS Code
+# extension, which draws them.
+DIAGRAM_OPTIONS = {"showIndexes": False, "showForeignKeys": False, "showSectionNames": True}
+
+
+def diagram_options(document: Optional[dict]) -> dict:
+    """The diagram's options (DIAGRAM_OPTIONS), a missing or non-boolean
+    member taking its default; document may be the options alone."""
+    document = document or {}
+    return {
+        option: document[option] if isinstance(document.get(option), bool) else default
+        for option, default in DIAGRAM_OPTIONS.items()
+    }
+
+
+def _table_sections(table: dict, figure: dict, options: dict) -> list:
     """The table card's sections, each (members, open): the columns and
     triggers open unless collapsed, the indexes and foreign keys open where
-    expanded (Workbench's defaults, the triggers shown like the columns)."""
-    return [
-        (len(table.get("columns", [])), figure.get("columnsExpanded") is not False),
-        (len(table.get("indexes", [])), figure.get("indicesExpanded") is True),
-        (len(table.get("foreign_keys", [])), figure.get("foreignKeysExpanded") is True),
-        (len(table.get(TABLE_TRIGGERS, [])), figure.get("triggersExpanded") is not False),
-    ]
+    expanded (Workbench's defaults, the triggers shown like the columns).
+    The indexes and the foreign keys are there only where the diagram's
+    options (diagram_options) show them."""
+    sections = [(len(table.get("columns", [])), figure.get("columnsExpanded") is not False)]
+    if options["showIndexes"]:
+        sections.append((len(table.get("indexes", [])), figure.get("indicesExpanded") is True))
+    if options["showForeignKeys"]:
+        sections.append(
+            (len(table.get("foreign_keys", [])), figure.get("foreignKeysExpanded") is True)
+        )
+    sections.append(
+        (len(table.get(TABLE_TRIGGERS, [])), figure.get("triggersExpanded") is not False)
+    )
+    return sections
 
 
 @dataclass(frozen=True)
@@ -761,10 +790,11 @@ class FigureKind:
         color: The colour a new figure gets.
         rows: The card's rows for the object (or the objects), a text each.
         sections: Each section of the card, (members, open), for the
-            object(s) and the figure's flags: a section with members shows
-            its heading, and its rows where open; an empty one takes no
-            room.
+            object(s), the figure's flags and the diagram's options
+            (diagram_options), see card_body.
         group_name: The name of the group figure msm adds (many only).
+        optional_headings: Whether the diagram's showSectionNames applies
+            to the card (card_body); the others always show their headings.
     """
 
     object: str
@@ -775,6 +805,7 @@ class FigureKind:
     rows: Callable
     sections: Callable
     group_name: str = ""
+    optional_headings: bool = False
 
 
 FIGURE_KINDS = {
@@ -791,30 +822,32 @@ FIGURE_KINDS = {
             for trigger in table.get(TABLE_TRIGGERS, [])
         ],
         sections=_table_sections,
+        optional_headings=True,
     ),
     VIEW_FIGURE: FigureKind(
         "view", "view", "views", False, VIEW_FIGURE_COLOR,
         rows=lambda view: [str(column) for column in view.get("columns") or []],
-        sections=lambda view, figure: [
+        sections=lambda view, figure, options: [
             (len(view.get("columns") or []), figure.get("columnsExpanded") is not False)
         ],
+        optional_headings=True,
     ),
     ROUTINE_GROUP_FIGURE: FigureKind(
         "routine", "routines", "routines", True, ROUTINE_FIGURE_COLOR,
         rows=lambda routines: [routine_label(routine) for routine in routines],
-        sections=lambda routines, figure: [(len(routines), True)],
+        sections=lambda routines, figure, options: [(len(routines), True)],
         group_name=ROUTINE_GROUP_NAME,
     ),
     EVENT_GROUP_FIGURE: FigureKind(
         "event", "events", "events", True, EVENT_FIGURE_COLOR,
         rows=lambda events: [event_label(event) for event in events],
-        sections=lambda events, figure: [(len(events), True)],
+        sections=lambda events, figure, options: [(len(events), True)],
         group_name=EVENT_GROUP_NAME,
     ),
     SEQUENCE_FIGURE: FigureKind(
         "sequence", "sequence", "sequences", False, SEQUENCE_FIGURE_COLOR,
         rows=sequence_rows,
-        sections=lambda sequence, figure: [(len(sequence_rows(sequence)), True)],
+        sections=lambda sequence, figure, options: [(len(sequence_rows(sequence)), True)],
     ),
 }
 
@@ -823,6 +856,18 @@ def figure_type(figure: dict) -> str:
     """A figure's type: a table (the default), a view, a sequence, a group
     of routines or events, or something msm leaves alone."""
     return figure.get("type") or TABLE_FIGURE
+
+
+def card_body(kind: FigureKind, objects, figure: dict, options: Optional[dict]) -> tuple:
+    """What a card of this kind shows on a diagram with these options (see
+    diagram_options; the missing ones a new diagram's): (sections, headings),
+    each section (members, open) and headings whether they show. A section
+    with members shows its heading, and its rows where open; an empty one
+    takes no room. Without headings only the open sections with members
+    show."""
+    options = diagram_options(options)
+    return (kind.sections(objects, figure, options),
+            options["showSectionNames"] or not kind.optional_headings)
 
 
 def figure_kind(figure: dict) -> Optional[FigureKind]:

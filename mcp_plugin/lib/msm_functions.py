@@ -1234,7 +1234,13 @@ def register_msm_tools(server, function_groups=()) -> None:
                 are on the page), set_connection (table, foreignKey and any
                 of visible, caption, middleSegmentOffset, drawSplit; the
                 foreign key needs a connection on the diagram; table is
-                schema.table for a referenced schema's).
+                schema.table for a referenced schema's), set_diagram (any of
+                showIndexes, showForeignKeys: whether table cards have that
+                section at all, false by default; showSectionNames: whether
+                table and view cards head their sections, true by default,
+                without them a closed section is left out; a changed option
+                sizes every figure's height again unless it has
+                manualSizing).
             base_hash: set, edit: the diagram's hash the change was made
                 against.
             new_name: rename: the new name (surrounding whitespace is
@@ -1247,7 +1253,8 @@ def register_msm_tools(server, function_groups=()) -> None:
             also name, added (the objects added), placed (the figures laid
             out, by the tables, views, sequences and groups they show) and
             connections_added; for edit also changed, each {type: figure,
-            layer or connection, id, action: added, changed or removed},
+            layer, connection or diagram, id (a diagram's: its name),
+            action: added, changed or removed},
             the ids of added notes and layers among them.
         """
         return await _in_project(

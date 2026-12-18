@@ -1640,7 +1640,8 @@ def _add_group_members(
         group = groups[0]
         group[kind.key] = diagrams.figure_members(group) + added
         # A placed group is not laid out again: its card grows here.
-        _size_figure(group, diagrams.figure_objects(group, {None: catalog}), grow=True)
+        _size_figure(group, diagrams.figure_objects(group, {None: catalog}),
+                     diagrams.diagram_options(diagram), grow=True)
     else:
         diagram["figures"].append(
             _new_figure(figure_type, kind.group_name, taken, **{kind.key: added})
@@ -1700,14 +1701,14 @@ def _add_connections(
 
 
 def _figure_sizer(rows: list):
-    """A function that sizes a figure as _size_figure does, by the stored
-    snapshot (catalogued at its first call), for diagram_edits; it leaves a
-    figure of an object the snapshot lacks, or any figure without one, as
-    it is."""
+    """A function of a figure and the diagram's options that sizes the
+    figure as _size_figure does, by the stored snapshot (catalogued at its
+    first call), for diagram_edits; it leaves a figure of an object the
+    snapshot lacks, or any figure without one, as it is."""
     snapshot = (_schema_row(rows) or {}).get("document") or {}
     catalogs = None
 
-    def size(figure: dict) -> None:
+    def size(figure: dict, options: dict) -> None:
         nonlocal catalogs
         if not snapshot:
             return
@@ -1715,22 +1716,23 @@ def _figure_sizer(rows: list):
             catalogs = diagrams.Catalogs(snapshot)
         objects = diagrams.figure_objects(figure, catalogs, snapshot.get("schema"))
         if objects is not None:
-            _size_figure(figure, objects, schema_name=snapshot.get("schema"))
+            _size_figure(figure, objects, options, schema_name=snapshot.get("schema"))
 
     return size
 
 
-def _size_figure(figure: dict, objects, grow: bool = False, schema_name: str = None) -> None:
+def _size_figure(figure: dict, objects, options: dict, grow: bool = False,
+                 schema_name: str = None) -> None:
     """Gives a figure the size its card needs for what it shows (see
-    diagrams.figure_objects): the width where it has none, the height
+    diagrams.figure_objects) on a diagram with these options
+    (diagrams.diagram_options): the width where it has none, the height
     unless sized by hand. With grow, a width it has is kept only when it is
     wide enough. schema_name is the snapshot's: another schema's object has
     its schema in the title."""
     kind = diagrams.figure_kind(figure)
     title = diagrams.figure_label(figure, schema_name, objects)
-    width, height = layout.card_size(
-        title, kind.rows(objects), kind.sections(objects, figure), figure
-    )
+    sections, headings = diagrams.card_body(kind, objects, figure, options)
+    width, height = layout.card_size(title, kind.rows(objects), sections, figure, headings)
     manual = figure.get("manualSizing") is True
     if not diagrams.is_number(figure.get("width")) or (grow and not manual and figure["width"] < width):
         figure["width"] = width
@@ -1792,9 +1794,10 @@ def _place(diagram: dict, catalogs, keep_placed: bool, schema_name: str) -> list
     boxes += [box for box in map(diagrams.layer_box, layers.values()) if box]
 
     if moving:
+        options = diagrams.diagram_options(diagram)
         sizes = {}
         for figure, objects in moving:
-            _size_figure(figure, objects, schema_name=schema_name)
+            _size_figure(figure, objects, options, schema_name=schema_name)
             sizes[figure["id"]] = diagrams.footprint(figure)
 
         ids = set(sizes)

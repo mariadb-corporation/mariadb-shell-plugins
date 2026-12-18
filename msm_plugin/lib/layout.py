@@ -73,6 +73,8 @@ _PADDING = 8
 _ROW_HEIGHT = 18
 _HEADING_HEIGHT = 16
 _SECTION_GAP = 6
+# Between sections without headings: the separator line sits in its middle
+_SEPARATOR_HEIGHT = 8
 _ICON_SIZE = 10
 _ICON_GAP = 5
 _TITLE_LEFT = 10 + 15 + 5  # TITLE_INSET + TITLE_ICON + gap
@@ -103,24 +105,32 @@ def _card_width(title: str, rows: list) -> float:
     return float(min(MAX_FIGURE_WIDTH, max(MIN_FIGURE_WIDTH, width)))
 
 
-def _card_height(sections: list, figure: Optional[dict]) -> float:
-    """The height of a card with these sections, each (members, open): a
-    section with members is its heading, and a row per member where open (a
-    closed one is its heading alone, as in Workbench); an empty one takes no
-    room. A collapsed figure is its header."""
+def _card_height(sections: list, figure: Optional[dict], headings: bool) -> float:
+    """The height of a card with these sections, each (members, open).
+
+    With headings, a section with members is its heading, and a row per
+    member where open (a closed one is its heading alone, as in Workbench),
+    the sections _SECTION_GAP apart. Without, only the open sections with
+    members show, their rows, a separator line between them. An empty
+    section takes no room, and a collapsed figure, or one with nothing to
+    show, is its header.
+    """
     if (figure or {}).get("expanded") is False:
         return float(_HEADER_HEIGHT)
-    shown = [(members, is_open) for members, is_open in sections if members]
-    body = sum(_HEADING_HEIGHT + (members * _ROW_HEIGHT if is_open else 0)
-               for members, is_open in shown)
-    gaps = _SECTION_GAP * max(len(shown) - 1, 0)
-    return float(_HEADER_HEIGHT + 2 * _PADDING + body + gaps)
+    shown = [(members, is_open) for members, is_open in sections
+             if members and (headings or is_open)]
+    if not shown and not headings:
+        return float(_HEADER_HEIGHT)
+    heading, between = (_HEADING_HEIGHT, _SECTION_GAP) if headings else (0, _SEPARATOR_HEIGHT)
+    body = sum(heading + (members * _ROW_HEIGHT if is_open else 0) for members, is_open in shown)
+    return float(_HEADER_HEIGHT + 2 * _PADDING + body + between * max(len(shown) - 1, 0))
 
 
-def card_size(title: str, rows: list, sections: list, figure: Optional[dict] = None) -> tuple:
+def card_size(title: str, rows: list, sections: list, figure: Optional[dict],
+              headings: bool) -> tuple:
     """The width and height a card needs, see _card_width and _card_height.
-    What a figure kind's card shows is diagrams.FIGURE_KINDS' business."""
-    return _card_width(title, rows), _card_height(sections, figure)
+    What a figure kind's card shows is diagrams.card_body's business."""
+    return _card_width(title, rows), _card_height(sections, figure, headings)
 
 
 def figure_width(table: dict) -> float:
@@ -129,16 +139,20 @@ def figure_width(table: dict) -> float:
     return _card_width(table.get("name", ""), _TABLE.rows(table))
 
 
-def figure_height(table: dict, figure: Optional[dict] = None) -> float:
-    """The height of a table's card with the figure's sections.
+def figure_height(table: dict, figure: Optional[dict] = None,
+                  options: Optional[dict] = None) -> float:
+    """The height of a table's card with the figure's sections, on a diagram
+    with these options (diagrams.diagram_options, the missing ones a new
+    diagram's).
 
     As the card lays it out: the header, then the columns, the indexes, the
-    foreign keys and the triggers, open or closed as diagrams._table_sections
-    gives them. The triggers are those the table of diagrams.catalog()
-    lists; a snapshot's table lists none.
+    foreign keys and the triggers, there, open or closed and headed as
+    diagrams.card_body gives them. The triggers are those the table
+    of diagrams.catalog() lists; a snapshot's table lists none.
     """
     figure = figure or {}
-    return _card_height(_TABLE.sections(table, figure), figure)
+    sections, headings = diagrams.card_body(_TABLE, table, figure, options)
+    return _card_height(sections, figure, headings)
 
 
 # -----------------------------------------------------------------------------

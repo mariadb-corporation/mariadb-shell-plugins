@@ -110,7 +110,7 @@ def test_set_figure_changes_only_what_it_may():
 def test_a_toggled_section_sizes_the_figure_and_grows_its_layer():
     sized = []
 
-    def size_figure(figure):
+    def size_figure(figure, options):
         sized.append(figure["id"])
         figure["height"] = 500.0
 
@@ -123,6 +123,31 @@ def test_a_toggled_section_sizes_the_figure_and_grows_its_layer():
     layer = document["layers"][0]
     assert layer["height"] == 20 + 500 + diagram_edits.LAYER_MARGIN
     assert document["height"] >= layer["top"] + layer["height"]
+
+
+def test_set_diagram_changes_the_options_and_sizes_every_figure():
+    sized = []
+
+    def size_figure(figure, options):
+        sized.append((figure["id"], options["showSectionNames"]))
+        if figure["id"] == "f-customer":
+            figure["height"] = 500.0
+
+    document, changed = diagram_edits.apply_edits(layered(), [
+        {"op": "set_diagram", "showIndexes": False},  # as it was: nothing to size
+        {"op": "set_diagram", "showSectionNames": False},
+    ], "shop", size_figure=size_figure)
+    assert (document["showIndexes"], document["showSectionNames"]) == (False, False)
+    assert sized == [("f-customer", False), ("f-orders", False)]
+    # The diagram changed, and the figure whose size did; its layer grew
+    assert {"type": "diagram", "id": "Main", "action": "changed"} in changed
+    assert {"type": "figure", "id": "f-customer", "action": "changed"} in changed
+    assert {"type": "figure", "id": "f-orders", "action": "changed"} not in changed
+    assert document["layers"][0]["height"] == 20 + 500 + diagram_edits.LAYER_MARGIN
+    with pytest.raises(ValueError, match="showIndexes has to be a boolean"):
+        edit(diagram(), {"op": "set_diagram", "showIndexes": 1})
+    with pytest.raises(ValueError, match="give at least one of"):
+        edit(diagram(), {"op": "set_diagram"})
 
 
 def test_removed_figures_take_their_connections_and_layer_places_along():
