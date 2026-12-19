@@ -865,10 +865,9 @@ def test_the_real_binary_moves_a_column(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert columns_of(result, "orders") == ["customer_id", "id"]
     assert result["rows"][0]["document"] == fresh_snapshot(path)
-    # customer_id is a foreign key column: the binary may drop and add the key around the move
-    assert any(statement.startswith("ALTER TABLE `orders` ")
-               and "MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL FIRST" in statement
-               for statement in result["migration"])
+    # A move keeps the foreign key on customer_id: no drop and add around it
+    assert result["migration"] == [
+        "ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL FIRST"]
     assert "-- msm.editSchema: modify_column orders customer_id first\n" in pending(path)["240"]
 
 
@@ -979,7 +978,7 @@ def test_structural_edits_reach_a_deployed_schema_through_the_next_release(deplo
     assert "count_customers" not in dev_script(path)
     kept = pending(path)
     assert "CREATE TABLE `note`" in kept["240"]
-    assert "DROP FOREIGN KEY `fk_orders_customer`" in kept["240"]
+    assert "MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL COMMENT 'The buyer'" in kept["240"]
     assert "DROP VIEW IF EXISTS `customer_ids`;" in kept["240"]
     assert kept["260"].endswith("DROP PROCEDURE IF EXISTS `count_customers`;")
 
