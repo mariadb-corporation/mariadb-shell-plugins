@@ -865,8 +865,10 @@ def test_the_real_binary_moves_a_column(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert columns_of(result, "orders") == ["customer_id", "id"]
     assert result["rows"][0]["document"] == fresh_snapshot(path)
-    assert any(statement.startswith("ALTER TABLE `orders` MODIFY COLUMN `customer_id` ")
-               and statement.endswith(" FIRST") for statement in result["migration"])
+    # customer_id is a foreign key column: the binary may drop and add the key around the move
+    assert any(statement.startswith("ALTER TABLE `orders` ")
+               and "MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL FIRST" in statement
+               for statement in result["migration"])
     assert "-- msm.editSchema: modify_column orders customer_id first\n" in pending(path)["240"]
 
 
