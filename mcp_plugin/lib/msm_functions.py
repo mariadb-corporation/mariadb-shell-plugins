@@ -122,6 +122,7 @@ def register_msm_tools(server, function_groups=()) -> None:
     from mcp.server.mcpserver import Context
     from msm_plugin import management as msm
     from msm_plugin import modeling as msm_modeling
+    from msm_plugin.lib import lsp as msm_lsp
     from msm_plugin.lib import management as msm_management
     from msm_plugin.lib import projects as msm_projects
 
@@ -429,11 +430,22 @@ def register_msm_tools(server, function_groups=()) -> None:
             missingDeploymentScripts, the released versions without a
             deployment script (generate each with
             msm.generate_deployment_script), and unreleasedDeploymentScripts,
-            deployment scripts of no release; and schemaDevelopmentFilePath,
-            the development script.
+            deployment scripts of no release; schemaDevelopmentFilePath,
+            the development script; and lspEditOps, what msm's mariadb-lsp
+            answers to `edit --ops` (its edit ops, and column_moves where
+            modify_column takes after or first), null without one.
         """
         await _authorize_project(ctx, schema_project_path)
-        return msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
+        info = msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
+        if info is not None:
+
+            def edit_ops():
+                binary = msm_lsp.find_lsp(_lsp_path())
+                return msm_lsp.edit_ops_answer(binary) if binary else None
+
+            # The binary msm.edit_schema runs, asked once (lsp._answer keeps the answer)
+            info["lspEditOps"] = await anyio.to_thread.run_sync(edit_ops)
+        return info
 
     @tool(name="msm.set_development_version")
     async def set_development_version(
@@ -704,8 +716,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                 new_name), rename_column (table, column, new_name),
                 rename_routine (routine, new_name, kind), add_table (table),
                 drop_table (table), add_column (table, column, after or
-                first), modify_column (table, column, new_column),
-                drop_column (table, column), set_table_options (table,
+                first), modify_column (table, column, new_column, and
+                after or first to move the column), drop_column (table,
+                column), set_table_options (table,
                 options; null removes one), add_index (table, index),
                 drop_index (table, and name, kind "primary" or columns),
                 set_primary_key (table, columns), add_foreign_key (table,
@@ -722,7 +735,8 @@ def register_msm_tools(server, function_groups=()) -> None:
                 both kinds have the name. Objects are given as
                 msm.get_schema_diagrams' snapshot has them; a member left out
                 takes the snapshot's default, so modify_column needs the
-                column's whole definition. A binary without an op refuses it.
+                column's whole definition. A binary without an op or member
+                refuses it.
             base_hash: The snapshot's source_hash the edits were made
                 against: msm.get_schema_diagrams' summary has it as
                 schema_definition.source_hash (and the snapshot row as its

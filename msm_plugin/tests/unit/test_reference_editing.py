@@ -141,6 +141,13 @@ SNAPSHOT = {"tables": [{"name": "orders", "foreign_keys": [{
     ({"op": "drop_column", "table": "film", "column": "title"}, None),
     ({"op": "modify_column", "table": "film", "column": "film_id",
       "new_column": {"name": "film_id", "type": "INT"}}, None),
+    # A move keeps the column
+    ({"op": "modify_column", "table": "film", "column": "film_id",
+      "new_column": {"name": "film_id", "type": "INT"}, "after": "title"}, None),
+    ({"op": "modify_column", "table": "film", "column": "FILM_ID",
+      "new_column": {"name": "film_id", "type": "INT"}, "first": True}, None),
+    ({"op": "modify_column", "table": "film", "column": "film_id",
+      "new_column": {"name": "id", "type": "INT"}, "after": "title"}, "the column"),
     ({"op": "drop_table", "table": "language"}, None),
     ({"op": "replace_table", "table": {"name": "film", "columns": [{"name": "film_id"}]}}, None),
 ])
@@ -239,6 +246,23 @@ def test_a_reference_edit_the_project_relies_on_is_refused(project):
                                        "kind": "procedure"}],
                             reference_hash(project), EDIT_LSP, schema="sakila")
     assert project_files(project) == before
+
+
+@needs_edit_lsp
+def test_a_column_the_project_refers_to_may_move_in_its_reference(project, monkeypatch):
+    # film_id, which the project's fk_orders_film points at, after title
+    move = {"op": "modify_column", "table": "film", "column": "film_id",
+            "new_column": {"name": "film_id", "type": "SMALLINT UNSIGNED", "nullable": False,
+                           "auto_increment": True},
+            "after": "title"}
+    calls = []
+    monkeypatch.setattr(lsp, "edit", lambda binary, sql, source_dir, request: calls.append(
+        request) or {"format": 1, "files": [], "migration": [], "notes": []})
+    result = editing.edit_schema(project, [move], reference_hash(project), EDIT_LSP,
+                                 schema="sakila")
+    # Not refused, and sent as it is: msm places add ops only
+    assert calls[0]["edits"] == [move]
+    assert result["migration"] == [] and result["migration_file"] is None
 
 
 # -----------------------------------------------------------------------------

@@ -267,10 +267,11 @@ def _help(binary: str) -> str:
     return stdout + stderr
 
 
-def _ops_answer(binary: str) -> Optional[dict]:
-    """What `edit --ops` answers, with a valid ops list; None for a binary
-    that does not answer it (exit 2 from #25 to #28, an unknown command
-    before)."""
+def edit_ops_answer(binary: str) -> Optional[dict]:
+    """What `edit --ops` answers, parsed, with a valid ops list: the ops
+    and what else the binary does (merge_alters, placement, column_moves,
+    ...); None for a binary that does not answer it (exit 2 from #25 to
+    #28, an unknown command before). Asked once per binary (_answer)."""
     code, stdout, _ = _answer(binary, ("edit", "--ops"))
     if code != 0:
         return None
@@ -286,7 +287,7 @@ def _ops_answer(binary: str) -> Optional[dict]:
 
 def _listed_ops(binary: str) -> Optional[frozenset]:
     """The ops `edit --ops` lists; None for a binary that does not answer it."""
-    answer = _ops_answer(binary)
+    answer = edit_ops_answer(binary)
     return frozenset(answer["ops"]) if answer is not None else None
 
 
@@ -311,7 +312,7 @@ def merges_alters(binary: str) -> bool:
     where the request asks for it (``"merge_alters": true``; lsp-server
     #33): its ``edit --ops`` says ``"merge_alters": true``. An older binary
     ignores the member, so it is sent only where this holds."""
-    answer = _ops_answer(binary)
+    answer = edit_ops_answer(binary)
     return answer is not None and answer.get("merge_alters") is True
 
 
@@ -319,7 +320,7 @@ def takes_referenced_schemas(binary: str) -> bool:
     """Whether the binary looks up the targets of foreign keys into other
     schemas in the edit request's `referenced_schemas` (lsp-server #78):
     its ``edit --ops`` says ``"referenced_schemas": true``."""
-    answer = _ops_answer(binary)
+    answer = edit_ops_answer(binary)
     return answer is not None and answer.get("referenced_schemas") is True
 
 
@@ -327,7 +328,7 @@ def places_statements(binary: str) -> bool:
     """Whether the binary's add ops take `at` and `form`, so msm says where
     a new object's statement goes and in what form (lsp-server #49): its
     ``edit --ops`` says ``"placement": true``."""
-    answer = _ops_answer(binary)
+    answer = edit_ops_answer(binary)
     return answer is not None and answer.get("placement") is True
 
 
