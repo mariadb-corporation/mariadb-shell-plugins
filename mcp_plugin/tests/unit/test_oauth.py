@@ -50,6 +50,7 @@ import mysqlsh
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types.version import LATEST_PROTOCOL_VERSION
 
 import mcp_plugin.tests.unit.helpers as helpers
 from mcp_plugin.lib import (
@@ -82,7 +83,9 @@ def _context(user, scopes=tenants.SUPPORTED_SCOPES, grant=""):
         scope={"user": SimpleNamespace(access_token=token)},
     )
 
-    return SimpleNamespace(request_context=SimpleNamespace(request=request))
+    # The SDK reads the connection's protocol version when it lists tools
+    return SimpleNamespace(request_context=SimpleNamespace(
+        request=request, protocol_version=LATEST_PROTOCOL_VERSION))
 
 
 # --- 2a: the groundwork --------------------------------------------------------------
@@ -111,7 +114,8 @@ def test_tools_are_listed_by_scope(tenant_config):
     async def anonymous():
         request = SimpleNamespace(scope={}, headers={}, client=None)
         return (await mcp_server._handle_list_tools(
-            SimpleNamespace(request=request), None)).tools
+            SimpleNamespace(request=request, protocol_version=LATEST_PROTOCOL_VERSION),
+            None)).tools
 
     assert asyncio.run(anonymous()) == []
 
