@@ -66,6 +66,13 @@ needs_placement = pytest.mark.skipif(
 )
 
 
+# modify_column with `after` / `first`
+needs_column_moves = pytest.mark.skipif(
+    EDIT_LSP is None or (lsp.edit_ops_answer(EDIT_LSP) or {}).get("column_moves") is not True,
+    reason="no mariadb-lsp binary whose modify_column moves columns (`column_moves`)",
+)
+
+
 def needs_edit_ops(*ops):
     """Skips a test where the binary lacks one of the ops."""
     return pytest.mark.skipif(
@@ -798,6 +805,72 @@ def test_ops_the_binary_lacks_are_refused_before_it_runs(project, fake_edit):
     assert fake_edit == []
 
 
+# Column moves: modify_column with `after` or `first` (lsp-server's
+# MODIFY COLUMN ... AFTER / FIRST), the column's whole definition with it
+MOVE_FIRST = {"op": "modify_column", "table": "orders", "column": "customer_id",
+              "new_column": {"name": "customer_id", "type": "INT UNSIGNED", "nullable": False},
+              "first": True}
+MOVE_AFTER = {"op": "modify_column", "table": "orders", "column": "id",
+              "new_column": {"name": "id", "type": "INT UNSIGNED", "nullable": False},
+              "after": "customer_id"}
+
+
+def test_a_moved_column_is_named_with_its_place():
+    assert editing._describe(MOVE_FIRST) == "modify_column orders customer_id first"
+    assert editing._describe(MOVE_AFTER) == "modify_column orders id after customer_id"
+    assert editing._describe({**MOVE_FIRST, "first": False}) == "modify_column orders customer_id"
+    assert editing._describe(
+        {"op": "add_column", "table": "orders", "column": {"name": "n", "type": "INT"},
+         "after": "id"}) == "add_column orders n after id"
+    # A name with a line break stays inside the `--` comment
+    assert editing._describe({**MOVE_AFTER, "after": "x\nDROP TABLE orders; --"}) == (
+        "modify_column orders id after x DROP TABLE orders; --")
+
+
+@needs_lsp
+@pytest.mark.parametrize("move, statement", [
+    (MOVE_FIRST, "ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL FIRST"),
+    (MOVE_AFTER, "ALTER TABLE `orders` MODIFY COLUMN `id` INT UNSIGNED NOT NULL "
+                 "AFTER `customer_id`"),
+])
+def test_a_moved_column_reaches_the_binary_and_the_update_script(
+    project, monkeypatch, move, statement
+):
+    calls = []
+
+    def edit(binary, sql, source_dir, request):
+        # As lsp-server migrates a move; the script itself is left to the real binary's tests
+        calls.append(request)
+        return {"format": 1, "files": [], "notes": [], "migration": [
+            {"edit": 0, "action": "alter", "object": "column", "sql": statement}]}
+
+    monkeypatch.setattr(lsp, "edit_ops", lambda binary: lsp.RENAME_OPS | {"modify_column"})
+    monkeypatch.setattr(lsp, "tags_migration", lambda binary: True)
+    monkeypatch.setattr(lsp, "merges_alters", lambda binary: False)
+    monkeypatch.setattr(lsp, "edit", edit)
+    monkeypatch.setattr(management, "get_last_released_version", lambda path: [1, 0, 0])
+    result = editing.edit_schema(project, [move], base_hash(project))
+    # msm adds nothing to a move and takes nothing from it
+    assert calls[0]["edits"] == [move]
+    assert result["migration"] == [statement]
+    assert pending(project)["240"] == (
+        f"-- msm.editSchema: {editing._describe(move)}\n{statement};")
+
+
+@needs_column_moves
+def test_the_real_binary_moves_a_column(tmp_path, monkeypatch):
+    path = real_project(tmp_path)
+    monkeypatch.setattr(management, "get_last_released_version", lambda path: [1, 0, 0])
+    result = editing.edit_schema(path, [MOVE_FIRST], base_hash(path), lsp_path=EDIT_LSP)
+    monkeypatch.undo()
+    assert columns_of(result, "orders") == ["customer_id", "id"]
+    assert result["rows"][0]["document"] == fresh_snapshot(path)
+    # A move keeps the foreign key on customer_id: no drop and add around it
+    assert result["migration"] == [
+        "ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL FIRST"]
+    assert "-- msm.editSchema: modify_column orders customer_id first\n" in pending(path)["240"]
+
+
 def test_untagged_update_script_gets_tables_and_drops_but_no_views_or_routines():
     statements, _ = editing.migration_statements(STRUCTURAL_EDITS, [
         {"edit": 0, "sql": "CREATE TABLE `note` (\n  `id` INT UNSIGNED NOT NULL\n)"},
@@ -905,7 +978,7 @@ def test_structural_edits_reach_a_deployed_schema_through_the_next_release(deplo
     assert "count_customers" not in dev_script(path)
     kept = pending(path)
     assert "CREATE TABLE `note`" in kept["240"]
-    assert "DROP FOREIGN KEY `fk_orders_customer`" in kept["240"]
+    assert "MODIFY COLUMN `customer_id` INT UNSIGNED NOT NULL COMMENT 'The buyer'" in kept["240"]
     assert "DROP VIEW IF EXISTS `customer_ids`;" in kept["240"]
     assert kept["260"].endswith("DROP PROCEDURE IF EXISTS `count_customers`;")
 

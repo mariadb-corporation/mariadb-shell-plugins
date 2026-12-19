@@ -410,7 +410,13 @@ def _describe(edit: dict) -> str:
                 names.append(value["name"])
     if isinstance(edit.get("new_name"), str):
         names.append(f"-> {edit['new_name']}")
-    return " ".join([str(edit.get("op"))] + names)
+    # Where add_column and modify_column put the column
+    if isinstance(edit.get("after"), str):
+        names.append(f"after {edit['after']}")
+    elif edit.get("first") is True:
+        names.append("first")
+    # One line: a name with a line break would end the `--` comment it goes in
+    return re.sub(r"[\r\n]+", " ", " ".join([str(edit.get("op"))] + names))
 
 
 def _tags(item: dict, sql: str, tagged: bool) -> tuple:

@@ -317,7 +317,14 @@ marked as such. Built across mariadb-shell-plugins #95, lsp-server #33/#34
 - What 12.3.2 answers: a refused step is 1846 with the reason and a hint
   (`ALGORITHM=INSTANT is not supported. Reason: ADD INDEX. Try
   ALGORITHM=NOCOPY`); a column type change is refused by INSTANT, NOCOPY
-  and INPLACE alike and runs with `COPY, LOCK=NONE`; `wsrep_OSU_method =
+  and INPLACE alike and runs with `COPY, LOCK=NONE`; a column move
+  (`MODIFY COLUMN c <definition> AFTER x` / `FIRST`, as `msm.edit_schema`
+  keeps it) is INSTANT on InnoDB, while a `ROW_FORMAT=COMPRESSED` table
+  refuses INSTANT and NOCOPY and rebuilds with INPLACE; with
+  `maxRebuildBytes` 0 the move still runs under `LOCK=SHARED` (the server
+  rebuilds under the lock), and only `maxLockedBytes` 0 as well leaves it
+  NEEDS_EXTERNAL (the column-move tests in `test_online_alter.py`);
+  `wsrep_OSU_method =
   'NBO'` without Galera is 1231; a killed ALTER is 1317. `PROGRESS` seems
   to be per stage (back to 0 at the next stage), so report stage x of y
   with it rather than one percentage.

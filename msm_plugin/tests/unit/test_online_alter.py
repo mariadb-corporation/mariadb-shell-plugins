@@ -408,6 +408,50 @@ def test_the_server_picks_instant_nocopy_or_copy(server):
     assert column_type(session, "v") == "varchar(20)"
 
 
+def column_order(session) -> list:
+    return [row[0] for row in session.run_sql(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 't' ORDER BY ORDINAL_POSITION",
+        [SCHEMA]).fetch_all()]
+
+
+def test_a_column_move_is_instant_where_innodb_can_reorder(server):
+    # What msm.edit_schema keeps for a moved column: MODIFY COLUMN with the
+    # whole definition and AFTER / FIRST
+    session, _ = server
+    run = lambda spec, **kwargs: online_alter.alter_table(session, SCHEMA, "t", spec, **kwargs)
+
+    assert run("MODIFY COLUMN `v` INT FIRST").method == INSTANT
+    assert column_order(session) == ["v", "id"]
+    assert run("MODIFY COLUMN `v` INT AFTER `id`").method == INSTANT
+    assert column_order(session) == ["id", "v"]
+
+
+def test_a_column_move_innodb_cannot_reorder_is_a_rebuild_within_the_limits(server):
+    session, _ = server
+    # No instant column changes for a compressed table: a move rebuilds it
+    session.run_sql(f"ALTER TABLE `{SCHEMA}`.`t` ROW_FORMAT=COMPRESSED")
+    run = lambda spec, **kwargs: online_alter.alter_table(session, SCHEMA, "t", spec, **kwargs)
+
+    result = run("MODIFY COLUMN `v` INT FIRST")
+    assert [(step["method"], step["outcome"]) for step in result.steps] == [
+        (INSTANT, "refused"), (NOCOPY, "refused"), (INPLACE, "applied")]
+    assert column_order(session) == ["v", "id"]
+
+    # maxRebuildBytes keeps the online rebuild away; a plain ALTER TABLE's
+    # lock still rebuilds it, until maxLockedBytes says no
+    result = run("MODIFY COLUMN `v` INT AFTER `id`", options=Options(max_rebuild_bytes=0))
+    assert result.method == SHARED_LOCK
+    assert column_order(session) == ["id", "v"]
+    result = run("MODIFY COLUMN `v` INT FIRST",
+                 options=Options(max_rebuild_bytes=0, max_locked_bytes=0))
+    assert result.method == NEEDS_EXTERNAL
+    assert [(step["method"], step["outcome"]) for step in result.steps] == [
+        (INSTANT, "refused"), (NOCOPY, "refused"), (INPLACE, "skipped"), (COPY, "skipped"),
+        (SHARED_LOCK, "skipped"), (EXCLUSIVE_LOCK, "skipped")]
+    assert column_order(session) == ["id", "v"]
+
+
 def test_needs_external_leaves_the_table_unchanged(server):
     session, _ = server
     result = online_alter.alter_table(session, SCHEMA, "t", "MODIFY `v` BIGINT",

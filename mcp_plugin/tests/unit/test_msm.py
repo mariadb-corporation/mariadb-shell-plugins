@@ -1077,6 +1077,26 @@ def _diagram_project(tools, root):
     return path
 
 
+def test_project_information_reports_msms_lsp_edit_ops(project_lists, allowed_temp_dir,
+                                                      monkeypatch):
+    """lspEditOps: what msm's own binary answers to `edit --ops`, the one
+    msm.edit_schema runs, which may not be the client's."""
+    tools = helpers.msm_tools()
+    path = _call(tools, "msm.create_project", "shop", allowed_temp_dir)
+    answer = {"format": 1, "ops": ["modify_column"], "merge_alters": True, "column_moves": True}
+    asked = []
+    monkeypatch.setattr(config, "get_lsp_path", lambda: "/opt/lsp/mariadb-lsp")
+    monkeypatch.setattr(msm_lsp, "find_lsp", lambda lsp_path: asked.append(lsp_path) or lsp_path)
+    monkeypatch.setattr(msm_lsp, "edit_ops_answer", lambda binary: answer)
+    assert _call(tools, "msm.get_project_information", path)["lspEditOps"] == answer
+    assert asked == ["/opt/lsp/mariadb-lsp"]
+    # No binary, or one without `edit --ops`
+    monkeypatch.setattr(msm_lsp, "edit_ops_answer", lambda binary: None)
+    assert _call(tools, "msm.get_project_information", path)["lspEditOps"] is None
+    monkeypatch.setattr(msm_lsp, "find_lsp", lambda lsp_path: None)
+    assert _call(tools, "msm.get_project_information", path)["lspEditOps"] is None
+
+
 def _diagram(name="Main"):
     return {
         "format": "msm-diagram/1",
