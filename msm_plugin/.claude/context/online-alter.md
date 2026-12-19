@@ -323,7 +323,11 @@ marked as such. Built across mariadb-shell-plugins #95, lsp-server #33/#34
   refuses INSTANT and NOCOPY and rebuilds with INPLACE; with
   `maxRebuildBytes` 0 the move still runs under `LOCK=SHARED` (the server
   rebuilds under the lock), and only `maxLockedBytes` 0 as well leaves it
-  NEEDS_EXTERNAL (the column-move tests in `test_online_alter.py`);
+  NEEDS_EXTERNAL (the column-move tests in `test_online_alter.py`); a
+  move, comment change or (default/INPLACE) nullability change of a
+  foreign-key column, child or parent, runs with the key in place under
+  every algorithm, INSTANT included, with `foreign_key_checks` 1 or 0; only
+  a type change is 1833;
   `wsrep_OSU_method =
   'NBO'` without Galera is 1231; a killed ALTER is 1317. `PROGRESS` seems
   to be per stage (back to 0 at the next stage), so report stage x of y
