@@ -429,7 +429,12 @@ prompting for input.
 
 `msm.deploy_schema` deploys onto a connection opened with `db.connect`, so it is only
 registered when the `db` function group is served as well. All other `msm` tools work
-on a schema project on disk and are always available.
+on a schema project on disk and are always available. After a deployment it compares
+the schema on the server with the release it deployed (`verify`, default true; a report
+only, the deployment stands) and answers `{result, verification}`: `result` is the
+message, `verification` is `{status: verified | differs | failed, version, objects,
+uncertain, reason}`, left out when nothing was deployed or `verify` is false.
+`msm.compare_schema` with the release's version as `expected` lists the differences.
 
 The last four manage the **project list**: the schema projects the user works with,
 kept in `projects.json` in the msm plugin's data directory so that a client such as

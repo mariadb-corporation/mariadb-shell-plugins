@@ -849,6 +849,16 @@ def compare_catalogs(expected: dict, actual: dict, verdicts: Optional[dict] = No
     return result
 
 
+def differing_objects(diff: dict):
+    """The objects compare_catalogs' result names, kind by kind: (kind, member,
+    entry) for each, member `added` or `dropped` with the name as entry,
+    `changed` with the changed object's entry."""
+    for kind in DIFF_KINDS:
+        for member in ("added", "dropped", "changed"):
+            for entry in diff[kind][member]:
+                yield kind, member, entry
+
+
 # -----------------------------------------------------------------------------
 # Comparing only some objects
 

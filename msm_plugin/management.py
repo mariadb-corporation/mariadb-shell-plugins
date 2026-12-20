@@ -815,10 +815,23 @@ def deploy_schema(**kwargs) -> str:
             deployment where one is missing (Section 010 turns the foreign key checks off, so
             without it the deployment succeeds without them). Defaults to the project's
             `checkReferences` setting, false where it has none.
+        verify (bool): Whether to compare the schema on the server with the
+            deployed release afterwards and tell the result in the message
+            (the differences also go to the update log). Only a report, the
+            deployment stands whatever it finds. Defaults to true.
+        lsp_path (str): The mariadb-lsp binary or its folder, for the
+            verification. By default it is looked for next to the shell,
+            on the PATH and in ~/.local/bin.
+        with_verification (bool): Whether to return a dict instead of the
+            message alone, with the message as `result` and what the
+            verification found as `verification` (status verified, differs
+            or failed, version, and objects that differ, uncertain or
+            reason); `verification` is left out where none ran.
         session (object): The database session to use.
 
     Returns:
-        A string containing information about the performed operation
+        A string containing information about the performed operation, or
+        the dict with_verification asks for
     """
     schema_project_path = kwargs.get("schema_project_path", lib.core.get_working_dir())
     version = kwargs.get("version", None)
@@ -827,6 +840,9 @@ def deploy_schema(**kwargs) -> str:
     substitutions = kwargs.get("substitutions", None)
     online_alter = kwargs.get("online_alter", None)
     check_references = kwargs.get("check_references", None)
+    verify = kwargs.get("verify", True)
+    lsp_path = kwargs.get("lsp_path", None)
+    with_verification = kwargs.get("with_verification", False)
     session = lib.core.get_current_session(kwargs.get("session", None))
 
     return lib.management.deploy_schema(
@@ -838,6 +854,9 @@ def deploy_schema(**kwargs) -> str:
         substitutions=substitutions,
         online_alter=online_alter,
         check_references=check_references,
+        verify=verify,
+        lsp_path=lsp_path,
+        with_verification=with_verification,
     )
 
 

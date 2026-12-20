@@ -701,29 +701,30 @@ def summary_lines(result: dict) -> list:
     only, missing = f"only {where}", f"missing {where}"
     diff = result["diff"]
     lines = []
-    for kind in schema_diff.DIFF_KINDS:
+    for kind, member, changed in schema_diff.differing_objects(diff):
         what = kind[:-1]
-        lines += [f"  {what} `{name}`: {only}" for name in diff[kind]["added"]]
-        lines += [f"  {what} `{name}`: {missing}" for name in diff[kind]["dropped"]]
-        for changed in diff[kind]["changed"]:
-            if kind != "tables":
-                parts = [f"{change['member']} {_values(change)}" for change in changed["changes"]]
-            else:
-                parts = [
-                    f"option {change['member']} {_values(change)}" for change in changed["options"]
+        if member != "changed":
+            name = changed
+            lines.append(f"  {what} `{name}`: {only if member == 'added' else missing}")
+            continue
+        if kind != "tables":
+            parts = [f"{change['member']} {_values(change)}" for change in changed["changes"]]
+        else:
+            parts = [
+                f"option {change['member']} {_values(change)}" for change in changed["options"]
+            ]
+            for part in schema_diff.TABLE_PARTS:
+                item = _PART_TEXT[part]
+                of_part = changed[part]
+                parts += [f"{item} `{name}` {only}" for name in of_part["added"]]
+                parts += [f"{item} `{name}` {missing}" for name in of_part["dropped"]]
+                parts += [
+                    f"{item} `{change['name']}` {change['member']} {_values(change)}"
+                    for change in of_part["changed"]
                 ]
-                for part in schema_diff.TABLE_PARTS:
-                    item = _PART_TEXT[part]
-                    of_part = changed[part]
-                    parts += [f"{item} `{name}` {only}" for name in of_part["added"]]
-                    parts += [f"{item} `{name}` {missing}" for name in of_part["dropped"]]
-                    parts += [
-                        f"{item} `{change['name']}` {change['member']} {_values(change)}"
-                        for change in of_part["changed"]
-                    ]
-                if changed["columns"]["reordered"]:
-                    parts.append("columns in another order")
-            lines.append(f"  {what} `{changed['name']}`: " + "; ".join(parts))
+            if changed["columns"]["reordered"]:
+                parts.append("columns in another order")
+        lines.append(f"  {what} `{changed['name']}`: " + "; ".join(parts))
     if not lines:
         return [head + "no differences."]
     return [head + f"{len(lines)} object(s) differ."] + lines

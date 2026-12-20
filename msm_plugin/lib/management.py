@@ -2719,7 +2719,10 @@ def deploy_schema(
     substitutions: dict = None,
     online_alter=None,
     check_references: bool = None,
-) -> str:
+    verify: bool = True,
+    lsp_path: str = None,
+    with_verification: bool = False,
+):
     """Deploys the database schema
 
     Deploys the given version of the database schema. If no version is given,
@@ -2753,9 +2756,24 @@ def deploy_schema(
             the version's foreign keys and views name (lib/reference_check),
             refusing the deployment where one is missing. None takes the
             project's `checkReferences` setting (default false).
+        verify (bool): Whether to compare the schema on the server with the
+            deployed release once the deployment succeeded (as
+            live_compare.compare_schema does, the release as `expected`,
+            the server as `actual`) and tell the result. Only a report:
+            the deployment stands whatever it finds, and a comparison that
+            cannot run (no mariadb-lsp, say) is told, not raised. The
+            differences go to the update log too. Defaults to True.
+        lsp_path (str): The mariadb-lsp binary or its folder for the
+            verification, instead of searching.
+        with_verification (bool): Whether to return {result: the message,
+            verification: what the verification found, as
+            _verified_deployment gives it} instead of the message alone;
+            `verification` is left out where none ran (verify false, or
+            nothing deployed).
 
     Returns:
-        None
+        A message on what was done, with a sentence on the verification
+        where one ran; with with_verification the dict above.
     """
     project_settings = get_project_settings(schema_project_path)
     if project_settings.get("schemaName", None) is None:
@@ -2862,7 +2880,7 @@ def deploy_schema(
                 "requested version. No changes performed."
             )
             lib.core.write_to_msm_schema_update_log("INFO", info_msg)
-            return info_msg
+            return _deploy_answer(info_msg, None, with_verification)
 
         # Check if the current version of the schema is in the list of versions
         # that can be upgraded by the deployment scripts
@@ -2884,7 +2902,7 @@ def deploy_schema(
                     "performed."
                 )
                 lib.core.write_to_msm_schema_update_log("INFO", info_msg)
-                return info_msg
+                return _deploy_answer(info_msg, None, with_verification)
 
             if not schema_version in updatable_versions_str:
                 err_msg = (
@@ -3064,8 +3082,6 @@ def deploy_schema(
 
             if backup_available:
                 _remove_backup(backup_directory)
-
-            return info_msg
         except Exception as e:
             # Drop the schema after a failed update, but only if it can be restored
             # from a dump afterwards, or if it did not exist before this deployment
@@ -3134,6 +3150,108 @@ def deploy_schema(
                     lib.core.write_to_msm_schema_update_log("ERROR", err_str)
 
                     raise _deployment_error(e, err_str) from e
+
+        # Outside the try above: whatever the verification does, the
+        # deployment it looks at stands
+        verification = None
+        if verify:
+            sentence, verification = _verified_deployment(
+                session, schema_project_path, schema_name, version, substitutions, lsp_path
+            )
+            info_msg += " " + sentence
+        return _deploy_answer(info_msg, verification, with_verification)
+
+
+def _deploy_answer(message: str, verification: Optional[dict], with_verification: bool):
+    """What deploy_schema returns: the message, or with with_verification
+    {result: the message, verification}, without verification where none ran."""
+    if not with_verification:
+        return message
+    if verification is None:
+        return {"result": message}
+    return {"result": message, "verification": verification}
+
+
+# How many names of the objects that differ the verification's message gives
+_VERIFIED_NAMES_SHOWN = 5
+
+# Where the verification's message sends the reader for the details: the
+# snake_case name is the MCP tool's and the shell's Python mode's alike
+_COMPARE_HINT = "msm.compare_schema with `expected` {version} and `actual` live lists them."
+
+
+def _verified_deployment(
+    session, schema_project_path: str, schema_name: str, version: str,
+    substitutions: Optional[dict], lsp_path: Optional[str],
+) -> tuple:
+    """What the schema on the server differs in from the release just
+    deployed: (a sentence for deploy_schema's message, the same as data).
+    The details go to the update log. Never raises: a deployment that
+    succeeded is reported as such, with what kept it from being verified.
+
+    The data is {status: verified, differs or failed, version: the
+    release, objects: [{kind, name}] where it differs (kind as
+    compare_schema's diff names it, e.g. tables), uncertain: how many texts
+    stayed uncertain where verified and there are some, reason: why it
+    failed}.
+    """
+    try:
+        return _compared_deployment(
+            session, schema_project_path, schema_name, version, substitutions, lsp_path
+        )
+    except Exception as e:  # noqa: BLE001 - a report only, never the deployment's failure
+        message = f"Not verified: comparing `{schema_name}` with release {version} failed. {e}"
+        try:
+            lib.core.write_to_msm_schema_update_log("WARNING", message)
+        except Exception:  # noqa: BLE001 - the message still tells it
+            pass
+        return message, {"status": "failed", "version": version, "reason": str(e)}
+
+
+def _compared_deployment(
+    session, schema_project_path: str, schema_name: str, version: str,
+    substitutions: Optional[dict], lsp_path: Optional[str],
+) -> tuple:
+    """_verified_deployment's comparison, which may raise."""
+    # live_compare imports this module
+    from msm_plugin.lib import live_compare, schema_diff
+
+    result = live_compare.compare_schema(
+        session, schema_name, expected=version, actual="live",
+        schema_project_path=schema_project_path, lsp_path=lsp_path,
+        substitutions=substitutions,
+    )
+
+    level = "INFO" if result["equal"] else "WARNING"
+    lib.core.write_to_msm_schema_update_log(
+        level, "\n".join(live_compare.summary_lines(result) + result["warnings"])
+    )
+    compare_hint = _COMPARE_HINT.format(version=version)
+    if result["equal"]:
+        message = f"Verified: the schema on the server matches release {version}."
+        verification = {"status": "verified", "version": version}
+        uncertain = len(result["uncertain"])
+        if uncertain:
+            verification["uncertain"] = uncertain
+            message += (
+                f" {uncertain} text(s) the server keeps in its own form (view SELECTs, "
+                "expressions) could not be told rewritten from changed; " + compare_hint
+            )
+        return message, verification
+    objects = [
+        {"kind": kind, "name": entry if member != "changed" else entry["name"]}
+        for kind, member, entry in schema_diff.differing_objects(result["diff"])
+    ]
+    shown = ", ".join(
+        f"{each['kind'][:-1]} `{each['name']}`" for each in objects[:_VERIFIED_NAMES_SHOWN]
+    )
+    if len(objects) > _VERIFIED_NAMES_SHOWN:
+        shown += f" and {len(objects) - _VERIFIED_NAMES_SHOWN} more"
+    message = (
+        f"Verification: the schema on the server differs from release {version} in "
+        f"{len(objects)} object(s): {shown}. " + compare_hint
+    )
+    return message, {"status": "differs", "version": version, "objects": objects}
 
 
 def execute_msm_sql_script(

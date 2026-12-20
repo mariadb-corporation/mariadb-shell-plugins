@@ -1108,9 +1108,10 @@ def test_deployment(sandbox_session, project_path):
     version_str = "%d.%d.%d" % tuple(released_versions[0])
     result_msg = deploy_schema(schema_project_path=project_path, version=version_str)
 
-    assert result_msg == (
+    # Then the verification's sentence, which test_live_compare checks
+    assert result_msg.startswith(
         f"Deployment of `{SCHEMA_NAME}` version "
-        f"{version_str} completed successfully."
+        f"{version_str} completed successfully. "
     )
 
     assert len(released_versions) > 1
@@ -1120,9 +1121,9 @@ def test_deployment(sandbox_session, project_path):
         schema_project_path=project_path, version=version_str_next
     )
 
-    assert result_msg == (
+    assert result_msg.startswith(
         f"Completed the update of `{SCHEMA_NAME}` version "
-        f"{version_str} to {version_str_next} successfully."
+        f"{version_str} to {version_str_next} successfully. "
     )
 
     # for version in released_versions:
@@ -1931,7 +1932,7 @@ def test_deployment_with_substitutions(sandbox_session, temp_dir):
         values = {"schema_prefix": "acme_", "schema_postfix": "_eu"}
         assert deploy_schema(
             schema_project_path=project, substitutions=values
-        ) == (f"Deployment of `acme_{base}_eu` version 0.0.1 completed successfully.")
+        ).startswith(f"Deployment of `acme_{base}_eu` version 0.0.1 completed successfully. ")
         assert table_exists(sandbox_session, f"acme_{base}_eu", "t")
         assert not table_exists(sandbox_session, base, "t")
         assert f"GRANT SELECT ON `acme_{base}_eu`.`t` TO `acme_{base}_role_eu`" in (
@@ -1944,8 +1945,8 @@ def test_deployment_with_substitutions(sandbox_session, temp_dir):
         )
 
         # Without values, the defaults give the plain names
-        assert deploy_schema(schema_project_path=project) == (
-            f"Deployment of `{base}` version 0.0.1 completed successfully."
+        assert deploy_schema(schema_project_path=project).startswith(
+            f"Deployment of `{base}` version 0.0.1 completed successfully. "
         )
         assert table_exists(sandbox_session, base, "t")
         assert f"GRANT SELECT ON `{base}`.`t` TO `{base}_role`" in grants_of(

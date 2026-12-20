@@ -43,10 +43,30 @@ starts without access, one an agent adds with it.
 
 # cSpell:ignore mysqlsh MariaDB mcpserver
 
-from typing import Literal, Optional, Union
+from typing import Literal, NotRequired, Optional, TypedDict, Union
 
 from mcp_plugin.lib import db_functions, general, tasks
 from mcp_plugin.lib.tool_registrar import register_with_gui_argument, tool_error, tool_registrar
+
+class DeploymentVerification(TypedDict):
+    """What msm.deploy_schema's verification found (msm_plugin's
+    lib.management._verified_deployment)."""
+
+    status: Literal["verified", "differs", "failed"]
+    version: str
+    objects: NotRequired[list[dict[str, str]]]
+    uncertain: NotRequired[int]
+    reason: NotRequired[str]
+
+
+class DeploymentAnswer(TypedDict):
+    """msm.deploy_schema's answer. A TypedDict, so every SDK the shells ship
+    publishes it as the object itself: `result` stays the message, as when
+    the tool returned a string."""
+
+    result: str
+    verification: NotRequired[DeploymentVerification]
+
 
 # The tasks msm starts (msm.online_alter_table), and how many one client may
 # have running at once: each holds two sessions.
@@ -1649,7 +1669,8 @@ def register_msm_tools(server, function_groups=()) -> None:
             backup: bool = False,
             online_alter: Optional[dict] = None,
             check_references: Optional[bool] = None,
-        ) -> Optional[str]:
+            verify: bool = True,
+        ) -> DeploymentAnswer:
             """Deploys a version of a database schema onto an open connection.
 
             Runs the deployment script of the given version, which has to have
@@ -1688,9 +1709,24 @@ def register_msm_tools(server, function_groups=()) -> None:
                     without it a missing referenced table is only found
                     later. Defaults to the project's `checkReferences`
                     setting (msm.set_project_settings), false where unset.
+                verify: Whether to compare the schema on the server with the
+                    deployed release once the deployment succeeded, as
+                    msm.compare_schema does, and add the result to the
+                    message: verified, the objects that differ, or why it
+                    could not be verified. Only a report, the deployment
+                    stands whatever it finds; msm.compare_schema with the
+                    release's version as `expected` lists the differences.
+                    Defaults to true.
 
             Returns:
-                A message describing what was deployed.
+                {result: a message describing what was deployed and what
+                the verification found, verification: {status: verified,
+                differs or failed, version: the release compared with,
+                objects: [{kind, name}] that differ (kind as
+                msm.compare_schema's diff names it, e.g. tables),
+                uncertain: how many texts could not be told rewritten from
+                changed, reason: why it failed}}. `verification` is left
+                out where none ran (verify false, or nothing deployed).
             """
             await _authorize_project(ctx, schema_project_path)
             await general.require_allowed_path(ctx, backup_directory)
@@ -1710,6 +1746,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                             backup=backup,
                             online_alter=online_alter,
                             check_references=check_references,
+                            verify=verify,
+                            lsp_path=_lsp_path(),
+                            with_verification=True,
                         ),
                     )
 

@@ -340,17 +340,25 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             # loaded alongside and db.connect provides the connection id.
             connection_id = payload(await call("db.connect", {"uri": sandbox.uri}))
             try:
-                deployed = payload(
-                    await call(
-                        "msm.deploy_schema",
-                        {
-                            "connection_id": connection_id,
-                            "schema_project_path": project_path,
-                            "version": "0.0.1",
-                        },
-                    )
+                deploy_answer = await call(
+                    "msm.deploy_schema",
+                    {
+                        "connection_id": connection_id,
+                        "schema_project_path": project_path,
+                        "version": "0.0.1",
+                    },
                 )
+                deployed = payload(deploy_answer)
                 assert "0.0.1" in deployed
+                # What the verification found, as data beside the message
+                # (failed only where this run has no mariadb-lsp to compare with)
+                # `result` is the message, as before, so clients reading it keep working
+                assert deploy_answer.structured_content["result"] == deployed
+                verification = deploy_answer.structured_content["verification"]
+                assert verification["version"] == "0.0.1"
+                assert verification["status"] in ("verified", "failed"), verification
+                if verification["status"] == "verified":
+                    assert "Verified: the schema on the server matches release 0.0.1." in deployed
 
                 # The schema and the table from section 140 are really there,
                 # and the deployed version is now reported as such.

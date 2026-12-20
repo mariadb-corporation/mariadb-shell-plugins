@@ -597,6 +597,10 @@ def test_the_binary_settles_a_rewritten_partitioning():
 # Against the sandbox
 
 
+# What the deployment of the `deployed` fixture answered
+DEPLOYMENT = {}
+
+
 @pytest.fixture(scope="module")
 def deployed(sandbox_session, tmp_path_factory):
     """A project released as 1.0.0 and deployed on the sandbox: (session,
@@ -615,7 +619,9 @@ def deployed(sandbox_session, tmp_path_factory):
     # The release moved the development script on to 1.1.0
     modeling.update_schema_definition(path, LSP)
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
-    deploy_schema(schema_project_path=path, version="1.0.0")
+    DEPLOYMENT.update(deploy_schema(
+        schema_project_path=path, version="1.0.0", lsp_path=LSP, with_verification=True
+    ))
     yield sandbox_session, path
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
 
@@ -651,6 +657,88 @@ def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
     # Deployed against live has no development side
     assert "source_hash" not in compare(session, "deployed")
     assert compare(session, "development", schema_project_path=path)["snapshot_current"] is True
+
+
+@needs_lsp
+def test_a_deployment_tells_that_it_is_verified(deployed):
+    message = DEPLOYMENT["result"]
+    deployed_and_verified = (
+        f"Deployment of `{SCHEMA}` version 1.0.0 completed successfully. "
+        "Verified: the schema on the server matches release 1.0.0."
+    )
+    if KEYS:
+        assert message == deployed_and_verified
+        assert DEPLOYMENT["verification"] == {"status": "verified", "version": "1.0.0"}
+    else:
+        assert DEPLOYMENT["verification"] == {
+            "status": "verified", "version": "1.0.0", "uncertain": 1
+        }
+        # The view's SELECT the server rewrote stays uncertain
+        assert message.startswith(deployed_and_verified + " 1 text(s) the server keeps")
+        assert "msm.compare_schema with `expected` 1.0.0" in message
+
+
+@needs_lsp
+def test_a_verification_names_what_differs_from_the_release(deployed):
+    session, path = deployed
+    session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` MODIFY `v` BIGINT")
+    try:
+        message, verification = management._verified_deployment(
+            session, path, SCHEMA, "1.0.0", None, LSP
+        )
+    finally:
+        session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` MODIFY `v` INT")
+    assert verification == {
+        "status": "differs", "version": "1.0.0", "objects": [{"kind": "tables", "name": "lonely"}]
+    }
+    assert message == (
+        "Verification: the schema on the server differs from release 1.0.0 in 1 object(s): "
+        "table `lonely`. msm.compare_schema with `expected` 1.0.0 and `actual` live lists them."
+    )
+
+
+def test_a_verification_that_cannot_run_is_told_not_raised(monkeypatch):
+    def failing(*_, **__):
+        raise ValueError("No mariadb-lsp binary was found.")
+
+    monkeypatch.setattr(live_compare, "compare_schema", failing)
+    logged = []
+    monkeypatch.setattr(
+        management.lib.core, "write_to_msm_schema_update_log",
+        lambda level, text: logged.append((level, text)),
+    )
+    message, verification = management._verified_deployment(
+        None, "/nowhere", SCHEMA, "1.0.0", None, None
+    )
+    assert verification == {
+        "status": "failed", "version": "1.0.0", "reason": "No mariadb-lsp binary was found."
+    }
+    assert message == (
+        f"Not verified: comparing `{SCHEMA}` with release 1.0.0 failed. "
+        "No mariadb-lsp binary was found."
+    )
+    assert logged == [("WARNING", message)]
+
+
+@needs_lsp
+def test_a_deployment_without_verification_tells_none(deployed, monkeypatch):
+    from msm_plugin.management import deploy_schema
+
+    session, path = deployed
+
+    def unexpected(*_, **__):
+        raise AssertionError("the schema was compared")
+
+    monkeypatch.setattr(live_compare, "compare_schema", unexpected)
+    # Deployed again as the fixture deployed it, so the tests after this one find it so
+    session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
+    assert deploy_schema(
+        schema_project_path=path, version="1.0.0", verify=False, with_verification=True
+    ) == {"result": f"Deployment of `{SCHEMA}` version 1.0.0 completed successfully."}
+    # Nothing deployed: nothing compared, no verification
+    assert "verification" not in deploy_schema(
+        schema_project_path=path, version="1.0.0", with_verification=True
+    )
 
 
 @needs_keys
