@@ -12,84 +12,84 @@
       "title": "Server Variable Settings",
       "banner_line": 12,
       "body_start_line": 17,
-      "body_end_line": 24
+      "body_end_line": 23
     },
     {
       "id": "110",
       "title": "Database Schema Creation",
-      "banner_line": 25,
-      "body_start_line": 30,
-      "body_end_line": 36
+      "banner_line": 24,
+      "body_start_line": 29,
+      "body_end_line": 35
     },
     {
       "id": "120",
       "title": "Database Schema Version Creation Indication",
-      "banner_line": 37,
-      "body_start_line": 44,
-      "body_end_line": 50
+      "banner_line": 36,
+      "body_start_line": 43,
+      "body_end_line": 49
     },
     {
       "id": "130",
       "title": "Creation of Helpers",
-      "banner_line": 51,
-      "body_start_line": 58,
-      "body_end_line": 65
+      "banner_line": 50,
+      "body_start_line": 57,
+      "body_end_line": 64
     },
     {
       "id": "140",
       "title": "Non-idempotent Schema Objects",
-      "banner_line": 66,
-      "body_start_line": 77,
-      "body_end_line": 78
+      "banner_line": 65,
+      "body_start_line": 76,
+      "body_end_line": 77
     },
     {
       "id": "150",
       "title": "Idempotent Schema Objects",
-      "banner_line": 79,
-      "body_start_line": 90,
-      "body_end_line": 91
+      "banner_line": 78,
+      "body_start_line": 89,
+      "body_end_line": 90
     },
     {
       "id": "160",
       "title": "Schema Diagrams",
-      "banner_line": 92,
-      "body_start_line": 104,
-      "body_end_line": 105
+      "banner_line": 91,
+      "body_start_line": 103,
+      "body_end_line": 104
     },
     {
       "id": "170",
       "title": "Authorization",
-      "banner_line": 106,
-      "body_start_line": 111,
-      "body_end_line": 114
+      "banner_line": 105,
+      "body_start_line": 110,
+      "body_end_line": 113
     },
     {
       "id": "180",
       "title": "REST Service Definition",
-      "banner_line": 115,
-      "body_start_line": 120,
-      "body_end_line": 123
+      "banner_line": 114,
+      "body_start_line": 119,
+      "body_end_line": 122
     },
     {
       "id": "190",
       "title": "Removal of Helpers",
-      "banner_line": 124,
-      "body_start_line": 131,
-      "body_end_line": 134
+      "banner_line": 123,
+      "body_start_line": 130,
+      "body_end_line": 133
     },
     {
       "id": "910",
       "title": "Database Schema Version",
-      "banner_line": 135,
-      "body_start_line": 140,
-      "body_end_line": 147
+      "banner_line": 134,
+      "body_start_line": 139,
+      "body_end_line": 146
     },
     {
       "id": "920",
       "title": "Server Variable Restoration",
-      "banner_line": 148,
-      "body_start_line": 153,
-      "body_end_line": 156
+      "banner_line": 147,
+      "body_start_line": 152,
+      "body_end_line": 155
     }
   ]
 }
