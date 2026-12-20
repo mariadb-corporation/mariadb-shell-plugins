@@ -359,33 +359,51 @@ _EDIT_COMMENT = "-- msm.editSchema: "
 _FOLDED = "folded: "
 
 
-def _change_groups(body: str, split: list) -> Optional[tuple]:
-    """The statements of a Section 240 body in groups: each run of comment
+def _body_entries(text: str, split: list, skip: int) -> Optional[list]:
+    """The statements `mariadb-lsp split` found in text after its first
+    skip characters, in offsets from there: [(begin, body_end, end,
+    delimiter, sql_mode)], sql_mode None where split does not know it.
+    None where a statement runs from before skip into the rest."""
+    entries = [entry for entry in split if entry.get("kind") == "sql"]
+    offsets = statements.char_offsets(
+        text, [entry[key] for entry in entries for key in ("begin", "body_end", "end")]
+    )
+    found = []
+    for index, entry in enumerate(entries):
+        begin, body_end, end = offsets[3 * index: 3 * index + 3]
+        if begin < skip:
+            if end > skip:
+                return None
+            continue
+        mode = entry.get("sql_mode") if entry.get("sql_mode_known") else None
+        found.append((begin - skip, body_end - skip, end - skip,
+                      entry.get("delimiter") or ";", mode if isinstance(mode, str) else None))
+    return found
+
+
+def _change_groups(body: str, entries: list) -> Optional[tuple]:
+    """The statements of a section's body in groups: each run of comment
     lines with the statements after it up to the next run, as
     migration_statements writes an edit's (its comment above the first).
 
     Args:
         body: The section's body.
-        split: Its statements, from lsp.split.
+        entries: Its statements, from _body_entries.
 
     Returns:
-        ([{start, end, comment, barrier, statements: [{sql, text}]}], the
-        text after the last statement); None where there is no statement,
-        or one with a delimiter other than ;. start and end are where the
-        group's text is in body; a barrier is a group to keep as it is:
-        one with a comment msm did not write, or a comment after a
-        statement on its line.
+        ([{start, end, comment, barrier, sql_mode, statements: [{sql,
+        text, group}]}], the text after the last statement); None where
+        there is no statement, or one with a delimiter other than ;. start
+        and end are where the group's text is in body; a barrier is a group
+        to keep as it is: one with a comment msm did not write, a comment
+        after a statement on its line, or statements under different
+        sql_modes.
     """
-    entries = [entry for entry in split if entry.get("kind") == "sql"]
-    if not entries or any((entry.get("delimiter") or ";") != ";" for entry in entries):
+    if not entries or any(delimiter != ";" for _, _, _, delimiter, _ in entries):
         return None
-    offsets = statements.char_offsets(
-        body, [entry[key] for entry in entries for key in ("begin", "body_end", "end")]
-    )
     groups = []
     position = 0
-    for index in range(len(entries)):
-        begin, body_end, end = offsets[3 * index: 3 * index + 3]
+    for begin, body_end, end, _, mode in entries:
         gap = body[position:begin]
         comment = [line.rstrip() for line in gap.split("\n") if line.strip()]
         if comment or not groups:
@@ -398,9 +416,12 @@ def _change_groups(body: str, split: list) -> Optional[tuple]:
                 "start": start,
                 "comment": comment,
                 "barrier": any(not line.startswith(_EDIT_COMMENT) for line in comment),
+                "sql_mode": mode,
                 "statements": [],
             })
         group = groups[-1]
+        if mode != group["sql_mode"]:
+            group["barrier"] = True
         sql = body[begin:body_end].strip()
         # A comment after it on its line goes with it, and keeps the group as it is
         line_end = body.find("\n", end)
@@ -426,25 +447,23 @@ def _edit_descriptions(group: dict) -> list:
     return found
 
 
-def _folded_run(groups: list, run: list, binary: str, schema: Optional[str]) -> Optional[str]:
-    """The text of a run of groups as the binary folds its statements;
-    None where it folds none of them, or could not fold them.
+def _rendered(groups: list, sources: list, outputs: list) -> str:
+    """The text of the outputs made of a run's statements.
 
     An output of one statement is that statement as written, with its
     group's comment where it is the first output of the group; an output
     of several has one comment, `-- msm.editSchema: folded: d1; d2`,
-    naming the edits of the groups it comes from. A group whose statements
-    are all removed goes with its comment.
+    naming the edits of the groups it comes from. A group none of whose
+    statements is in an output goes with its comment.
+
+    Args:
+        groups: The groups, from _change_groups.
+        sources: The run's statements, in order.
+        outputs: [{from: [indexes into sources], sql}], in order; sql
+            only for one of several statements.
     """
-    sources = [statement for index in run for statement in groups[index]["statements"]]
-    try:
-        outputs = lsp.fold_migration(binary, [s["sql"] for s in sources], schema)
-    except lsp.LspError:
-        return None
-    if len(outputs) == len(sources):
-        return None
     commented = set()
-    blocks = []
+    folded = ""
     for output in outputs:
         owners = list(dict.fromkeys(sources[index]["group"] for index in output["from"]))
         if len(output["from"]) == 1:
@@ -458,65 +477,180 @@ def _folded_run(groups: list, run: list, binary: str, schema: Optional[str]) -> 
             comment = [f"{_EDIT_COMMENT}{_FOLDED}{'; '.join(described)}"] if described else []
             text = output["sql"].strip().rstrip(";").rstrip() + ";"
         commented.update(owners)
-        blocks.append(("\n".join(comment + [text]), bool(comment)))
-    folded = ""
-    for text, has_comment in blocks:
         if folded:
-            folded += "\n\n" if has_comment else "\n"
-        folded += text
+            folded += "\n\n" if comment else "\n"
+        folded += "\n".join(comment + [text])
     return folded
 
 
-def fold_changes(body: str, binary: Optional[str], schema: Optional[str]) -> str:
+def _rebuilt(body: str, cut: tuple, rebuild: Callable, split_modes: bool) -> str:
+    """A section's body with each run of groups between the barriers
+    rebuilt.
+
+    Args:
+        body: The body.
+        cut: Its (groups, trailer), from _change_groups.
+        rebuild: Gives the text of a run's statements, [{sql, text,
+            group}], or None to keep them as written.
+        split_modes: Whether a change of sql_mode starts a new run.
+
+    Returns:
+        The body; as it is where no run is rebuilt.
+    """
+    groups, trailer = cut
+    runs = []
+    for index, group in enumerate(groups):
+        if group["barrier"]:
+            runs.append((False, [index]))
+        elif runs and runs[-1][0] and not (
+                split_modes and groups[runs[-1][1][-1]]["sql_mode"] != group["sql_mode"]):
+            runs[-1][1].append(index)
+        else:
+            runs.append((True, [index]))
+    pieces = []
+    changed = False
+    for rebuilt, run in runs:
+        text = None
+        if rebuilt:
+            text = rebuild([s for index in run for s in groups[index]["statements"]])
+        if text is None:
+            pieces.append(body[groups[run[0]]["start"]: groups[run[-1]]["end"]])
+        else:
+            changed = True
+            if text:
+                pieces.append(text)
+    if not changed:
+        return body
+    if trailer.strip():
+        pieces.append(trailer.strip("\n"))
+    return "\n\n".join(pieces)
+
+
+def fold_changes(body: str, binary: Optional[str], schema: Optional[str],
+                 before: str = "") -> str:
     """A Section 240 body with its statements folded by the binary
     (lsp.fold_migration): what a release's update script takes of the
     statements msm.editSchema gathered, one per Save.
 
     Groups that are barriers (_change_groups) are kept as written, and
-    the statements between them are folded run by run, never across one.
-    The body comes back as it is where the binary does not fold, nothing
-    folds, or anything fails: a fold never keeps a release from being made.
+    the statements between them are folded run by run, never across one,
+    nor across a change of sql_mode; each run under its sql_mode where
+    `mariadb-lsp split` knows it. The body comes back as it is where the
+    binary does not fold, nothing folds, or anything fails: a fold never
+    keeps a release from being made.
 
     Args:
         body: The section's body.
         binary: The mariadb-lsp binary; None where there is none.
         schema: The project's schema.
+        before: The text of the script the body goes into, up to the body:
+            where the sql_mode it runs under is set.
     """
     if not body.strip() or binary is None:
         return body
     try:
         if not lsp.folds_migration(binary):
             return body
-        cut = _change_groups(body, lsp.split(binary, body))
+        text = before + body
+        entries = _body_entries(text, lsp.split(binary, text), len(before))
+        cut = _change_groups(body, entries) if entries is not None else None
         if cut is None:
             return body
-        groups, trailer = cut
-        segments = []
-        for index, group in enumerate(groups):
-            if group["barrier"]:
-                segments.append(("kept", [index]))
-            elif segments and segments[-1][0] == "run":
-                segments[-1][1].append(index)
-            else:
-                segments.append(("run", [index]))
-        pieces = []
-        changed = False
-        for kind, run in segments:
-            folded = _folded_run(groups, run, binary, schema) if kind == "run" else None
-            if folded is None:
-                pieces.append(body[groups[run[0]]["start"]: groups[run[-1]]["end"]])
-            else:
-                changed = True
-                if folded:
-                    pieces.append(folded)
-        if not changed:
-            return body
-        if trailer.strip():
-            pieces.append(trailer.strip("\n"))
-        return "\n\n".join(pieces)
+        groups = cut[0]
+
+        def fold(sources):
+            mode = groups[sources[0]["group"]]["sql_mode"]
+            try:
+                outputs = lsp.fold_migration(
+                    binary, [s["sql"] for s in sources], schema, sql_mode=mode or None)
+            except lsp.LspError:
+                return None
+            if len(outputs) == len(sources):
+                return None
+            return _rendered(groups, sources, outputs)
+
+        return _rebuilt(body, cut, fold, split_modes=True)
     # A fold that fails leaves the statements as msm.editSchema wrote them
     except Exception:  # pylint: disable=broad-except
         return body
+
+
+def _routine_drop(described: dict) -> Optional[tuple]:
+    """(kind, schema, name), names in lower case, of a DROP PROCEDURE or
+    DROP FUNCTION ... IF EXISTS of one routine, as `describe` gives it;
+    None for any other statement."""
+    objects = described.get("objects")
+    if (described.get("status") != "ok" or described.get("verb") != "drop"
+            or described.get("kind") not in _ROUTINES or described.get("if_exists") is not True
+            or not isinstance(objects, list) or len(objects) != 1
+            or not isinstance(objects[0], dict) or not isinstance(objects[0].get("name"), str)):
+        return None
+    schema = objects[0].get("schema")
+    return (described["kind"], schema.lower() if isinstance(schema, str) else None,
+            objects[0]["name"].lower())
+
+
+def drop_repeated_removals(body: str, binary: Optional[str]) -> str:
+    """A Section 260 body without the repeated DROPs of a routine: the
+    first DROP PROCEDURE / FUNCTION IF EXISTS of each stays, and a group
+    whose statements all go, goes with its comment (as in fold_changes).
+    Kind and name are compared as `describe` reads them, case aside. A
+    group that is a barrier (_change_groups) is kept as written.
+
+    The body comes back as it is where the binary cannot split or describe
+    it, or anything fails.
+
+    Args:
+        body: The section's body.
+        binary: The mariadb-lsp binary; None where there is none.
+    """
+    if not body.strip() or binary is None:
+        return body
+    try:
+        if not lsp.describes_statements(binary):
+            return body
+        entries = _body_entries(body, lsp.split(binary, body), 0)
+        cut = _change_groups(body, entries) if entries is not None else None
+        if cut is None:
+            return body
+        groups = cut[0]
+        every = [s for group in groups for s in group["statements"]]
+        described = lsp.describe_statements(binary, [s["sql"] for s in every])
+        seen = set()
+        repeated = set()
+        for statement, description in zip(every, described):
+            key = _routine_drop(description)
+            if key is None:
+                continue
+            if key in seen and not groups[statement["group"]]["barrier"]:
+                repeated.add(id(statement))
+            seen.add(key)
+        if not repeated:
+            return body
+
+        def without_repeats(sources):
+            outputs = [{"from": [index]} for index, s in enumerate(sources)
+                       if id(s) not in repeated]
+            if len(outputs) == len(sources):
+                return None
+            return _rendered(groups, sources, outputs)
+
+        return _rebuilt(body, cut, without_repeats, split_modes=False)
+    # A failure leaves the statements as msm.editSchema wrote them
+    except Exception:  # pylint: disable=broad-except
+        return body
+
+
+def _text_before(sections: dict, section_id: str) -> str:
+    """The text of a script (of get_file_sections) up to the body of one
+    of its sections, as join_sections and set_section_body put it."""
+    before = []
+    for key, section in sections.items():
+        if key == section_id:
+            before.append(section["full_content"][: section["sql_start"]] + "\n\n")
+            return "\n".join(before)
+        before.append(section["full_content"])
+    return ""
 
 
 def move_pending_update(
@@ -537,7 +671,9 @@ def move_pending_update(
             ({"280": sql}); a None or empty one is left out.
         lsp_path: The mariadb-lsp binary or its folder, instead of
             searching: where it folds them, the statements of Section 240
-            go in folded (fold_changes); Section 260's as they are.
+            go in folded (fold_changes), under the sql_mode the update
+            script sets before them; Section 260's without repeated
+            routine DROPs (drop_repeated_removals).
 
     Returns:
         The pending script, where it was emptied; else None.
@@ -549,13 +685,19 @@ def move_pending_update(
         for section_id, sql in [*pending.items(), *(bodies or {}).items()]
         if sql
     }
-    if filled.get(CHANGES_SECTION_ID):
-        filled[CHANGES_SECTION_ID] = fold_changes(
-            filled[CHANGES_SECTION_ID], lsp.find_lsp(lsp_path), project_settings.get("schemaName")
-        )
     if not filled:
         return None
     update_sections = management.get_file_sections(update_file_path)
+    if filled.get(CHANGES_SECTION_ID) or filled.get(REMOVALS_SECTION_ID):
+        binary = lsp.find_lsp(lsp_path)
+        if filled.get(CHANGES_SECTION_ID):
+            filled[CHANGES_SECTION_ID] = fold_changes(
+                filled[CHANGES_SECTION_ID], binary, project_settings.get("schemaName"),
+                before=_text_before(update_sections, CHANGES_SECTION_ID),
+            )
+        if filled.get(REMOVALS_SECTION_ID):
+            filled[REMOVALS_SECTION_ID] = drop_repeated_removals(
+                filled[REMOVALS_SECTION_ID], binary)
     for section_id, sql in filled.items():
         sections_lib.set_section_body(update_sections[section_id], sql)
     management.write_sections_to_file(

@@ -339,7 +339,9 @@ def folds_migration(binary: str) -> bool:
     return answer is not None and answer.get("fold_migration") is True
 
 
-def fold_migration(binary: str, statements: list, schema: Optional[str] = None) -> list:
+def fold_migration(
+    binary: str, statements: list, schema: Optional[str] = None, sql_mode: Optional[str] = None,
+) -> list:
     """The binary's fold of migration statements: what an ADD and a later
     MODIFY of a column, an ADD and a DROP, consecutive ALTERs of a table,
     ... come to (lsp-server docs/edit-format.md, `edit --fold`).
@@ -350,6 +352,8 @@ def fold_migration(binary: str, statements: list, schema: Optional[str] = None) 
             delimiters and comments.
         schema: The project's schema: a statement naming another one is
             not folded across.
+        sql_mode: The sql_mode the statements run under (`--sql-mode`);
+            None for the binary's default.
 
     Returns:
         The outputs, in the order they run: [{sql, from, ...}], `from` the
@@ -368,7 +372,8 @@ def fold_migration(binary: str, statements: list, schema: Optional[str] = None) 
         request_file = os.path.join(folder, "fold.json")
         with open(request_file, "w", encoding="utf-8") as f:
             json.dump(request, f)
-        answer = _run_json(binary, ["edit", "--fold", request_file], None)
+        mode = ["--sql-mode", sql_mode] if sql_mode else []
+        answer = _run_json(binary, ["edit", "--fold", request_file, *mode], None)
     outputs = answer.get("statements") if isinstance(answer, dict) else None
     removed = answer.get("removed", []) if isinstance(answer, dict) else None
     if not isinstance(outputs, list) or not isinstance(removed, list):

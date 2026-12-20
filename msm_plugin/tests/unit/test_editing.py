@@ -607,7 +607,7 @@ def fake_fold(monkeypatch):
     """A binary that folds as FOLDS says (else nothing); the requests it got."""
     requests = []
 
-    def fold(binary, sqls, schema=None):
+    def fold(binary, sqls, schema=None, sql_mode=None):
         requests.append((list(sqls), schema))
         outputs, removed = FOLDS.get(tuple(sqls), (None, []))
         if outputs is None:
@@ -645,7 +645,7 @@ def test_statements_that_do_not_fold_keep_their_text_and_comments(fake_fold, mon
     )
     calls = []
 
-    def fold(binary, sqls, schema=None):
+    def fold(binary, sqls, schema=None, sql_mode=None):
         calls.append(sqls)
         # The ADD and the MODIFY fold; the RENAME before and the merged ALTER after stay
         return [{"sql": sqls[0], "from": [0]},
@@ -677,14 +677,14 @@ def test_the_comment_of_an_edit_of_several_statements_goes_to_its_first_output(f
         "-- msm.editSchema: drop_column note scratch\n"
         f"{DROP_SCRATCH};"
     )
-    monkeypatch.setattr(lsp, "fold_migration", lambda binary, sqls, schema=None: [
+    monkeypatch.setattr(lsp, "fold_migration", lambda binary, sqls, schema=None, sql_mode=None: [
         {"sql": sqls[1], "from": [1]}])
     # The ADD and the DROP go; the edit's index keeps the edit's comment
     assert editing.fold_changes(body, "mariadb-lsp", "notes") == (
         "-- msm.editSchema: add_column note scratch\n"
         "ALTER TABLE `note` ADD INDEX `i` (`title`);"
     )
-    monkeypatch.setattr(lsp, "fold_migration", lambda binary, sqls, schema=None: [
+    monkeypatch.setattr(lsp, "fold_migration", lambda binary, sqls, schema=None, sql_mode=None: [
         {"sql": "ALTER TABLE `note` ADD INDEX `i` (`title`)", "from": [0, 1, 2]}])
     assert editing.fold_changes(body, "mariadb-lsp", "notes") == (
         "-- msm.editSchema: folded: add_column note scratch; drop_column note scratch\n"
@@ -752,6 +752,7 @@ def _fold_answer(monkeypatch, answer, code=0):
         assert arguments[:2] == ["edit", "--fold"] and sql is None
         with open(arguments[2], encoding="utf-8") as f:
             sent.append(json.load(f))
+        sent.append(arguments[3:])
         return subprocess.CompletedProcess(arguments, code, json.dumps(answer).encode(), b"")
 
     monkeypatch.setattr(lsp, "_run", run)
@@ -767,7 +768,11 @@ def test_fold_migration_sends_the_statements_and_the_schema(monkeypatch):
                                  "notes")
     assert [output["from"] for output in outputs] == [[0, 1], [2]]
     assert sent == [{"format": 1, "schema": "notes", "statements": [
-        {"sql": ADD_DESCRIPTION}, {"sql": MODIFY_DESCRIPTION}, {"sql": "SELECT 1"}]}]
+        {"sql": ADD_DESCRIPTION}, {"sql": MODIFY_DESCRIPTION}, {"sql": "SELECT 1"}]}, []]
+    # Under the sql_mode the statements run under, where it is known
+    lsp.fold_migration("mariadb-lsp", [ADD_DESCRIPTION, MODIFY_DESCRIPTION, "SELECT 1"],
+                       sql_mode="ANSI_QUOTES,STRICT_TRANS_TABLES")
+    assert sent[-1] == ["--sql-mode", "ANSI_QUOTES,STRICT_TRANS_TABLES"]
 
 
 @pytest.mark.parametrize("answer, code", [
@@ -825,6 +830,164 @@ def test_a_release_folds_the_pending_changes_and_leaves_the_removals(project, fa
     assert sections["260"]["sql_content"].strip("\n") == "DROP PROCEDURE IF EXISTS `p`;"
     assert fake_fold[0][1] == "shop"
     assert editing.read_pending_update(pending) == {"240": "", "260": ""}
+
+
+@pytest.fixture
+def recording_fold(monkeypatch):
+    """The real split, and a binary that folds an ADD and a MODIFY of
+    `description` given together and keeps the rest; the (statements,
+    sql_mode) of each call."""
+    calls = []
+
+    def fold(binary, sqls, schema=None, sql_mode=None):
+        calls.append((list(sqls), sql_mode))
+        outputs = []
+        index = 0
+        while index < len(sqls):
+            if sqls[index: index + 2] == [ADD_DESCRIPTION, MODIFY_DESCRIPTION]:
+                outputs.append({"sql": FOLDED_DESCRIPTION, "from": [index, index + 1]})
+                index += 2
+            else:
+                outputs.append({"sql": sqls[index], "from": [index]})
+                index += 1
+        return outputs
+
+    monkeypatch.setattr(lsp, "folds_migration", lambda binary: True)
+    monkeypatch.setattr(lsp, "fold_migration", fold)
+    return calls
+
+
+PAIR = (
+    "-- msm.editSchema: add_column note description after updated_at\n"
+    f"{ADD_DESCRIPTION};\n\n"
+    "-- msm.editSchema: modify_column note description\n"
+    f"{MODIFY_DESCRIPTION};"
+)
+FOLDED_PAIR = (
+    "-- msm.editSchema: folded: add_column note description after updated_at; "
+    "modify_column note description\n"
+    f"{FOLDED_DESCRIPTION};"
+)
+
+
+@needs_lsp
+def test_a_change_of_sql_mode_folds_each_side_under_its_own_mode(recording_fold):
+    body = f"{PAIR}\nSET sql_mode='ANSI_QUOTES';\n\n{PAIR}"
+    assert editing.fold_changes(body, LSP, "notes") == (
+        f"{FOLDED_PAIR}\nSET sql_mode='ANSI_QUOTES';\n\n{FOLDED_PAIR}"
+    )
+    assert recording_fold == [
+        ([ADD_DESCRIPTION, MODIFY_DESCRIPTION, "SET sql_mode='ANSI_QUOTES'"], None),
+        ([ADD_DESCRIPTION, MODIFY_DESCRIPTION], "ANSI_QUOTES"),
+    ]
+
+
+@needs_lsp
+def test_the_sql_mode_the_script_sets_before_the_section_reaches_the_fold(recording_fold):
+    before = "SET SQL_MODE='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';\n\n-- Section 240\n\n"
+    assert editing.fold_changes(PAIR, LSP, "notes", before=before) == FOLDED_PAIR
+    assert recording_fold == [
+        ([ADD_DESCRIPTION, MODIFY_DESCRIPTION], "STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION")]
+
+
+def test_the_text_before_a_section_body_is_the_script_up_to_it():
+    sections = management.get_script_sections(
+        editing.pending_update_text(None, {"schemaFileName": "shop"}, {}))
+    from msm_plugin.lib import script_format, sections as sections_lib
+
+    before = editing._text_before(sections, "260")
+    sections_lib.set_section_body(sections["260"], "DROP PROCEDURE IF EXISTS `p`;")
+    assert script_format.join_sections(sections).startswith(
+        before + "DROP PROCEDURE IF EXISTS `p`;")
+
+
+DROP_P = "DROP PROCEDURE IF EXISTS `p`"
+
+
+@pytest.fixture
+def fake_describe(monkeypatch):
+    """A binary that splits as _fake_split and describes routine DROPs."""
+    def describe(binary, sqls):
+        found = []
+        for sql in sqls:
+            words = sql.replace("`", "").split()
+            if words[:1] == ["DROP"] and words[2:4] == ["IF", "EXISTS"]:
+                found.append({"status": "ok", "verb": "drop", "kind": words[1].lower(),
+                              "if_exists": True, "objects": [{"schema": None,
+                                                              "name": words[4]}]})
+            else:
+                found.append({"status": "ok", "verb": words[0].lower(), "kind": None})
+        return found
+
+    monkeypatch.setattr(lsp, "split", _fake_split)
+    monkeypatch.setattr(lsp, "describes_statements", lambda binary: True)
+    monkeypatch.setattr(lsp, "describe_statements", describe)
+
+
+def test_a_routine_dropped_in_two_saves_is_dropped_once(fake_describe):
+    body = (
+        "-- msm.editSchema: drop_routine p\n"
+        f"{DROP_P};\n\n"
+        "-- msm.editSchema: drop_routine f\n"
+        "DROP FUNCTION IF EXISTS `f`;\n\n"
+        "-- msm.editSchema: drop_routine P\n"
+        "DROP PROCEDURE IF EXISTS `P`;"
+    )
+    assert editing.drop_repeated_removals(body, "mariadb-lsp") == (
+        "-- msm.editSchema: drop_routine p\n"
+        f"{DROP_P};\n\n"
+        "-- msm.editSchema: drop_routine f\n"
+        "DROP FUNCTION IF EXISTS `f`;"
+    )
+
+
+def test_a_procedure_and_a_function_of_one_name_are_both_dropped(fake_describe):
+    body = (
+        "-- msm.editSchema: drop_routine p\n"
+        f"{DROP_P};\n\n"
+        "-- msm.editSchema: drop_routine p\n"
+        "DROP FUNCTION IF EXISTS `p`;"
+    )
+    assert editing.drop_repeated_removals(body, "mariadb-lsp") == body
+    single = f"-- msm.editSchema: drop_routine p\n{DROP_P};"
+    assert editing.drop_repeated_removals(single, "mariadb-lsp") == single
+
+
+def test_routine_drops_go_in_as_written_where_they_cannot_be_described(fake_describe,
+                                                                         monkeypatch):
+    body = f"{DROP_P};\n{DROP_P};"
+    monkeypatch.setattr(lsp, "describes_statements", lambda binary: False)
+    assert editing.drop_repeated_removals(body, "mariadb-lsp") == body
+    assert editing.drop_repeated_removals(body, None) == body
+    monkeypatch.setattr(lsp, "describes_statements", lambda binary: True)
+
+    def fail(binary, sql):
+        raise lsp.LspError("`mariadb-lsp split` failed (exit 1)")
+
+    monkeypatch.setattr(lsp, "split", fail)
+    assert editing.drop_repeated_removals(body, "mariadb-lsp") == body
+
+
+@needs_lsp
+def test_a_release_drops_a_routine_once_with_the_real_binary(project):
+    if not lsp.describes_statements(LSP):
+        pytest.skip("no mariadb-lsp binary with describe")
+    from msm_plugin.management import prepare_release
+
+    prepare_release(schema_project_path=project, version="1.0.0", next_version="1.0.1",
+                    lsp_path=LSP)
+    settings = management.get_project_settings(project)
+    pending = editing.pending_update_path(project, settings)
+    with open(pending, "w", encoding="utf-8") as f:
+        f.write(editing.pending_update_text(None, settings, {"260": (
+            f"-- msm.editSchema: drop_routine p\n{DROP_P};\n\n"
+            "-- msm.editSchema: drop_routine p\nDROP PROCEDURE IF EXISTS `P`;")}))
+
+    prepare_release(schema_project_path=project, version="1.0.1", next_version="1.0.2",
+                    lsp_path=LSP)
+    update = os.path.join(project, "releases", "updates", "shop_1.0.0_to_1.0.1.sql")
+    assert management.get_file_sections(update)["260"]["sql_content"].strip("\n") == (
+        f"-- msm.editSchema: drop_routine p\n{DROP_P};")
 
 
 FOLD_LSP = helpers.find_test_lsp(lsp.folds_migration)
