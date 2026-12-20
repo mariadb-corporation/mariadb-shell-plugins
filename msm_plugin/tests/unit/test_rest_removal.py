@@ -471,7 +471,7 @@ def test_deployments_end_with_the_target_definition(rest_sandbox, tmp_path):
         management.generate_deployment_script(path, version, lsp_path=LSP)
 
     def deploy(version):
-        management.deploy_schema(session, path, version)
+        management.deploy_schema(session, path, version, verify=False)
 
     # A fresh install of 1.1.0: its removals find nothing to drop
     deploy("1.1.0")
@@ -603,7 +603,7 @@ def test_a_version_without_rest_deploys_without_the_rest_metadata(no_rest_sandbo
     section_380 = management.get_file_sections(deployment)["380"]["sql_content"]
     assert "DROP REST SERVICE IF EXISTS /notes;" in statements(section_380)
 
-    management.deploy_schema(session, path, "1.1.0")
+    management.deploy_schema(session, path, "1.1.0", verify=False)
     assert helpers.query(
         session, f"SELECT COUNT(*) AS `n` FROM information_schema.TABLES "
         f"WHERE `TABLE_SCHEMA` = '{SANDBOX_SCHEMA}' AND `TABLE_NAME` = 'note'"

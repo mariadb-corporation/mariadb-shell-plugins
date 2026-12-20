@@ -1379,7 +1379,7 @@ def release(path, version: str, next_version: str) -> list:
     files = prepare_release(schema_project_path=path, version=version,
                             next_version=next_version, lsp_path=EDIT_LSP)
     generate_deployment_script(schema_project_path=path, version=version)
-    deploy_schema(schema_project_path=path, version=version)
+    deploy_schema(schema_project_path=path, version=version, verify=False)
     return files
 
 

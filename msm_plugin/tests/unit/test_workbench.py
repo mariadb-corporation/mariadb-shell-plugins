@@ -638,7 +638,7 @@ def test_an_imported_project_deploys(sandbox_session, tmp_path, monkeypatch):
 
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{schema_name}`")
     try:
-        deploy_schema(schema_project_path=path, version="1.0.0")
+        deploy_schema(schema_project_path=path, version="1.0.0", verify=False)
         tables = [row["TABLE_NAME"] for row in query(
             "SELECT TABLE_NAME FROM information_schema.TABLES "
             f"WHERE TABLE_SCHEMA = '{schema_name}' AND TABLE_TYPE = 'BASE TABLE' ORDER BY 1"

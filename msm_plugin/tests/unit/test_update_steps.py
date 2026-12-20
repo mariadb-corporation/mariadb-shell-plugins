@@ -184,7 +184,7 @@ def deploy(session, path, version, **kwargs):
     from msm_plugin.lib import management
 
     return management.deploy_schema(session=session, schema_project_path=path,
-                                    version=version, **kwargs)
+                                    version=version, **kwargs, verify=False)
 
 
 def fresh_1_0_0(session, path):

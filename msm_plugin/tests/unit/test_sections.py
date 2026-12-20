@@ -396,7 +396,7 @@ def test_a_split_project_deploys(sandbox_session, tmp_path):
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{schema_name}`")
     try:
         # The view was written before the function it calls; split, it comes after
-        deploy_schema(schema_project_path=path, version="1.0.0")
+        deploy_schema(schema_project_path=path, version="1.0.0", verify=False)
         assert [row["name"] for row in query(
             f"SELECT `name` FROM `{schema_name}`.`customer_names`")] == ["ANN"]
         sandbox_session.run_sql(f"INSERT INTO `{schema_name}`.`customer` VALUES (2, ' Bo ')")

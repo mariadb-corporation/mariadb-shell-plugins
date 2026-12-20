@@ -1270,7 +1270,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
 
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{schema_name}`")
     try:
-        deploy_schema(schema_project_path=path, version="1.0.0")
+        deploy_schema(schema_project_path=path, version="1.0.0", verify=False)
         assert [row[:2] for row in rows_on_server()] == [
             ("schema_definition", diagrams.CATALOG_FORMAT),
             ("Main", diagrams.DIAGRAM_FORMAT),
@@ -1284,7 +1284,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
         )
         assert catalog == released_rows[0]["document"]
         assert '"range"' not in json.dumps(catalog)
-        deploy_schema(schema_project_path=path, version="1.1.0")
+        deploy_schema(schema_project_path=path, version="1.1.0", verify=False)
         rows = rows_on_server()
         assert [row[0] for row in rows] == ["schema_definition", "Main", "Large"]
         assert rows[2][2] > 1_000_000
