@@ -1106,24 +1106,23 @@ def test_deployment(sandbox_session, project_path):
     assert len(released_versions) > 0
 
     version_str = "%d.%d.%d" % tuple(released_versions[0])
-    result_msg = deploy_schema(schema_project_path=project_path, version=version_str)
+    result_msg = deploy_schema(schema_project_path=project_path, version=version_str, verify=False)
 
-    # Then the verification's sentence, which test_live_compare checks
-    assert result_msg.startswith(
+    assert result_msg == (
         f"Deployment of `{SCHEMA_NAME}` version "
-        f"{version_str} completed successfully. "
+        f"{version_str} completed successfully."
     )
 
     assert len(released_versions) > 1
 
     version_str_next = "%d.%d.%d" % tuple(released_versions[1])
     result_msg = deploy_schema(
-        schema_project_path=project_path, version=version_str_next
+        schema_project_path=project_path, version=version_str_next, verify=False
     )
 
-    assert result_msg.startswith(
+    assert result_msg == (
         f"Completed the update of `{SCHEMA_NAME}` version "
-        f"{version_str} to {version_str_next} successfully. "
+        f"{version_str} to {version_str_next} successfully."
     )
 
     # for version in released_versions:
@@ -1157,7 +1156,7 @@ def test_deployment_backup_restores_failed_update(
     version_str = "%d.%d.%d" % tuple(released_versions[0])
     version_str_next = "%d.%d.%d" % tuple(released_versions[1])
 
-    deploy_schema(schema_project_path=project_path, version=version_str)
+    deploy_schema(schema_project_path=project_path, version=version_str, verify=False)
     lib.core.MsmDbExec(
         f"INSERT INTO {lib.core.quote_ident(SCHEMA_NAME)}.`my_1st_table` "
         "(`name1`) VALUES ('kept')"
@@ -1185,6 +1184,7 @@ def test_deployment_backup_restores_failed_update(
             version=version_str_next,
             backup_directory=backup_directory,
             backup=True,
+            verify=False,
         )
 
     assert "The schema has been restored" in str(exc_info.value)
@@ -1204,6 +1204,7 @@ def test_deployment_backup_restores_failed_update(
         version=version_str_next,
         backup_directory=backup_directory,
         backup=True,
+        verify=False,
     )
     assert deployed_version() == version_str_next
     assert not os.path.exists(backup_directory)
@@ -1232,7 +1233,7 @@ def test_a_failed_dump_leaves_the_disk_and_the_server_as_they_were(
         "%d.%d.%d" % tuple(v)
         for v in get_released_versions(schema_project_path=project_path)[:2]
     )
-    deploy_schema(schema_project_path=project_path, version=first)
+    deploy_schema(schema_project_path=project_path, version=first, verify=False)
     lib.core.MsmDbExec("SET GLOBAL local_infile=0").exec(sandbox_session)
 
     def failing_dump(session, function, *args, options=None):
@@ -1252,6 +1253,7 @@ def test_a_failed_dump_leaves_the_disk_and_the_server_as_they_were(
                 version=second,
                 backup_directory=folder,
                 backup=True,
+                verify=False,
             )
         assert helpers.query(sandbox_session, "SELECT @@local_infile AS v")[0]["v"] == 0
 
@@ -1280,6 +1282,7 @@ def test_deployment_takes_the_lock_before_it_looks_at_the_schema(
     deploy_schema(
         schema_project_path=project_path,
         version="%d.%d.%d" % tuple(released_versions[0]),
+        verify=False,
     )
 
     data = helpers.get_connection_data()
@@ -1297,6 +1300,7 @@ def test_deployment_takes_the_lock_before_it_looks_at_the_schema(
                 version="%d.%d.%d" % tuple(released_versions[1]),
                 backup_directory=os.path.join(temp_dir, "backup"),
                 backup=True,
+                verify=False,
             )
     finally:
         holder.run_sql(f"SELECT RELEASE_LOCK({lock})", [SCHEMA_NAME])
@@ -1329,6 +1333,7 @@ def test_deployment_backup_keeps_the_global_session(
     deploy_schema(
         schema_project_path=project_path,
         version="%d.%d.%d" % tuple(released_versions[0]),
+        verify=False,
     )
 
     data = helpers.get_connection_data()
@@ -1344,6 +1349,7 @@ def test_deployment_backup_keeps_the_global_session(
             version="%d.%d.%d" % tuple(released_versions[1]),
             backup=True,
             session=other,
+            verify=False,
         )
         assert "backups" not in os.listdir(plugin_data)  # the update log stays
 
@@ -1410,14 +1416,14 @@ def test_deployment_runs_rest_service_section(sandbox_session, temp_dir):
         generate_deployment_script(schema_project_path=project, version=version)
 
     with fresh_schema(sandbox_session, schema_name):
-        deploy_schema(schema_project_path=project, version="1.0.0")
+        deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
         assert marker_tables() == ["rest_marker_1"]
 
-        deploy_schema(schema_project_path=project, version="1.1.0")
+        deploy_schema(schema_project_path=project, version="1.1.0", verify=False)
         assert marker_tables() == ["rest_marker_1", "rest_marker_2"]
 
         drop_schema(sandbox_session, schema_name)
-        deploy_schema(schema_project_path=project, version="1.1.0")
+        deploy_schema(schema_project_path=project, version="1.1.0", verify=False)
         assert marker_tables() == ["rest_marker_1", "rest_marker_2"]
 
 
@@ -1463,14 +1469,14 @@ def test_the_schema_is_created_with_the_options_of_the_deployed_version(
         generate_deployment_script(schema_project_path=project, version=version)
 
     with fresh_schema(sandbox_session, schema_name):
-        deploy_schema(schema_project_path=project, version="1.0.0")
+        deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
         assert schema_collation() == "utf8mb4_uca1400_nopad_ai_ci"
         # An update leaves the existing schema's options as they are
-        deploy_schema(schema_project_path=project, version="1.1.0")
+        deploy_schema(schema_project_path=project, version="1.1.0", verify=False)
         assert schema_collation() == "utf8mb4_uca1400_nopad_ai_ci"
 
     with fresh_schema(sandbox_session, schema_name):
-        deploy_schema(schema_project_path=project, version="1.1.0")
+        deploy_schema(schema_project_path=project, version="1.1.0", verify=False)
         assert schema_collation() == "utf8mb4_uca1400_as_cs"
 
 
@@ -1540,20 +1546,20 @@ def test_a_routine_added_again_survives_an_old_removal(sandbox_session, temp_dir
             )
 
     with fresh_schema(sandbox_session, schema_name):
-        deploy_schema(schema_project_path=project, version="1.0.0")
+        deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
         assert procedures() == ["p"]
-        deploy_schema(schema_project_path=project, version="1.1.0")
+        deploy_schema(schema_project_path=project, version="1.1.0", verify=False)
         assert procedures() == []
-        deploy_schema(schema_project_path=project, version="1.2.0")
+        deploy_schema(schema_project_path=project, version="1.2.0", verify=False)
         assert procedures() == ["p"]
 
         drop_schema(sandbox_session, schema_name)
-        deploy_schema(schema_project_path=project, version="1.0.0")
-        deploy_schema(schema_project_path=project, version="1.2.0")
+        deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
+        deploy_schema(schema_project_path=project, version="1.2.0", verify=False)
         assert procedures() == ["p"]
 
         drop_schema(sandbox_session, schema_name)
-        deploy_schema(schema_project_path=project, version="1.2.0")
+        deploy_schema(schema_project_path=project, version="1.2.0", verify=False)
         assert procedures() == ["p"]
 
 
@@ -1620,7 +1626,7 @@ def test_release_under_another_version_deploys_and_updates(
         )
 
     with fresh_schema(sandbox_session, schema_name):
-        deploy_schema(schema_project_path=project, version="1.0.0")
+        deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
         assert schema_version() == "1.0.0"
 
         # Released as 1.2.0 while 1.1.0 is developed, with an update script
@@ -1644,7 +1650,7 @@ def test_release_under_another_version_deploys_and_updates(
         )
         generate_deployment_script(schema_project_path=project, version="1.2.0")
 
-        deploy_schema(schema_project_path=project, version="1.2.0")
+        deploy_schema(schema_project_path=project, version="1.2.0", verify=False)
         assert schema_version() == "1.2.0"
         assert table_exists(sandbox_session, schema_name, "t2")
 
@@ -1697,7 +1703,7 @@ def test_grant_to_missing_role_creates_no_user(sandbox_session, temp_dir):
     try:
         # First release: the GRANT names a role that nothing creates
         with pytest.raises(Exception):
-            deploy_schema(schema_project_path=project, version="1.0.0")
+            deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
         assert accounts_named_role() == 0
 
         # Upgrade: 1.0.0 without the role, 1.1.0 creates it in section 170,
@@ -1733,9 +1739,9 @@ def test_grant_to_missing_role_creates_no_user(sandbox_session, temp_dir):
         )
         generate_deployment_script(schema_project_path=project, version="1.1.0")
 
-        deploy_schema(schema_project_path=project, version="1.0.0")
+        deploy_schema(schema_project_path=project, version="1.0.0", verify=False)
         with pytest.raises(Exception):
-            deploy_schema(schema_project_path=project, version="1.1.0")
+            deploy_schema(schema_project_path=project, version="1.1.0", verify=False)
         assert accounts_named_role() == 0
     finally:
         cleanup()
@@ -1931,8 +1937,8 @@ def test_deployment_with_substitutions(sandbox_session, temp_dir):
     try:
         values = {"schema_prefix": "acme_", "schema_postfix": "_eu"}
         assert deploy_schema(
-            schema_project_path=project, substitutions=values
-        ).startswith(f"Deployment of `acme_{base}_eu` version 0.0.1 completed successfully. ")
+            schema_project_path=project, substitutions=values, verify=False
+        ) == (f"Deployment of `acme_{base}_eu` version 0.0.1 completed successfully.")
         assert table_exists(sandbox_session, f"acme_{base}_eu", "t")
         assert not table_exists(sandbox_session, base, "t")
         assert f"GRANT SELECT ON `acme_{base}_eu`.`t` TO `acme_{base}_role_eu`" in (
@@ -1941,12 +1947,12 @@ def test_deployment_with_substitutions(sandbox_session, temp_dir):
 
         # The same values find the deployed schema again
         assert "already on the requested version" in deploy_schema(
-            schema_project_path=project, substitutions=values
+            schema_project_path=project, substitutions=values, verify=False
         )
 
         # Without values, the defaults give the plain names
-        assert deploy_schema(schema_project_path=project).startswith(
-            f"Deployment of `{base}` version 0.0.1 completed successfully. "
+        assert deploy_schema(schema_project_path=project, verify=False) == (
+            f"Deployment of `{base}` version 0.0.1 completed successfully."
         )
         assert table_exists(sandbox_session, base, "t")
         assert f"GRANT SELECT ON `{base}`.`t` TO `{base}_role`" in grants_of(
@@ -1954,10 +1960,10 @@ def test_deployment_with_substitutions(sandbox_session, temp_dir):
         )
 
         with pytest.raises(ValueError, match="not declared"):
-            deploy_schema(schema_project_path=project, substitutions={"prefix": "x"})
+            deploy_schema(schema_project_path=project, substitutions={"prefix": "x"}, verify=False)
         with pytest.raises(ValueError, match="has to match"):
             deploy_schema(
-                schema_project_path=project, substitutions={"schema_postfix": "EU"}
+                schema_project_path=project, substitutions={"schema_postfix": "EU"}, verify=False
             )
     finally:
         cleanup()

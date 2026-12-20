@@ -614,10 +614,10 @@ def test_a_bad_setting_stops_a_deployment_before_it_starts(tmp_path):
     # No session and no release: the setting is checked before either is needed
     with pytest.raises(ValueError, match="Unknown key `maxCopy` \\(the deployment"):
         management.deploy_schema(session=None, schema_project_path=path,
-                                 online_alter={"maxCopy": 1})
+                                 online_alter={"maxCopy": 1}, verify=False)
     helpers.set_project_setting(path, "onlineAlter", {"lockWait": "5"})
     with pytest.raises(ValueError, match="`lock_wait` must be .*msm.project.json"):
-        management.deploy_schema(session=None, schema_project_path=path)
+        management.deploy_schema(session=None, schema_project_path=path, verify=False)
 
 
 # -----------------------------------------------------------------------------

@@ -101,7 +101,7 @@ def released(sandbox_session, tmp_path):
 
 
 def deploy(session, path, **kwargs):
-    return management.deploy_schema(session, path, "1.0.0", **kwargs)
+    return management.deploy_schema(session, path, "1.0.0", **kwargs, verify=False)
 
 
 def log_text() -> str:

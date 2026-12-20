@@ -597,14 +597,10 @@ def test_the_binary_settles_a_rewritten_partitioning():
 # Against the sandbox
 
 
-# What the deployment of the `deployed` fixture answered
-DEPLOYMENT = {}
-
-
 @pytest.fixture(scope="module")
-def deployed(sandbox_session, tmp_path_factory):
+def deployment(sandbox_session, tmp_path_factory):
     """A project released as 1.0.0 and deployed on the sandbox: (session,
-    project path)."""
+    project path, deploy_schema's answer with its verification)."""
     from msm_plugin.management import deploy_schema, generate_deployment_script, prepare_release
 
     path = create_schema_project_folder(
@@ -619,11 +615,17 @@ def deployed(sandbox_session, tmp_path_factory):
     # The release moved the development script on to 1.1.0
     modeling.update_schema_definition(path, LSP)
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
-    DEPLOYMENT.update(deploy_schema(
+    answer = deploy_schema(
         schema_project_path=path, version="1.0.0", lsp_path=LSP, with_verification=True
-    ))
-    yield sandbox_session, path
+    )
+    yield sandbox_session, path, answer
     sandbox_session.run_sql(f"DROP SCHEMA IF EXISTS `{SCHEMA}`")
+
+
+@pytest.fixture(scope="module")
+def deployed(deployment):
+    """The `deployment` fixture's (session, project path)."""
+    return deployment[:2]
 
 
 def compare(session, expected="deployed", **kwargs) -> dict:
@@ -660,17 +662,18 @@ def test_a_deployed_schema_equals_what_it_was_deployed_from(deployed):
 
 
 @needs_lsp
-def test_a_deployment_tells_that_it_is_verified(deployed):
-    message = DEPLOYMENT["result"]
+def test_a_deployment_tells_that_it_is_verified(deployment):
+    _, _, answer = deployment
+    message = answer["result"]
     deployed_and_verified = (
         f"Deployment of `{SCHEMA}` version 1.0.0 completed successfully. "
         "Verified: the schema on the server matches release 1.0.0."
     )
     if KEYS:
         assert message == deployed_and_verified
-        assert DEPLOYMENT["verification"] == {"status": "verified", "version": "1.0.0"}
+        assert answer["verification"] == {"status": "verified", "version": "1.0.0"}
     else:
-        assert DEPLOYMENT["verification"] == {
+        assert answer["verification"] == {
             "status": "verified", "version": "1.0.0", "uncertain": 1
         }
         # The view's SELECT the server rewrote stays uncertain
