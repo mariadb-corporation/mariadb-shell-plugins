@@ -1776,6 +1776,7 @@ def prepare_release(
             project_settings,
             schema_update_file_path,
             bodies={rest_removal.REST_REMOVALS_SECTION_ID: rest_removals},
+            lsp_path=lsp_path,
         )
         if pending_path:
             files_for_release.append(pending_path)

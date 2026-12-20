@@ -1083,12 +1083,15 @@ def test_project_information_reports_msms_lsp_edit_ops(project_lists, allowed_te
     msm.edit_schema runs, which may not be the client's."""
     tools = helpers.msm_tools()
     path = _call(tools, "msm.create_project", "shop", allowed_temp_dir)
-    answer = {"format": 1, "ops": ["modify_column"], "merge_alters": True, "column_moves": True}
+    # Passed on whole: the extension reads fold_migration and the rest from it
+    answer = {"format": 1, "ops": ["modify_column"], "merge_alters": True, "column_moves": True,
+              "fold_migration": True}
     asked = []
     monkeypatch.setattr(config, "get_lsp_path", lambda: "/opt/lsp/mariadb-lsp")
     monkeypatch.setattr(msm_lsp, "find_lsp", lambda lsp_path: asked.append(lsp_path) or lsp_path)
     monkeypatch.setattr(msm_lsp, "edit_ops_answer", lambda binary: answer)
-    assert _call(tools, "msm.get_project_information", path)["lspEditOps"] == answer
+    reported = _call(tools, "msm.get_project_information", path)["lspEditOps"]
+    assert reported == answer and reported["fold_migration"] is True
     assert asked == ["/opt/lsp/mariadb-lsp"]
     # No binary, or one without `edit --ops`
     monkeypatch.setattr(msm_lsp, "edit_ops_answer", lambda binary: None)
