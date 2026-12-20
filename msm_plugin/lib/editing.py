@@ -353,11 +353,178 @@ def clear_pending_update(path: str, project_settings: dict) -> bool:
     return sections_lib.write_if_changed(path, _pending_update_template(project_settings), old)
 
 
+# The comment msm.editSchema writes above an edit's statements, and the
+# one above a statement the fold made of several edits'
+_EDIT_COMMENT = "-- msm.editSchema: "
+_FOLDED = "folded: "
+
+
+def _change_groups(body: str, split: list) -> Optional[tuple]:
+    """The statements of a Section 240 body in groups: each run of comment
+    lines with the statements after it up to the next run, as
+    migration_statements writes an edit's (its comment above the first).
+
+    Args:
+        body: The section's body.
+        split: Its statements, from lsp.split.
+
+    Returns:
+        ([{start, end, comment, barrier, statements: [{sql, text}]}], the
+        text after the last statement); None where there is no statement,
+        or one with a delimiter other than ;. start and end are where the
+        group's text is in body; a barrier is a group to keep as it is:
+        one with a comment msm did not write, or a comment after a
+        statement on its line.
+    """
+    entries = [entry for entry in split if entry.get("kind") == "sql"]
+    if not entries or any((entry.get("delimiter") or ";") != ";" for entry in entries):
+        return None
+    offsets = statements.char_offsets(
+        body, [entry[key] for entry in entries for key in ("begin", "body_end", "end")]
+    )
+    groups = []
+    position = 0
+    for index in range(len(entries)):
+        begin, body_end, end = offsets[3 * index: 3 * index + 3]
+        gap = body[position:begin]
+        comment = [line.rstrip() for line in gap.split("\n") if line.strip()]
+        if comment or not groups:
+            # From the line of its first comment
+            start = begin
+            if comment:
+                first = gap.index(comment[0].lstrip())
+                start = position + gap.rfind("\n", 0, first) + 1
+            groups.append({
+                "start": start,
+                "comment": comment,
+                "barrier": any(not line.startswith(_EDIT_COMMENT) for line in comment),
+                "statements": [],
+            })
+        group = groups[-1]
+        sql = body[begin:body_end].strip()
+        # A comment after it on its line goes with it, and keeps the group as it is
+        line_end = body.find("\n", end)
+        line_end = len(body) if line_end < 0 else line_end
+        if body[end:line_end].strip():
+            group["barrier"] = True
+            end = line_end
+        group["statements"].append(
+            {"sql": sql, "text": body[begin:end], "group": len(groups) - 1}
+        )
+        group["end"] = end
+        position = end
+    return groups, body[position:]
+
+
+def _edit_descriptions(group: dict) -> list:
+    """What a group's comment says of its edits: the text after
+    `-- msm.editSchema: ` of each line (after `folded: ` too)."""
+    found = []
+    for line in group["comment"]:
+        text = line[len(_EDIT_COMMENT):].strip()
+        found.append(text[len(_FOLDED):] if text.startswith(_FOLDED) else text)
+    return found
+
+
+def _folded_run(groups: list, run: list, binary: str, schema: Optional[str]) -> Optional[str]:
+    """The text of a run of groups as the binary folds its statements;
+    None where it folds none of them, or could not fold them.
+
+    An output of one statement is that statement as written, with its
+    group's comment where it is the first output of the group; an output
+    of several has one comment, `-- msm.editSchema: folded: d1; d2`,
+    naming the edits of the groups it comes from. A group whose statements
+    are all removed goes with its comment.
+    """
+    sources = [statement for index in run for statement in groups[index]["statements"]]
+    try:
+        outputs = lsp.fold_migration(binary, [s["sql"] for s in sources], schema)
+    except lsp.LspError:
+        return None
+    if len(outputs) == len(sources):
+        return None
+    commented = set()
+    blocks = []
+    for output in outputs:
+        owners = list(dict.fromkeys(sources[index]["group"] for index in output["from"]))
+        if len(output["from"]) == 1:
+            owner = owners[0]
+            comment = groups[owner]["comment"] if owner not in commented else []
+            text = sources[output["from"][0]]["text"]
+        else:
+            described = list(dict.fromkeys(
+                text for owner in owners for text in _edit_descriptions(groups[owner])
+            ))
+            comment = [f"{_EDIT_COMMENT}{_FOLDED}{'; '.join(described)}"] if described else []
+            text = output["sql"].strip().rstrip(";").rstrip() + ";"
+        commented.update(owners)
+        blocks.append(("\n".join(comment + [text]), bool(comment)))
+    folded = ""
+    for text, has_comment in blocks:
+        if folded:
+            folded += "\n\n" if has_comment else "\n"
+        folded += text
+    return folded
+
+
+def fold_changes(body: str, binary: Optional[str], schema: Optional[str]) -> str:
+    """A Section 240 body with its statements folded by the binary
+    (lsp.fold_migration): what a release's update script takes of the
+    statements msm.editSchema gathered, one per Save.
+
+    Groups that are barriers (_change_groups) are kept as written, and
+    the statements between them are folded run by run, never across one.
+    The body comes back as it is where the binary does not fold, nothing
+    folds, or anything fails: a fold never keeps a release from being made.
+
+    Args:
+        body: The section's body.
+        binary: The mariadb-lsp binary; None where there is none.
+        schema: The project's schema.
+    """
+    if not body.strip() or binary is None:
+        return body
+    try:
+        if not lsp.folds_migration(binary):
+            return body
+        cut = _change_groups(body, lsp.split(binary, body))
+        if cut is None:
+            return body
+        groups, trailer = cut
+        segments = []
+        for index, group in enumerate(groups):
+            if group["barrier"]:
+                segments.append(("kept", [index]))
+            elif segments and segments[-1][0] == "run":
+                segments[-1][1].append(index)
+            else:
+                segments.append(("run", [index]))
+        pieces = []
+        changed = False
+        for kind, run in segments:
+            folded = _folded_run(groups, run, binary, schema) if kind == "run" else None
+            if folded is None:
+                pieces.append(body[groups[run[0]]["start"]: groups[run[-1]]["end"]])
+            else:
+                changed = True
+                if folded:
+                    pieces.append(folded)
+        if not changed:
+            return body
+        if trailer.strip():
+            pieces.append(trailer.strip("\n"))
+        return "\n\n".join(pieces)
+    # A fold that fails leaves the statements as msm.editSchema wrote them
+    except Exception:  # pylint: disable=broad-except
+        return body
+
+
 def move_pending_update(
     schema_project_path: str,
     project_settings: dict,
     update_file_path: str,
     bodies: Optional[dict] = None,
+    lsp_path: Optional[str] = None,
 ) -> Optional[str]:
     """Moves the statements of the pending update script into the sections
     of a release's update script, and empties the pending script.
@@ -368,6 +535,9 @@ def move_pending_update(
         update_file_path: The release's update script.
         bodies: More section bodies for the update script, by section id
             ({"280": sql}); a None or empty one is left out.
+        lsp_path: The mariadb-lsp binary or its folder, instead of
+            searching: where it folds them, the statements of Section 240
+            go in folded (fold_changes); Section 260's as they are.
 
     Returns:
         The pending script, where it was emptied; else None.
@@ -379,6 +549,10 @@ def move_pending_update(
         for section_id, sql in [*pending.items(), *(bodies or {}).items()]
         if sql
     }
+    if filled.get(CHANGES_SECTION_ID):
+        filled[CHANGES_SECTION_ID] = fold_changes(
+            filled[CHANGES_SECTION_ID], lsp.find_lsp(lsp_path), project_settings.get("schemaName")
+        )
     if not filled:
         return None
     update_sections = management.get_file_sections(update_file_path)

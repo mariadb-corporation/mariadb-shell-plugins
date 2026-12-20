@@ -332,6 +332,76 @@ def places_statements(binary: str) -> bool:
     return answer is not None and answer.get("placement") is True
 
 
+def folds_migration(binary: str) -> bool:
+    """Whether the binary folds migration statements (``edit --fold``):
+    its ``edit --ops`` says ``"fold_migration": true``."""
+    answer = edit_ops_answer(binary)
+    return answer is not None and answer.get("fold_migration") is True
+
+
+def fold_migration(binary: str, statements: list, schema: Optional[str] = None) -> list:
+    """The binary's fold of migration statements: what an ADD and a later
+    MODIFY of a column, an ADD and a DROP, consecutive ALTERs of a table,
+    ... come to (lsp-server docs/edit-format.md, `edit --fold`).
+
+    Args:
+        binary: The binary; one that folds_migration().
+        statements: The statements in the order they run, without their
+            delimiters and comments.
+        schema: The project's schema: a statement naming another one is
+            not folded across.
+
+    Returns:
+        The outputs, in the order they run: [{sql, from, ...}], `from` the
+        indexes of the statements each comes from. Every index is in one
+        `from` or in the answer's `removed`, once; an output of one
+        statement is that statement as it was given.
+
+    Raises:
+        LspError: Where it could not be run, failed, or answered anything
+            else.
+    """
+    request = {"format": EDIT_FORMAT, "statements": [{"sql": sql} for sql in statements]}
+    if schema:
+        request["schema"] = schema
+    with tempfile.TemporaryDirectory() as folder:
+        request_file = os.path.join(folder, "fold.json")
+        with open(request_file, "w", encoding="utf-8") as f:
+            json.dump(request, f)
+        answer = _run_json(binary, ["edit", "--fold", request_file], None)
+    outputs = answer.get("statements") if isinstance(answer, dict) else None
+    removed = answer.get("removed", []) if isinstance(answer, dict) else None
+    if not isinstance(outputs, list) or not isinstance(removed, list):
+        raise LspError(f"`{LSP_BINARY_NAME} edit --fold` answered no statements.")
+    seen = [index for index in removed if isinstance(index, int) and not isinstance(index, bool)]
+    if len(seen) != len(removed):
+        raise LspError(f"`{LSP_BINARY_NAME} edit --fold` removed a statement it did not name.")
+    first = -1
+    for output in outputs:
+        sources = output.get("from") if isinstance(output, dict) else None
+        sql = output.get("sql") if isinstance(output, dict) else None
+        if (not isinstance(sql, str) or not sql.strip() or not isinstance(sources, list)
+                or not sources
+                or not all(isinstance(i, int) and not isinstance(i, bool) for i in sources)
+                or sources != sorted(set(sources))):
+            raise LspError(f"`{LSP_BINARY_NAME} edit --fold` answered a statement without "
+                           "its SQL or the statements it comes from.")
+        # Each sits at its first source, so they come in that order
+        if sources[0] <= first:
+            raise LspError(f"`{LSP_BINARY_NAME} edit --fold` answered the statements out "
+                           "of order.")
+        first = sources[0]
+        if len(sources) == 1 and 0 <= sources[0] < len(statements) \
+                and sql != statements[sources[0]]:
+            raise LspError(f"`{LSP_BINARY_NAME} edit --fold` changed a statement it did "
+                           "not fold.")
+        seen.extend(sources)
+    if sorted(seen) != list(range(len(statements))):
+        raise LspError(f"`{LSP_BINARY_NAME} edit --fold` did not account for every "
+                       "statement once.")
+    return outputs
+
+
 def outlines_view_reads(binary: str) -> bool:
     """Whether the binary's outline tells what each view reads (its
     ``views[].reads``; lsp-server #36): asked once per build, by outlining a
