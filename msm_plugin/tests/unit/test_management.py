@@ -980,7 +980,7 @@ def test_prepare_release(sandbox_session, project_path):
 
     assert count_tables(sandbox_session, SCHEMA_NAME, "BASE TABLE") == 1
 
-    # msm_schema_version and msm_schema_diagrams
+    # msm_schema_version and msm_metadata
     assert count_tables(sandbox_session, SCHEMA_NAME, "VIEW") == 2
 
     # ----------------------------------------------------------------------
@@ -1031,6 +1031,11 @@ def test_prepare_release(sandbox_session, project_path):
         schema_project_path=project_path
     )
 
+    # A schema deployed before the VIEW was renamed has it under its old name
+    sandbox_session.run_sql(
+        f"RENAME TABLE `{SCHEMA_NAME}`.`msm_metadata` TO `{SCHEMA_NAME}`.`msm_schema_diagrams`"
+    )
+
     # Run deployment script
     lib.core.execute_msm_sql_script(
         session=sandbox_session, sql_file_path=deployment_sql_file_path
@@ -1039,8 +1044,13 @@ def test_prepare_release(sandbox_session, project_path):
     # Check that there are now two tables
     assert count_tables(sandbox_session, SCHEMA_NAME, "BASE TABLE") == 2
 
-    # msm_schema_version and msm_schema_diagrams
+    # msm_schema_version and msm_metadata: the upgrade dropped the old VIEW
     assert count_tables(sandbox_session, SCHEMA_NAME, "VIEW") == 2
+    views = sandbox_session.run_sql(
+        "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? "
+        "AND TABLE_NAME LIKE 'msm\\_%' ORDER BY 1", [SCHEMA_NAME]
+    ).fetch_all()
+    assert [row[0] for row in views] == ["msm_metadata", "msm_schema_version"]
 
     assert (
         lib.core.MsmDbExec(
@@ -1092,7 +1102,7 @@ def test_prepare_release(sandbox_session, project_path):
     # Check that there are now two tables
     assert count_tables(sandbox_session, SCHEMA_NAME, "BASE TABLE") == 3
 
-    # msm_schema_version and msm_schema_diagrams
+    # msm_schema_version and msm_metadata
     assert count_tables(sandbox_session, SCHEMA_NAME, "VIEW") == 2
 
 

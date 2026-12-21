@@ -21,10 +21,11 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""The schema diagrams of an MSM project: the rows of its diagrams VIEW.
+"""The schema diagrams of an MSM project: the rows of its metadata VIEW.
 
-MSM Section 160 creates the VIEW `msm_schema_diagrams` (`name`, `format`,
-`document`). Each row is a JSON document:
+MSM Section 160 creates the VIEW `msm_metadata` (`name`, `format`,
+`document`), which was called `msm_schema_diagrams` before it held more than
+diagrams (OLD_METADATA_VIEW). Each row is a JSON document:
 
 - one row in format ``msm-catalog/1``, named ``schema_definition``, first:
   the catalog, the schema objects the development script's CREATE
@@ -55,7 +56,13 @@ from typing import Callable, Optional
 
 from msm_plugin.lib import rest_paths
 
-DIAGRAMS_VIEW = "msm_schema_diagrams"
+METADATA_VIEW = "msm_metadata"
+# The VIEW's name until it was renamed: released version files are never
+# rewritten, so old releases and the servers deployed from them keep it, and
+# a development script has it until msm next writes its Section 160
+OLD_METADATA_VIEW = "msm_schema_diagrams"
+# Every name the VIEW is read by, the one to prefer first
+METADATA_VIEW_NAMES = (METADATA_VIEW, OLD_METADATA_VIEW)
 SCHEMA_FORMAT = "msm-schema/1"
 _SCHEMA_FORMAT_PREFIX = SCHEMA_FORMAT.split("/")[0] + "/"
 CATALOG_FORMAT = "msm-catalog/1"
@@ -252,7 +259,7 @@ def render_view_sql(rows: list) -> str:
     """
     head = (
         "CREATE OR REPLACE SQL SECURITY INVOKER\n"
-        f"VIEW `{DIAGRAMS_VIEW}` (`name`, `format`, `document`) AS\n"
+        f"VIEW `{METADATA_VIEW}` (`name`, `format`, `document`) AS\n"
     )
     if not rows:
         return head + "SELECT NULL, NULL, NULL FROM DUAL WHERE FALSE;"
@@ -329,12 +336,12 @@ def parse_view_sql(sql: str, skip_formats=()) -> list:
         The rows, each {name, format, document} with the document parsed.
         An SQL text without the statement has none.
     """
-    if DIAGRAMS_VIEW not in sql:
+    if not any(name in sql for name in METADATA_VIEW_NAMES):
         return []
     literals = _string_literals(sql)
     if len(literals) % 3 != 0:
         raise ValueError(
-            f"The `{DIAGRAMS_VIEW}` VIEW does not select a name, a format and a "
+            f"The `{METADATA_VIEW}` VIEW does not select a name, a format and a "
             "document as string literals in every row."
         )
     rows = []

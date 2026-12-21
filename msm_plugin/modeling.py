@@ -84,7 +84,7 @@ def list_schema_diagrams(**kwargs) -> dict:
     """Lists the schema diagrams of a schema project
 
     The diagrams are kept in MSM Section 160 of the development script, the
-    `msm_schema_diagrams` VIEW, one row per EER diagram after the catalog of
+    `msm_metadata` VIEW, one row per EER diagram after the catalog of
     the schema objects the CREATE statements define. The schema snapshot,
     those objects with where each is written, is the project's file
     development/schema_definition.json.
@@ -919,7 +919,7 @@ def compare_schema(schema: str = None, **kwargs) -> dict:
 
     Keyword Args:
         expected (str): What the schema should be: `deployed` (the default), the catalog the
-            deployment left in the schema's msm_schema_diagrams view; `release`, the released
+            deployment left in the schema's msm_metadata view; `release`, the released
             version the server says the schema has; `development`, the project's development
             snapshot; `previous`, the last release before the development version; or a release's
             version, x.y.z.

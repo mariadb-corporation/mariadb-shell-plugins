@@ -542,7 +542,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         """Reads the schema diagrams of a database schema project.
 
         A project keeps its diagrams in MSM Section 160 of the development
-        script, the `msm_schema_diagrams` VIEW, one row per EER diagram
+        script, the `msm_metadata` VIEW, one row per EER diagram
         (format msm-diagram/1), and its schema snapshot (format
         msm-schema/1: the schema objects the CREATE statements define, as
         the MariaDB SQL language server outlines them) in
@@ -1854,7 +1854,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                 schema gets (<schema>.msm.project), schema_version: the
                 version msm deployed of the schema ("x.y.z") or null,
                 left_out: msm's own objects (views and routines named msm_*:
-                msm_schema_version, msm_schema_diagrams, helpers), which are
+                msm_schema_version, msm_metadata, helpers), which are
                 never imported; empty for a schema msm does not manage unless
                 it names objects so}. Each list is sorted by name. A view's
                 reads: [{kind, name}] of the listed tables, views, sequences
@@ -1974,7 +1974,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                 schema: The schema on the server; needed with connection_id.
                 expected: What the schema should be. deployed (the default):
                     the catalog the deployment left in the schema's
-                    msm_schema_diagrams view; refused for a schema msm did
+                    msm_metadata view; refused for a schema msm did
                     not deploy or deployed before it wrote a catalog.
                     release: the released version the server says the schema
                     has. development: the project's development snapshot.

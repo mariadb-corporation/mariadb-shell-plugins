@@ -266,7 +266,7 @@ def test_a_release_holds_no_reference(project):
     with open(version_file, encoding="utf-8") as f:
         released = f.read()
     assert "`language`" not in released
-    assert "msm_schema_diagrams" in released and "referenced_schemas" not in released
+    assert "msm_metadata" in released and "referenced_schemas" not in released
 
 
 # -----------------------------------------------------------------------------

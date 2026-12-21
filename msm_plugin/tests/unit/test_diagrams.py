@@ -160,7 +160,7 @@ def test_the_view_reads_back_what_was_written():
         },
     ]
     sql = diagrams.render_view_sql(rows)
-    assert sql.startswith("CREATE OR REPLACE SQL SECURITY INVOKER\nVIEW `msm_schema_diagrams`")
+    assert sql.startswith("CREATE OR REPLACE SQL SECURITY INVOKER\nVIEW `msm_metadata`")
     assert sql.endswith(";")
     assert diagrams.parse_view_sql(sql) == rows
     # Comments around the statement, with quotes in them, are not literals
@@ -174,11 +174,19 @@ def test_an_empty_view_has_no_rows():
     assert diagrams.parse_view_sql("-- nothing here") == []
 
 
+def test_the_view_is_read_under_its_old_name_and_written_under_the_new():
+    rows = [{"name": "main", "format": diagrams.DIAGRAM_FORMAT, "document": {"a": 1}}]
+    sql = diagrams.render_view_sql(rows)
+    assert "`msm_metadata`" in sql and "msm_schema_diagrams" not in sql
+    old = sql.replace("`msm_metadata`", "`msm_schema_diagrams`")
+    assert diagrams.parse_view_sql(old) == diagrams.parse_view_sql(sql) == rows
+
+
 def test_a_view_that_is_not_msm_s_is_refused():
     with pytest.raises(ValueError, match="not valid JSON"):
-        diagrams.parse_view_sql("CREATE VIEW msm_schema_diagrams AS SELECT 'a', 'b', 'c';")
+        diagrams.parse_view_sql("CREATE VIEW msm_metadata AS SELECT 'a', 'b', 'c';")
     with pytest.raises(ValueError, match="string literals"):
-        diagrams.parse_view_sql("CREATE VIEW msm_schema_diagrams AS SELECT 'a', 'b';")
+        diagrams.parse_view_sql("CREATE VIEW msm_metadata AS SELECT 'a', 'b';")
 
 
 def test_documents_are_laid_out_one_short_value_per_line():
@@ -1242,7 +1250,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
             (row["name"], row["format"], row["size"])
             for row in msm_lib.core.MsmDbExec(
                 f"SELECT `name`, `format`, LENGTH(`document`) AS size "
-                f"FROM `{schema_name}`.`msm_schema_diagrams`"
+                f"FROM `{schema_name}`.`msm_metadata`"
             )
             .exec(sandbox_session)
             .items
@@ -1278,7 +1286,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
         # The server's catalog is the project's, positions left out
         catalog = json.loads(
             msm_lib.core.MsmDbExec(
-                f"SELECT `document` FROM `{schema_name}`.`msm_schema_diagrams` "
+                f"SELECT `document` FROM `{schema_name}`.`msm_metadata` "
                 "WHERE `format` = 'msm-catalog/1'"
             ).exec(sandbox_session).items[0]["document"]
         )

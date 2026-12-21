@@ -488,7 +488,7 @@ def test_a_failure_puts_every_file_back(project, fake_edit, monkeypatch):
 @needs_lsp
 def test_edits_inside_the_diagrams_section_are_refused(project, monkeypatch):
     script = dev_script(project)
-    line = script[: script.index("VIEW `msm_schema_diagrams`")].count("\n")
+    line = script[: script.index("VIEW `msm_metadata`")].count("\n")
     monkeypatch.setattr(lsp, "supports_edit", lambda binary: True)
     monkeypatch.setattr(lsp, "edit", lambda *args: {"files": [{"file": "-", "edits": [
         {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 6}},
