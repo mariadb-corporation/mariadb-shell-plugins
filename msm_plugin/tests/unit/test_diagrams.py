@@ -167,6 +167,13 @@ def test_the_view_reads_back_what_was_written():
     assert diagrams.parse_view_sql(f"-- It's the view\n/* 'x' */ {sql}\n# don't") == rows
 
 
+def test_the_view_can_be_named_in_a_schema():
+    rows = [{"name": "main", "format": diagrams.DIAGRAM_FORMAT, "document": {"a": 1}}]
+    sql = diagrams.render_view_sql(rows, "it's `odd`")
+    assert "VIEW `it's ``odd```.`msm_metadata` (" in sql
+    assert diagrams.parse_view_sql(sql) == rows
+
+
 def test_an_empty_view_has_no_rows():
     sql = diagrams.render_view_sql([])
     assert "WHERE FALSE" in sql

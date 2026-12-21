@@ -36,7 +36,7 @@ from textwrap import indent
 from typing import Optional
 import mysqlsh
 
-from msm_plugin.lib import drift_check
+from msm_plugin.lib import deployment_fingerprint, drift_check
 from msm_plugin.lib import online_alter as online_alter_lib
 from msm_plugin.lib import reference_check
 from msm_plugin.lib import references as references_lib
@@ -2777,7 +2777,9 @@ def deploy_schema(
             the server as `actual`) and tell the result. Only a report:
             the deployment stands whatever it finds, and a comparison that
             cannot run (no mariadb-lsp, say) is told, not raised. The
-            differences go to the update log too. Defaults to True.
+            differences go to the update log too. Where it verifies, the
+            deployment fingerprint (lib/deployment_fingerprint.py) is added
+            to the metadata VIEW. Defaults to True.
         lsp_path (str): The mariadb-lsp binary or its folder for the
             verification, instead of searching.
         with_verification (bool): Whether to return {result: the message,
@@ -3193,6 +3195,10 @@ def deploy_schema(
                 session, schema_project_path, schema_name, version, substitutions, lsp_path
             )
             info_msg += " " + sentence
+            if verification["status"] == "verified":
+                warning = _fingerprinted(session, schema_project_path, schema_name, version)
+                if warning:
+                    info_msg += " " + warning
         return _deploy_answer(
             info_msg, with_verification, verification=verification, driftCheck=drift
         )
@@ -3233,6 +3239,39 @@ def _verified_deployment(
         except Exception:  # noqa: BLE001 - the message still tells it
             pass
         return message, {"status": "failed", "version": version, "reason": str(e)}
+
+
+def _fingerprinted(session, schema_project_path: str, schema_name: str, version: str):
+    """Adds the deployment fingerprint (lib/deployment_fingerprint.py) to the
+    schema's metadata VIEW, once the deployment verified clean. Never
+    raises: None where it was written, else a sentence on why not, for
+    deploy_schema's message; either goes to the update log."""
+    # live_compare imports this module
+    from msm_plugin.lib import live_compare
+
+    try:
+        document = deployment_fingerprint.take(
+            session, schema_name, version, live_compare.release_hash(schema_project_path, version)
+        )
+        if document is None:
+            reason = "the server gave no CREATE statement for one of its objects"
+        else:
+            deployment_fingerprint.write(session, schema_name, document)
+            lib.core.write_to_msm_schema_update_log(
+                "INFO", f"Wrote the deployment fingerprint of `{schema_name}` version {version}."
+            )
+            return None
+    except Exception as e:  # noqa: BLE001 - the deployment stands; only a drift check is slower
+        reason = str(e)
+    message = (
+        f"No deployment fingerprint was written ({reason}), so a drift check of this "
+        "deployment compares the schema in full."
+    )
+    try:
+        lib.core.write_to_msm_schema_update_log("WARNING", message)
+    except Exception:  # noqa: BLE001 - the message still tells it
+        pass
+    return message
 
 
 def _compared_deployment(

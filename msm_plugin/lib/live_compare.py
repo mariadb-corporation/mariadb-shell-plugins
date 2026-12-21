@@ -212,15 +212,13 @@ _RELEASE_CATALOGS_KEPT = 8
 _RELEASE_CATALOGS_LOCK = threading.Lock()
 
 
-def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[str]) -> tuple:
-    """(catalog, warnings) of a released version file of a project, read as
-    the development snapshot is: Section 160 left out. Outlined once per
-    content of the file (its includes in it) and binary; the catalog is
-    shared with later calls, so it is only read, never changed.
+def _release_script(schema_project_path: str, version: str) -> tuple:
+    """(path, script, expanded script, schema name) of a released version
+    file of a project: its text with Section 160 blanked, as the development
+    snapshot is read, and that text with its includes expanded.
 
     Raises:
-        ValueError: Where the project has no such release, or without the
-            mariadb-lsp binary.
+        ValueError: Where the project has no such release.
     """
     settings = management.get_project_settings(schema_project_path)
     path = rest_removal.released_version_file(
@@ -236,15 +234,39 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
             f"{settings.get('schemaFileName')}_{version}.sql`); "
             f"its releases: {released or 'none'}."
         )
-    file_name = os.path.basename(path)
-    binary = lsp.require_lsp(lsp_path)
     with open(path, "r", encoding="utf-8") as f:
         script = script_format.normalize_line_breaks(f.read())
     script = modeling.blank_diagrams_section(script, script_format.get_script_sections(script))
-    folder = os.path.dirname(path)
+    expanded, _ = source.expand_source_directives(script, os.path.dirname(path))
+    return path, script, expanded, management.get_effective_schema_name(settings)
+
+
+def release_hash(schema_project_path: str, version: str) -> str:
+    """The source_hash of a released version file as _release_catalog reads
+    it (Section 160 blanked, the includes expanded): what a deployment
+    fingerprint records of the release it deployed.
+
+    Raises:
+        ValueError: Where the project has no such release.
+    """
+    return diagrams.source_hash(_release_script(schema_project_path, version)[2])
+
+
+def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[str]) -> tuple:
+    """(catalog, warnings) of a released version file of a project, read as
+    the development snapshot is: Section 160 left out. Outlined once per
+    content of the file (its includes in it) and binary; the catalog is
+    shared with later calls, so it is only read, never changed.
+
+    Raises:
+        ValueError: Where the project has no such release, or without the
+            mariadb-lsp binary.
+    """
     # Expanded first, so every include is checked before the binary reads it, cached or not
-    expanded, _ = source.expand_source_directives(script, folder)
-    schema_name = management.get_effective_schema_name(settings)
+    path, script, expanded, schema_name = _release_script(schema_project_path, version)
+    file_name = os.path.basename(path)
+    folder = os.path.dirname(path)
+    binary = lsp.require_lsp(lsp_path)
     key = (
         os.path.realpath(path), binary, os.stat(binary).st_mtime_ns, schema_name,
         diagrams.source_hash(expanded),

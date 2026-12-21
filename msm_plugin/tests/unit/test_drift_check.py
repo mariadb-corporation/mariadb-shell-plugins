@@ -29,7 +29,9 @@ import os
 import mysqlsh
 import pytest
 
-from msm_plugin.lib import drift_check, live_compare, lsp, management, modeling
+from msm_plugin.lib import (
+    deployment_fingerprint, drift_check, live_compare, lsp, management, modeling,
+)
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
 
@@ -84,9 +86,10 @@ def version_file(path: str, version: str) -> str:
     return os.path.join(path, "releases", "versions", f"{SCHEMA}_{version}.sql")
 
 
-def deploy(session, path, version="1.1.0", lsp_path=LSP, **kwargs):
+def deploy(session, path, version="1.1.0", lsp_path=LSP, verify=False, **kwargs):
     return management.deploy_schema(
-        session, path, version, verify=False, lsp_path=lsp_path, with_verification=True, **kwargs
+        session, path, version, verify=verify, lsp_path=lsp_path, with_verification=True,
+        **kwargs
     )
 
 
@@ -98,7 +101,9 @@ def server_version(session) -> str:
 def test_an_upgrade_of_a_schema_as_deployed_runs(deployed):
     session, path = deployed
     answer = deploy(session, path, check_drift=True)
-    assert answer["driftCheck"] == {"status": "clean", "version": "1.0.0", "against": "deployed"}
+    assert answer["driftCheck"] == {
+        "status": "clean", "version": "1.0.0", "against": "deployed", "method": "comparison",
+    }
     assert "Drift check: the schema on the server is what release 1.0.0 deployed." in (
         answer["result"]
     )
@@ -200,3 +205,83 @@ def test_a_deployment_with_substitutions_is_checked(deployed):
     management.set_project_settings(path, {"substitutions": {"owner": {"default": "app"}}}, LSP)
     answer = deploy(session, path, check_drift=True, substitutions={"owner": "shop"})
     assert answer["driftCheck"]["against"] == "deployed" and server_version(session) == "1.1.0"
+
+
+def fingerprinted(session, path):
+    """1.0.0 deployed again, verified, so it leaves a deployment fingerprint."""
+    session.run_sql(f"DROP SCHEMA `{SCHEMA}`")
+    answer = deploy(session, path, "1.0.0", verify=True)
+    assert answer["verification"]["status"] == "verified", answer
+    assert "No deployment fingerprint" not in answer["result"]
+
+
+def metadata_formats(session) -> list:
+    return [row[0] for row in session.run_sql(
+        f"SELECT `format` FROM `{SCHEMA}`.`msm_metadata`"
+    ).fetch_all()]
+
+
+@needs_lsp
+def test_a_verified_deployment_leaves_a_fingerprint(deployed):
+    session, path = deployed
+    assert deployment_fingerprint.read(session, SCHEMA) is None
+    fingerprinted(session, path)
+
+    stored = deployment_fingerprint.read(session, SCHEMA)
+    assert stored["version"] == "1.0.0"
+    assert stored["release"] == live_compare.release_hash(path, "1.0.0")
+    assert stored["server"] == deployment_fingerprint.server_version(session)
+    # msm's own objects are left out, so writing the row changes nothing it records
+    assert stored["objects"] == deployment_fingerprint.objects(session, SCHEMA)
+    assert list(stored["objects"]) == ["tables"] and list(stored["objects"]["tables"]) == ["t"]
+    # The rows the deployment wrote stay, the fingerprint last
+    assert metadata_formats(session)[-1] == deployment_fingerprint.FORMAT
+    assert "msm-catalog/1" in metadata_formats(session)
+    live_compare._deployed_catalog(session, SCHEMA)
+
+    # Written again, it replaces itself
+    deployment_fingerprint.write(session, SCHEMA, stored)
+    assert metadata_formats(session).count(deployment_fingerprint.FORMAT) == 1
+
+
+@needs_lsp
+def test_an_unchanged_fingerprint_needs_no_comparison(deployed, tmp_path):
+    session, path = deployed
+    fingerprinted(session, path)
+    # No mariadb-lsp: only the fingerprint can settle it
+    answer = deploy(session, path, check_drift=True, lsp_path=str(tmp_path / "no-lsp-here"))
+    assert answer["driftCheck"] == {
+        "status": "clean", "version": "1.0.0", "against": "deployed", "method": "fingerprint",
+    }
+    assert "(its deployment fingerprint matches)." in answer["result"]
+    assert server_version(session) == "1.1.0"
+    # The upgrade's script made the VIEW again: the 1.0.0 fingerprint is gone
+    assert deployment_fingerprint.FORMAT not in metadata_formats(session)
+
+
+@needs_lsp
+def test_a_schema_changed_after_its_fingerprint_is_compared(deployed):
+    session, path = deployed
+    fingerprinted(session, path)
+    session.run_sql(f"ALTER TABLE `{SCHEMA}`.`t` ADD COLUMN `x` INT")
+    with pytest.raises(drift_check.DriftError) as raised:
+        deploy(session, path, check_drift=True)
+    message = str(raised.value)
+    assert "was changed on the server since release 1.0.0 was deployed" in message
+    assert "release file" not in message
+    assert server_version(session) == "1.0.0"
+
+
+@needs_lsp
+def test_a_release_file_changed_after_its_fingerprint_is_compared(deployed, tmp_path):
+    session, path = deployed
+    fingerprinted(session, path)
+    management.set_section_sql_content(
+        "140", TABLES_SQL.replace("a INT", "a BIGINT"), version_file(path, "1.0.0")
+    )
+    # The release file's hash differs, so it needs the comparison and its binary
+    with pytest.raises(ValueError, match="could not run"):
+        deploy(session, path, check_drift=True, lsp_path=str(tmp_path / "no-lsp-here"))
+    with pytest.raises(drift_check.DriftError, match="The release file of 1.0.0 was changed"):
+        deploy(session, path, check_drift=True)
+    assert server_version(session) == "1.0.0"

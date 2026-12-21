@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from msm_plugin.lib import rest_paths
+from msm_plugin.lib.statements import quote_identifier
 
 METADATA_VIEW = "msm_metadata"
 # The VIEW's name until it was renamed: released version files are never
@@ -247,19 +248,24 @@ def sql_string_literal(text: str) -> str:
     return f"'{escaped}'"
 
 
-def render_view_sql(rows: list) -> str:
+def render_view_sql(rows: list, schema: Optional[str] = None) -> str:
     """Writes the CREATE statement of the metadata VIEW.
 
     Args:
         rows: The rows, each {name, format, document}; document is a JSON
             value or the JSON text.
+        schema: The schema to name the VIEW in; None leaves it unqualified,
+            as a script's Section 160 has it.
 
     Returns:
         The statement, ending with ";" and no line break.
     """
+    view = f"`{METADATA_VIEW}`"
+    if schema is not None:
+        view = quote_identifier(schema) + "." + view
     head = (
         "CREATE OR REPLACE SQL SECURITY INVOKER\n"
-        f"VIEW `{METADATA_VIEW}` (`name`, `format`, `document`) AS\n"
+        f"VIEW {view} (`name`, `format`, `document`) AS\n"
     )
     if not rows:
         return head + "SELECT NULL, NULL, NULL FROM DUAL WHERE FALSE;"

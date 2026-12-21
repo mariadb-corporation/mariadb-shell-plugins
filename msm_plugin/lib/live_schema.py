@@ -586,6 +586,56 @@ _DELIMITED_KINDS = (
 )
 
 
+_DELIMITED = {kind for kind, _ in _DELIMITED_KINDS}
+
+
+def cleaned_statements(
+    session, schema: str, listed: dict, warnings: list, kept_tables: Optional[set] = None,
+    other_schemas: bool = True,
+) -> list:
+    """The CREATE statement the server gives for each object of a listing
+    (listing()), cleaned as for an import: no DEFINER, no qualifier of the
+    schema's own name, no AUTO_INCREMENT counter, foreign keys kept as
+    table_sql keeps them for kept_tables and other_schemas.
+
+    Returns:
+        [(kind, name, statement)]: the sequences, the tables, then the
+        kinds of _DELIMITED_KINDS in their order; an object the server
+        gave no statement for is left out, with a warning appended to
+        warnings.
+    """
+
+    def created(show: str, name: str) -> Optional[str]:
+        sql = _show_create(session, show, schema, name)
+        if not sql:
+            warnings.append(
+                f"The server gave no CREATE statement for the {show.lower()} `{name}` "
+                "(this account may not read its definition); it is not compared."
+            )
+            return None
+        return statements_lib.strip_statement(sql)
+
+    result = []
+    for sequence in listed["sequences"]:
+        sql = created("SEQUENCE", sequence["name"])
+        if sql:
+            result.append(("sequences", sequence["name"], statements_lib.unqualified(sql, schema)))
+    for table in listed["tables"]:
+        sql = created("TABLE", table["name"])
+        if sql:
+            result.append(
+                ("tables", table["name"], table_sql(sql, schema, kept_tables, other_schemas)[0])
+            )
+    for kind, show in _DELIMITED_KINDS:
+        for item in listed[kind]:
+            sql = created(show, item["name"])
+            if sql:
+                result.append((kind, item["name"], statements_lib.unqualified(
+                    statements_lib.without_definer(sql), schema
+                )))
+    return result
+
+
 def _delimiter(statements: list) -> str:
     """A delimiter none of the statements has in it."""
     candidates = itertools.chain(("%%", "$$", "//"), (f"%%msm{n}%%" for n in itertools.count(1)))
@@ -695,33 +745,11 @@ def live_catalog(
             "differently (BOOLEAN, SERIAL, ...) is reported as changed."
         )
 
-    def created(show: str, name: str) -> Optional[str]:
-        sql = _show_create(session, show, schema, name)
-        if not sql:
-            warnings.append(
-                f"The server gave no CREATE statement for the {show.lower()} `{name}` "
-                "(this account may not read its definition); it is not compared."
-            )
-            return None
-        return statements_lib.strip_statement(sql)
-
-    plain = []
-    for sequence in listed["sequences"]:
-        sql = created("SEQUENCE", sequence["name"])
-        if sql:
-            plain.append(statements_lib.unqualified(sql, schema))
-    for table in listed["tables"]:
-        sql = created("TABLE", table["name"])
-        if sql:
-            plain.append(table_sql(sql, schema, kept_tables, keys_within is None)[0])
-    delimited = []
-    for kind, show in _DELIMITED_KINDS:
-        for item in listed[kind]:
-            sql = created(show, item["name"])
-            if sql:
-                delimited.append(
-                    statements_lib.unqualified(statements_lib.without_definer(sql), schema)
-                )
+    statements = cleaned_statements(
+        session, schema, listed, warnings, kept_tables, keys_within is None
+    )
+    plain = [sql for kind, _, sql in statements if kind not in _DELIMITED]
+    delimited = [sql for kind, _, sql in statements if kind in _DELIMITED]
     delimiter = _delimiter(delimited)
     script = f"USE {quote_identifier(schema)};\n\n" + "".join(f"{sql};\n\n" for sql in plain)
     if delimited:
