@@ -2106,6 +2106,8 @@ def get_online_alter_settings(schema_project_path: str, table: str = None) -> di
     }
 
 
+# The true/false keys of msm.project.json: optional, read by core.boolean_setting
+BOOLEAN_SETTING_KEYS = (reference_check.SETTING, drift_check.SETTING)
 # The keys of msm.project.json set_project_settings changes
 PROJECT_SETTING_KEYS = (
     "copyrights",
@@ -2115,8 +2117,7 @@ PROJECT_SETTING_KEYS = (
     "substitutions",
     "maxInlineSectionSize",
     "schemaDependencies",
-    reference_check.SETTING,
-    drift_check.SETTING,
+    *BOOLEAN_SETTING_KEYS,
 )
 # The keys msm.project.json has, or had, that set_project_settings refuses, and why
 _UNSETTABLE_KEYS = {
@@ -2129,7 +2130,7 @@ _UNSETTABLE_KEYS = {
 # Keys a project may go without: None given for one removes it
 _OPTIONAL_KEYS = (
     "customLicense", "onlineAlter", "substitutions", "maxInlineSectionSize", "schemaDependencies",
-    reference_check.SETTING, drift_check.SETTING,
+    *BOOLEAN_SETTING_KEYS,
 )
 
 
@@ -2158,8 +2159,8 @@ def _checked_settings(current: dict, settings: dict) -> dict:
         raise ValueError("`license` must be a string.")
     if settings.get("customLicense") is not None and not isinstance(settings["customLicense"], str):
         raise ValueError("`customLicense` must be a string, or null to remove it.")
-    reference_check.setting(new)
-    drift_check.setting(new)
+    for key in BOOLEAN_SETTING_KEYS:
+        lib.core.boolean_setting(new, key)
     online_alter_lib.read_setting(new.get(online_alter_lib.SETTING), "the settings")
     get_substitution_definitions(new)
     lib.sections.get_max_inline_section_size(new)
@@ -2898,7 +2899,7 @@ def deploy_schema(
                 "requested version. No changes performed."
             )
             lib.core.write_to_msm_schema_update_log("INFO", info_msg)
-            return _deploy_answer(info_msg, None, with_verification)
+            return _deploy_answer(info_msg, with_verification)
 
         # Check if the current version of the schema is in the list of versions
         # that can be upgraded by the deployment scripts
@@ -2920,7 +2921,7 @@ def deploy_schema(
                     "performed."
                 )
                 lib.core.write_to_msm_schema_update_log("INFO", info_msg)
-                return _deploy_answer(info_msg, None, with_verification)
+                return _deploy_answer(info_msg, with_verification)
 
             if not schema_version in updatable_versions_str:
                 err_msg = (
@@ -3184,7 +3185,7 @@ def deploy_schema(
 
         # Outside the try above: whatever the verification does, the
         # deployment it looks at stands
-        if drift_sentence:
+        if drift:
             info_msg += " " + drift_sentence
         verification = None
         if verify:
@@ -3192,29 +3193,18 @@ def deploy_schema(
                 session, schema_project_path, schema_name, version, substitutions, lsp_path
             )
             info_msg += " " + sentence
-        return _deploy_answer(info_msg, verification, with_verification, drift)
+        return _deploy_answer(
+            info_msg, with_verification, verification=verification, driftCheck=drift
+        )
 
 
-def _deploy_answer(
-    message: str, verification: Optional[dict], with_verification: bool,
-    drift: Optional[dict] = None,
-):
-    """What deploy_schema returns: the message, or with with_verification
-    {result: the message, verification, driftCheck}, each of the last two
-    only where it ran."""
-    if not with_verification:
+def _deploy_answer(message: str, as_dict: bool, **reports):
+    """What deploy_schema returns: the message, or with as_dict (its
+    with_verification) {result: the message, and each report that ran
+    (verification, driftCheck)}."""
+    if not as_dict:
         return message
-    answer = {"result": message}
-    if verification is not None:
-        answer["verification"] = verification
-    if drift is not None:
-        answer["driftCheck"] = drift
-    return answer
-
-
-# Where the verification's message sends the reader for the details: the
-# snake_case name is the MCP tool's and the shell's Python mode's alike
-_COMPARE_HINT = "msm.compare_schema with `expected` {version} and `actual` live lists them."
+    return {"result": message, **{key: value for key, value in reports.items() if value is not None}}
 
 
 def _verified_deployment(
@@ -3263,17 +3253,14 @@ def _compared_deployment(
     lib.core.write_to_msm_schema_update_log(
         level, "\n".join(live_compare.summary_lines(result) + result["warnings"])
     )
-    compare_hint = _COMPARE_HINT.format(version=version)
+    compare_hint = live_compare.compare_hint(version, "live")
     if result["equal"]:
         message = f"Verified: the schema on the server matches release {version}."
         verification = {"status": "verified", "version": version}
         uncertain = len(result["uncertain"])
         if uncertain:
             verification["uncertain"] = uncertain
-            message += (
-                f" {uncertain} text(s) the server keeps in its own form (view SELECTs, "
-                "expressions) could not be told rewritten from changed; " + compare_hint
-            )
+            message += f" {live_compare.uncertain_clause(uncertain)}; {compare_hint}"
         return message, verification
     objects = live_compare.differing_objects(result)
     message = (

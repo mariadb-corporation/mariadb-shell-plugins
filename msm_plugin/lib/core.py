@@ -409,6 +409,18 @@ def prompt(message, options=None) -> str:
     return mysqlsh.globals.shell.prompt(message, options)
 
 
+def boolean_setting(project_settings: dict, key: str) -> bool:
+    """A true/false setting of msm.project.json: False where it has none.
+
+    Raises:
+        ValueError: For a value but true, false or null.
+    """
+    value = project_settings.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"`{key}` must be true or false, or null to remove it.")
+    return value is True
+
+
 def convert_json(value) -> dict:
     try:
         value_str = json.dumps(value)

@@ -111,7 +111,12 @@ def _substituted(value, values: dict):
 
 class NoCatalogError(ValueError):
     """The schema on the server holds no catalog of its deployment: no
-    metadata VIEW that can be read, or one without a catalog row."""
+    metadata VIEW, or one without a catalog row. A VIEW that cannot be read
+    is a plain ValueError: whether it holds one is not known."""
+
+
+# The server's error for a table or view that does not exist
+_ER_NO_SUCH_TABLE = 1146
 
 
 def _deployed_rows(session, schema: str) -> tuple:
@@ -120,10 +125,10 @@ def _deployed_rows(session, schema: str) -> tuple:
     under its old one, as a deployment of an older release left it.
 
     Raises:
-        ValueError: Where the schema has neither, or the account can read
-            neither.
+        NoCatalogError: Where the schema has neither.
+        ValueError: Where one could not be read (no privilege on it, say).
     """
-    first_error = None
+    first_error, unreadable = None, False
     for name in diagrams.METADATA_VIEW_NAMES:
         view = f"{quote_identifier(schema)}.{quote_identifier(name)}"
         try:
@@ -132,9 +137,10 @@ def _deployed_rows(session, schema: str) -> tuple:
             ).exec(session, [diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT]).items
         except Exception as e:  # noqa: BLE001 - the other name is tried, then the first error told
             first_error = first_error or e
+            unreadable = unreadable or getattr(e, "code", None) != _ER_NO_SUCH_TABLE
         else:
             return name, rows
-    raise NoCatalogError(
+    raise (ValueError if unreadable else NoCatalogError)(
         f"The schema `{schema}` has no `{diagrams.METADATA_VIEW}` view that can be read "
         f"({first_error}), nor a `{diagrams.OLD_METADATA_VIEW}` view as older releases made "
         "it, so it holds no catalog to compare with: it was not deployed by msm, or "
@@ -714,6 +720,20 @@ def differing_objects(result: dict) -> list:
 
 # How many objects a message names before it counts the rest
 _NAMES_SHOWN = 5
+
+
+def compare_hint(expected: str, actual: str) -> str:
+    """Where a message sends the reader for the details: the snake_case name
+    is the MCP tool's and the shell's Python mode's alike."""
+    return f"msm.compare_schema with `expected` {expected} and `actual` {actual} lists them."
+
+
+def uncertain_clause(count: int) -> str:
+    """The clause that tells uncertain texts, for a message."""
+    return (
+        f"{count} text(s) the server keeps in its own form (view SELECTs, expressions) "
+        "could not be told rewritten from changed"
+    )
 
 
 def named_objects(objects: list) -> str:

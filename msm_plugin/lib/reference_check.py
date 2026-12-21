@@ -48,15 +48,8 @@ _SYSTEM_SCHEMAS = ("information_schema", "performance_schema", "mysql", "sys")
 
 
 def setting(project_settings: dict) -> bool:
-    """The project's `checkReferences`: False where it has none.
-
-    Raises:
-        ValueError: For a value but true, false or null.
-    """
-    value = project_settings.get(SETTING)
-    if value is not None and not isinstance(value, bool):
-        raise ValueError(f"`{SETTING}` must be true or false, or null to remove it.")
-    return value is True
+    """The project's `checkReferences` (core.boolean_setting)."""
+    return core.boolean_setting(project_settings, SETTING)
 
 
 def stored_release_catalog(

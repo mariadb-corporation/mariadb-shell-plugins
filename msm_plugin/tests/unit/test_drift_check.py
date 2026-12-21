@@ -26,9 +26,10 @@ as 1.0.0 and 1.1.0, 1.0.0 deployed on the sandbox, then upgraded."""
 
 import os
 
+import mysqlsh
 import pytest
 
-from msm_plugin.lib import drift_check, lsp, management, modeling
+from msm_plugin.lib import drift_check, live_compare, lsp, management, modeling
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
 
@@ -83,9 +84,9 @@ def version_file(path: str, version: str) -> str:
     return os.path.join(path, "releases", "versions", f"{SCHEMA}_{version}.sql")
 
 
-def deploy(session, path, version="1.1.0", **kwargs):
+def deploy(session, path, version="1.1.0", lsp_path=LSP, **kwargs):
     return management.deploy_schema(
-        session, path, version, verify=False, lsp_path=LSP, with_verification=True, **kwargs
+        session, path, version, verify=False, lsp_path=lsp_path, with_verification=True, **kwargs
     )
 
 
@@ -110,10 +111,8 @@ def test_a_schema_changed_on_the_server_is_not_upgraded(deployed):
     session.run_sql(f"ALTER TABLE `{SCHEMA}`.`t` ADD COLUMN `x` INT")
     with pytest.raises(drift_check.DriftError) as raised:
         deploy(session, path, check_drift=True)
-    assert raised.value.drift == {
-        "version": "1.0.0", "objects": {"server": [{"kind": "tables", "name": "t"}]}
-    }
     message = str(raised.value)
+    assert "release file" not in message
     assert f"`{SCHEMA}` was changed on the server since release 1.0.0 was deployed, in " \
            "1 object(s): table `t`." in message
     assert "`expected` deployed and `actual` live" in message
@@ -132,9 +131,31 @@ def test_a_release_file_changed_after_its_deployment_is_told(deployed):
     )
     with pytest.raises(drift_check.DriftError) as raised:
         deploy(session, path, check_drift=True)
-    assert raised.value.drift["objects"] == {"release": [{"kind": "tables", "name": "t"}]}
-    assert "the release file of 1.0.0 was changed after it was deployed" in str(raised.value)
+    message = str(raised.value)
+    assert "The release file of 1.0.0 was changed after it was deployed, in 1 object(s): " \
+           "table `t`." in message
+    assert "changed on the server" not in message
     assert server_version(session) == "1.0.0"
+
+
+@needs_lsp
+def test_a_metadata_view_that_cannot_be_read_does_not_weaken_the_check(deployed):
+    session, path = deployed
+    session.run_sql("CREATE USER IF NOT EXISTS 'msm_drift_reader'@'%' IDENTIFIED BY 'Secret_123'")
+    try:
+        session.run_sql(f"GRANT ALL ON `{SCHEMA}`.`t` TO 'msm_drift_reader'@'%'")
+        data = helpers.get_connection_data()
+        reader = mysqlsh.globals.shell.open_session(
+            f"msm_drift_reader:Secret_123@{data['host']}:{data['port']}"
+        )
+        try:
+            with pytest.raises(ValueError) as raised:
+                live_compare._deployed_rows(reader, SCHEMA)
+            assert not isinstance(raised.value, live_compare.NoCatalogError)
+        finally:
+            reader.close()
+    finally:
+        session.run_sql("DROP USER IF EXISTS 'msm_drift_reader'@'%'")
 
 
 @needs_lsp
@@ -169,8 +190,5 @@ def test_a_first_deployment_is_not_checked(deployed):
 def test_a_check_that_cannot_run_refuses_the_upgrade(deployed, tmp_path):
     session, path = deployed
     with pytest.raises(ValueError, match="The drift check of `msm_drift_test` could not run"):
-        management.deploy_schema(
-            session, path, "1.1.0", verify=False, check_drift=True,
-            lsp_path=str(tmp_path / "no-lsp-here"),
-        )
+        deploy(session, path, check_drift=True, lsp_path=str(tmp_path / "no-lsp-here"))
     assert server_version(session) == "1.0.0"

@@ -43,39 +43,20 @@ server keeps in its own form that stay uncertain are told, not refused.
 
 from typing import Optional
 
+from msm_plugin.lib import core
+
 # msm.project.json's setting: whether deploy_schema checks by default
 SETTING = "checkDrift"
 
-# Where a refusal sends the reader for the details
-_COMPARE_HINT = (
-    "msm.compare_schema with `expected` {expected} and `actual` {actual} lists the "
-    "differences."
-)
-
 
 class DriftError(ValueError):
-    """The schema drifted: the deployment is refused.
-
-    Attributes:
-        drift: {version, objects: {"server": [{kind, name}], "release":
-            [{kind, name}]}, the members only where that side drifted}.
-    """
-
-    def __init__(self, message: str, drift: dict):
-        super().__init__(message)
-        self.drift = drift
+    """The schema drifted: the deployment is refused, the message names
+    what drifted."""
 
 
 def setting(project_settings: dict) -> bool:
-    """The project's `checkDrift`: False where it has none.
-
-    Raises:
-        ValueError: For a value but true, false or null.
-    """
-    value = project_settings.get(SETTING)
-    if value is not None and not isinstance(value, bool):
-        raise ValueError(f"`{SETTING}` must be true or false, or null to remove it.")
-    return value is True
+    """The project's `checkDrift` (core.boolean_setting)."""
+    return core.boolean_setting(project_settings, SETTING)
 
 
 def check_drift(
@@ -94,40 +75,31 @@ def check_drift(
         DriftError: Naming what drifted.
         ValueError: Where the check could not run.
     """
-
     # Imported here: live_compare imports management, which imports this module
     from msm_plugin.lib import live_compare
 
-    def compare(expected: str, actual: str) -> dict:
-        return live_compare.compare_schema(
-            session, schema_name, expected=expected, actual=actual,
-            schema_project_path=schema_project_path, lsp_path=lsp_path,
-            substitutions=substitutions,
-        )
-
     try:
-        try:
-            comparisons = {"server": ("deployed", "live"), "release": ("deployed", version)}
-            results = {side: compare(*sides) for side, sides in comparisons.items()}
-            against = "deployed"
-        except live_compare.NoCatalogError:
-            comparisons = {"server": (version, "live")}
-            results = {"server": compare(*comparisons["server"])}
-            against = "release"
+        results = _comparisons(
+            live_compare, session, schema_project_path, schema_name, version, substitutions,
+            lsp_path,
+        )
     except Exception as e:  # noqa: BLE001 - whatever stops it, the check did not run
         raise ValueError(
             f"The drift check of `{schema_name}` could not run: {e} Deploy without "
             "check_drift to skip it."
         ) from e
+    against = "deployed" if "release" in results else "release"
 
-    drifted = {
-        side: live_compare.differing_objects(result)
+    drifted = [
+        (_DRIFT[side, against].format(schema=schema_name, version=version)
+         + ", in " + live_compare.named_objects(live_compare.differing_objects(result))
+         + ". " + live_compare.compare_hint(result["expected"], result["actual"]))
         for side, result in results.items() if not result["equal"]
-    }
+    ]
     if drifted:
         raise DriftError(
-            _refusal(schema_name, version, drifted, comparisons, against),
-            {"version": version, "objects": drifted},
+            "Drift: " + " ".join(drifted) + " The upgrade was not started. Deploy without "
+            "check_drift to deploy all the same."
         )
 
     uncertain = sum(len(result["uncertain"]) for result in results.values())
@@ -140,37 +112,35 @@ def check_drift(
     check = {"status": "clean", "version": version, "against": against}
     if uncertain:
         check["uncertain"] = uncertain
-        sentence += (
-            f"; {uncertain} text(s) the server keeps in its own form (view SELECTs, "
-            "expressions) could not be told rewritten from changed"
-        )
+        sentence += "; " + live_compare.uncertain_clause(uncertain)
     return sentence + ".", check
 
 
-def _refusal(
-    schema_name: str, version: str, drifted: dict, comparisons: dict, against: str
-) -> str:
-    """The message of a DriftError."""
-    from msm_plugin.lib import live_compare
+# What a drifted side is said to be, by (side, what the server was compared with)
+_DRIFT = {
+    ("server", "deployed"): "`{schema}` was changed on the server since release {version} "
+                            "was deployed",
+    ("server", "release"): "`{schema}` differs from release {version}",
+    ("release", "deployed"): "The release file of {version} was changed after it was deployed",
+}
 
-    parts = []
-    if "server" in drifted:
-        what = (
-            f"was changed on the server since release {version} was deployed"
-            if against == "deployed"
-            else f"differs from release {version}"
+
+def _comparisons(
+    live_compare, session, schema_project_path: str, schema_name: str, version: str,
+    substitutions: Optional[dict], lsp_path: Optional[str],
+) -> dict:
+    """compare_schema's results by side: {server, release} against the
+    deployment's catalog, or {server} against the release file where the
+    schema has no catalog."""
+
+    def compare(expected: str, actual: str) -> dict:
+        return live_compare.compare_schema(
+            session, schema_name, expected=expected, actual=actual,
+            schema_project_path=schema_project_path, lsp_path=lsp_path,
+            substitutions=substitutions,
         )
-        parts.append(f"`{schema_name}` {what}, in " + live_compare.named_objects(drifted["server"]))
-    if "release" in drifted:
-        parts.append(
-            f"the release file of {version} was changed after it was deployed, in "
-            + live_compare.named_objects(drifted["release"])
-        )
-    hints = " ".join(
-        _COMPARE_HINT.format(expected=comparisons[side][0], actual=comparisons[side][1])
-        for side in drifted
-    )
-    return (
-        f"Drift: {'; '.join(parts)}. The upgrade was not started. {hints} Deploy without "
-        "check_drift to deploy all the same."
-    )
+
+    try:
+        return {"server": compare("deployed", "live"), "release": compare("deployed", version)}
+    except live_compare.NoCatalogError:
+        return {"server": compare(version, "live")}
