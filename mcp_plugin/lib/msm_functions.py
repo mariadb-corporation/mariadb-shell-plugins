@@ -59,6 +59,16 @@ class DeploymentVerification(TypedDict):
     reason: NotRequired[str]
 
 
+class DeploymentDriftCheck(TypedDict):
+    """What msm.deploy_schema's drift check found where it let the upgrade
+    run (msm_plugin's lib.drift_check.check_drift); drift refuses it."""
+
+    status: Literal["clean"]
+    version: str
+    against: Literal["deployed", "release"]
+    uncertain: NotRequired[int]
+
+
 class DeploymentAnswer(TypedDict):
     """msm.deploy_schema's answer. A TypedDict, so every SDK the shells ship
     publishes it as the object itself: `result` stays the message, as when
@@ -66,6 +76,7 @@ class DeploymentAnswer(TypedDict):
 
     result: str
     verification: NotRequired[DeploymentVerification]
+    driftCheck: NotRequired[DeploymentDriftCheck]
 
 
 # The tasks msm starts (msm.online_alter_table), and how many one client may
@@ -1506,7 +1517,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         """Changes settings of a schema project's msm.project.json.
 
         Only the keys given change; null removes an optional one (customLicense, onlineAlter,
-        substitutions, maxInlineSectionSize, schemaDependencies, checkReferences), so it takes
+        substitutions, maxInlineSectionSize, schemaDependencies, checkReferences, checkDrift), so it takes
         msm's default again. Each value replaces the stored one as a whole:
         read the settings with msm.get_project_information, change them, send
         the keys back. Everything is checked first; nothing is written when
@@ -1547,6 +1558,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                 checkReferences: true makes msm.deploy_schema check the
                     referenced schemas' tables and columns before it runs
                     the scripts (its check_references, which overrides it).
+                checkDrift: true makes msm.deploy_schema refuse an upgrade
+                    of a schema that drifted from its release (its
+                    check_drift, which overrides it).
                 schemaName and schemaFileName cannot be changed, nor
                 formatVersion, which msm writes.
             schema_project_path: The path to the schema project. Defaults to
@@ -1670,6 +1684,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             online_alter: Optional[dict] = None,
             check_references: Optional[bool] = None,
             verify: bool = True,
+            check_drift: Optional[bool] = None,
         ) -> DeploymentAnswer:
             """Deploys a version of a database schema onto an open connection.
 
@@ -1717,6 +1732,17 @@ def register_msm_tools(server, function_groups=()) -> None:
                     stands whatever it finds; msm.compare_schema with the
                     release's version as `expected` lists the differences.
                     Defaults to true.
+                check_drift: Whether to check, before an upgrade's scripts
+                    run, that the schema on the server is still what the
+                    release it is on deployed (nothing changed by hand
+                    since) and that release's file what was deployed of it
+                    (not changed afterwards), as msm.compare_schema compares
+                    them. Drift refuses the upgrade, naming the objects; so
+                    does a check that cannot run (it needs mariadb-lsp).
+                    Texts the server keeps in its own form that stay
+                    uncertain are only told. Not for a first deployment.
+                    Defaults to the project's `checkDrift` setting
+                    (msm.set_project_settings), false where unset.
 
             Returns:
                 {result: a message describing what was deployed and what
@@ -1727,6 +1753,10 @@ def register_msm_tools(server, function_groups=()) -> None:
                 uncertain: how many texts could not be told rewritten from
                 changed, reason: why it failed}}. `verification` is left
                 out where none ran (verify false, or nothing deployed).
+                driftCheck: {status: clean, version: the release the server
+                was on, against: deployed (its deployment's catalog) or
+                release (the release file, for a schema deployed before
+                msm wrote a catalog), uncertain}, where the check ran.
             """
             await _authorize_project(ctx, schema_project_path)
             await general.require_allowed_path(ctx, backup_directory)
@@ -1746,6 +1776,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                             backup=backup,
                             online_alter=online_alter,
                             check_references=check_references,
+                            check_drift=check_drift,
                             verify=verify,
                             lsp_path=_lsp_path(),
                             with_verification=True,

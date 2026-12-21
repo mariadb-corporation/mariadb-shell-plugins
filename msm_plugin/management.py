@@ -815,6 +815,11 @@ def deploy_schema(**kwargs) -> str:
             deployment where one is missing (Section 010 turns the foreign key checks off, so
             without it the deployment succeeds without them). Defaults to the project's
             `checkReferences` setting, false where it has none.
+        check_drift (bool): Whether to check, before an upgrade, that the schema on the server
+            is still what the release it is on deployed (nothing changed by hand since) and that
+            release's file what was deployed of it, refusing the upgrade where either drifted or
+            the check cannot run (it needs mariadb-lsp). Defaults to the project's `checkDrift`
+            setting, false where it has none.
         verify (bool): Whether to compare the schema on the server with the
             deployed release afterwards and tell the result in the message
             (the differences also go to the update log). Only a report, the
@@ -826,7 +831,10 @@ def deploy_schema(**kwargs) -> str:
             message alone, with the message as `result` and what the
             verification found as `verification` (status verified, differs
             or failed, version, and objects that differ, uncertain or
-            reason); `verification` is left out where none ran.
+            reason); `verification` is left out where none ran. What the
+            drift check found is `driftCheck` (status clean, version, what
+            it compared with as `against`, deployed or release, and
+            uncertain), where one ran.
         session (object): The database session to use.
 
     Returns:
@@ -840,6 +848,7 @@ def deploy_schema(**kwargs) -> str:
     substitutions = kwargs.get("substitutions", None)
     online_alter = kwargs.get("online_alter", None)
     check_references = kwargs.get("check_references", None)
+    check_drift = kwargs.get("check_drift", None)
     verify = kwargs.get("verify", True)
     lsp_path = kwargs.get("lsp_path", None)
     with_verification = kwargs.get("with_verification", False)
@@ -854,6 +863,7 @@ def deploy_schema(**kwargs) -> str:
         substitutions=substitutions,
         online_alter=online_alter,
         check_references=check_references,
+        check_drift=check_drift,
         verify=verify,
         lsp_path=lsp_path,
         with_verification=with_verification,
@@ -935,7 +945,7 @@ def set_project_settings(settings: dict, **kwargs):
     """Changes settings of a schema project's msm.project.json
 
     Only the keys given change; null removes an optional one (customLicense, onlineAlter,
-    substitutions, maxInlineSectionSize, schemaDependencies, checkReferences). A value replaces
+    substitutions, maxInlineSectionSize, schemaDependencies, checkReferences, checkDrift). A value replaces
     the stored one as a whole. Everything is checked first, and nothing is
     written when anything is refused. Changed copyright years, holders or a
     changed license are brought into the notices and license blocks of the
@@ -954,7 +964,9 @@ def set_project_settings(settings: dict, **kwargs):
             a schema name, whose objects are stored in development/references, or
             {schema, project} linking another MSM project by its relative path),
             checkReferences (true: msm.deploySchema checks the referenced schemas'
-            tables and columns before it runs the scripts).
+            tables and columns before it runs the scripts), checkDrift (true
+            makes msm.deploySchema refuse an upgrade of a schema that is no
+            longer what its release deployed).
             schemaName and schemaFileName cannot be changed here;
             msm.renameSchema renames the schema.
         **kwargs: Additional options.
