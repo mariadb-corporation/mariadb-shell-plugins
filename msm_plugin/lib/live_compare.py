@@ -109,16 +109,26 @@ def _substituted(value, values: dict):
     return value
 
 
+class NoCatalogError(ValueError):
+    """The schema on the server holds no catalog of its deployment: no
+    metadata VIEW, or one without a catalog row. A VIEW that cannot be read
+    is a plain ValueError: whether it holds one is not known."""
+
+
+# The server's error for a table or view that does not exist
+_ER_NO_SUCH_TABLE = 1146
+
+
 def _deployed_rows(session, schema: str) -> tuple:
     """(the name of the schema's metadata VIEW, its catalog and snapshot
     rows): the VIEW under its name of today where the schema has it, else
     under its old one, as a deployment of an older release left it.
 
     Raises:
-        ValueError: Where the schema has neither, or the account can read
-            neither.
+        NoCatalogError: Where the schema has neither.
+        ValueError: Where one could not be read (no privilege on it, say).
     """
-    first_error = None
+    first_error, unreadable = None, False
     for name in diagrams.METADATA_VIEW_NAMES:
         view = f"{quote_identifier(schema)}.{quote_identifier(name)}"
         try:
@@ -127,9 +137,10 @@ def _deployed_rows(session, schema: str) -> tuple:
             ).exec(session, [diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT]).items
         except Exception as e:  # noqa: BLE001 - the other name is tried, then the first error told
             first_error = first_error or e
+            unreadable = unreadable or getattr(e, "code", None) != _ER_NO_SUCH_TABLE
         else:
             return name, rows
-    raise ValueError(
+    raise (ValueError if unreadable else NoCatalogError)(
         f"The schema `{schema}` has no `{diagrams.METADATA_VIEW}` view that can be read "
         f"({first_error}), nor a `{diagrams.OLD_METADATA_VIEW}` view as older releases made "
         "it, so it holds no catalog to compare with: it was not deployed by msm, or "
@@ -151,7 +162,7 @@ def _deployed_catalog(session, schema: str) -> dict:
     )
     if document is None:
         old = any(row["format"] == diagrams.SCHEMA_FORMAT for row in rows)
-        raise ValueError(
+        raise NoCatalogError(
             f"The `{view_name}` view of the schema `{schema}` has no catalog "
             f"({diagrams.CATALOG_FORMAT})"
             + (": it was deployed by an msm from before it wrote one" if old else "")
@@ -695,6 +706,44 @@ def _values(change: dict) -> str:
 
 # What summary_lines calls one of a table's parts
 _PART_TEXT = {"columns": "column", "indexes": "index", "foreign_keys": "foreign key", "checks": "check"}
+
+
+def differing_objects(result: dict) -> list:
+    """The objects a comparison found different: [{kind, name}], kind as
+    the diff names it (e.g. tables), in schema_diff.differing_objects'
+    order."""
+    return [
+        {"kind": kind, "name": entry if member != "changed" else entry["name"]}
+        for kind, member, entry in schema_diff.differing_objects(result["diff"])
+    ]
+
+
+# How many objects a message names before it counts the rest
+_NAMES_SHOWN = 5
+
+
+def compare_hint(expected: str, actual: str) -> str:
+    """Where a message sends the reader for the details: the snake_case name
+    is the MCP tool's and the shell's Python mode's alike."""
+    return f"msm.compare_schema with `expected` {expected} and `actual` {actual} lists them."
+
+
+def uncertain_clause(count: int) -> str:
+    """The clause that tells uncertain texts, for a message."""
+    return (
+        f"{count} text(s) the server keeps in its own form (view SELECTs, expressions) "
+        "could not be told rewritten from changed"
+    )
+
+
+def named_objects(objects: list) -> str:
+    """differing_objects' list for a message: "2 object(s): table `a`, view `b`"."""
+    shown = ", ".join(
+        f"{each['kind'][:-1]} `{each['name']}`" for each in objects[:_NAMES_SHOWN]
+    )
+    if len(objects) > _NAMES_SHOWN:
+        shown += f" and {len(objects) - _NAMES_SHOWN} more"
+    return f"{len(objects)} object(s): {shown}"
 
 
 def summary_lines(result: dict) -> list:

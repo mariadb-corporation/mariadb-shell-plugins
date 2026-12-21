@@ -36,6 +36,7 @@ from textwrap import indent
 from typing import Optional
 import mysqlsh
 
+from msm_plugin.lib import drift_check
 from msm_plugin.lib import online_alter as online_alter_lib
 from msm_plugin.lib import reference_check
 from msm_plugin.lib import references as references_lib
@@ -2105,6 +2106,8 @@ def get_online_alter_settings(schema_project_path: str, table: str = None) -> di
     }
 
 
+# The true/false keys of msm.project.json: optional, read by core.boolean_setting
+BOOLEAN_SETTING_KEYS = (reference_check.SETTING, drift_check.SETTING)
 # The keys of msm.project.json set_project_settings changes
 PROJECT_SETTING_KEYS = (
     "copyrights",
@@ -2114,7 +2117,7 @@ PROJECT_SETTING_KEYS = (
     "substitutions",
     "maxInlineSectionSize",
     "schemaDependencies",
-    reference_check.SETTING,
+    *BOOLEAN_SETTING_KEYS,
 )
 # The keys msm.project.json has, or had, that set_project_settings refuses, and why
 _UNSETTABLE_KEYS = {
@@ -2127,7 +2130,7 @@ _UNSETTABLE_KEYS = {
 # Keys a project may go without: None given for one removes it
 _OPTIONAL_KEYS = (
     "customLicense", "onlineAlter", "substitutions", "maxInlineSectionSize", "schemaDependencies",
-    reference_check.SETTING,
+    *BOOLEAN_SETTING_KEYS,
 )
 
 
@@ -2156,7 +2159,8 @@ def _checked_settings(current: dict, settings: dict) -> dict:
         raise ValueError("`license` must be a string.")
     if settings.get("customLicense") is not None and not isinstance(settings["customLicense"], str):
         raise ValueError("`customLicense` must be a string, or null to remove it.")
-    reference_check.setting(new)
+    for key in BOOLEAN_SETTING_KEYS:
+        lib.core.boolean_setting(new, key)
     online_alter_lib.read_setting(new.get(online_alter_lib.SETTING), "the settings")
     get_substitution_definitions(new)
     lib.sections.get_max_inline_section_size(new)
@@ -2258,7 +2262,7 @@ def set_project_settings(
     """Changes settings of a project's msm.project.json.
 
     Only the keys given change; None removes an optional one (customLicense, onlineAlter,
-    substitutions, maxInlineSectionSize, schemaDependencies, checkReferences), so it takes
+    substitutions, maxInlineSectionSize, schemaDependencies, checkReferences, checkDrift), so it takes
     msm's default again. A value replaces the whole stored one: onlineAlter
     with its general values and its tables, copyrights the list of holders.
     Everything is checked first, and nothing is written when anything is
@@ -2286,7 +2290,9 @@ def set_project_settings(
             schemaDependencies?: [a schema name (a stored reference) or
             {schema, project} (a linked project), see lib/references.py],
             checkReferences?: whether deploy_schema checks the referenced
-            schemas by default (lib/reference_check.py)}.
+            schemas by default (lib/reference_check.py), checkDrift?:
+            whether it checks for drift before an upgrade by default
+            (lib/drift_check.py)}.
         lsp_path: The MariaDB SQL language server binary to make the
             snapshot again with; None looks for it.
         preview: Check the settings, write nothing and tell what removing
@@ -2722,6 +2728,7 @@ def deploy_schema(
     verify: bool = True,
     lsp_path: str = None,
     with_verification: bool = False,
+    check_drift: bool = None,
 ):
     """Deploys the database schema
 
@@ -2756,6 +2763,14 @@ def deploy_schema(
             the version's foreign keys and views name (lib/reference_check),
             refusing the deployment where one is missing. None takes the
             project's `checkReferences` setting (default false).
+        check_drift (bool): Whether to check, before an upgrade's scripts
+            run, that the schema on the server is still what the release it
+            is on deployed, and that release's file what was deployed of it
+            (lib/drift_check), refusing the deployment with a
+            drift_check.DriftError naming what drifted, or with a
+            ValueError where the check cannot run (no mariadb-lsp). Only
+            for upgrades. None takes the project's `checkDrift` setting
+            (default false).
         verify (bool): Whether to compare the schema on the server with the
             deployed release once the deployment succeeded (as
             live_compare.compare_schema does, the release as `expected`,
@@ -2769,11 +2784,13 @@ def deploy_schema(
             verification: what the verification found, as
             _verified_deployment gives it} instead of the message alone;
             `verification` is left out where none ran (verify false, or
-            nothing deployed).
+            nothing deployed); and `driftCheck`, what the drift check found
+            (drift_check.check_drift), where one ran.
 
     Returns:
-        A message on what was done, with a sentence on the verification
-        where one ran; with with_verification the dict above.
+        A message on what was done, with a sentence on the drift check and
+        the verification where they ran; with with_verification the dict
+        above.
     """
     project_settings = get_project_settings(schema_project_path)
     if project_settings.get("schemaName", None) is None:
@@ -2790,6 +2807,8 @@ def deploy_schema(
         )
         if check_references is None:
             check_references = reference_check.setting(project_settings)
+        if check_drift is None:
+            check_drift = drift_check.setting(project_settings)
     except ValueError as e:
         lib.core.write_to_msm_schema_update_log("ERROR", str(e))
         raise
@@ -2880,7 +2899,7 @@ def deploy_schema(
                 "requested version. No changes performed."
             )
             lib.core.write_to_msm_schema_update_log("INFO", info_msg)
-            return _deploy_answer(info_msg, None, with_verification)
+            return _deploy_answer(info_msg, with_verification)
 
         # Check if the current version of the schema is in the list of versions
         # that can be upgraded by the deployment scripts
@@ -2902,7 +2921,7 @@ def deploy_schema(
                     "performed."
                 )
                 lib.core.write_to_msm_schema_update_log("INFO", info_msg)
-                return _deploy_answer(info_msg, None, with_verification)
+                return _deploy_answer(info_msg, with_verification)
 
             if not schema_version in updatable_versions_str:
                 err_msg = (
@@ -2924,6 +2943,19 @@ def deploy_schema(
                 raise
             if warning:
                 lib.core.write_to_msm_schema_update_log("WARNING", warning)
+
+        # Before the backup and the script: a drifted schema is left alone
+        drift_sentence, drift = None, None
+        if check_drift and schema_version is not None:
+            try:
+                drift_sentence, drift = drift_check.check_drift(
+                    session, schema_project_path, schema_name, schema_version,
+                    substitutions, lsp_path,
+                )
+            except ValueError as e:
+                lib.core.write_to_msm_schema_update_log("ERROR", str(e))
+                raise
+            lib.core.write_to_msm_schema_update_log("INFO", drift_sentence)
 
         # Log start of the
         if not schema_exists:
@@ -3153,31 +3185,26 @@ def deploy_schema(
 
         # Outside the try above: whatever the verification does, the
         # deployment it looks at stands
+        if drift:
+            info_msg += " " + drift_sentence
         verification = None
         if verify:
             sentence, verification = _verified_deployment(
                 session, schema_project_path, schema_name, version, substitutions, lsp_path
             )
             info_msg += " " + sentence
-        return _deploy_answer(info_msg, verification, with_verification)
+        return _deploy_answer(
+            info_msg, with_verification, verification=verification, driftCheck=drift
+        )
 
 
-def _deploy_answer(message: str, verification: Optional[dict], with_verification: bool):
-    """What deploy_schema returns: the message, or with with_verification
-    {result: the message, verification}, without verification where none ran."""
-    if not with_verification:
+def _deploy_answer(message: str, as_dict: bool, **reports):
+    """What deploy_schema returns: the message, or with as_dict (its
+    with_verification) {result: the message, and each report that ran
+    (verification, driftCheck)}."""
+    if not as_dict:
         return message
-    if verification is None:
-        return {"result": message}
-    return {"result": message, "verification": verification}
-
-
-# How many names of the objects that differ the verification's message gives
-_VERIFIED_NAMES_SHOWN = 5
-
-# Where the verification's message sends the reader for the details: the
-# snake_case name is the MCP tool's and the shell's Python mode's alike
-_COMPARE_HINT = "msm.compare_schema with `expected` {version} and `actual` live lists them."
+    return {"result": message, **{key: value for key, value in reports.items() if value is not None}}
 
 
 def _verified_deployment(
@@ -3214,7 +3241,7 @@ def _compared_deployment(
 ) -> tuple:
     """_verified_deployment's comparison, which may raise."""
     # live_compare imports this module
-    from msm_plugin.lib import live_compare, schema_diff
+    from msm_plugin.lib import live_compare
 
     result = live_compare.compare_schema(
         session, schema_name, expected=version, actual="live",
@@ -3226,30 +3253,19 @@ def _compared_deployment(
     lib.core.write_to_msm_schema_update_log(
         level, "\n".join(live_compare.summary_lines(result) + result["warnings"])
     )
-    compare_hint = _COMPARE_HINT.format(version=version)
+    compare_hint = live_compare.compare_hint(version, "live")
     if result["equal"]:
         message = f"Verified: the schema on the server matches release {version}."
         verification = {"status": "verified", "version": version}
         uncertain = len(result["uncertain"])
         if uncertain:
             verification["uncertain"] = uncertain
-            message += (
-                f" {uncertain} text(s) the server keeps in its own form (view SELECTs, "
-                "expressions) could not be told rewritten from changed; " + compare_hint
-            )
+            message += f" {live_compare.uncertain_clause(uncertain)}; {compare_hint}"
         return message, verification
-    objects = [
-        {"kind": kind, "name": entry if member != "changed" else entry["name"]}
-        for kind, member, entry in schema_diff.differing_objects(result["diff"])
-    ]
-    shown = ", ".join(
-        f"{each['kind'][:-1]} `{each['name']}`" for each in objects[:_VERIFIED_NAMES_SHOWN]
-    )
-    if len(objects) > _VERIFIED_NAMES_SHOWN:
-        shown += f" and {len(objects) - _VERIFIED_NAMES_SHOWN} more"
+    objects = live_compare.differing_objects(result)
     message = (
         f"Verification: the schema on the server differs from release {version} in "
-        f"{len(objects)} object(s): {shown}. " + compare_hint
+        f"{live_compare.named_objects(objects)}. " + compare_hint
     )
     return message, {"status": "differs", "version": version, "objects": objects}
 
