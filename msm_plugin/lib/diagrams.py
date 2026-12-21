@@ -357,7 +357,20 @@ def replace_view_row(session, schema: str, row: dict) -> None:
     """
     _, rows = metadata_rows(session, schema, names=(METADATA_VIEW,))
     rows = [each for each in rows if each["format"] != row["format"]] + [row]
-    core.MsmDbExec(render_view_sql(rows, schema)).exec(session)
+    # The literals escape backslashes (sql_string_literal): the session's
+    # sql_mode, which the scripts' own no longer covers, must read them so
+    mode = core.MsmDbExec("SELECT @@SESSION.sql_mode AS mode").exec(session).first["mode"]
+    modes = [each for each in (mode or "").split(",") if each]
+    plain = "NO_BACKSLASH_ESCAPES" not in (each.upper() for each in modes)
+    if not plain:
+        core.MsmDbExec("SET SESSION sql_mode = ?").exec(
+            session, [",".join(each for each in modes if each.upper() != "NO_BACKSLASH_ESCAPES")]
+        )
+    try:
+        core.MsmDbExec(render_view_sql(rows, schema)).exec(session)
+    finally:
+        if not plain:
+            core.MsmDbExec("SET SESSION sql_mode = ?").exec(session, [mode])
 
 
 _ESCAPES = {"0": "\0", "b": "\b", "n": "\n", "r": "\r", "t": "\t", "Z": "\x1a"}

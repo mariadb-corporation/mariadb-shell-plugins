@@ -36,7 +36,7 @@ from textwrap import indent
 from typing import Optional
 import mysqlsh
 
-from msm_plugin.lib import deployment_fingerprint, drift_check
+from msm_plugin.lib import deployment_fingerprint, diagrams, drift_check
 from msm_plugin.lib import online_alter as online_alter_lib
 from msm_plugin.lib import reference_check
 from msm_plugin.lib import references as references_lib
@@ -3275,6 +3275,14 @@ def _fingerprinted(
             raise ValueError("the server gave no CREATE statement for one of its objects")
         deployment_fingerprint.write(session, schema_name, document)
     except Exception as e:  # noqa: BLE001 - the deployment stands; only a drift check is slower
+        if isinstance(e, diagrams.MetadataViewError) and e.missing:
+            # A release that names the VIEW as before #233 gets none, as the
+            # module tells: nothing to warn about
+            lib.core.write_to_msm_schema_update_log(
+                "INFO", f"No deployment fingerprint of `{schema_name}` version {version}: "
+                "its release makes the metadata VIEW under its old name."
+            )
+            return None
         return _logged_warning(
             f"No deployment fingerprint was written ({e}), so a drift check of this "
             "deployment compares the schema in full."

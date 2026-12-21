@@ -30,7 +30,7 @@ import mysqlsh
 import pytest
 
 from msm_plugin.lib import (
-    deployment_fingerprint, drift_check, live_compare, lsp, management, modeling,
+    deployment_fingerprint, diagrams, drift_check, live_compare, lsp, management, modeling,
 )
 from msm_plugin.lib.management import create_schema_project_folder
 from msm_plugin.tests.unit import helpers
@@ -285,3 +285,42 @@ def test_a_release_file_changed_after_its_fingerprint_is_compared(deployed, tmp_
     with pytest.raises(drift_check.DriftError, match="The release file of 1.0.0 was changed"):
         deploy(session, path, check_drift=True)
     assert server_version(session) == "1.0.0"
+
+
+@needs_lsp
+def test_a_session_without_backslash_escapes_keeps_the_rows(deployed):
+    session, path = deployed
+    fingerprinted(session, path)
+    catalog = live_compare._deployed_catalog(session, SCHEMA)
+    tricky = {"text": "a 'quote', a \\backslash\\ and a \"double\" one"}
+    diagrams.replace_view_row(
+        session, SCHEMA, {"name": "x", "format": "msm-test/1", "document": tricky}
+    )
+    mode = session.run_sql("SELECT @@SESSION.sql_mode").fetch_one()[0]
+    session.run_sql("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')")
+    try:
+        deployment_fingerprint.write(session, SCHEMA, deployment_fingerprint.read(session, SCHEMA))
+        assert "NO_BACKSLASH_ESCAPES" in session.run_sql("SELECT @@SESSION.sql_mode").fetch_one()[0]
+    finally:
+        session.run_sql("SET SESSION sql_mode = ?", [mode])
+    assert live_compare._deployed_catalog(session, SCHEMA) == catalog
+    _, rows = diagrams.metadata_rows(session, SCHEMA, ("msm-test/1",))
+    assert diagrams.view_document(rows[0]["document"]) == tricky
+
+
+@needs_lsp
+def test_a_release_with_the_old_view_name_gets_no_fingerprint_unwarned(deployed):
+    session, path = deployed
+    session.run_sql(f"DROP SCHEMA `{SCHEMA}`")
+    # As a release made before the rename: Section 160 names the old VIEW
+    deployment = os.path.join(path, "releases", "deployment", f"{SCHEMA}_deployment_1.0.0.sql")
+    with open(deployment, encoding="utf-8") as f:
+        text = f.read()
+    marker = "DROP VIEW IF EXISTS `msm_schema_diagrams`;"
+    head, tail = text.split(marker)
+    with open(deployment, "w", encoding="utf-8") as f:
+        f.write(head + marker + tail.replace("`msm_metadata`", "`msm_schema_diagrams`"))
+    answer = deploy(session, path, "1.0.0", verify=True)
+    assert answer["verification"]["status"] == "verified", answer
+    assert "No deployment fingerprint" not in answer["result"]
+    assert deployment_fingerprint.read(session, SCHEMA) is None
