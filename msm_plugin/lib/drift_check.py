@@ -115,12 +115,10 @@ def check_drift(
         else f"Drift check: the schema on the server matches release {version} (it has no "
         "catalog of its deployment, so a change of the release file is not told apart)"
     )
-    if not results:
+    method = "comparison" if results else "fingerprint"
+    if method == "fingerprint":
         sentence += " (its deployment fingerprint matches)"
-    check = {
-        "status": "clean", "version": version, "against": against,
-        "method": "comparison" if results else "fingerprint",
-    }
+    check = {"status": "clean", "version": version, "against": against, "method": method}
     if uncertain:
         check["uncertain"] = uncertain
         sentence += "; " + live_compare.uncertain_clause(uncertain)
@@ -157,7 +155,7 @@ def _unchanged(
 def _comparisons(
     live_compare, session, schema_project_path: str, schema_name: str, version: str,
     substitutions: Optional[dict], lsp_path: Optional[str], same: set,
-) -> dict:
+) -> tuple:
     """(compare_schema's results by side, what the server was compared
     with): {server, release} but for the sides in `same` against the
     deployment's catalog ("deployed"), or {server} against the release file

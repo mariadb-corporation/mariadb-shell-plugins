@@ -3191,12 +3191,17 @@ def deploy_schema(
             info_msg += " " + drift_sentence
         verification = None
         if verify:
+            # The statements the verification reads make the fingerprint
+            collected = {}
             sentence, verification = _verified_deployment(
-                session, schema_project_path, schema_name, version, substitutions, lsp_path
+                session, schema_project_path, schema_name, version, substitutions, lsp_path,
+                collected,
             )
             info_msg += " " + sentence
             if verification["status"] == "verified":
-                warning = _fingerprinted(session, schema_project_path, schema_name, version)
+                warning = _fingerprinted(
+                    session, schema_project_path, schema_name, version, collected
+                )
                 if warning:
                     info_msg += " " + warning
         return _deploy_answer(
@@ -3213,9 +3218,19 @@ def _deploy_answer(message: str, as_dict: bool, **reports):
     return {"result": message, **{key: value for key, value in reports.items() if value is not None}}
 
 
+def _logged_warning(message: str) -> str:
+    """The message, written to the update log as a WARNING where it can be:
+    for a report that must not fail the deployment it is about."""
+    try:
+        lib.core.write_to_msm_schema_update_log("WARNING", message)
+    except Exception:  # noqa: BLE001 - the message still tells it
+        pass
+    return message
+
+
 def _verified_deployment(
     session, schema_project_path: str, schema_name: str, version: str,
-    substitutions: Optional[dict], lsp_path: Optional[str],
+    substitutions: Optional[dict], lsp_path: Optional[str], collect: Optional[dict] = None,
 ) -> tuple:
     """What the schema on the server differs in from the release just
     deployed: (a sentence for deploy_schema's message, the same as data).
@@ -3226,57 +3241,53 @@ def _verified_deployment(
     release, objects: [{kind, name}] where it differs (kind as
     compare_schema's diff names it, e.g. tables), uncertain: how many texts
     stayed uncertain where verified and there are some, reason: why it
-    failed}.
+    failed}. collect gets the server's cleaned statements it read
+    (live_schema.live_catalog's collect).
     """
     try:
         return _compared_deployment(
-            session, schema_project_path, schema_name, version, substitutions, lsp_path
+            session, schema_project_path, schema_name, version, substitutions, lsp_path,
+            collect,
         )
     except Exception as e:  # noqa: BLE001 - a report only, never the deployment's failure
-        message = f"Not verified: comparing `{schema_name}` with release {version} failed. {e}"
-        try:
-            lib.core.write_to_msm_schema_update_log("WARNING", message)
-        except Exception:  # noqa: BLE001 - the message still tells it
-            pass
+        message = _logged_warning(
+            f"Not verified: comparing `{schema_name}` with release {version} failed. {e}"
+        )
         return message, {"status": "failed", "version": version, "reason": str(e)}
 
 
-def _fingerprinted(session, schema_project_path: str, schema_name: str, version: str):
+def _fingerprinted(
+    session, schema_project_path: str, schema_name: str, version: str, collected: dict
+):
     """Adds the deployment fingerprint (lib/deployment_fingerprint.py) to the
-    schema's metadata VIEW, once the deployment verified clean. Never
-    raises: None where it was written, else a sentence on why not, for
-    deploy_schema's message; either goes to the update log."""
+    schema's metadata VIEW, once the deployment verified clean, made of the
+    statements the verification read (collected). Never raises: None where
+    it was written, else a sentence on why not, for deploy_schema's
+    message; either goes to the update log."""
     # live_compare imports this module
     from msm_plugin.lib import live_compare
 
     try:
         document = deployment_fingerprint.take(
-            session, schema_name, version, live_compare.release_hash(schema_project_path, version)
+            session, version, live_compare.release_hash(schema_project_path, version), collected
         )
         if document is None:
-            reason = "the server gave no CREATE statement for one of its objects"
-        else:
-            deployment_fingerprint.write(session, schema_name, document)
-            lib.core.write_to_msm_schema_update_log(
-                "INFO", f"Wrote the deployment fingerprint of `{schema_name}` version {version}."
-            )
-            return None
+            raise ValueError("the server gave no CREATE statement for one of its objects")
+        deployment_fingerprint.write(session, schema_name, document)
     except Exception as e:  # noqa: BLE001 - the deployment stands; only a drift check is slower
-        reason = str(e)
-    message = (
-        f"No deployment fingerprint was written ({reason}), so a drift check of this "
-        "deployment compares the schema in full."
+        return _logged_warning(
+            f"No deployment fingerprint was written ({e}), so a drift check of this "
+            "deployment compares the schema in full."
+        )
+    lib.core.write_to_msm_schema_update_log(
+        "INFO", f"Wrote the deployment fingerprint of `{schema_name}` version {version}."
     )
-    try:
-        lib.core.write_to_msm_schema_update_log("WARNING", message)
-    except Exception:  # noqa: BLE001 - the message still tells it
-        pass
-    return message
+    return None
 
 
 def _compared_deployment(
     session, schema_project_path: str, schema_name: str, version: str,
-    substitutions: Optional[dict], lsp_path: Optional[str],
+    substitutions: Optional[dict], lsp_path: Optional[str], collect: Optional[dict] = None,
 ) -> tuple:
     """_verified_deployment's comparison, which may raise."""
     # live_compare imports this module
@@ -3285,7 +3296,7 @@ def _compared_deployment(
     result = live_compare.compare_schema(
         session, schema_name, expected=version, actual="live",
         schema_project_path=schema_project_path, lsp_path=lsp_path,
-        substitutions=substitutions,
+        substitutions=substitutions, live_statements=collect,
     )
 
     level = "INFO" if result["equal"] else "WARNING"

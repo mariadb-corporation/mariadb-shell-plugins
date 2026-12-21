@@ -40,11 +40,9 @@ deployed with the VIEW's old name gets none either, until a deployment
 renames it.
 """
 
-import json
 from typing import Optional
 
 from msm_plugin.lib import core, diagrams
-from msm_plugin.lib.statements import quote_identifier
 
 FORMAT = "msm-deployment/1"
 ROW_NAME = "deployment"
@@ -55,10 +53,18 @@ def server_version(session) -> str:
     return core.MsmDbExec("SELECT VERSION() AS version").exec(session).first["version"]
 
 
+def hashes(statements: list) -> dict:
+    """{kind: {name: hash}} of live_schema.cleaned_statements' list."""
+    result = {}
+    for kind, name, sql in statements:
+        result.setdefault(kind, {})[name] = diagrams.source_hash(sql)
+    return result
+
+
 def objects(session, schema: str) -> Optional[dict]:
-    """{kind: {name: hash}} of the schema's objects but msm's own; None
+    """The hashes of the schema's objects but msm's own, read now; None
     where the server gave no CREATE statement for one of them, which
-    leaves the fingerprint incomplete."""
+    leaves them incomplete."""
     # Imported here: live_schema imports management, which imports drift_check
     from msm_plugin.lib import live_schema
 
@@ -66,69 +72,41 @@ def objects(session, schema: str) -> Optional[dict]:
     statements = live_schema.cleaned_statements(
         session, schema, live_schema.listing(session, schema), warnings
     )
-    if warnings:
-        return None
-    result = {}
-    for kind, name, sql in statements:
-        result.setdefault(kind, {})[name] = diagrams.source_hash(sql)
-    return result
+    return None if warnings else hashes(statements)
 
 
-def take(session, schema: str, version: str, release_hash: str) -> Optional[dict]:
-    """The fingerprint of the schema as it is now, deployed from release
-    `version` (whose release_hash is given); None where it would be
-    incomplete."""
-    found = objects(session, schema)
-    if found is None:
+def take(session, version: str, release_hash: str, collected: dict) -> Optional[dict]:
+    """The fingerprint of a schema deployed from release `version` (whose
+    release_hash is given), of the cleaned statements read of it
+    (live_schema.live_catalog's collect); None where they are not complete."""
+    if not collected.get("complete"):
         return None
     return {
         "version": version, "server": server_version(session), "release": release_hash,
-        "objects": found,
+        "objects": hashes(collected["statements"]),
     }
 
 
-def _view(schema: str) -> str:
-    return f"{quote_identifier(schema)}.{quote_identifier(diagrams.METADATA_VIEW)}"
-
-
-def _text(value) -> str:
-    return value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else str(value)
-
-
 def write(session, schema: str, document: dict) -> None:
-    """Makes the schema's msm_metadata VIEW again with its rows as they
-    are, the document's texts unchanged, and the fingerprint as the last
-    row (in place of one it had).
+    """Puts the fingerprint into the schema's msm_metadata VIEW as its last
+    row, in place of one it had (diagrams.replace_view_row).
 
     Raises:
-        Exception: The server's, where the VIEW cannot be read or made
-            (no such VIEW, no privilege).
+        Exception: Where the VIEW cannot be read or made (no such VIEW, no
+            privilege).
     """
-    rows = [
-        {"name": _text(row["name"]), "format": _text(row["format"]),
-         "document": _text(row["document"])}
-        for row in core.MsmDbExec(
-            f"SELECT `name`, `format`, `document` FROM {_view(schema)}"
-        ).exec(session).items
-        if _text(row["format"]) != FORMAT
-    ]
-    rows.append({"name": ROW_NAME, "format": FORMAT, "document": document})
-    core.MsmDbExec(diagrams.render_view_sql(rows, schema)).exec(session)
+    diagrams.replace_view_row(
+        session, schema, {"name": ROW_NAME, "format": FORMAT, "document": document}
+    )
 
 
 def read(session, schema: str) -> Optional[dict]:
     """The schema's fingerprint; None where it has none, or it cannot be
     read: the drift check then compares, which tells why where it matters."""
     try:
-        row = core.MsmDbExec(
-            f"SELECT `document` FROM {_view(schema)} WHERE `format` = ?"
-        ).exec(session, [FORMAT]).first
-    except Exception:  # noqa: BLE001 - no VIEW, no privilege: no fingerprint to use
+        _, rows = diagrams.metadata_rows(
+            session, schema, (FORMAT,), names=(diagrams.METADATA_VIEW,)
+        )
+        return diagrams.view_document(rows[0]["document"]) if rows else None
+    except ValueError:  # no VIEW, no privilege, a damaged row: no fingerprint to use
         return None
-    if not row:
-        return None
-    try:
-        document = json.loads(_text(row["document"]))
-    except ValueError:
-        return None
-    return document if isinstance(document, dict) else None

@@ -689,6 +689,7 @@ def _wanted_listing(listed: dict, objects: dict) -> dict:
 def live_catalog(
     session, schema: str, lsp_path: Optional[str] = None, objects: Optional[dict] = None,
     listed: Optional[dict] = None, keys_within: Optional[set] = None,
+    collect: Optional[dict] = None,
 ) -> tuple:
     """The catalog (msm-catalog/1) of a schema on a server, and warnings.
 
@@ -715,6 +716,10 @@ def live_catalog(
             stored reference is imported (reference_editing.reference_sql):
             the tables it holds, whether objects reads them or not; None
             keeps every foreign key.
+        collect: A dict that gets the statements read, as
+            `statements` (cleaned_statements' list) and `complete` (whether
+            the server gave one for every object), so a caller can use
+            them without reading them again.
 
     Returns:
         (catalog, warnings): the document, its `source_hash` empty and
@@ -745,9 +750,12 @@ def live_catalog(
             "differently (BOOLEAN, SERIAL, ...) is reported as changed."
         )
 
+    unread = len(warnings)
     statements = cleaned_statements(
         session, schema, listed, warnings, kept_tables, keys_within is None
     )
+    if collect is not None:
+        collect.update(statements=statements, complete=len(warnings) == unread)
     plain = [sql for kind, _, sql in statements if kind not in _DELIMITED]
     delimited = [sql for kind, _, sql in statements if kind in _DELIMITED]
     delimiter = _delimiter(delimited)

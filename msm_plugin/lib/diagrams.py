@@ -54,7 +54,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from msm_plugin.lib import rest_paths
+from msm_plugin.lib import core, rest_paths
 from msm_plugin.lib.statements import quote_identifier
 
 METADATA_VIEW = "msm_metadata"
@@ -260,9 +260,7 @@ def render_view_sql(rows: list, schema: Optional[str] = None) -> str:
     Returns:
         The statement, ending with ";" and no line break.
     """
-    view = f"`{METADATA_VIEW}`"
-    if schema is not None:
-        view = quote_identifier(schema) + "." + view
+    view = quote_identifier(METADATA_VIEW) if schema is None else qualified_view(schema)
     head = (
         "CREATE OR REPLACE SQL SECURITY INVOKER\n"
         f"VIEW {view} (`name`, `format`, `document`) AS\n"
@@ -280,6 +278,86 @@ def render_view_sql(rows: list, schema: Optional[str] = None) -> str:
             f"{sql_string_literal(row['format'])},\n{sql_string_literal(document)}"
         )
     return head + "\nUNION ALL\n".join(selects) + ";"
+
+
+def qualified_view(schema: str, name: str = METADATA_VIEW) -> str:
+    """The metadata VIEW's name in the schema, quoted."""
+    return f"{quote_identifier(schema)}.{quote_identifier(name)}"
+
+
+def view_text(value) -> str:
+    """A column of the metadata VIEW as text, as the driver may give it bytes."""
+    return value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+def view_document(value) -> dict:
+    """A row's document read from the metadata VIEW, as a JSON object.
+
+    Raises:
+        ValueError: Where it is not JSON, or not an object.
+    """
+    if isinstance(value, dict):
+        return value
+    document = json.loads(view_text(value))
+    if not isinstance(document, dict):
+        raise ValueError("it is not a JSON object.")
+    return document
+
+
+class MetadataViewError(ValueError):
+    """No metadata VIEW could be read; `missing` where the server has none
+    (error 1146) under any of the names tried, so none is unreadable."""
+
+    def __init__(self, message: str, missing: bool):
+        super().__init__(message)
+        self.missing = missing
+
+
+# The server's error for a table or view that does not exist
+_ER_NO_SUCH_TABLE = 1146
+
+
+def metadata_rows(session, schema: str, formats=None, names=METADATA_VIEW_NAMES) -> tuple:
+    """(the VIEW's name, its rows [{name, format, document}] as text, the
+    documents unparsed, in the VIEW's order): of the first of the names the
+    schema has a metadata VIEW under; only the rows of the formats given.
+
+    Raises:
+        MetadataViewError: Where none could be read, with the server's
+            first error.
+    """
+    where = ""
+    if formats:
+        where = f" WHERE `format` IN ({', '.join('?' for _ in formats)})"
+    first_error, missing = None, True
+    for name in names:
+        try:
+            found = core.MsmDbExec(
+                f"SELECT `name`, `format`, `document` FROM {qualified_view(schema, name)}{where}"
+            ).exec(session, list(formats or [])).items
+        except Exception as e:  # noqa: BLE001 - the other name is tried, then the first error told
+            first_error = first_error or e
+            missing = missing and getattr(e, "code", None) == _ER_NO_SUCH_TABLE
+        else:
+            return name, [
+                {key: view_text(row[key]) for key in ("name", "format", "document")}
+                for row in found
+            ]
+    raise MetadataViewError(str(first_error), missing) from first_error
+
+
+def replace_view_row(session, schema: str, row: dict) -> None:
+    """Makes the schema's metadata VIEW (under its name of today) again with
+    its rows as they are, the documents' texts unchanged, and `row` last in
+    place of the rows of its format.
+
+    Raises:
+        MetadataViewError: Where the VIEW cannot be read.
+        Exception: The server's, where it cannot be made (no privilege).
+    """
+    _, rows = metadata_rows(session, schema, names=(METADATA_VIEW,))
+    rows = [each for each in rows if each["format"] != row["format"]] + [row]
+    core.MsmDbExec(render_view_sql(rows, schema)).exec(session)
 
 
 _ESCAPES = {"0": "\0", "b": "\b", "n": "\n", "r": "\r", "t": "\t", "Z": "\x1a"}
