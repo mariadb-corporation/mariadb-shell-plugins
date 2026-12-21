@@ -118,7 +118,7 @@ def list_schema_diagrams(**kwargs) -> dict:
 
 @plugin_function("msm.get.schemaDiagrams", shell=True, cli=True, web=True)
 def get_schema_diagrams(**kwargs) -> list:
-    """Returns the rows of a schema project's diagrams VIEW
+    """Returns the rows of a schema project's metadata VIEW
 
     Args:
         **kwargs: Additional options.
@@ -161,7 +161,7 @@ def update_schema_definition(**kwargs) -> dict:
     The snapshot is made from the CREATE statements of the development script, with the files
     its SOURCE directives include, by the MariaDB SQL language server's binary mariadb-lsp. It is
     written to development/schema_definition.json, its catalog (the objects without their
-    positions) into the diagrams VIEW of MSM Section 160. Diagrams lose the figures and
+    positions) into the metadata VIEW of MSM Section 160. Diagrams lose the figures and
     connections of objects the schema no longer has. msm.prepareRelease does this too.
 
     Args:
@@ -275,7 +275,7 @@ def edit_schema(edits: list = None, base_hash: str = None, **kwargs) -> dict:
             the shell, on the PATH and in ~/.local/bin.
 
     Returns:
-        rows (the diagrams VIEW afterwards), files written, migration (the statements kept for
+        rows (the metadata VIEW afterwards), files written, migration (the statements kept for
         the next update script), migration_file and notes on what was not changed.
     """
     edits = _json_argument(edits, kwargs, "edits", "edits")

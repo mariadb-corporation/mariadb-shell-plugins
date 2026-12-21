@@ -49,6 +49,7 @@ with the schema of its name on the server (`live`).
 Nothing is written, on the server or in the project.
 """
 
+import json
 import os
 import re
 import threading
@@ -124,10 +125,10 @@ def _deployed_rows(session, schema: str) -> tuple:
             rows = core.MsmDbExec(
                 f"SELECT `format`, `document` FROM {view} WHERE `format` IN (?, ?)"
             ).exec(session, [diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT]).items
-        except Exception as e:  # noqa: BLE001 - the other name is tried, then both reported
+        except Exception as e:  # noqa: BLE001 - the other name is tried, then the first error told
             first_error = first_error or e
-            continue
-        return name, rows
+        else:
+            return name, rows
     raise ValueError(
         f"The schema `{schema}` has no `{diagrams.METADATA_VIEW}` view that can be read "
         f"({first_error}), nor a `{diagrams.OLD_METADATA_VIEW}` view as older releases made "
@@ -159,24 +160,14 @@ def _deployed_catalog(session, schema: str) -> dict:
         )
     if isinstance(document, (bytes, bytearray)):
         document = document.decode("utf-8")
-    return document if isinstance(document, dict) else _json(str(document), schema, view_name)
-
-
-def _json(text: str, schema: str, view_name: str) -> dict:
-    import json
-
-    try:
-        document = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise ValueError(
-            f"The catalog in the `{view_name}` view of the schema `{schema}` is "
-            f"not JSON: {e}"
-        ) from e
     if not isinstance(document, dict):
-        raise ValueError(
-            f"The catalog in the `{view_name}` view of the schema `{schema}` is "
-            "not a JSON object."
-        )
+        where = f"The catalog in the `{view_name}` view of the schema `{schema}`"
+        try:
+            document = json.loads(str(document))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{where} is not JSON: {e}") from e
+        if not isinstance(document, dict):
+            raise ValueError(f"{where} is not a JSON object.")
     return document
 
 

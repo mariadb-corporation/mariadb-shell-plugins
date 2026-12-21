@@ -248,7 +248,7 @@ def sql_string_literal(text: str) -> str:
 
 
 def render_view_sql(rows: list) -> str:
-    """Writes the CREATE statement of the diagrams VIEW.
+    """Writes the CREATE statement of the metadata VIEW.
 
     Args:
         rows: The rows, each {name, format, document}; document is a JSON
@@ -315,7 +315,7 @@ def _string_literals(sql: str) -> list:
     literals = []
     for match in _TOKENS.finditer(sql):
         if match.group(0) == "'":
-            raise ValueError("The diagrams VIEW holds a string that is not closed.")
+            raise ValueError("The metadata VIEW holds a string that is not closed.")
         literal = match.group("literal")
         if literal is not None:
             literals.append(unescape_string(literal))
@@ -323,7 +323,7 @@ def _string_literals(sql: str) -> list:
 
 
 def parse_view_sql(sql: str, skip_formats=()) -> list:
-    """Reads the rows back from the diagrams VIEW's CREATE statement.
+    """Reads the rows back from the metadata VIEW's CREATE statement.
 
     The statement is read as render_view_sql() writes it: every row a SELECT
     of three string literals, name, format and document.
@@ -380,7 +380,7 @@ def diagram_hash(document: dict) -> str:
 
 
 def with_hashes(rows: list) -> list:
-    """The rows of the diagrams VIEW, each diagram's with its hash (diagram_hash)."""
+    """The rows of the metadata VIEW, each diagram's with its hash (diagram_hash)."""
     return [
         {**row, "hash": diagram_hash(row["document"])} if row["format"] == DIAGRAM_FORMAT else row
         for row in rows
@@ -1198,7 +1198,7 @@ def elide_images(document: dict) -> dict:
 
 
 def elide_row_images(rows: list) -> list:
-    """The rows of the diagrams VIEW with the diagrams' pictures left out,
+    """The rows of the metadata VIEW with the diagrams' pictures left out,
     see elide_images."""
     return [
         {**row, "document": elide_images(row["document"])}

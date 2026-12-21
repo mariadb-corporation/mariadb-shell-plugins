@@ -858,7 +858,7 @@ def check_base_hash(project, base_hash: str) -> list:
     does not follow until it is made again.
 
     Returns:
-        The rows of the diagrams VIEW, the snapshot first.
+        The rows of the metadata VIEW, the snapshot first.
 
     Raises:
         StaleSchemaError: Where the project has no snapshot, or another one.
@@ -879,7 +879,7 @@ def check_base_hash(project, base_hash: str) -> list:
 
 
 def edit_result(rows: list, files: list = (), notes: list = (), **members) -> dict:
-    """edit_schema's answer: the rows of the diagrams VIEW, the files
+    """edit_schema's answer: the rows of the metadata VIEW, the files
     written, the update-script statements kept (none) and the notes, and
     a caller's own members."""
     return {"rows": rows, "files": list(files), "migration": [], "migration_file": None,
@@ -901,14 +901,14 @@ def write_texts(
         outline: The binary's outline of the files as they will be written
             (Section 160 blanked, as modeling._outline_input gives it); None
             has the binary run.
-        follow_rows: Changes the diagrams VIEW's rows before the snapshot
+        follow_rows: Changes the metadata VIEW's rows before the snapshot
             is put in them (diagrams following renamed objects).
         check: Called with the project as written, before the snapshot is
             made; returns the outline to make it from, or None. An exception
             puts every file back.
 
     Returns:
-        (the rows of the diagrams VIEW afterwards, the files written, the
+        (the rows of the metadata VIEW afterwards, the files written, the
         outline the snapshot was made from: the one given or check's, else
         None).
     """
@@ -990,7 +990,7 @@ def edit_schema(
 
     Returns:
         {rows, files, migration, migration_file, notes}: the rows of the
-        diagrams VIEW afterwards (the new snapshot first), the files the
+        metadata VIEW afterwards (the new snapshot first), the files the
         edits wrote (not those the copyright years were moved in), the statements kept for the next release's update script
         (none before the first release, which creates the schema from the
         script) and the file they went into, and the binary's notes on what
@@ -1068,7 +1068,7 @@ def _project_at(
     schema_project_path: str, base_hash: Optional[str], lsp_path: str = None,
     base_hash_optional: bool = True, need_rows: bool = True,
 ) -> tuple:
-    """(project, the rows of its diagrams VIEW) for an edit: checked against
+    """(project, the rows of its metadata VIEW) for an edit: checked against
     base_hash, or, without one, with a snapshot of the development script as
     it is, made again where it is missing or the script was edited by hand
     since (in the rows returned; the edit's write puts it in the VIEW).

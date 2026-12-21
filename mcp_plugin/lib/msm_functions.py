@@ -771,7 +771,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                 own.
 
         Returns:
-            rows (the diagrams VIEW afterwards, the new snapshot first, with
+            rows (the metadata VIEW afterwards, the new snapshot first, with
             the source_hash for the next call, each diagram with its hash;
             pictures left out as by msm.get_schema_diagrams), files written, migration (the
             statements kept for the next update script), migration_file and
@@ -1110,7 +1110,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                 the current working directory.
 
         Returns:
-            rows (the diagrams VIEW afterwards, the schema snapshot first,
+            rows (the metadata VIEW afterwards, the schema snapshot first,
             with its source_hash), files (written), migration (the
             statements kept for the next release's update script),
             migration_file, notes (what could not be changed or should be

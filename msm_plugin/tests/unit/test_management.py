@@ -1045,10 +1045,9 @@ def test_prepare_release(sandbox_session, project_path):
     assert count_tables(sandbox_session, SCHEMA_NAME, "BASE TABLE") == 2
 
     # msm_schema_version and msm_metadata: the upgrade dropped the old VIEW
-    assert count_tables(sandbox_session, SCHEMA_NAME, "VIEW") == 2
     views = sandbox_session.run_sql(
-        "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? "
-        "AND TABLE_NAME LIKE 'msm\\_%' ORDER BY 1", [SCHEMA_NAME]
+        "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY 1",
+        [SCHEMA_NAME],
     ).fetch_all()
     assert [row[0] for row in views] == ["msm_metadata", "msm_schema_version"]
 
