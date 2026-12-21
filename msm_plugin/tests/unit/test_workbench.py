@@ -656,7 +656,7 @@ def test_an_imported_project_deploys(sandbox_session, tmp_path, monkeypatch):
             f"WHERE TRIGGER_SCHEMA = '{schema_name}'"
         )[0]["n"] == 1
         assert [row["name"] for row in query(
-            f"SELECT `name` FROM `{schema_name}`.`msm_schema_diagrams`"
+            f"SELECT `name` FROM `{schema_name}`.`msm_metadata`"
         )] == ["schema_definition", "Shop"]
         assert query(
             "SELECT COUNT(*) AS n FROM mysql.roles_mapping WHERE Role = 'shop_reader'"

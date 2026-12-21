@@ -28,7 +28,8 @@ compare_schema compares (schema_diff.compare_catalogs) the catalog of an
 `expected` side with that of an `actual` side:
 
 - `deployed` (expected only): the catalog the deployment left in the
-  schema itself, the msm-catalog/1 row of its msm_schema_diagrams VIEW.
+  schema itself, the msm-catalog/1 row of its msm_metadata VIEW (or of
+  msm_schema_diagrams, the VIEW's name in older releases).
 - `live` (actual only): the schema on the server, read by
   live_schema.live_catalog.
 - `development`: the project's development snapshot.
@@ -48,6 +49,7 @@ with the schema of its name on the server (`live`).
 Nothing is written, on the server or in the project.
 """
 
+import json
 import os
 import re
 import threading
@@ -107,32 +109,50 @@ def _substituted(value, values: dict):
     return value
 
 
+def _deployed_rows(session, schema: str) -> tuple:
+    """(the name of the schema's metadata VIEW, its catalog and snapshot
+    rows): the VIEW under its name of today where the schema has it, else
+    under its old one, as a deployment of an older release left it.
+
+    Raises:
+        ValueError: Where the schema has neither, or the account can read
+            neither.
+    """
+    first_error = None
+    for name in diagrams.METADATA_VIEW_NAMES:
+        view = f"{quote_identifier(schema)}.{quote_identifier(name)}"
+        try:
+            rows = core.MsmDbExec(
+                f"SELECT `format`, `document` FROM {view} WHERE `format` IN (?, ?)"
+            ).exec(session, [diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT]).items
+        except Exception as e:  # noqa: BLE001 - the other name is tried, then the first error told
+            first_error = first_error or e
+        else:
+            return name, rows
+    raise ValueError(
+        f"The schema `{schema}` has no `{diagrams.METADATA_VIEW}` view that can be read "
+        f"({first_error}), nor a `{diagrams.OLD_METADATA_VIEW}` view as older releases made "
+        "it, so it holds no catalog to compare with: it was not deployed by msm, or "
+        "this account cannot read the view. Compare it with a project or one of its "
+        "releases instead."
+    ) from first_error
+
+
 def _deployed_catalog(session, schema: str) -> dict:
-    """The catalog a deployment left in the schema's diagrams VIEW.
+    """The catalog a deployment left in the schema's metadata VIEW.
 
     Raises:
         ValueError: Where the schema has no such VIEW, or one without a
             catalog (deployed by an msm from before it wrote one).
     """
-    view = f"{quote_identifier(schema)}.{quote_identifier(diagrams.DIAGRAMS_VIEW)}"
-    try:
-        rows = core.MsmDbExec(
-            f"SELECT `format`, `document` FROM {view} WHERE `format` IN (?, ?)"
-        ).exec(session, [diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT]).items
-    except Exception as e:
-        raise ValueError(
-            f"The schema `{schema}` has no `{diagrams.DIAGRAMS_VIEW}` view that can be read "
-            f"({e}), so it holds no catalog to compare with: it was not deployed by msm, or "
-            "this account cannot read the view. Compare it with a project or one of its "
-            "releases instead."
-        ) from e
+    view_name, rows = _deployed_rows(session, schema)
     document = next(
         (row["document"] for row in rows if row["format"] == diagrams.CATALOG_FORMAT), None
     )
     if document is None:
         old = any(row["format"] == diagrams.SCHEMA_FORMAT for row in rows)
         raise ValueError(
-            f"The `{diagrams.DIAGRAMS_VIEW}` view of the schema `{schema}` has no catalog "
+            f"The `{view_name}` view of the schema `{schema}` has no catalog "
             f"({diagrams.CATALOG_FORMAT})"
             + (": it was deployed by an msm from before it wrote one" if old else "")
             + ". Deploy the schema again with this msm, or compare it with a project or "
@@ -140,24 +160,14 @@ def _deployed_catalog(session, schema: str) -> dict:
         )
     if isinstance(document, (bytes, bytearray)):
         document = document.decode("utf-8")
-    return document if isinstance(document, dict) else _json(str(document), schema)
-
-
-def _json(text: str, schema: str) -> dict:
-    import json
-
-    try:
-        document = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise ValueError(
-            f"The catalog in the `{diagrams.DIAGRAMS_VIEW}` view of the schema `{schema}` is "
-            f"not JSON: {e}"
-        ) from e
     if not isinstance(document, dict):
-        raise ValueError(
-            f"The catalog in the `{diagrams.DIAGRAMS_VIEW}` view of the schema `{schema}` is "
-            "not a JSON object."
-        )
+        where = f"The catalog in the `{view_name}` view of the schema `{schema}`"
+        try:
+            document = json.loads(str(document))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{where} is not JSON: {e}") from e
+        if not isinstance(document, dict):
+            raise ValueError(f"{where} is not a JSON object.")
     return document
 
 
@@ -415,7 +425,7 @@ def compare_schema(
             `live` and `release`.
         schema: The schema on the server, for those sides.
         expected: What the schema should be: `deployed` (the catalog its
-            deployment left in its msm_schema_diagrams VIEW), `release`
+            deployment left in its msm_metadata VIEW), `release`
             (the released version the server says it has, its
             msm_schema_version), `development` (the project's development
             snapshot), `previous` (the last release before the development

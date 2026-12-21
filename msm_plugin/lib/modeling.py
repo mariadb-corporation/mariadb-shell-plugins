@@ -24,7 +24,7 @@
 """The schema diagrams of a project: MSM Section 160 of its development
 script, and its schema snapshot.
 
-The section holds the diagrams VIEW (see lib/diagrams.py), inline or, once it
+The section holds the metadata VIEW (see lib/diagrams.py), inline or, once it
 is larger than the project's maxInlineSectionSize, in a breakout file that a
 SOURCE directive includes. Both stay supported: a project may keep its whole
 script in one file.
@@ -165,7 +165,7 @@ class _Project:
 
 
 def view_rows(sections: dict, folder: str, skip_formats=(), read=source.read_include) -> list:
-    """The rows of the diagrams VIEW, as Section 160 of a script (its
+    """The rows of the metadata VIEW, as Section 160 of a script (its
     get_script_sections) has them, its SOURCE directives read from folder,
     without those of skip_formats."""
     section = sections.get(DIAGRAMS_SECTION_ID)
@@ -178,7 +178,7 @@ def view_rows(sections: dict, folder: str, skip_formats=(), read=source.read_inc
 
 
 def _view_rows(project: _Project, skip_formats=()) -> list:
-    """The rows of the project's diagrams VIEW, without those of skip_formats."""
+    """The rows of the project's metadata VIEW, without those of skip_formats."""
     return view_rows(project.sections, project.development, skip_formats, project.read)
 
 
@@ -192,7 +192,7 @@ def _view_own_rows(rows: list) -> list:
 
 def _rows(project: _Project) -> list:
     """The project's rows: the development snapshot's first, where it has
-    one, then the diagrams VIEW's own, its catalog left out.
+    one, then the metadata VIEW's own, its catalog left out.
 
     The snapshot is the file's; without the file, that of a VIEW written
     before the snapshot moved out of it (taken as is, and moved into the
@@ -235,7 +235,7 @@ def _plan_write(project: _Project, rows: list) -> tuple:
 
     Args:
         project: The project, as it is on disk.
-        rows: The rows of the diagrams VIEW, as it holds them.
+        rows: The rows of the metadata VIEW, as it holds them.
 
     Returns:
         (breakout, sections): the VIEW's breakout file as (path, text, old
@@ -285,7 +285,7 @@ def _plan_write(project: _Project, rows: list) -> tuple:
             raise ValueError(
                 f"The SOURCE directive of MSM Section {DIAGRAMS_SECTION_ID} selects "
                 f"[{included[1]}:{included[2]}] of `{included[0]}`, which would not hold "
-                "the whole diagrams VIEW once written. Leave the end bound out (or count "
+                "the whole metadata VIEW once written. Leave the end bound out (or count "
                 "it from the end of the file) and make sure the file exists."
             )
         breakout = (path, text, old)
@@ -411,7 +411,7 @@ def _snapshot_for_write(project: _Project, rows: list) -> tuple:
     except ValueError as e:
         _warn(
             f"The project has no schema snapshot and it could not be made: {e} The "
-            "diagrams VIEW keeps its catalog as it was; make the snapshot with "
+            "metadata VIEW keeps its catalog as it was; make the snapshot with "
             "msm.updateSchemaDefinition."
         )
         catalog = next(
@@ -438,7 +438,7 @@ def _write_targets(project: _Project) -> list:
 
 @changes_project
 def write_diagram_rows(schema_project_path: str, rows: list) -> list:
-    """Writes the rows of the project's diagrams VIEW into Section 160, see _write().
+    """Writes the rows of the project's metadata VIEW into Section 160, see _write().
 
     Returns:
         The files written.
@@ -1143,7 +1143,7 @@ def _replace_snapshot(
 
     Args:
         project: The project, as it is on disk.
-        rows: The rows of the diagrams VIEW.
+        rows: The rows of the metadata VIEW.
         lsp_path: The mariadb-lsp binary or its folder, instead of searching.
         outline: The outline to make the snapshot from, see
             _build_schema_definition().
@@ -1165,7 +1165,7 @@ def _replace_snapshot(
 
 @changes_project
 def update_schema_definition(schema_project_path: str, lsp_path: str = None) -> dict:
-    """Makes the snapshot again and writes it into the diagrams VIEW.
+    """Makes the snapshot again and writes it into the metadata VIEW.
 
     Diagrams lose the figures and connections of objects the schema no longer
     has.
@@ -1227,7 +1227,7 @@ def split_sections(schema_project_path: str, section_ids: list = None, lsp_path:
 
 
 def list_diagrams(schema_project_path: str) -> dict:
-    """Says what the project's diagrams VIEW holds.
+    """Says what the project's metadata VIEW holds.
 
     Returns:
         {schema_definition: {tables, current, source_hash,
@@ -1266,7 +1266,7 @@ def list_diagrams(schema_project_path: str) -> dict:
 
 
 def get_diagram_rows(schema_project_path: str, name: str = None) -> list:
-    """Returns the rows of the diagrams VIEW: all, or the schema row and one
+    """Returns the rows of the metadata VIEW: all, or the schema row and one
     diagram; a diagram's row has its hash (diagrams.diagram_hash) besides.
 
     Raises:
@@ -2039,7 +2039,7 @@ def _write_imported(project_path: str, imported) -> list:
 
 def _imported_snapshot(project_path: str, lsp_path: str = None) -> tuple:
     """The schema snapshot of a new project's imported script: the project,
-    the snapshot and the diagrams VIEW's rows, not written yet."""
+    the snapshot and the metadata VIEW's rows, not written yet."""
     project = _Project.load(project_path)
     schema_document, rows, _ = _replace_snapshot(project, _rows(project), lsp_path)
     return project, schema_document, rows

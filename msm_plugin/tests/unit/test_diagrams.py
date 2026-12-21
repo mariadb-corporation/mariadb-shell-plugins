@@ -139,7 +139,7 @@ def diagram_rows(project_path) -> list:
 
 
 def view_rows(project_path) -> list:
-    """The rows of the diagrams VIEW as Section 160 holds them."""
+    """The rows of the metadata VIEW as Section 160 holds them."""
     return modeling._view_rows(modeling._Project.load(project_path))
 
 
@@ -160,7 +160,7 @@ def test_the_view_reads_back_what_was_written():
         },
     ]
     sql = diagrams.render_view_sql(rows)
-    assert sql.startswith("CREATE OR REPLACE SQL SECURITY INVOKER\nVIEW `msm_schema_diagrams`")
+    assert sql.startswith("CREATE OR REPLACE SQL SECURITY INVOKER\nVIEW `msm_metadata`")
     assert sql.endswith(";")
     assert diagrams.parse_view_sql(sql) == rows
     # Comments around the statement, with quotes in them, are not literals
@@ -174,11 +174,17 @@ def test_an_empty_view_has_no_rows():
     assert diagrams.parse_view_sql("-- nothing here") == []
 
 
+def test_the_view_is_read_under_its_old_name_too():
+    rows = [{"name": "main", "format": diagrams.DIAGRAM_FORMAT, "document": {"a": 1}}]
+    old = diagrams.render_view_sql(rows).replace("`msm_metadata`", "`msm_schema_diagrams`")
+    assert diagrams.parse_view_sql(old) == rows
+
+
 def test_a_view_that_is_not_msm_s_is_refused():
     with pytest.raises(ValueError, match="not valid JSON"):
-        diagrams.parse_view_sql("CREATE VIEW msm_schema_diagrams AS SELECT 'a', 'b', 'c';")
+        diagrams.parse_view_sql("CREATE VIEW msm_metadata AS SELECT 'a', 'b', 'c';")
     with pytest.raises(ValueError, match="string literals"):
-        diagrams.parse_view_sql("CREATE VIEW msm_schema_diagrams AS SELECT 'a', 'b';")
+        diagrams.parse_view_sql("CREATE VIEW msm_metadata AS SELECT 'a', 'b';")
 
 
 def test_documents_are_laid_out_one_short_value_per_line():
@@ -841,7 +847,7 @@ def test_an_include_that_would_cut_the_view_is_refused(project):
     # (written by hand: msm.set.sectionSqlContent refuses an include that
     # leaves the VIEW open over the next banner)
     helpers.write_section_unchecked(dev_file, "160", "SOURCE './sections/160.sql'[ln2:ln3];")
-    with pytest.raises(ValueError, match="whole diagrams VIEW"):
+    with pytest.raises(ValueError, match="whole metadata VIEW"):
         modeling.set_diagram(project, diagram())
     # Counted from the end, it does
     management.set_section_sql_content("160", "SOURCE './sections/160.sql'[ln2:ln-2];", dev_file)
@@ -912,7 +918,7 @@ def test_the_snapshot_is_made_from_the_create_statements(project):
     assert schema["files"] == ["shop_next.sql"]
     tables = {table["name"]: table for table in schema["tables"]}
     assert set(tables) == {"customer", "orders", "invoice"}
-    # The objects of the VIEW and the version are kept, the diagrams VIEW is not
+    # The objects of the VIEW and the version are kept, the metadata VIEW is not
     assert [view["name"] for view in schema["views"]] == ["msm_schema_version"]
     assert tables["customer"]["columns"][1]["comment"] == "The customer's name"
     by_name = {fk["name"]: fk for fk in tables["orders"]["foreign_keys"]}
@@ -969,7 +975,7 @@ def test_a_snapshot_in_the_view_moves_into_its_file(project):
 
 
 def catalog_of(project_path) -> Optional[dict]:
-    """The catalog row's document in the diagrams VIEW, or None."""
+    """The catalog row's document in the metadata VIEW, or None."""
     return next((row["document"] for row in view_rows(project_path)
                  if row["format"] == diagrams.CATALOG_FORMAT), None)
 
@@ -1242,7 +1248,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
             (row["name"], row["format"], row["size"])
             for row in msm_lib.core.MsmDbExec(
                 f"SELECT `name`, `format`, LENGTH(`document`) AS size "
-                f"FROM `{schema_name}`.`msm_schema_diagrams`"
+                f"FROM `{schema_name}`.`msm_metadata`"
             )
             .exec(sandbox_session)
             .items
@@ -1278,7 +1284,7 @@ def test_releases_carry_the_diagrams_to_the_server(sandbox_session, tmp_path):
         # The server's catalog is the project's, positions left out
         catalog = json.loads(
             msm_lib.core.MsmDbExec(
-                f"SELECT `document` FROM `{schema_name}`.`msm_schema_diagrams` "
+                f"SELECT `document` FROM `{schema_name}`.`msm_metadata` "
                 "WHERE `format` = 'msm-catalog/1'"
             ).exec(sandbox_session).items[0]["document"]
         )

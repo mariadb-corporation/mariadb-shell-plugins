@@ -376,7 +376,7 @@ The diagram tools work on a project's schema snapshot in format `msm-schema/1`,
 made from the script's CREATE statements by the MariaDB SQL language server's
 binary `mariadb-lsp` (the one the `sql` tools use) and kept in
 `development/schema_definition.json`, and on MSM Section 160 of the development
-script, the `msm_schema_diagrams` VIEW: one `msm-diagram/1` row per EER diagram,
+script, the `msm_metadata` VIEW: one `msm-diagram/1` row per EER diagram,
 after the snapshot's catalog (`msm-catalog/1`, the objects without their
 positions, files and notes), which is what a deployed server holds. The tools
 answer with the snapshot's row first, as before. `msm.update_schema_definition`

@@ -21,10 +21,11 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""The schema diagrams of an MSM project: the rows of its diagrams VIEW.
+"""The schema diagrams of an MSM project: the rows of its metadata VIEW.
 
-MSM Section 160 creates the VIEW `msm_schema_diagrams` (`name`, `format`,
-`document`). Each row is a JSON document:
+MSM Section 160 creates the VIEW `msm_metadata` (`name`, `format`,
+`document`), which was called `msm_schema_diagrams` before it held more than
+diagrams (OLD_METADATA_VIEW). Each row is a JSON document:
 
 - one row in format ``msm-catalog/1``, named ``schema_definition``, first:
   the catalog, the schema objects the development script's CREATE
@@ -55,7 +56,13 @@ from typing import Callable, Optional
 
 from msm_plugin.lib import rest_paths
 
-DIAGRAMS_VIEW = "msm_schema_diagrams"
+METADATA_VIEW = "msm_metadata"
+# The VIEW's name until it was renamed: released version files are never
+# rewritten, so old releases and the servers deployed from them keep it, and
+# a development script has it until msm next writes its Section 160
+OLD_METADATA_VIEW = "msm_schema_diagrams"
+# Every name the VIEW is read by, the one to prefer first
+METADATA_VIEW_NAMES = (METADATA_VIEW, OLD_METADATA_VIEW)
 SCHEMA_FORMAT = "msm-schema/1"
 _SCHEMA_FORMAT_PREFIX = SCHEMA_FORMAT.split("/")[0] + "/"
 CATALOG_FORMAT = "msm-catalog/1"
@@ -241,7 +248,7 @@ def sql_string_literal(text: str) -> str:
 
 
 def render_view_sql(rows: list) -> str:
-    """Writes the CREATE statement of the diagrams VIEW.
+    """Writes the CREATE statement of the metadata VIEW.
 
     Args:
         rows: The rows, each {name, format, document}; document is a JSON
@@ -252,7 +259,7 @@ def render_view_sql(rows: list) -> str:
     """
     head = (
         "CREATE OR REPLACE SQL SECURITY INVOKER\n"
-        f"VIEW `{DIAGRAMS_VIEW}` (`name`, `format`, `document`) AS\n"
+        f"VIEW `{METADATA_VIEW}` (`name`, `format`, `document`) AS\n"
     )
     if not rows:
         return head + "SELECT NULL, NULL, NULL FROM DUAL WHERE FALSE;"
@@ -308,7 +315,7 @@ def _string_literals(sql: str) -> list:
     literals = []
     for match in _TOKENS.finditer(sql):
         if match.group(0) == "'":
-            raise ValueError("The diagrams VIEW holds a string that is not closed.")
+            raise ValueError("The metadata VIEW holds a string that is not closed.")
         literal = match.group("literal")
         if literal is not None:
             literals.append(unescape_string(literal))
@@ -316,7 +323,7 @@ def _string_literals(sql: str) -> list:
 
 
 def parse_view_sql(sql: str, skip_formats=()) -> list:
-    """Reads the rows back from the diagrams VIEW's CREATE statement.
+    """Reads the rows back from the metadata VIEW's CREATE statement.
 
     The statement is read as render_view_sql() writes it: every row a SELECT
     of three string literals, name, format and document.
@@ -329,12 +336,12 @@ def parse_view_sql(sql: str, skip_formats=()) -> list:
         The rows, each {name, format, document} with the document parsed.
         An SQL text without the statement has none.
     """
-    if DIAGRAMS_VIEW not in sql:
+    if not any(name in sql for name in METADATA_VIEW_NAMES):
         return []
     literals = _string_literals(sql)
     if len(literals) % 3 != 0:
         raise ValueError(
-            f"The `{DIAGRAMS_VIEW}` VIEW does not select a name, a format and a "
+            f"The `{METADATA_VIEW}` VIEW does not select a name, a format and a "
             "document as string literals in every row."
         )
     rows = []
@@ -373,7 +380,7 @@ def diagram_hash(document: dict) -> str:
 
 
 def with_hashes(rows: list) -> list:
-    """The rows of the diagrams VIEW, each diagram's with its hash (diagram_hash)."""
+    """The rows of the metadata VIEW, each diagram's with its hash (diagram_hash)."""
     return [
         {**row, "hash": diagram_hash(row["document"])} if row["format"] == DIAGRAM_FORMAT else row
         for row in rows
@@ -1191,7 +1198,7 @@ def elide_images(document: dict) -> dict:
 
 
 def elide_row_images(rows: list) -> list:
-    """The rows of the diagrams VIEW with the diagrams' pictures left out,
+    """The rows of the metadata VIEW with the diagrams' pictures left out,
     see elide_images."""
     return [
         {**row, "document": elide_images(row["document"])}

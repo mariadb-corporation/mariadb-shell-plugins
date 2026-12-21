@@ -682,6 +682,18 @@ def test_a_deployment_tells_that_it_is_verified(deployment):
 
 
 @needs_lsp
+def test_a_schema_deployed_with_the_views_old_name_is_compared_too(deployed):
+    session, _path = deployed
+    names = f"`{SCHEMA}`.`msm_metadata`", f"`{SCHEMA}`.`msm_schema_diagrams`"
+    session.run_sql(f"RENAME TABLE {names[0]} TO {names[1]}")
+    try:
+        result = compare(session, "deployed")
+        assert result["equal"] is True and differences(result["diff"]) == []
+    finally:
+        session.run_sql(f"RENAME TABLE {names[1]} TO {names[0]}")
+
+
+@needs_lsp
 def test_a_verification_names_what_differs_from_the_release(deployed):
     session, path = deployed
     session.run_sql(f"ALTER TABLE `{SCHEMA}`.`lonely` MODIFY `v` BIGINT")
@@ -1040,10 +1052,21 @@ def test_what_there_is_nothing_to_compare_with_is_refused(deployed, tmp_path):
             )
         # A schema deployed by an msm that wrote the snapshot into the VIEW
         session.run_sql(
-            "CREATE VIEW `msm_compare_plain`.`msm_schema_diagrams` (`name`, `format`, `document`) "
+            "CREATE VIEW `msm_compare_plain`.`msm_metadata` (`name`, `format`, `document`) "
             "AS SELECT 'schema_definition', 'msm-schema/1', '{}'"
         )
         with pytest.raises(ValueError, match="deployed by an msm from before it wrote one"):
+            live_compare.compare_schema(session, "msm_compare_plain", lsp_path=LSP)
+        # The VIEW under its old name is only read where the schema has none
+        # under the new one
+        session.run_sql(
+            "CREATE VIEW `msm_compare_plain`.`msm_schema_diagrams` (`name`, `format`, "
+            "`document`) AS SELECT 'schema_definition', 'msm-catalog/1', '[]'"
+        )
+        with pytest.raises(ValueError, match="`msm_metadata` view .* from before it wrote one"):
+            live_compare.compare_schema(session, "msm_compare_plain", lsp_path=LSP)
+        session.run_sql("DROP VIEW `msm_compare_plain`.`msm_metadata`")
+        with pytest.raises(ValueError, match="`msm_schema_diagrams` view .* not a JSON object"):
             live_compare.compare_schema(session, "msm_compare_plain", lsp_path=LSP)
         # Compared with a project all the same: everything of it is missing
         result = live_compare.compare_schema(

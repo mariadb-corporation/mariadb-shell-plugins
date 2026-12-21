@@ -69,7 +69,7 @@ def stored_release_catalog(
     live_compare's outlined release catalogs.
 
     Raises:
-        ValueError: For a diagrams VIEW msm cannot read.
+        ValueError: For a metadata VIEW msm cannot read.
     """
     # Imported here: they import management, which imports this module
     from msm_plugin.lib import live_compare, modeling, rest_removal
@@ -185,7 +185,7 @@ def check_references(
     )
     if catalog is None:
         return (
-            f"The release {version} has no catalog (its diagrams VIEW has no "
+            f"The release {version} has no catalog (its metadata VIEW has no "
             f"{diagrams.CATALOG_FORMAT} row: it was made by an older msm), so its references "
             "to other schemas were not checked."
         )

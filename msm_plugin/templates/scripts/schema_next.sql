@@ -92,7 +92,7 @@ DELIMITER ;
 -- #############################################################################
 -- MSM Section 160: Schema Diagrams
 -- -----------------------------------------------------------------------------
--- The `msm_schema_diagrams` VIEW, written by msm: one row `schema_definition`
+-- The `msm_metadata` VIEW, written by msm: one row `schema_definition`
 -- (format msm-catalog/1) holds the catalog of the schema objects the CREATE
 -- statements of this script define, as the MariaDB SQL language server reads
 -- them, and one row per EER diagram (format msm-diagram/1) their layout.
