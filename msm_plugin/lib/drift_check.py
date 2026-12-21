@@ -134,10 +134,14 @@ def _comparisons(
     schema has no catalog."""
 
     def compare(expected: str, actual: str) -> dict:
+        # Substitutions only where a release file is a side: compare_schema
+        # refuses them for the deployed catalog against the server, which
+        # both have the values already
+        of_project = live_compare.needs(expected, actual)[1]
         return live_compare.compare_schema(
             session, schema_name, expected=expected, actual=actual,
             schema_project_path=schema_project_path, lsp_path=lsp_path,
-            substitutions=substitutions,
+            substitutions=substitutions if of_project else None,
         )
 
     try:

@@ -192,3 +192,11 @@ def test_a_check_that_cannot_run_refuses_the_upgrade(deployed, tmp_path):
     with pytest.raises(ValueError, match="The drift check of `msm_drift_test` could not run"):
         deploy(session, path, check_drift=True, lsp_path=str(tmp_path / "no-lsp-here"))
     assert server_version(session) == "1.0.0"
+
+
+@needs_lsp
+def test_a_deployment_with_substitutions_is_checked(deployed):
+    session, path = deployed
+    management.set_project_settings(path, {"substitutions": {"owner": {"default": "app"}}}, LSP)
+    answer = deploy(session, path, check_drift=True, substitutions={"owner": "shop"})
+    assert answer["driftCheck"]["against"] == "deployed" and server_version(session) == "1.1.0"
