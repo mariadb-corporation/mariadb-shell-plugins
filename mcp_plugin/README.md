@@ -437,9 +437,12 @@ uncertain, reason}`, left out when nothing was deployed or `verify` is false.
 `msm.compare_schema` with the release's version as `expected` lists the differences.
 Before an upgrade, `check_drift` (default: the project's `checkDrift`, else false)
 checks that the schema on the server is still what the release it is on deployed and
-that this release's file was not changed since. Drift, or a check that cannot run (it
-needs `mariadb-lsp`), refuses the upgrade before anything runs; otherwise the answer
-carries `driftCheck: {status: clean, version, against: deployed | release, uncertain}`.
+that this release's file was not changed since. A deployment that verified clean left a
+fingerprint in the `msm_metadata` VIEW (a hash per object and of the release file): a side
+that still hashes the same needs no comparison. Drift, or a check that cannot run (it
+needs `mariadb-lsp` where a comparison is needed), refuses the upgrade before anything
+runs; otherwise the answer carries `driftCheck: {status: clean, version, against: deployed
+| release, method: fingerprint | comparison, uncertain}`.
 
 The last four manage the **project list**: the schema projects the user works with,
 kept in `projects.json` in the msm plugin's data directory so that a client such as

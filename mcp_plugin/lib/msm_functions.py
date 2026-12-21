@@ -66,6 +66,7 @@ class DeploymentDriftCheck(TypedDict):
     status: Literal["clean"]
     version: str
     against: Literal["deployed", "release"]
+    method: Literal["fingerprint", "comparison"]
     uncertain: NotRequired[int]
 
 
@@ -1731,14 +1732,18 @@ def register_msm_tools(server, function_groups=()) -> None:
                     could not be verified. Only a report, the deployment
                     stands whatever it finds; msm.compare_schema with the
                     release's version as `expected` lists the differences.
-                    Defaults to true.
+                    Where it verifies, a fingerprint of the deployment is
+                    added to the schema's msm_metadata VIEW, which a later
+                    drift check compares first. Defaults to true.
                 check_drift: Whether to check, before an upgrade's scripts
                     run, that the schema on the server is still what the
                     release it is on deployed (nothing changed by hand
                     since) and that release's file what was deployed of it
                     (not changed afterwards), as msm.compare_schema compares
                     them. Drift refuses the upgrade, naming the objects; so
-                    does a check that cannot run (it needs mariadb-lsp).
+                    does a check that cannot run (it needs mariadb-lsp,
+                    unless the deployment's fingerprint shows the schema
+                    and the release file unchanged).
                     Texts the server keeps in its own form that stay
                     uncertain are only told. Not for a first deployment.
                     Defaults to the project's `checkDrift` setting
@@ -1756,7 +1761,9 @@ def register_msm_tools(server, function_groups=()) -> None:
                 driftCheck: {status: clean, version: the release the server
                 was on, against: deployed (its deployment's catalog) or
                 release (the release file, for a schema deployed before
-                msm wrote a catalog), uncertain}, where the check ran.
+                msm wrote a catalog), method: fingerprint (the deployment
+                fingerprint showed both unchanged) or comparison,
+                uncertain}, where the check ran.
             """
             await _authorize_project(ctx, schema_project_path)
             await general.require_allowed_path(ctx, backup_directory)

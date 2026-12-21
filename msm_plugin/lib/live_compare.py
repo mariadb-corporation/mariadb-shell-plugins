@@ -49,7 +49,6 @@ with the schema of its name on the server (`live`).
 Nothing is written, on the server or in the project.
 """
 
-import json
 import os
 import re
 import threading
@@ -58,7 +57,6 @@ from typing import Optional
 
 from msm_plugin.lib import core, diagrams, live_schema, lsp, management, modeling, reference_editing
 from msm_plugin.lib import references, rest_removal, schema_diff, script_format, source
-from msm_plugin.lib.statements import quote_identifier
 
 # The sides besides a release's version (x.y.z)
 EXPECTED = ("deployed", "release", "development", "previous")
@@ -115,10 +113,6 @@ class NoCatalogError(ValueError):
     is a plain ValueError: whether it holds one is not known."""
 
 
-# The server's error for a table or view that does not exist
-_ER_NO_SUCH_TABLE = 1146
-
-
 def _deployed_rows(session, schema: str) -> tuple:
     """(the name of the schema's metadata VIEW, its catalog and snapshot
     rows): the VIEW under its name of today where the schema has it, else
@@ -128,25 +122,18 @@ def _deployed_rows(session, schema: str) -> tuple:
         NoCatalogError: Where the schema has neither.
         ValueError: Where one could not be read (no privilege on it, say).
     """
-    first_error, unreadable = None, False
-    for name in diagrams.METADATA_VIEW_NAMES:
-        view = f"{quote_identifier(schema)}.{quote_identifier(name)}"
-        try:
-            rows = core.MsmDbExec(
-                f"SELECT `format`, `document` FROM {view} WHERE `format` IN (?, ?)"
-            ).exec(session, [diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT]).items
-        except Exception as e:  # noqa: BLE001 - the other name is tried, then the first error told
-            first_error = first_error or e
-            unreadable = unreadable or getattr(e, "code", None) != _ER_NO_SUCH_TABLE
-        else:
-            return name, rows
-    raise (ValueError if unreadable else NoCatalogError)(
-        f"The schema `{schema}` has no `{diagrams.METADATA_VIEW}` view that can be read "
-        f"({first_error}), nor a `{diagrams.OLD_METADATA_VIEW}` view as older releases made "
-        "it, so it holds no catalog to compare with: it was not deployed by msm, or "
-        "this account cannot read the view. Compare it with a project or one of its "
-        "releases instead."
-    ) from first_error
+    try:
+        return diagrams.metadata_rows(
+            session, schema, (diagrams.CATALOG_FORMAT, diagrams.SCHEMA_FORMAT)
+        )
+    except diagrams.MetadataViewError as e:
+        raise (NoCatalogError if e.missing else ValueError)(
+            f"The schema `{schema}` has no `{diagrams.METADATA_VIEW}` view that can be read "
+            f"({e}), nor a `{diagrams.OLD_METADATA_VIEW}` view as older releases made "
+            "it, so it holds no catalog to compare with: it was not deployed by msm, or "
+            "this account cannot read the view. Compare it with a project or one of its "
+            "releases instead."
+        ) from e
 
 
 def _deployed_catalog(session, schema: str) -> dict:
@@ -169,17 +156,13 @@ def _deployed_catalog(session, schema: str) -> dict:
             + ". Deploy the schema again with this msm, or compare it with a project or "
             "one of its releases instead."
         )
-    if isinstance(document, (bytes, bytearray)):
-        document = document.decode("utf-8")
-    if not isinstance(document, dict):
-        where = f"The catalog in the `{view_name}` view of the schema `{schema}`"
-        try:
-            document = json.loads(str(document))
-        except json.JSONDecodeError as e:
-            raise ValueError(f"{where} is not JSON: {e}") from e
-        if not isinstance(document, dict):
-            raise ValueError(f"{where} is not a JSON object.")
-    return document
+    try:
+        return diagrams.view_document(document)
+    except ValueError as e:
+        raise ValueError(
+            f"The catalog in the `{view_name}` view of the schema `{schema}` is not a JSON "
+            f"object: {e}"
+        ) from e
 
 
 def _project_catalog(schema_project_path: str) -> tuple:
@@ -212,15 +195,13 @@ _RELEASE_CATALOGS_KEPT = 8
 _RELEASE_CATALOGS_LOCK = threading.Lock()
 
 
-def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[str]) -> tuple:
-    """(catalog, warnings) of a released version file of a project, read as
-    the development snapshot is: Section 160 left out. Outlined once per
-    content of the file (its includes in it) and binary; the catalog is
-    shared with later calls, so it is only read, never changed.
+def _release_script(schema_project_path: str, version: str) -> tuple:
+    """(path, script, expanded script, schema name) of a released version
+    file of a project: its text with Section 160 blanked, as the development
+    snapshot is read, and that text with its includes expanded.
 
     Raises:
-        ValueError: Where the project has no such release, or without the
-            mariadb-lsp binary.
+        ValueError: Where the project has no such release.
     """
     settings = management.get_project_settings(schema_project_path)
     path = rest_removal.released_version_file(
@@ -236,15 +217,40 @@ def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[
             f"{settings.get('schemaFileName')}_{version}.sql`); "
             f"its releases: {released or 'none'}."
         )
-    file_name = os.path.basename(path)
-    binary = lsp.require_lsp(lsp_path)
     with open(path, "r", encoding="utf-8") as f:
         script = script_format.normalize_line_breaks(f.read())
     script = modeling.blank_diagrams_section(script, script_format.get_script_sections(script))
-    folder = os.path.dirname(path)
+    expanded, _ = source.expand_source_directives(script, os.path.dirname(path))
+    return path, script, expanded, management.get_effective_schema_name(settings)
+
+
+def release_hash(schema_project_path: str, version: str) -> str:
+    """The source_hash of a released version file as _release_catalog reads
+    it (Section 160 blanked, the includes expanded): what a deployment
+    fingerprint records of the release it deployed.
+
+    Raises:
+        ValueError: Where the project has no such release.
+    """
+    _, _, expanded, _ = _release_script(schema_project_path, version)
+    return diagrams.source_hash(expanded)
+
+
+def _release_catalog(schema_project_path: str, version: str, lsp_path: Optional[str]) -> tuple:
+    """(catalog, warnings) of a released version file of a project, read as
+    the development snapshot is: Section 160 left out. Outlined once per
+    content of the file (its includes in it) and binary; the catalog is
+    shared with later calls, so it is only read, never changed.
+
+    Raises:
+        ValueError: Where the project has no such release, or without the
+            mariadb-lsp binary.
+    """
     # Expanded first, so every include is checked before the binary reads it, cached or not
-    expanded, _ = source.expand_source_directives(script, folder)
-    schema_name = management.get_effective_schema_name(settings)
+    path, script, expanded, schema_name = _release_script(schema_project_path, version)
+    file_name = os.path.basename(path)
+    folder = os.path.dirname(path)
+    binary = lsp.require_lsp(lsp_path)
     key = (
         os.path.realpath(path), binary, os.stat(binary).st_mtime_ns, schema_name,
         diagrams.source_hash(expanded),
@@ -428,6 +434,7 @@ def compare_schema(
     substitutions: Optional[dict] = None,
     objects: Optional[dict] = None,
     reference: Optional[str] = None,
+    live_statements: Optional[dict] = None,
 ) -> dict:
     """Compares two versions of a schema.
 
@@ -464,6 +471,9 @@ def compare_schema(
             sequences), the server's tables with their foreign keys between
             those tables only, as msm.import_schema_reference stores them;
             a linked project's development snapshot on all objects.
+        live_statements: A dict that gets the cleaned CREATE statements the
+            `live` side read (live_schema.live_catalog's collect), for the
+            deployment fingerprint.
 
     Returns:
         {schema, expected, actual: the two sides, a release named by its
@@ -600,7 +610,7 @@ def compare_schema(
             return _without_own_objects(_deployed_catalog(session, schema))
         if side == "live":
             catalog, found = live_schema.live_catalog(
-                session, schema, lsp_path, objects, listed, keys_within
+                session, schema, lsp_path, objects, listed, keys_within, live_statements
             )
             live_warnings.extend(found)
             return catalog

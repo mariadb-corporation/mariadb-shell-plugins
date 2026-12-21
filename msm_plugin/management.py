@@ -818,12 +818,15 @@ def deploy_schema(**kwargs) -> str:
         check_drift (bool): Whether to check, before an upgrade, that the schema on the server
             is still what the release it is on deployed (nothing changed by hand since) and that
             release's file what was deployed of it, refusing the upgrade where either drifted or
-            the check cannot run (it needs mariadb-lsp). Defaults to the project's `checkDrift`
-            setting, false where it has none.
+            the check cannot run (it needs mariadb-lsp, unless the deployment fingerprint shows
+            both unchanged). Defaults to the project's `checkDrift` setting, false where it has
+            none.
         verify (bool): Whether to compare the schema on the server with the
             deployed release afterwards and tell the result in the message
             (the differences also go to the update log). Only a report, the
-            deployment stands whatever it finds. Defaults to true.
+            deployment stands whatever it finds. Where it verifies, a
+            fingerprint of the deployment is added to the msm_metadata VIEW,
+            which a later drift check compares first. Defaults to true.
         lsp_path (str): The mariadb-lsp binary or its folder, for the
             verification. By default it is looked for next to the shell,
             on the PATH and in ~/.local/bin.
@@ -833,8 +836,9 @@ def deploy_schema(**kwargs) -> str:
             or failed, version, and objects that differ, uncertain or
             reason); `verification` is left out where none ran. What the
             drift check found is `driftCheck` (status clean, version, what
-            it compared with as `against`, deployed or release, and
-            uncertain), where one ran.
+            it compared with as `against`, deployed or release, how as
+            `method`, fingerprint or comparison, and uncertain), where one
+            ran.
         session (object): The database session to use.
 
     Returns:

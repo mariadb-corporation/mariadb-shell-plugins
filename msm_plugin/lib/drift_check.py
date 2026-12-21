@@ -34,6 +34,11 @@ live_compare.compare_schema:
 - that catalog row with the release's version file (`x.y.z`): the release
   was changed after it was deployed, as Flyway's validate finds.
 
+A deployment that verified clean leaves a fingerprint
+(lib/deployment_fingerprint.py): where the schema's objects and the version
+file hash as they did then, on the same server version, that side is clean
+without a comparison, and the check needs no mariadb-lsp where both are.
+
 A schema deployed by an msm from before it wrote a catalog row has none,
 so it is compared with the version file directly, which cannot tell the
 two apart. Drift refuses the deployment, and so does a check that cannot
@@ -43,7 +48,7 @@ server keeps in its own form that stay uncertain are told, not refused.
 
 from typing import Optional
 
-from msm_plugin.lib import core
+from msm_plugin.lib import core, deployment_fingerprint
 
 # msm.project.json's setting: whether deploy_schema checks by default
 SETTING = "checkDrift"
@@ -68,8 +73,9 @@ def check_drift(
 
     Returns:
         (a sentence for deploy_schema's message, {status: "clean", version,
-        against: "deployed" or "release", uncertain: how many texts stayed
-        uncertain, only where some did}).
+        against: "deployed" or "release", method: "fingerprint" where the
+        deployment fingerprint settled both sides, else "comparison",
+        uncertain: how many texts stayed uncertain, only where some did}).
 
     Raises:
         DriftError: Naming what drifted.
@@ -79,16 +85,16 @@ def check_drift(
     from msm_plugin.lib import live_compare
 
     try:
-        results = _comparisons(
+        same = _unchanged(live_compare, session, schema_project_path, schema_name, version)
+        results, against = _comparisons(
             live_compare, session, schema_project_path, schema_name, version, substitutions,
-            lsp_path,
+            lsp_path, same,
         )
     except Exception as e:  # noqa: BLE001 - whatever stops it, the check did not run
         raise ValueError(
             f"The drift check of `{schema_name}` could not run: {e} Deploy without "
             "check_drift to skip it."
         ) from e
-    against = "deployed" if "release" in results else "release"
 
     drifted = [
         (_DRIFT[side, against].format(schema=schema_name, version=version)
@@ -109,7 +115,10 @@ def check_drift(
         else f"Drift check: the schema on the server matches release {version} (it has no "
         "catalog of its deployment, so a change of the release file is not told apart)"
     )
-    check = {"status": "clean", "version": version, "against": against}
+    method = "comparison" if results else "fingerprint"
+    if method == "fingerprint":
+        sentence += " (its deployment fingerprint matches)"
+    check = {"status": "clean", "version": version, "against": against, "method": method}
     if uncertain:
         check["uncertain"] = uncertain
         sentence += "; " + live_compare.uncertain_clause(uncertain)
@@ -125,13 +134,32 @@ _DRIFT = {
 }
 
 
+def _unchanged(
+    live_compare, session, schema_project_path: str, schema_name: str, version: str,
+) -> set:
+    """The sides ("server", "release") the schema's deployment fingerprint
+    shows unchanged: the objects on the same server version, the version
+    file; none without a fingerprint of this version."""
+    stored = deployment_fingerprint.read(session, schema_name)
+    if not stored or stored.get("version") != version:
+        return set()
+    same = set()
+    if stored.get("release") == live_compare.release_hash(schema_project_path, version):
+        same.add("release")
+    if (stored.get("server") == deployment_fingerprint.server_version(session)
+            and stored.get("objects") == deployment_fingerprint.objects(session, schema_name)):
+        same.add("server")
+    return same
+
+
 def _comparisons(
     live_compare, session, schema_project_path: str, schema_name: str, version: str,
-    substitutions: Optional[dict], lsp_path: Optional[str],
-) -> dict:
-    """compare_schema's results by side: {server, release} against the
-    deployment's catalog, or {server} against the release file where the
-    schema has no catalog."""
+    substitutions: Optional[dict], lsp_path: Optional[str], same: set,
+) -> tuple:
+    """(compare_schema's results by side, what the server was compared
+    with): {server, release} but for the sides in `same` against the
+    deployment's catalog ("deployed"), or {server} against the release file
+    ("release") where the schema has no catalog."""
 
     def compare(expected: str, actual: str) -> dict:
         # Substitutions only where a release file is a side: compare_schema
@@ -144,7 +172,9 @@ def _comparisons(
             substitutions=substitutions if of_project else None,
         )
 
+    sides = {"server": ("deployed", "live"), "release": ("deployed", version)}
     try:
-        return {"server": compare("deployed", "live"), "release": compare("deployed", version)}
+        return {side: compare(*sides[side]) for side in sides if side not in same}, "deployed"
     except live_compare.NoCatalogError:
-        return {"server": compare(version, "live")}
+        # A fingerprint is written after the catalog row, so none is used here
+        return {"server": compare(version, "live")}, "release"
