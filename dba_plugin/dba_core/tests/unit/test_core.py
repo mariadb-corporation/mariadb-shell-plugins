@@ -31,6 +31,10 @@ from dba_plugin.dba_core.lib import settings_fields as sf
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
 
+# What a plugin's mysqlsh.Error is when it comes back through the shell global:
+# itself, or a RuntimeError with its message on shells older than the error rebrand.
+SHELL_ERROR = (mysqlsh.Error, RuntimeError)
+
 
 class StubVendor(vendor_lib.Vendor):
     """A vendor answering from memory."""
@@ -647,9 +651,9 @@ def test_one_object_is_worked_on_by_one_task_at_a_time(stub):
 
 
 def test_the_shell_functions_report_a_shell_error(stub):
-    # Through the shell global a mysqlsh.Error arrives as a RuntimeError,
-    # its message kept.
-    with pytest.raises(RuntimeError, match="Unknown vendor 'nocloud'"):
+    # Through the shell global a mysqlsh.Error arrives as itself (older
+    # shells: as a RuntimeError), its message kept.
+    with pytest.raises(SHELL_ERROR, match="Unknown vendor 'nocloud'"):
         mysqlsh.globals.dba.list.vendor.objects("nocloud", "vms")
 
 
@@ -657,7 +661,7 @@ def test_the_shell_functions_use_the_gui_keys(stub):
     dba = mysqlsh.globals.dba
     stored = dba.set.api_key("stubcloud", "k", "alpha")
     assert stored["secret"] == "GUI:DBA_API_KEY:stubcloud:alpha"
-    with pytest.raises(RuntimeError, match="Stub Cloud has no organizations"):
+    with pytest.raises(SHELL_ERROR, match="Stub Cloud has no organizations"):
         dba.set.api_key("stubcloud", "k", "alpha", "org-1")
 
     listed = dba.list.vendor.objects("stubcloud", "vms", ["env=prod"], "alpha")
@@ -697,7 +701,7 @@ def test_on_the_command_line_a_creation_waits_for_its_task(stub, monkeypatch, ca
     assert deployed["status"] == "running"
     assert "The vms 'db9' is running." in capsys.readouterr().err
 
-    with pytest.raises(RuntimeError, match="color"):
+    with pytest.raises(SHELL_ERROR, match="color"):
         dba.create.vendor.object("stubcloud", "vms", {"name": "db10", "color": "red"})
     # another function is no command-line call: it returns the task's id
     assert "task_id" in dba.delete.vendor.object("stubcloud", "vms", "db9")
@@ -974,7 +978,7 @@ def test_the_shell_functions_describe_and_validate_settings(dialog):
     assert [group["key"] for group in info["groups"]][:2] == ["location", "size"]
     result = dba.validate.vendor.object_settings("dialogcloud", "vms", {"name": "db", "size": "big", "turbo": True})
     assert result["valid"] is True
-    with pytest.raises(RuntimeError, match="Unknown vendor 'nocloud'"):
+    with pytest.raises(SHELL_ERROR, match="Unknown vendor 'nocloud'"):
         dba.validate.vendor.object_settings("nocloud", "vms", {})
     changed = dba.validate.vendor.object_settings("dialogcloud", "vms", {"size": "big"}, None, "db1")
     assert changed["valid"] is True
