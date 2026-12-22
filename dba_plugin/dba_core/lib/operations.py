@@ -259,7 +259,7 @@ _shared = {}
 _shared_lock = threading.Lock()
 
 
-def _shared_vendor(vendor_name, project, context):
+def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI):
     """The open vendor for the project's current API key and organization.
 
     A key or organization stored anew gets a vendor of its own, and the one
@@ -291,7 +291,7 @@ atexit.register(close_vendors)
 
 
 def _with_vendor(vendor_name, project, context, call):
-    return call(_shared_vendor(vendor_name, project, context))
+    return call(shared_vendor(vendor_name, project, context))
 
 
 def object_info(vendor_name: str, object_type: str, project=None, context=api_keys.CONTEXT_GUI) -> dict:
@@ -391,7 +391,7 @@ def _open_for(operation, vendor_name, object_type, project, context, check=None)
     return vendor
 
 
-def _start_task(kind, title, owner, vendor, project, object_type, object_name, work) -> dict:
+def start_task(kind, title, owner, vendor, project, object_type, object_name, work) -> dict:
     """Starts a dba task running ``work(task, claim)``, which owns the vendor.
 
     The object, by the name or id given, is claimed for the task, and ``claim``
@@ -589,7 +589,7 @@ def create_object(
         ready = wait_ready(task, vendor, object_type, describe, created, CREATE_TIMEOUT)
         return {**ready, **_after(task, describe, on_ready, vendor, object_type, ready)}
 
-    return _start_task(
+    return start_task(
         "create_object",
         f"Create {object_type} '{name}' on {vendor.display_name}",
         owner, vendor, project, object_type, name, work,
@@ -648,7 +648,7 @@ def update_object(
             updated, UPDATE_TIMEOUT, UPDATE_SETTLE_POLLS if changing else 0,
         )
 
-    return _start_task(
+    return start_task(
         "update_object",
         f"Update {object_type} '{object_name}' on {vendor.display_name}",
         owner, vendor, project, object_type, object_name, work,
@@ -723,7 +723,7 @@ def delete_object(
         _after(task, describe, on_deleted, vendor, object_type, found)
         return deleted
 
-    return _start_task(
+    return start_task(
         "delete_object",
         f"Delete {object_type} '{object_name}' on {vendor.display_name}",
         owner, vendor, project, object_type, object_name, work,

@@ -347,7 +347,7 @@ def test_a_target_not_deployed(project, files):
     assert deployments.get_deployment(project, "local", detail="history", store=files) == {
         "deployment_id": None, "name": "shop/local", "records": [], "more": False}
     assert deployments.get_deployment(project, "local", detail="resources", store=files)["resources"] == {}
-    with pytest.raises(NotOffered, match="The plan of a deployment is not available in this version yet"):
+    with pytest.raises(NotOffered, match="The plan of a deployment on `container` is not available in this version"):
         deployments.get_deployment(project, "local", detail="plan", store=files)
 
 
@@ -361,8 +361,6 @@ def test_listing_and_finding_by_id(project, files):
     history = deployments.get_deployment(deployment_id="dp-00000001", detail="history", limit=1, store=files)
     assert history["name"] == "shop/test" and history["more"] is True
     assert [r["action"] for r in history["records"]] == ["restart"]
-    with pytest.raises(NotOffered, match="The status of a deployment is not available"):
-        deployments.get_deployment(deployment_id="dp-00000001", store=files)
     with pytest.raises(DbaError, match="There is no deployment `dp-0000000f` on this machine"):
         deployments.get_deployment(deployment_id="dp-0000000f", store=files)
     with pytest.raises(NotOffered, match="Listing the deployments at a vendor"):
@@ -407,7 +405,7 @@ def test_change_deployment_checks_its_arguments(deployed, files, arguments, mess
 
 
 def test_an_action_on_a_deployment_is_not_offered_yet(deployed, files):
-    with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`. This version offers no"):
+    with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`. Offered: `deploy`."):
         deployments.change_deployment("switchover", deployed, "test", store=files)
     with pytest.raises(DbaError, match="`shop/local` is not deployed. Deploy it first"):
         deployments.change_deployment("restart", deployed, "local", store=files)
@@ -425,16 +423,17 @@ def test_delete_needs_its_confirmations(deployed, files):
     with pytest.raises(DbaError, match=r'`confirm_delete_data`: "shop/test".*data volumes included'):
         deployments.delete_deployment(deployed, "test", confirm="shop/test", confirm_project="shop-test",
                                       delete_data=True, store=files)
-    with pytest.raises(NotOffered, match="Deleting a deployment is not available"):
-        deployments.delete_deployment(deployed, "test", confirm="shop/test", confirm_project="shop-test",
-                                      store=files)
 
 
-def test_an_agents_delete_is_asked_before_anything_else(deployed, files):
+def test_an_agents_delete_is_asked_before_anything_else(deployed, files, monkeypatch):
+    def opened(*args, **kwargs):
+        raise DbaError("the vendor was opened")
+
+    monkeypatch.setattr(deployments.operations, "open_vendor", opened)
     confirmed = {"confirm": "shop/test", "confirm_project": "shop-test", "caller": AN_AGENT, "store": files}
     with pytest.raises(PolicyRefusal, match="did not confirm it"):
         deployments.delete_deployment(deployed, "test", ask=lambda message: False, **confirmed)
-    with pytest.raises(NotOffered):
+    with pytest.raises(DbaError, match="the vendor was opened"):
         deployments.delete_deployment(deployed, "test", ask=lambda message: True, **confirmed)
 
 

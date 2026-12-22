@@ -30,6 +30,7 @@ from dba_plugin.dba_core.lib import api_keys, object_types, objects, operations,
 from dba_plugin.dba_core.lib import settings_fields as sf
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
+from dba_plugin.dba_core.tests.fixtures import task_ended
 
 # What a plugin's mysqlsh.Error is when it comes back through the shell global:
 # itself, or a RuntimeError with its message on shells older than the error rebrand.
@@ -149,15 +150,6 @@ def stub(monkeypatch, clean_api_keys):
         task.cancel()
     task_manager.clear()
 
-
-def _ended(answer, owner=None, timeout=5.0):
-    """The snapshot of the task a deploy or delete started, once it ended."""
-    task = task_manager.get(answer["task_id"], owner)
-    deadline = time.monotonic() + timeout
-    while task.status not in task_manager.FINISHED_STATES:
-        assert time.monotonic() < deadline, f"the task is still {task.status}"
-        task.wait_for_change(task.version, 0.1)
-    return task.snapshot()
 
 
 # --- The interface ------------------------------------------------------------
@@ -409,7 +401,7 @@ def test_operations_use_the_stored_key(stub):
     assert operations.object_status("stubcloud", "vms", "db2")["status"] == "off"
     assert [o["id"] for o in operations.list_objects("stubcloud", "VMS", {"env": "prod"})] == ["1"]
     db2 = StubVendor.objects[1]
-    deleted = _ended(operations.delete_object("stubcloud", "vms", "db2"))
+    deleted = task_ended(operations.delete_object("stubcloud", "vms", "db2"))
     assert deleted["status"] == task_manager.COMPLETED
     assert deleted["result"] == {"deleted": db2, "result": {"action": "delete"}}
     assert set(StubVendor.keys) == {"k"}
@@ -423,7 +415,7 @@ def test_a_creation_is_a_task_that_ends_once_the_object_is_ready(stub):
     started = operations.create_object("stubcloud", "vms", {"name": "db9", "size": "small"}, owner="me")
     assert set(started) == {"task_id", "status"}
 
-    ended = _ended(started, "me")
+    ended = task_ended(started, "me")
     assert ended["status"] == task_manager.COMPLETED
     assert ended["task_type"] == "dba"
     assert ended["kind"] == "create_object"
@@ -443,7 +435,7 @@ def test_a_creation_is_a_task_that_ends_once_the_object_is_ready(stub):
 
 def test_a_deletion_is_a_task_that_ends_once_the_object_is_gone(stub):
     operations.set_api_key("stubcloud", "k")
-    ended = _ended(operations.delete_object("stubcloud", "vms", "db1"))
+    ended = task_ended(operations.delete_object("stubcloud", "vms", "db1"))
     assert ended["status"] == task_manager.COMPLETED
     assert ended["result"]["deleted"]["name"] == "db1"
     assert ended["messages"][-1]["text"] == "The vms 'db1' is gone."
@@ -452,7 +444,7 @@ def test_a_deletion_is_a_task_that_ends_once_the_object_is_gone(stub):
 
 def test_an_update_is_a_task_that_ends_once_the_object_is_ready_again(stub):
     operations.set_api_key("stubcloud", "k")
-    ended = _ended(operations.update_object("stubcloud", "vms", "db2", {"size": "big", "labels": None}))
+    ended = task_ended(operations.update_object("stubcloud", "vms", "db2", {"size": "big", "labels": None}))
     assert ended["status"] == task_manager.COMPLETED
     assert ended["kind"] == "update_object"
     assert ended["title"] == "Update vms 'db2' on Stub Cloud"
@@ -466,7 +458,7 @@ def test_an_update_the_vendor_goes_on_with_is_not_done_while_it_looks_unchanged(
     monkeypatch.setattr(operations, "UPDATE_SETTLE_POLLS", 3)
     operations.set_api_key("stubcloud", "k")
     StubVendor.update_pending = True
-    ended = _ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b"}))
+    ended = task_ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b"}))
     assert ended["status"] == task_manager.COMPLETED
     # the vendor never reported it as being changed: done after the settling polls
     assert StubVendor.asked == 4
@@ -476,13 +468,13 @@ def test_an_update_the_vendor_goes_on_with_is_not_done_while_it_looks_unchanged(
 
 def test_an_update_that_takes_effect_at_once_is_done_at_once(stub):
     operations.set_api_key("stubcloud", "k")
-    _ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b"}))
+    task_ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b"}))
     assert StubVendor.asked == 1
 
 
 def test_new_labels_keep_the_project_at_a_vendor_without_projects(stub):
     operations.set_api_key("stubcloud", "k", "alpha")
-    _ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b", "labels": {"env": "dev"}}, "alpha"))
+    task_ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b", "labels": {"env": "dev"}}, "alpha"))
     assert StubVendor.updated == [{"name": "db1b", "labels": {"env": "dev", vendor_lib.PROJECT_LABEL: "alpha"}}]
     assert operations.object_status("stubcloud", "vms", "db1b", "alpha")["labels"]["env"] == "dev"
 
@@ -515,10 +507,10 @@ def test_what_can_be_checked_at_once_fails_the_call(stub, call, refusal):
 def test_what_the_vendor_refuses_fails_the_task(stub):
     operations.set_api_key("stubcloud", "k")
     # a standardized setting this vendor does not take
-    ended = _ended(operations.create_object("stubcloud", "vms", {"name": "db9", "image": "debian-13"}))
+    ended = task_ended(operations.create_object("stubcloud", "vms", {"name": "db9", "image": "debian-13"}))
     assert ended["status"] == task_manager.FAILED
     assert "Unsupported settings for vms: image" in ended["error"]
-    ended = _ended(operations.delete_object("stubcloud", "vms", "nothere"))
+    ended = task_ended(operations.delete_object("stubcloud", "vms", "nothere"))
     assert ended["status"] == task_manager.FAILED
     assert "There is no vms named 'nothere'" in ended["error"]
 
@@ -526,7 +518,7 @@ def test_what_the_vendor_refuses_fails_the_task(stub):
 def test_a_few_failed_polls_do_not_fail_the_creation(stub):
     operations.set_api_key("stubcloud", "k")
     StubVendor.flaky = operations.MAX_POLL_ERRORS
-    ended = _ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))
+    ended = task_ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))
     assert ended["status"] == task_manager.COMPLETED
     warnings = [m["text"] for m in ended["messages"] if m["level"] == "warning"]
     assert len(warnings) == operations.MAX_POLL_ERRORS
@@ -536,7 +528,7 @@ def test_a_few_failed_polls_do_not_fail_the_creation(stub):
 def test_polls_that_keep_failing_fail_the_creation(stub):
     operations.set_api_key("stubcloud", "k")
     StubVendor.flaky = operations.MAX_POLL_ERRORS + 1
-    ended = _ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))
+    ended = task_ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))
     assert ended["status"] == task_manager.FAILED
     assert "HTTP 502" in ended["error"]
 
@@ -546,7 +538,7 @@ def test_a_server_created_stopped_is_created(stub):
     StubVendor.hold = True
     started = operations.create_object("stubcloud", "vms", {"name": "db9"})
     StubVendor.objects[-1]["status"] = "off"
-    ended = _ended(started)
+    ended = task_ended(started)
     assert ended["status"] == task_manager.COMPLETED
     assert ended["result"]["status"] == "off"
 
@@ -555,7 +547,7 @@ def test_a_deletion_the_vendor_fails_fails_at_once(stub):
     operations.set_api_key("stubcloud", "k")
     StubVendor.delete_fails = True
     began = time.monotonic()
-    ended = _ended(operations.delete_object("stubcloud", "vms", "db1"))
+    ended = task_ended(operations.delete_object("stubcloud", "vms", "db1"))
     assert ended["status"] == task_manager.FAILED
     assert ended["error"] == "Stub Cloud reports The vms 'db1' as delete_failed."
     assert time.monotonic() - began < 2
@@ -576,8 +568,8 @@ def test_an_object_is_one_tasks_by_its_id_and_in_the_default_project(stub):
         operations.delete_object("stubcloud", "VMS", "db9", project="default")
 
     task.cancel()
-    _ended(first)
-    _ended(operations.delete_object("stubcloud", "vms", "9"))
+    task_ended(first)
+    task_ended(operations.delete_object("stubcloud", "vms", "9"))
 
 
 def test_a_task_that_cannot_start_lets_go_of_its_object(stub, monkeypatch):
@@ -596,14 +588,14 @@ def test_a_task_that_cannot_start_lets_go_of_its_object(stub, monkeypatch):
 
     # the object is free again for the next task
     monkeypatch.setattr(threading.Thread, "start", start)
-    assert _ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))["status"] == "completed"
+    assert task_ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))["status"] == "completed"
 
 def test_a_failed_status_fails_the_creation(stub):
     operations.set_api_key("stubcloud", "k")
     StubVendor.hold = True
     started = operations.create_object("stubcloud", "vms", {"name": "db9"})
     StubVendor.objects[-1]["status"] = "error"
-    ended = _ended(started)
+    ended = task_ended(started)
     assert ended["status"] == task_manager.FAILED
     assert ended["error"] == "Stub Cloud reports The vms 'db9' as error."
 
@@ -612,7 +604,7 @@ def test_a_creation_waits_only_so_long(stub, monkeypatch):
     operations.set_api_key("stubcloud", "k")
     monkeypatch.setattr(operations, "CREATE_TIMEOUT", 0)
     StubVendor.hold = True
-    ended = _ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))
+    ended = task_ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))
     assert ended["status"] == task_manager.FAILED
     assert "is still starting after 0 minutes" in ended["error"]
 
@@ -629,7 +621,7 @@ def test_a_cancel_stops_the_waiting_at_once(stub, monkeypatch):
 
     began = time.monotonic()
     task.cancel()
-    assert _ended(started)["status"] == task_manager.CANCELLED
+    assert task_ended(started)["status"] == task_manager.CANCELLED
     assert time.monotonic() - began < 2
 
 
@@ -643,8 +635,8 @@ def test_one_object_is_worked_on_by_one_task_at_a_time(stub):
     operations.create_object("stubcloud", "vms", {"name": "db10"})
 
     task_manager.get(first["task_id"]).cancel()
-    _ended(first)
-    _ended(operations.delete_object("stubcloud", "vms", "db9"))
+    task_ended(first)
+    task_ended(operations.delete_object("stubcloud", "vms", "db9"))
 
 
 # --- The shell functions ---------------------------------------------------------
@@ -668,11 +660,11 @@ def test_the_shell_functions_use_the_gui_keys(stub):
     assert [o["name"] for o in listed] == ["db1"]
 
     started = dba.create.vendor.object("stubcloud", "vms", {"name": "db9", "size": "small"}, "alpha")
-    deployed = _ended(started)["result"]
+    deployed = task_ended(started)["result"]
     assert deployed["labels"] == {vendor_lib.PROJECT_LABEL: "alpha"}
     assert dba.get.vendor.object_status("stubcloud", "vms", "db1", "alpha")["status"] == "running"
     assert dba.get.vendor.object_info("stubcloud", "vms", "alpha")["sizes"] == [{"name": "small"}]
-    deleted = _ended(dba.delete.vendor.object("stubcloud", "vms", "db1", "alpha"))
+    deleted = task_ended(dba.delete.vendor.object("stubcloud", "vms", "db1", "alpha"))
     assert deleted["result"]["result"] == {"action": "delete"}
 
     # the task global follows them, as the shell's own tasks
@@ -867,7 +859,7 @@ def test_a_vendors_own_settings_go_into_its_request(dialog):
         "dialogcloud", "vms",
         {"name": "db9", "size": "small", "turbo": "yes", "cores": "4", "vendor_settings": {"zone": "a"}},
     )
-    assert _ended(started)["status"] == task_manager.COMPLETED
+    assert task_ended(started)["status"] == task_manager.COMPLETED
     [deployed] = StubVendor.deployed
     assert "turbo" not in deployed and "cores" not in deployed
     assert deployed["vendor_settings"] == {"zone": "a", "options": {"turbo": True}, "cores": 4}
@@ -987,4 +979,4 @@ def test_the_shell_functions_describe_and_validate_settings(dialog):
 def test_the_shell_function_updates_an_object(stub):
     operations.set_api_key("stubcloud", "k")
     started = mysqlsh.globals.dba.update.vendor.object("stubcloud", "vms", "db2", {"size": "big"})
-    assert _ended(started)["status"] == task_manager.COMPLETED
+    assert task_ended(started)["status"] == task_manager.COMPLETED

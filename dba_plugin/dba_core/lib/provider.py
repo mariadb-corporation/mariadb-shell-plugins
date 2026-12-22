@@ -96,6 +96,9 @@ _CHANGES_IN_PLACE = (OP_RESIZE, OP_UPDATE, OP_RELABEL)
 ORDER = (types.NETWORKING, types.FIREWALLS, types.PLACEMENT_GROUPS, types.SSH_KEYS, types.VOLUMES, types.VMS)
 # The types that cost money while they exist.
 BILLED = frozenset({types.VMS, types.VOLUMES})
+# What a plan and its messages call one object of a type.
+WHAT = {types.NETWORKING: "network", types.FIREWALLS: "firewall", types.PLACEMENT_GROUPS: "placement_group",
+        types.SSH_KEYS: "ssh_key", types.VOLUMES: "volume", types.VMS: "vm"}
 
 # The user every node gets, with the design's SSH keys and sudo: the account
 # node access logs in with, whatever the vendor's own login user is.
@@ -149,9 +152,11 @@ class Change:
 
     def as_dict(self) -> dict:
         """The change as a plan reports it, without the settings."""
-        answer = {"op": self.op, "what": self.object_type, "name": self.name, "billed": self.billed,
-                  "reason": self.reason}
+        answer = {"op": self.op, "what": WHAT.get(self.object_type, self.object_type), "name": self.name,
+                  "billed": self.billed, "reason": self.reason}
         answer.update((key, value) for key, value in (("group", self.group), ("node", self.node)) if value)
+        if self.object_type == types.VMS and self.op in (OP_CREATE, OP_REPLACE):
+            answer["price_hint"] = self.settings.get("size")
         return answer
 
 
@@ -184,9 +189,9 @@ def node_index(name) -> Optional[int]:
     return int(found.group(1)) if found else None
 
 
-def _singular(object_type: str) -> str:
+def singular(object_type: str) -> str:
     """An object type as a message names one object of it: vms - vm, ssh_keys - ssh key."""
-    return object_type.rstrip("s").replace("_", " ")
+    return WHAT.get(object_type, object_type).replace("_", " ")
 
 
 def _not_applied(what: str, name: str, message: str) -> dict:
@@ -254,6 +259,36 @@ def firewall_rules(spec: dict) -> list:
     )
 
 
+def list_labelled(vendor, labels: dict, unfiltered: Optional[str] = None) -> list:
+    """The objects carrying the labels, by type, in :data:`ORDER`, listed
+    side by side: ``[(type, objects)]`` for each type the vendor has. The
+    type ``unfiltered`` is listed whole."""
+    supported = vendor.object_types()
+    listed = [object_type for object_type in ORDER if object_type in supported]
+    answers = vendor_lib.parallel(*[
+        functools.partial(vendor.list_objects, object_type, None if object_type == unfiltered else labels)
+        for object_type in listed
+    ])
+    return list(zip(listed, answers))
+
+
+def labelled_deployment(vendor, topology: str, target: str) -> Optional[str]:
+    """The id of a deployment of a file's target that left objects at the
+    vendor - volumes kept by a delete, or what a deploy made before its
+    record was lost - so that the next deploy of the target takes them again.
+
+    Raises:
+        DbaError: Objects of more than one deployment carry the target's labels.
+    """
+    listing = list_labelled(vendor, {LABEL_TOPOLOGY: topology, LABEL_TARGET: target})
+    found = sorted({obj["labels"].get(LABEL_DEPLOYMENT) for _, objects in listing for obj in objects} - {None, ""})
+    if len(found) > 1:
+        raise DbaError(f"Objects of the deployments {quoted(found)} carry the labels of `{topology}/{target}` "
+                       f"at {vendor.display_name}. Delete those that are left over with dba.delete_vendor_object "
+                       "first.")
+    return found[0] if found else None
+
+
 class NodeProvider:
     """A deployment's vendor objects and nodes, over the vendor contract.
 
@@ -312,15 +347,9 @@ class NodeProvider:
         and with ``all_keys`` every SSH key of the project too - asked for in
         the same listing, not twice."""
         labels = {LABEL_DEPLOYMENT: self.deployment_id}
-        supported = self.vendor.object_types()
-        listed = [object_type for object_type in ORDER if object_type in supported]
         unfiltered = types.SSH_KEYS if all_keys else None
-        answers = vendor_lib.parallel(*[
-            functools.partial(self.vendor.list_objects, object_type, None if object_type == unfiltered else labels)
-            for object_type in listed
-        ])
         found, keys = {}, []
-        for object_type, objects in zip(listed, answers):
+        for object_type, objects in list_labelled(self.vendor, labels, unfiltered):
             if object_type == unfiltered:
                 keys = objects
                 objects = [obj for obj in objects if vendor_lib.matches_tags(obj, labels)]
@@ -412,7 +441,7 @@ class NodeProvider:
         vendor = document["targets"][target].get("vendor")
         if vendor != self.vendor.name:
             raise DbaError(f"The target `{target}` is on `{vendor}`, not on `{self.vendor.name}`.")
-        if not cat.VENDORS.get(vendor, {}).get("image"):
+        if not cat.can_provision(vendor):
             raise NotOffered(f"Deploying to `{vendor}` is not available in this version: it names no image to "
                              "create nodes from.")
 
@@ -467,9 +496,10 @@ class NodeProvider:
         if unknown:
             raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
 
+        counts = doc_lib.group_counts(document, target)
         for group, details in design["groups"].items():
             target_group = as_dict(as_dict(spec.get("groups")).get(group))
-            count = target_group.get("count", details["count"])
+            count = counts[group]
             have = sorted(index for index in (node_index(vm["name"]) for vm in existing_vms
                                               if vm["labels"].get(LABEL_GROUP) == group) if index is not None)
             components = list(details.get("components") or [])
@@ -653,7 +683,7 @@ class NodeProvider:
                     continue  # gone already
                 verb = {OP_CREATE: "Creating", OP_REPLACE: "Replacing", OP_DELETE: "Deleting"}.get(
                     change.op, "Changing")
-                task.message(f"{verb} the {_singular(change.object_type)} {change.name}."
+                task.message(f"{verb} the {singular(change.object_type)} {change.name}."
                              + (f" {change.reason}" if change.op in _CHANGES_IN_PLACE else ""))
                 key = (change.object_type, change.object_id or change.name)
                 per_object.setdefault(key, []).append((change, current))
@@ -692,12 +722,15 @@ class NodeProvider:
 
     # --- Deleting a deployment -----------------------------------------------------------
 
-    def destroy(self, task, *, keep_volumes: bool = True) -> None:
+    def destroy(self, task, *, keep_volumes: bool = True) -> list:
         """Deletes every object carrying the deployment's label: the VMs
         first, the network last, the objects of one type side by side. Kept
         volumes keep their labels, so that a later deploy of the target
         takes them again and a later destroy without ``keep_volumes``
         deletes them.
+
+        Returns:
+            list: The names of the volumes kept.
 
         Raises:
             DbaError: A vendor refused a deletion; destroying again goes on.
@@ -708,8 +741,9 @@ class NodeProvider:
                 continue
             objects = existing.get(object_type, [])
             for obj in objects:
-                task.message(f"Deleting the {_singular(object_type)} {obj['name']}.")
+                task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
             vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in objects])
+        return [obj["name"] for obj in existing.get(types.VOLUMES, [])] if keep_volumes else []
 
     def _delete(self, object_type: str, obj: dict) -> None:
         try:
