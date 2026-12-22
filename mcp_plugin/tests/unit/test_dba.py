@@ -54,7 +54,15 @@ READ_TOOLS = {
     "dba.list_vendor_objects",
     "dba.get_vendor_object_status",
 }
-AGENT_TOOLS = READ_TOOLS | {
+# The topology tools serve every client; the policy decides what each may do.
+TOPOLOGY_TOOLS = {
+    "dba.get_topology",
+    "dba.edit_topology",
+    "dba.get_deployment",
+    "dba.change_deployment",
+    "dba.delete_deployment",
+}
+AGENT_TOOLS = READ_TOOLS | TOPOLOGY_TOOLS | {
     "dba.create_vendor_object",
     "dba.delete_vendor_object",
 }
@@ -562,3 +570,83 @@ def test_setup_refuses_what_it_cannot_honour(stub_vendor, monkeypatch, options, 
     with pytest.raises(mysqlsh.Error, match=refusal):
         setup_cli.apply(options)
     assert api_keys.list_api_keys(api_keys.CONTEXT_MCP) == []
+
+
+# --- The topology tools ----------------------------------------------------------------
+
+
+def _call(tools, tool_name, /, **arguments):
+    """Calls an async topology tool as a stdio client would."""
+    import asyncio
+
+    return asyncio.run(tools[tool_name](STDIO, **arguments))
+
+
+def test_the_extension_creates_and_reads_a_topology(stub_vendor, gui_mode, tmp_path):
+    tools = _tools()
+    created = _call(tools, "dba.edit_topology", action="create", topology_path=str(tmp_path), name="shop",
+                    version="11.8")
+    assert created["path"] == str(tmp_path / "shop.topology.json") and created["written"] is True
+    read = _call(tools, "dba.get_topology", topology_path=created["path"])
+    assert read["hash"] == created["hash"]
+    edited = _call(tools, "dba.edit_topology", action="edit", topology_path=created["path"],
+                   base_hash=read["hash"], edits=[{"op": "set_group", "group": "db", "count": 5}])
+    assert edited["document"]["design"]["groups"]["db"]["count"] == 5
+    assert _call(tools, "dba.get_deployment", topology_path=created["path"], target="local")["state"] == (
+        "not_deployed")
+    assert "switchover" in _call(tools, "dba.get_topology", detail="options")["actions"]
+
+
+def test_an_agent_needs_an_allowed_path_for_a_topology(stub_vendor, clean_config, tmp_path, allowed_temp_dir):
+    tools = _tools()
+    with pytest.raises(ToolError, match="not in the MCP server's list of allowed paths|not allowed"):
+        _call(tools, "dba.edit_topology", action="create", topology_path=str(tmp_path), name="shop",
+              version="11.8")
+    created = _call(tools, "dba.edit_topology", action="create", topology_path=allowed_temp_dir, name="shop",
+                    version="11.8")
+    assert created["written"] is True
+
+
+def test_a_topology_refusal_is_a_tool_error(stub_vendor, gui_mode, tmp_path):
+    with pytest.raises(ToolError, match="`explode` is no action"):
+        _call(_tools(), "dba.change_deployment", action="explode", topology_path=str(tmp_path / "x.topology.json"),
+              target="local")
+
+
+@pytest.fixture
+def deployed_shop(allowed_temp_dir):
+    """A topology whose target test has a deployment record on this machine."""
+    from dba_plugin.dba_core.lib import deployments, store
+
+    path = deployments.edit_topology("create", allowed_temp_dir, name="shop", version="11.8")["path"]
+    deployments.edit_topology("edit", path, base_hash=deployments.get_topology(path)["hash"], edits=[
+        {"op": "add_target", "target": "test", "vendor": "hetzner"}])
+    files = store.FileStore()
+    files.put_record("dp-00000001", {"topology": "shop", "target": "test", "vendor": "hetzner",
+                                     "project": "shop-test", "design_revision": "x", "topology_path": path})
+    try:
+        yield path
+    finally:
+        files.delete_record("dp-00000001")
+
+
+def test_an_agents_delete_is_put_to_the_user(stub_vendor, clean_config, deployed_shop, monkeypatch):
+    asked = []
+
+    async def confirm(ctx, message, field, description):
+        asked.append(message)
+        return False
+
+    monkeypatch.setattr(general, "confirm", confirm)
+    with pytest.raises(ToolError, match="The user did not confirm it"):
+        _call(_tools(), "dba.delete_deployment", topology_path=deployed_shop, target="test", confirm="shop/test",
+              confirm_project="shop-test")
+    assert asked == ["An agent asks to delete `shop/test` and everything in it. Allow it?"]
+
+
+def test_a_deployment_named_by_id_is_authorized_by_its_project_file(stub_vendor, clean_config, deployed_shop):
+    tools = _tools()
+    assert _call(tools, "dba.get_deployment", deployment_id="dp-00000001", detail="history")["name"] == "shop/test"
+    config.set_allowed_paths([])
+    with pytest.raises(ToolError, match="not in the MCP server's list of allowed paths|not allowed"):
+        _call(tools, "dba.get_deployment", deployment_id="dp-00000001", detail="history")

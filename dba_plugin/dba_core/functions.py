@@ -24,7 +24,7 @@ dba_plugin.dba_core.lib.api_keys).
 
 from mysqlsh.plugin_manager import plugin_function
 
-from dba_plugin.dba_core.lib import operations
+from dba_plugin.dba_core.lib import deployments, operations
 from dba_plugin.dba_core.lib.objects import plain, shell_call, task_answer
 
 
@@ -320,5 +320,193 @@ def delete_object(
         lambda: task_answer(
             operations.delete_object(vendor_name, object_type, object_name, project),
             "dba.delete.vendor.object",
+        )
+    )
+
+
+# --- Topologies and their deployments -----------------------------------------------
+# (dba_plugin/docs/topology-manager-contract.md, sections 4 to 8)
+
+
+@plugin_function("dba.get.topology", shell=True, cli=True, web=True)
+def get_topology(topology_path: str = None, detail: str = None) -> dict:
+    """Returns a topology project file with its validation, or the options a topology is built from.
+
+    Args:
+        topology_path (str): The project file, <name>.topology.json; not
+            needed for the options.
+        detail (str): document (the default): the file, its hash, its
+            validation findings and per target whether it can be deployed;
+            or options: the kinds, components, package sources, vendors,
+            actions and edits to choose from.
+
+    Returns:
+        The answer of the detail asked for.
+    """
+    return shell_call(lambda: deployments.get_topology(topology_path, detail))
+
+
+@plugin_function("dba.edit.topology", shell=True, cli=True, web=True)
+def edit_topology(
+    action: str,
+    topology_path: str,
+    name: str = None,
+    kind: str = None,
+    nodes: int = None,
+    version: str = None,
+    edits: list = None,
+    document: dict = None,
+    base_hash: str = None,
+    dry_run: bool = False,
+) -> dict:
+    """Creates a topology project file, or changes one.
+
+    create writes a new file with one database set, one group of database
+    nodes and a target on the local container engine. edit applies a list
+    of edits, in order and all or nothing; set replaces the whole document.
+    A change is made against the hash dba.get.topology gave, so that two
+    writers cannot overwrite each other.
+
+    Args:
+        action (str): create, edit or set.
+        topology_path (str): The project file; for create also the folder
+            to create it in.
+        name (str): create: the topology's name.
+        kind (str): create: the set's kind, galera (the default) or async.
+        nodes (int): create: the number of database nodes, 3 by default.
+        version (str): create: the server series, such as 11.8.
+        edits (list): edit: the edits; dba.get.topology's options list them.
+        document (dict): set: the whole document.
+        base_hash (str): edit and set: the hash the change was made
+            against; needed when the file exists.
+        dry_run (bool): Answer what would be written, and write nothing.
+
+    Returns:
+        What dba.get.topology answers for the new document, with
+        changed_targets (the targets whose design revision moved) and
+        written.
+    """
+    return shell_call(
+        lambda: deployments.edit_topology(
+            action, topology_path, name=name, kind=kind, nodes=nodes, version=version,
+            edits=plain(edits), document=plain(document), base_hash=base_hash, dry_run=dry_run,
+        )
+    )
+
+
+@plugin_function("dba.get.deployment", shell=True, cli=True, web=True)
+def get_deployment(
+    topology_path: str = None,
+    target: str = None,
+    deployment_id: str = None,
+    vendor: str = None,
+    project: str = None,
+    detail: str = None,
+    component: str = None,
+    lines: int = None,
+    limit: int = None,
+    before: str = None,
+) -> dict:
+    """Returns a deployment's status, plan, resources, history or logs, or lists this machine's deployments.
+
+    Args:
+        topology_path (str): The project file, with target.
+        target (str): The target whose deployment is meant.
+        deployment_id (str): Or the deployment's id.
+        vendor (str): With project: where to look for a deployment by id.
+        project (str): The vendor project.
+        detail (str): status (the default), plan, resources, history or
+            logs.
+        component (str): logs: the component instance id, such as
+            shop-test-db-1/mariadb.
+        lines (int): logs: how many lines, 200 by default.
+        limit (int): history: how many records, 50 by default.
+        before (str): history: only records older than this one.
+
+    Returns:
+        The answer of the detail asked for; without a deployment named, the
+        list of this machine's deployments.
+    """
+    return shell_call(
+        lambda: deployments.get_deployment(
+            topology_path, target, deployment_id, vendor=vendor, project=project, detail=detail,
+            component=component, lines=lines, limit=limit, before=before,
+        )
+    )
+
+
+@plugin_function("dba.change.deployment", shell=True, cli=True, web=True)
+def change_deployment(
+    action: str,
+    topology_path: str = None,
+    target: str = None,
+    deployment_id: str = None,
+    set: str = None,  # noqa: A002 - the contract's name, setName nowhere else
+    node: str = None,
+    component: str = None,
+    options: dict = None,
+    confirm: str = None,
+) -> dict:
+    """Starts an action on a deployment, one of its database sets, a node or a component, as a background task.
+
+    The actions, with their scopes and options, are listed by
+    dba.get.topology(detail="options").
+
+    Args:
+        action (str): The action, such as deploy, switchover or restart.
+        topology_path (str): The project file, with target.
+        target (str): The target whose deployment is meant.
+        deployment_id (str): Or the deployment's id; not for deploy and
+            upgrade, which work from the file.
+        set (str): The database set; may be left out while there is one.
+        node (str): The node, such as shop-test-db-2.
+        component (str): The component instance id, such as
+            shop-test-db-2/mariadb.
+        options (dict): The action's options.
+        confirm (str): For a forced choice: the name of the node chosen.
+
+    Returns:
+        The task_id and status of the task.
+    """
+    return shell_call(
+        lambda: deployments.change_deployment(
+            action, topology_path, target, deployment_id, set_name=set, node=node,
+            component=component, options=plain(options), confirm=confirm,
+        )
+    )
+
+
+@plugin_function("dba.delete.deployment", shell=True, cli=True, web=True)
+def delete_deployment(
+    topology_path: str = None,
+    target: str = None,
+    deployment_id: str = None,
+    confirm: str = None,
+    confirm_project: str = None,
+    delete_data: bool = False,
+    confirm_delete_data: str = None,
+) -> dict:
+    """Starts deleting a deployment and everything carrying its label at the vendor, as a background task.
+
+    The data volumes are kept unless delete_data is given, so that a later
+    deploy of the same target reuses them.
+
+    Args:
+        topology_path (str): The project file, with target.
+        target (str): The target whose deployment is meant.
+        deployment_id (str): Or the deployment's id.
+        confirm (str): The deployment's name, <topology>/<target>.
+        confirm_project (str): On a cloud vendor: the vendor project.
+        delete_data (bool): Also delete the data volumes.
+        confirm_delete_data (str): With delete_data: the deployment's name
+            again.
+
+    Returns:
+        The task_id and status of the task.
+    """
+    return shell_call(
+        lambda: deployments.delete_deployment(
+            topology_path, target, deployment_id, confirm=confirm, confirm_project=confirm_project,
+            delete_data=delete_data, confirm_delete_data=confirm_delete_data,
         )
     )

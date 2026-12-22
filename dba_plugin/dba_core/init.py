@@ -41,7 +41,7 @@ class dba:
             """Lists what a vendor supports and has deployed."""
 
     class get:
-        """Gets information about vendor objects."""
+        """Gets information about vendor objects, topologies and their deployments."""
 
         class vendor:
             """Gets what a vendor offers and the status of its objects."""
@@ -61,6 +61,12 @@ class dba:
         class vendor:
             """Creates an object at a vendor."""
 
+    class edit:
+        """Creates and changes topology project files."""
+
+    class change:
+        """Runs actions on deployments of topologies."""
+
     class update:
         """Updates vendor objects."""
 
@@ -68,7 +74,7 @@ class dba:
             """Updates an object at a vendor."""
 
     class delete:
-        """Deletes vendor objects."""
+        """Deletes vendor objects and deployments of topologies."""
 
         class vendor:
             """Deletes an object at a vendor."""

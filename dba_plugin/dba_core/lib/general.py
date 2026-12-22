@@ -53,3 +53,19 @@ class SettingError(DbaError):
     def as_dict(self) -> dict:
         """The problem as a validation reports it: ``settings`` and ``message``."""
         return {"settings": self.settings, "message": str(self)}
+
+
+def quoted(names) -> str:
+    """Names as a message lists them: ``a``, ``b``."""
+    return ", ".join(f"`{name}`" for name in names)
+
+
+def is_int(value) -> bool:
+    """Whether a value is a whole number; JSON's true and false are not."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def as_dict(value) -> dict:
+    """A value read from a file that should be a JSON object, or an empty one
+    where it is not, so that a broken file is read as far as it goes."""
+    return value if isinstance(value, dict) else {}

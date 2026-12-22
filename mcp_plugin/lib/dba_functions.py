@@ -385,6 +385,8 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
+    _register_topology_tools(tool, gui, _run)
+
     # the extension alone stores keys and changes objects
     if not gui:
         return
@@ -449,3 +451,251 @@ def register_dba_tools(server, function_groups=()) -> None:
                 vendor_name, object_type, object_name, settings, project, context, owner
             )
         )
+
+
+def _register_topology_tools(tool, gui: bool, run_dba) -> None:
+    """Registers the five topology tools (dba_plugin/docs/topology-manager-contract.md,
+    sections 4 to 8), for every client.
+
+    Every call is checked by the dba plugin's policy: the extension's calls
+    are a person's, every other client's an agent's. The default policy lets
+    an agent do what a person can, except creating or deleting billed objects
+    unless the user allowed it, and it puts an agent's delete to the user.
+    Project file paths are authorized as msm's are. ``run_dba`` turns the
+    plugin's refusals into tool errors, as for the vendor tools.
+    """
+    import anyio.from_thread
+    import anyio.to_thread
+    from mcp.server.mcpserver import Context
+
+    from dba_plugin.dba_core.lib import deployments
+    from dba_plugin.dba_core.lib.policy import AGENT, PERSON, Caller, DefaultPolicy
+
+    def _caller(ctx) -> Caller:
+        return Caller(kind=PERSON if gui else AGENT, user=general.get_client_identity(ctx).user)
+
+    def _policy() -> DefaultPolicy:
+        return DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects())
+
+    def _ask(ctx):
+        def ask(message: str) -> bool:
+            return anyio.from_thread.run(general.confirm, ctx, message, "allow", "Allow it?")
+        return ask
+
+    async def _call(ctx, path, call, deployment_id=None):
+        """Runs a call off the event loop, once its path is authorized. A
+        deployment named by id is authorized by the project file its record
+        names, so that an id reaches no further than a path would."""
+        if path is None and deployment_id is not None:
+            record = await anyio.to_thread.run_sync(
+                lambda: run_dba(lambda: deployments.store_lib.FileStore().get_record(deployment_id)))
+            path = (record or {}).get("topology_path")
+        await general.require_allowed_path(ctx, path)
+        return await anyio.to_thread.run_sync(lambda: run_dba(call))
+
+    @tool(name="dba.get_topology", read_only=True)
+    async def get_topology(
+        ctx: Context, topology_path: Optional[str] = None, detail: Optional[str] = None
+    ) -> dict:
+        """Reads a topology project file - the design of a MariaDB deployment - or what a topology is built from.
+
+        A topology is a JSON file, <name>.topology.json: database sets (async
+        replication or Galera), node groups with their components (mariadb,
+        garbd, maxscale, rest_daemon, nginx, agent, monitoring, workbench),
+        and targets - the container engine or a cloud vendor - to deploy it
+        to. Change it with dba.edit_topology, never by writing the file.
+
+        Args:
+            topology_path: The project file. Not needed for detail options.
+            detail: document (the default) or options. options lists the
+                set kinds, components with their settings, package sources,
+                vendors with the settings a target takes, the actions of
+                dba.change_deployment and the edits of dba.edit_topology,
+                each saying whether this version offers it yet.
+
+        Returns:
+            For document: path, hash (pass it as base_hash to change the
+            file), document, validation (findings: code, path as a JSON
+            pointer, message, severity, and targets where it concerns only
+            those) and targets (per target: deployable, design_revision,
+            deployed, and for a deployed one deployment_id and in_sync).
+        """
+        return await _call(ctx, topology_path, lambda: deployments.get_topology(
+            topology_path, detail, caller=_caller(ctx), policy=_policy()))
+
+    @tool(name="dba.edit_topology")
+    async def edit_topology(
+        ctx: Context,
+        action: str,
+        topology_path: str,
+        name: Optional[str] = None,
+        kind: Optional[str] = None,
+        nodes: Optional[int] = None,
+        version: Optional[str] = None,
+        edits: Optional[list] = None,
+        document: Optional[dict] = None,
+        base_hash: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> dict:
+        """Creates a topology project file, or changes one.
+
+        A file with validation errors is written all the same, so a design
+        can be built up over several calls; it cannot be deployed until the
+        errors are fixed.
+
+        Args:
+            action: create, edit or set. create writes a new file with one
+                database set main, one group db of database nodes and a
+                target local on the container engine. edit applies edits,
+                in order and all or nothing. set replaces the whole document;
+                the deployment records in it are kept as they are.
+            topology_path: The project file; for create also the folder to
+                create <name>.topology.json in.
+            name: create: the topology's name (lowercase letters, digits,
+                dashes; at most 20 characters).
+            kind: create: the set's kind, galera (default) or async.
+            nodes: create: the number of database nodes, 3 by default.
+            version: create: the server series, such as 11.8.
+            edits: edit: a list of edits, each an object with op and its
+                members, for example {"op": "set_group", "group": "db",
+                "count": 5} or {"op": "add_target", "target": "test",
+                "vendor": "hetzner", "settings": {"location": "fsn1"}}.
+                null as a value removes a key; an object merges into an
+                object. dba.get_topology with detail options lists every op
+                and its members.
+            document: set: the whole document.
+            base_hash: edit and set: the hash dba.get_topology gave. Needed
+                when the file exists; a stale one is refused, then read the
+                file again.
+            dry_run: Answer what would be written, and write nothing.
+
+        Returns:
+            What dba.get_topology answers for the new document, with
+            changed_targets (the targets whose design revision moved, so a
+            deployment of them is out of step) and written.
+        """
+        return await _call(ctx, topology_path, lambda: deployments.edit_topology(
+            action, topology_path, name=name, kind=kind, nodes=nodes, version=version, edits=edits,
+            document=document, base_hash=base_hash, dry_run=dry_run, caller=_caller(ctx), policy=_policy()))
+
+    @tool(name="dba.get_deployment", read_only=True)
+    async def get_deployment(
+        ctx: Context,
+        topology_path: Optional[str] = None,
+        target: Optional[str] = None,
+        deployment_id: Optional[str] = None,
+        vendor: Optional[str] = None,
+        project: Optional[str] = None,
+        detail: Optional[str] = None,
+        component: Optional[str] = None,
+        lines: Optional[int] = None,
+        limit: Optional[int] = None,
+        before: Optional[str] = None,
+    ) -> dict:
+        """Reads a deployment - one topology deployed to one target - or lists the deployments of this machine.
+
+        Args:
+            topology_path: The project file, with target.
+            target: The target whose deployment is meant.
+            deployment_id: Or the deployment's id.
+            vendor: With project: where to look for a deployment by id.
+            project: The vendor project.
+            detail: status (the default): the state of the deployment, its
+                sets, members, nodes and components; plan: what deploy would
+                create, change and delete; resources: everything at the
+                vendor carrying its label; history: the operations run;
+                logs: a component's log.
+            component: logs: the component instance id, such as
+                shop-test-db-1/mariadb.
+            lines: logs: how many lines, 200 by default.
+            limit: history: how many records, newest first; 50 by default.
+            before: history: only records older than this record id.
+
+        Returns:
+            The answer of the detail asked for, with deployment_id and name
+            (<topology>/<target>). A target not deployed has the state
+            not_deployed. Without a deployment named: deployments, the list.
+        """
+        return await _call(ctx, topology_path, lambda: deployments.get_deployment(
+            topology_path, target, deployment_id, vendor=vendor, project=project, detail=detail,
+            component=component, lines=lines, limit=limit, before=before, caller=_caller(ctx),
+            policy=_policy()), deployment_id)
+
+    @tool(name="dba.change_deployment", starts_tasks=True)
+    async def change_deployment(
+        ctx: Context,
+        action: str,
+        topology_path: Optional[str] = None,
+        target: Optional[str] = None,
+        deployment_id: Optional[str] = None,
+        set: Optional[str] = None,  # noqa: A002 - the contract's name
+        node: Optional[str] = None,
+        component: Optional[str] = None,
+        options: Optional[dict] = None,
+        confirm: Optional[str] = None,
+    ) -> dict:
+        """Starts an action on a deployment, one of its database sets, a node or a component, as a background task.
+
+        Actions: deploy (create, change and delete what the file asks for),
+        switchover, failover, recover, start, stop, restart, kill, rebuild,
+        upgrade, backup and set_collection. dba.get_topology with detail
+        options lists each with its scopes, options and whether this version
+        offers it yet; dba.get_deployment's status lists those a set offers.
+        One operation runs per deployment at a time.
+
+        Args:
+            action: The action.
+            topology_path: The project file, with target. deploy and upgrade
+                need it.
+            target: The target whose deployment is meant.
+            deployment_id: Or the deployment's id.
+            set: The database set; may be left out while there is one.
+            node: The node, such as shop-test-db-2.
+            component: The component instance id, such as
+                shop-test-db-2/mariadb.
+            options: The action's options, such as {"to": "shop-test-db-2"}.
+            confirm: For a forced choice: the name of the node chosen.
+
+        Returns:
+            The task_id and status of the task. Follow it with task.get; its
+            result is the deployment's status afterwards, with a summary.
+        """
+        return await _call(ctx, topology_path, lambda: deployments.change_deployment(
+            action, topology_path, target, deployment_id, set_name=set, node=node, component=component,
+            options=options, confirm=confirm, caller=_caller(ctx), policy=_policy(), ask=_ask(ctx)),
+            deployment_id)
+
+    @tool(name="dba.delete_deployment", starts_tasks=True, destructive=True)
+    async def delete_deployment(
+        ctx: Context,
+        topology_path: Optional[str] = None,
+        target: Optional[str] = None,
+        deployment_id: Optional[str] = None,
+        confirm: Optional[str] = None,
+        confirm_project: Optional[str] = None,
+        delete_data: bool = False,
+        confirm_delete_data: Optional[str] = None,
+    ) -> dict:
+        """Starts deleting a deployment and everything carrying its label at the vendor, as a background task.
+
+        An agent's delete is put to the user first. The data volumes are
+        kept unless delete_data is given, so that a later deploy of the
+        target reuses them.
+
+        Args:
+            topology_path: The project file, with target.
+            target: The target whose deployment is meant.
+            deployment_id: Or the deployment's id.
+            confirm: The deployment's name, <topology>/<target>.
+            confirm_project: On a cloud vendor: the vendor project.
+            delete_data: Also delete the data volumes.
+            confirm_delete_data: With delete_data: the deployment's name
+                again.
+
+        Returns:
+            The task_id and status of the task. Follow it with task.get.
+        """
+        return await _call(ctx, topology_path, lambda: deployments.delete_deployment(
+            topology_path, target, deployment_id, confirm=confirm, confirm_project=confirm_project,
+            delete_data=delete_data, confirm_delete_data=confirm_delete_data, caller=_caller(ctx),
+            policy=_policy(), ask=_ask(ctx)), deployment_id)
