@@ -52,6 +52,19 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   filters the answer anyway. Not for UpCloud load balancers and object
   storage or MariaDB Cloud: their syntax is unverified, and a filter read
   differently would drop objects the core cannot bring back.
+- **What the provisioner needs from a vendor** (all standardized, so the
+  provider never names a vendor):
+  - the object type `placement_groups` (Hetzner spread placement groups,
+    UpCloud anti-affinity server groups);
+  - the VM settings `placement_group`, `volumes` (existing ones, attached at
+    create) and `firewall_rules` (rules on the VM itself, for a vendor
+    without firewall objects: UpCloud). A vendor offers one by listing it in
+    `create_settings[vms]["supported"]`;
+  - `Vendor.addresses(type, obj)` -> `{public, private}` through the
+    vendor's `_addresses_<type>`;
+  - `vendor.firewall_rule(rule, protocols)` checks one standardized rule for
+    every vendor (Hetzner takes CIDR only, so it turns addresses into /32 or
+    /128); Hetzner updates a firewall's rules in place (`set_rules`).
 - **Reading operations share an open vendor** per vendor, project, key
   context and API key (`operations._shared_vendor`), so its connections stay
   open between calls; a new key gets a new vendor. Tasks open their own.

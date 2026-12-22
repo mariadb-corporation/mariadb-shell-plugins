@@ -153,7 +153,9 @@ _CLOUD_GROUP_SETTINGS = {
 # settings and of its groups.<group> entries - a field with ``required`` is
 # one the target cannot be deployed without - whether its nodes need a
 # public SSH key, and whether it is ``managed``: a service the vendor runs,
-# on which the topology manager runs no actions.
+# on which the topology manager runs no actions. A cloud vendor names the
+# ``image`` its VMs are created from: Debian 13 on every vendor, the one OS
+# the engine supports (topology-manager-analysis.md, section 7).
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
@@ -166,9 +168,9 @@ VENDORS = {
         "managed": False,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
-                "managed": False},
+                "managed": False, "image": "debian-13"},
     "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
-                "managed": False},
+                "managed": False, "image": "Debian GNU/Linux 13 (Trixie)"},
     VENDOR_MARIADB_CLOUD: {
         "settings": {
             "project": _PROJECT,

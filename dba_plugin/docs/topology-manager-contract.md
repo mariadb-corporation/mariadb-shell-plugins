@@ -25,7 +25,7 @@ review: how the engine runs SQL, the deployment lock, and TLS.
   refused, why, and what to do. Validation findings also carry a stable
   `code` (section 3.6), because the editor attaches them to figures.
 - **Names in the file** (topology, target, set, group) match
-  `[a-z][a-z0-9-]*`. A topology name has at most 20 characters, the others
+  `[a-z]([a-z0-9-]*[a-z0-9])?`. A topology name has at most 20 characters, the others
   at most 12, so a node name fits a host name and a label value (63
   characters at the vendors).
 - **Hashes** are opaque strings. A caller passes back what it was given and
@@ -616,19 +616,26 @@ Node = TypedDict("Node", {
 
 @dataclass(frozen=True)
 class Change:
-    op: str            # create, delete, replace, resize
+    op: str            # create, delete, replace, resize, update, relabel
     object_type: str   # the vendor contract's type
     name: str
-    group: str | None
-    node: str | None
-    billed: bool
     settings: dict
     reason: str
+    group: str | None = None
+    node: str | None = None
+    object_id: str | None = None   # what a delete, replace, resize, update or relabel works on
+    billed: bool       # property: a VM or volume created, deleted or grown
+
+@dataclass(frozen=True)
+class Plan:
+    changes: list[Change]
+    not_applied: list[dict]   # {what, name, message}: left alone on purpose
+    billed: bool              # property: any change is billed
 
 class NodeProvider:
     def __init__(self, vendor, deployment_id: str): ...
-    def capabilities(self) -> frozenset[str]: ...   # "firewalls", "host_spreading", "volumes", ...
-    def plan(self, document: dict, target: str) -> list[Change]: ...
+    def capabilities(self) -> frozenset[str]: ...   # "firewalls", "host_spreading", "volumes", "ssh_key_store"
+    def plan(self, document: dict, target: str, remove_nodes=None) -> Plan: ...
     def apply(self, changes: list[Change], task) -> None: ...
     def nodes(self) -> list[Node]: ...
     def resources(self) -> dict[str, list[dict]]: ...
@@ -638,10 +645,37 @@ class NodeProvider:
 
 - It is one class over the vendor contract. It creates, lists and deletes
   only through `Vendor` methods, so Hetzner and UpCloud keep their code.
+  It never names a vendor: what a vendor can do is read from the object
+  types it creates and the settings of its VMs. Spreading needs the type
+  `placement_groups` and a VM setting `placement_group`; filtering needs
+  firewall objects and a VM setting `firewalls`, or a VM setting
+  `firewall_rules` taking a firewall's rules; volumes that outlive a VM
+  need a VM setting `volumes`. `placement_group`, `firewall_rules` and
+  `volumes` are standardized VM settings (`settings_fields`); a vendor
+  offers one by listing it in `create_settings`. What a vendor lacks is
+  reported in the plan's `not_applied`.
+- A deployment on a cloud vendor is a private network `<topology>-<target>`
+  over the target's `network`; a firewall of that name letting TCP 22 and
+  443 in from `ssh_sources` and everything from the private range; a
+  placement group of that name for the nodes of groups hosting a set member
+  or `monitoring`; the design's SSH keys, stored as `<topology>-<target>-<key>`
+  where the vendor stores keys (a key the project holds already is named as
+  it is, never stored twice, and never deleted with the deployment); per
+  node a VM, created from the vendor's `image` of the catalogue (Debian 13),
+  with cloud-init creating the admin user `dba` with the design's keys; and
+  per node of a group with a `volume`, a volume `<node>-data`.
 - `plan` covers vendor objects only. The engine adds the member and
-  component changes of section 6.2.
+  component changes of section 6.2. A new VM size is a `replace`: the VM is
+  deleted and created again, its data volume kept and attached to the new
+  one. A volume only grows. A count that went down deletes the highest
+  indexes, or the nodes `remove_nodes` names; their volumes are kept. A new
+  design revision or component list is a `relabel`, which is not billed.
 - `apply` is safe to repeat: it creates what is missing and skips what
-  exists, found by label.
+  exists, found by label. It deletes a VM before what the VM names, makes
+  the changes of one step (one type, one kind of change) side by side, and
+  waits until the VMs it created are ready.
+- A VM's addresses come from `Vendor.addresses`, through the vendor's
+  `_addresses_vms`: its public IPv4 address and its first private one.
 
 Labels on every resource:
 
@@ -857,8 +891,13 @@ the tests:
    can use them (A 2).
 
 Built so far: items 1 and 5; the policy of item 4, which the five tools
-call and the vendor tools do not yet; and the five tools of items 6 and 7
-with their arguments, confirmations and policy check. `get_deployment`
+call and the vendor tools do not yet; the five tools of items 6 and 7
+with their arguments, confirmations and policy check; and the
+`NodeProvider` of item 3 with the vendor additions it needs (Hetzner
+placement groups and firewall rule updates, UpCloud server groups, a VM's
+own firewall rules and storages attached at its creation), tested against
+an in-memory vendor and the vendors' mocked APIs. The tools do not call the
+provider yet. `get_deployment`
 answers the list of this machine's deployments, the history, and the status
 and resources of a target that is not deployed. What needs the provisioner
 or the engine (the plan, the status and resources of a deployment, its

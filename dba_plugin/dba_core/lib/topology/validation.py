@@ -59,7 +59,8 @@ WARNING = "warning"
 
 TOPOLOGY_NAME_LENGTH = 20
 NAME_LENGTH = 12
-_NAME = re.compile(r"[a-z][a-z0-9-]*")
+# ends in a letter or digit: names become vendor label values, which must
+_NAME = re.compile(r"[a-z]([a-z0-9-]*[a-z0-9])?")
 _VERSION = re.compile(r"\d+\.\d+(\.\d+)?")
 
 SSH_KEY_TYPES = (
@@ -641,8 +642,12 @@ def validate(document: dict, *, download_key: bool = False,
     ).run()
 
 
+def blocking(findings: list, target: str) -> list:
+    """The errors that keep a target from being deployed: those of every
+    target, and those naming it."""
+    return [f for f in findings if f["severity"] == ERROR and ("targets" not in f or target in f["targets"])]
+
+
 def deployable(findings: list, target: str) -> bool:
     """Whether no error keeps a target from being deployed."""
-    return not any(
-        f["severity"] == ERROR and ("targets" not in f or target in f["targets"]) for f in findings
-    )
+    return not blocking(findings, target)

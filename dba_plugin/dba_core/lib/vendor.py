@@ -41,6 +41,8 @@ implements, per object type it supports, the methods named after it:
   attached to it - a database's data - are kept.
 * ``_status_<type>(obj)`` - the object's current status. Optional: by
   default the object as listed is its status.
+* ``_addresses_<type>(obj)`` - a VM's ``public`` and ``private`` address,
+  read from the object as listed or as its status answers. Optional.
 
 An operation a vendor does not implement for a type is refused with a
 message naming what it does implement, so a vendor can support listing a
@@ -285,6 +287,45 @@ def matches_tags(obj: dict, tags: dict) -> bool:
         if value is not None and str(labels[key]) != value:
             return False
     return True
+
+
+# The keys of a standardized firewall rule, in their order.
+FIREWALL_RULE_KEYS = tuple(sf.FIELDS[types.FIREWALLS]["rules"]["item_fields"])
+
+
+def firewall_rule(rule, protocols) -> tuple:
+    """A standardized firewall rule, checked: what every vendor's conversion starts from.
+
+    Args:
+        rule: The rule given.
+        protocols (tuple): The protocols the vendor takes.
+
+    Returns:
+        tuple: The rule's direction, its protocol, the key of its addresses
+        (``source_ips`` for an incoming rule, ``destination_ips`` for an
+        outgoing one) and those addresses, as a list.
+
+    Raises:
+        DbaError: The rule is malformed.
+    """
+    if not isinstance(rule, dict):
+        raise DbaError("Each firewall rule must be a dict.")
+    unknown = sorted(set(rule) - set(FIREWALL_RULE_KEYS))
+    if unknown:
+        raise DbaError(
+            f"Unsupported firewall rule keys: {', '.join(unknown)}. Supported: {', '.join(FIREWALL_RULE_KEYS)}."
+        )
+    direction = str(rule.get("direction") or "in").lower()
+    if direction not in ("in", "out"):
+        raise DbaError(f"A firewall rule's direction is 'in' or 'out', not '{direction}'.")
+    protocol = str(rule.get("protocol") or "").lower()
+    if protocol not in protocols:
+        raise DbaError(f"A firewall rule's protocol is one of {', '.join(protocols)}, not '{rule.get('protocol')}'.")
+    ips_key = "source_ips" if direction == "in" else "destination_ips"
+    ips = as_list(rule.get(ips_key))
+    if not ips:
+        raise DbaError(f"A firewall rule of direction '{direction}' needs {ips_key}.")
+    return direction, protocol, ips_key, ips
 
 
 def setting_error(message: str, settings=()) -> dict:
@@ -1202,6 +1243,17 @@ class Vendor:
         """
         method = getattr(self, f"_address_{types.check_object_type(object_type)}", None)
         return method(obj) if callable(method) else None
+
+    def addresses(self, object_type: str, obj: dict) -> dict:
+        """The addresses of an object - a VM - as every vendor reports them:
+        ``public`` (its public IPv4 address) and ``private`` (its first
+        address on a private network), each None where it has none or the
+        listing does not say. See ``_addresses_<type>``. Asks the vendor
+        nothing.
+        """
+        method = getattr(self, f"_addresses_{types.check_object_type(object_type)}", None)
+        found = method(obj) if callable(method) else {}
+        return {"public": found.get("public"), "private": found.get("private")}
 
     def connection_credentials(self, object_type: str, obj: dict) -> Optional[dict]:
         """The account to connect to the MariaDB server an object is with: ``user`` and ``password``.

@@ -31,7 +31,8 @@ A vendor reports the **feature sets** it implements:
 
 Objects are named with **standardized object types**, whatever the vendor calls them:
 `managed_mariadb_services`, `vms`, `volumes`, `networking`, `firewalls`,
-`load_balancers`, `dns`, `object_storage` and `ssh_keys`.
+`load_balancers`, `dns`, `object_storage`, `ssh_keys` and `placement_groups` (groups
+whose VMs the vendor runs on different hosts).
 `dba.list.vendor.objectSupport()` lists them with the settings to create them with, and
 `dba.list.vendor.objectSupport(vendor)` what one vendor supports.
 

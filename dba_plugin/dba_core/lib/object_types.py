@@ -47,6 +47,7 @@ LOAD_BALANCERS = "load_balancers"
 DNS = "dns"
 OBJECT_STORAGE = "object_storage"
 SSH_KEYS = "ssh_keys"
+PLACEMENT_GROUPS = "placement_groups"
 
 # Each type with what it is and the feature set it belongs to, in the order
 # they are reported.
@@ -85,6 +86,11 @@ OBJECT_TYPES = {
     },
     SSH_KEYS: {
         "description": "Public SSH keys installed on VMs when they are created.",
+        "feature_set": CORE_COMPUTE,
+    },
+    PLACEMENT_GROUPS: {
+        "description": "Groups whose VMs the vendor runs on different hosts, so that one host "
+        "failing stops one of them only.",
         "feature_set": CORE_COMPUTE,
     },
 }

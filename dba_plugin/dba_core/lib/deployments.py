@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 
 from dba_plugin.dba_core.lib import policy as policy_lib
 from dba_plugin.dba_core.lib import store as store_lib
-from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
+from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.policy import Caller, DefaultPolicy, PolicyRequest
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -53,10 +53,6 @@ EDIT_ACTIONS = ("create", "edit", "set")
 DEFAULT_NODES = 3
 DEFAULT_LOG_LINES = 200
 DEFAULT_HISTORY = 50
-
-
-class NotOffered(DbaError):
-    """Something this version, or this target, does not offer."""
 
 
 def download_key_registered() -> bool:

@@ -441,7 +441,7 @@ def _start_task(kind, title, owner, vendor, project, object_type, object_name, w
     return {"task_id": task.id, "status": task.status}
 
 
-def _wait_ready(task, vendor, object_type, describe, obj, timeout, settle=0):
+def wait_ready(task, vendor, object_type, describe, obj, timeout, settle=0):
     """The stage waiting until an object is ready to use - or stopped, where it is kept so.
 
     With ``settle``, a ready object counts only once the vendor reported it
@@ -586,7 +586,7 @@ def create_object(
             f"{vendor.display_name} accepted the {object_type} '{name}' (id {created['id']})."
         )
         task.stage_finished("Creating")
-        ready = _wait_ready(task, vendor, object_type, describe, created, CREATE_TIMEOUT)
+        ready = wait_ready(task, vendor, object_type, describe, created, CREATE_TIMEOUT)
         return {**ready, **_after(task, describe, on_ready, vendor, object_type, ready)}
 
     return _start_task(
@@ -643,7 +643,7 @@ def update_object(
         task.stage_finished("Updating")
         # an object the vendor reports as being changed is waited for until it is done
         changing = not (vendor.is_ready(updated) or vendor.is_stopped(updated))
-        return _wait_ready(
+        return wait_ready(
             task, vendor, object_type, f"The {object_type} '{updated.get('name') or object_name}'",
             updated, UPDATE_TIMEOUT, UPDATE_SETTLE_POLLS if changing else 0,
         )

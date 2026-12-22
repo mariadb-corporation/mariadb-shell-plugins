@@ -44,8 +44,8 @@ files, commits or PRs.
   - `validation.validate(document, download_key=, available_kinds=,
     available_components=)` never raises: findings `{code, path (JSON
     pointer), message, severity, targets?}`; an error without `targets`
-    blocks every target, with `targets` only those (`deployable(findings,
-    target)`). Galera votes (database nodes + garbd) must be >= 3; even is a
+    blocks every target, with `targets` only those (`blocking(findings,
+    target)` lists those, `deployable` is its negation). Galera votes (database nodes + garbd) must be >= 3; even is a
     warning. Values of the wrong JSON type are checked before any dict/set
     lookup (unhashable values would crash it). A file is stricter than a
     dialog: validation checks the JSON type before `field_errors`.
@@ -94,6 +94,30 @@ files, commits or PRs.
   plan, a deployment's status/resources, logs, every action and the delete
   raise `NotOffered` ("... comes with the topology engine"). A target's
   record is this machine's, else the one in the file's `deployments`.
+- **Provisioner** (`lib/provider.py`, contract 9.2): one `NodeProvider`
+  over the vendor contract; capabilities (`firewalls`, `host_spreading`,
+  `volumes`, `ssh_key_store`) are read from the types a vendor creates and
+  its VM settings, and what a vendor lacks goes into `Plan.not_applied`.
+  - Objects are found again only by the `dba_deployment` label; names are
+    `<topology>-<target>[-<group>-<i>[-data]]`. Names must end in a letter
+    or digit (validation's `_NAME`), since they become label values.
+  - `plan` diffs wanted against labelled objects: new size = `replace`
+    (data volume kept), volume grows only, firewall rules `update`, new
+    design revision = `relabel` (not billed), lowest free indexes for new
+    nodes, highest (or `remove_nodes`) removed; orphan volumes are kept and
+    reported, never deleted by a plan.
+  - SSH keys: a key the project holds (same material) is named, never
+    stored twice or deleted; one key listed twice in the design is stored
+    once. Every node gets cloud-init user `dba` (`cloud_config`).
+  - `apply` re-lists, skips what exists or is gone (safe to repeat), runs a
+    step's objects side by side but the changes of one object in turn
+    (vendors lock an object while an action runs), then
+    `operations.wait_ready` for created VMs. `destroy` keeps volumes unless
+    asked; `access` raises `NotOffered` until node access exists.
+  - Known gaps: a VM's own `firewall_rules` (UpCloud) are set at create and
+    never compared or updated, so new `ssh_sources` do not reach UpCloud
+    nodes; Hetzner allows at most 10 servers in a spread placement group and
+    the provider puts all spread nodes into one.
 - `download_key_registered()` is False until the commercial key exists;
   `create` needs `version` until the package downloaders move out of
   `mcp_plugin` (contract section 11, item 8).
@@ -102,26 +126,29 @@ files, commits or PRs.
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
   `options.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
-  `lib/general.py` (`quoted`, `is_int`, `as_dict`).
+  `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
+  `lib/provider.py`.
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
-  five functions; the `files` fixture is a store in the test's own folder).
+  five functions; the `files` fixture is a store in the test's own folder),
+  `tests/unit/test_provider.py` (`fake_vendor(...)`: a real `Vendor` keeping
+  objects in memory, supporting what each test asks; `FakeTask`).
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Next steps
 
-1. The provisioner (contract section 11, item 3): `NodeProvider` over
-   Hetzner and UpCloud (`plan`, `apply`, `nodes`, `resources`, `destroy`,
-   labels of section 9.2), tested against the vendors' fake clients. It makes
-   `deploy`, the plan, a deployment's status/resources and the delete real.
+1. Wire `lib/deployments.py` to `NodeProvider`: the plan, `deploy`, a
+   deployment's status/resources and the delete, with the deployment lock
+   (contract 10.2) and the store's records.
 2. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
    commands and file copy are in `mariadb-shell`.
 3. Move the vendor tools onto the policy (item 4), and the package
    downloaders out of `mcp_plugin` (item 8), then let `create` default to the
    newest series.
-4. With the provisioner: the deployment lock (contract 10.2), a single status
-   builder shared with the engine, and `download_key_registered` beside
-   `api_keys`.
-5. Open points: contract section 12; the three proposals of section 10
+4. A single status builder shared with the engine, and
+   `download_key_registered` beside `api_keys`.
+5. The provider's known gaps above (UpCloud VM rules, Hetzner's 10-server
+   spread groups).
+6. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.
