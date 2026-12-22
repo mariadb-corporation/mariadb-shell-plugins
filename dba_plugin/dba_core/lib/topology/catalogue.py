@@ -1,0 +1,197 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""What a topology project file may name: kinds, package sources,
+components, target vendors and the server options the engine owns.
+
+The contract (dba_plugin/docs/topology-manager-contract.md, sections 3.2 to
+3.4) lists the same; this module is where the code reads it from. Settings
+are described as fields (:func:`settings_fields.field`), as the vendor
+objects' settings are, so validation checks them by their description and a
+form can be built from the same description.
+"""
+
+# cSpell:ignore mysqlsh MariaDB garbd wsrep nginx maxscale
+
+from dba_plugin.dba_core.lib import settings_fields as sf
+from dba_plugin.dba_core.lib.settings_fields import field
+
+# --- Database sets -------------------------------------------------------------
+
+KIND_ASYNC = "async"
+KIND_GALERA = "galera"
+# The kinds format version 1 accepts; raft is reserved for a later version.
+KINDS = (KIND_ASYNC, KIND_GALERA)
+RESERVED_KINDS = ("raft",)
+
+PACKAGES_COMMUNITY = "community"
+PACKAGES_ENTERPRISE = "enterprise"
+# Where a set's server packages come from, and whether that needs the
+# commercial download key.
+PACKAGE_SOURCES = {
+    PACKAGES_COMMUNITY: {"key": False},
+    PACKAGES_ENTERPRISE: {"key": True},
+}
+
+TLS_MODES = ("off", "on", "required")
+
+# --- Components ----------------------------------------------------------------
+
+MARIADB = "mariadb"
+GARBD = "garbd"
+MAXSCALE = "maxscale"
+REST_DAEMON = "rest_daemon"
+NGINX = "nginx"
+AGENT = "agent"
+MONITORING = "monitoring"
+WORKBENCH = "workbench"
+
+# The components a node group may host. Each has
+#
+# * ``settings`` - the fields design.components.<component> takes;
+# * ``key`` - whether it needs the commercial download key;
+# * ``member`` - whether hosting it makes a node a member of its group's
+#   database set, in which case the group names that set;
+# * ``set_kinds`` - the kinds of set it can be a member of, where not all;
+# * ``needs`` - components one of which the topology must host as well,
+#   with what they are needed for;
+# * ``single`` - whether it runs on one node of one group only;
+# * ``with`` - the component whose group it must share.
+COMPONENTS = {
+    MARIADB: {"member": True},
+    GARBD: {"member": True, "set_kinds": (KIND_GALERA,)},
+    MAXSCALE: {
+        "key": True,
+        "settings": {
+            "listeners": field("Listeners", "The ports MaxScale listens on, with their routers.",
+                               sf.OBJECT_LIST),
+        },
+    },
+    REST_DAEMON: {
+        "needs": ((MARIADB, MAXSCALE), "a `mariadb` or `maxscale` to connect to"),
+        "settings": {
+            "metadata_schema": field("Metadata schema", "The schema the REST Daemons share.", min_length=1),
+        },
+    },
+    NGINX: {
+        "needs": ((REST_DAEMON,), "a `rest_daemon` to balance across"),
+        "settings": {
+            "certificate": field("Certificate", "Where nginx's public certificate comes from.",
+                                 choices=["self_signed", "acme", "provided"], strict=True),
+        },
+    },
+    AGENT: {
+        "needs": ((MONITORING,), "a `monitoring` to send its data to"),
+        "settings": {
+            "collectors": field("Collectors", "The collectors the agent runs.", sf.LIST, min_length=1),
+            "interval": field("Interval", "How often the agent collects, in seconds.", sf.INTEGER,
+                              minimum=1, maximum=3600),
+        },
+    },
+    MONITORING: {
+        "single": True,
+        "settings": {
+            "retention_days": field("Retention", "How many days of metrics to keep.", sf.INTEGER, minimum=1),
+        },
+    },
+    WORKBENCH: {"with": MONITORING},
+}
+
+# The components that make a node a member of its group's database set.
+SET_MEMBERS = tuple(name for name, component in COMPONENTS.items() if component.get("member"))
+
+# --- What this version can deploy ----------------------------------------------
+
+# The kinds and components a deployment can be built with today. Each phase
+# adds what it delivers; validation warns about the others (not_available),
+# so that an editor shows them as coming and an agent does not plan with them.
+AVAILABLE_KINDS = frozenset()
+AVAILABLE_COMPONENTS = frozenset()
+
+# --- Targets -------------------------------------------------------------------
+
+VENDOR_CONTAINER = "container"
+VENDOR_MARIADB_CLOUD = "mariadb_cloud"
+
+_COUNT = field("Nodes", "How many nodes the group has on this target, in place of the design's count.",
+               sf.INTEGER, minimum=1)
+_PROJECT = field("Project", "The vendor project whose API key is used.", min_length=1)
+_CLOUD_SETTINGS = {
+    "project": _PROJECT,
+    "location": field("Location", "Where the nodes run.", min_length=1, required=True),
+    "network": field("Network", "The private network range.", format=sf.FORMAT_CIDR, min_length=1,
+                     required=True),
+    "ssh_sources": field("SSH sources", "The addresses allowed to reach SSH and HTTPS.", sf.LIST,
+                         format=sf.FORMAT_IP_OR_CIDR, min_length=1, required=True),
+    "private_nodes": field("Private nodes", "Reserved: database nodes without a public address.",
+                           sf.BOOLEAN),
+}
+_CLOUD_GROUP_SETTINGS = {
+    "count": _COUNT,
+    "size": field("Size", "The vendor's VM size for the group's nodes.", min_length=1, required=True),
+    "volume": field("Volume", "The data volume's size in GB; the VM's disk without one.", sf.INTEGER,
+                    minimum=1),
+}
+
+# The vendors a target can name. Each has the fields of the target's own
+# settings and of its groups.<group> entries - a field with ``required`` is
+# one the target cannot be deployed without - and whether its nodes need a
+# public SSH key.
+VENDORS = {
+    VENDOR_CONTAINER: {
+        "settings": {
+            "endpoint": field("Endpoint", "The container engine's endpoint; found automatically without one.",
+                              min_length=1),
+            "publish": field("Published ports", "Host ports to publish, by component.", sf.DICT),
+        },
+        "group_settings": {"count": _COUNT},
+        "ssh_key": False,
+    },
+    "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True},
+    "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True},
+    VENDOR_MARIADB_CLOUD: {
+        "settings": {
+            "project": _PROJECT,
+            "service": field("Service", "The name of the existing managed service.", min_length=1,
+                             required=True),
+        },
+        "group_settings": {},
+        "ssh_key": False,
+    },
+}
+
+# --- Server options --------------------------------------------------------------
+
+# Server options the engine sets itself (the replication and Galera
+# configuration, the TLS setting, where the server listens and keeps its
+# data), which sets.<set>.options must leave alone. Spelled with
+# underscores; a dash in a given option counts as one.
+ENGINE_OPTIONS = frozenset({
+    "bind_address", "binlog_format", "datadir", "gtid_domain_id",
+    "gtid_strict_mode", "log_bin", "log_replica_updates", "log_slave_updates",
+    "port", "read_only", "require_secure_transport", "server_id", "socket",
+})
+ENGINE_OPTION_PREFIXES = ("rpl_semi_sync_", "ssl_", "wsrep_")
+# The prefixes the server takes before an option's name: `loose-` before any,
+# then one that sets a boolean (`skip-log-bin`) or the most a session may set.
+_SERVER_OPTION_PREFIXES = ("enable_", "disable_", "skip_", "maximum_")
+
+
+def is_engine_option(name: str) -> bool:
+    """Whether the engine owns a server option, whichever way it is spelled."""
+    name = str(name).strip().lower().replace("-", "_")
+    name = name.removeprefix("loose_")
+    names = [name] + [name[len(p):] for p in _SERVER_OPTION_PREFIXES if name.startswith(p)]
+    return any(n in ENGINE_OPTIONS or n.startswith(ENGINE_OPTION_PREFIXES) for n in names)
