@@ -184,6 +184,8 @@ def test_not_an_object():
         (lambda d: d.update(extra=1), "format", "/extra"),
         (lambda d: d.update(name="Shop"), "name", "/name"),
         (lambda d: d.update(name="a" * 21), "name", "/name"),
+        (lambda d: d["design"]["groups"].update({"db-": d["design"]["groups"].pop("db")}), "name",
+         "/design/groups/db-"),
         (lambda d: d["design"]["groups"].update(Db=d["design"]["groups"].pop("db")), "name", "/design/groups/Db"),
         (lambda d: d["design"]["sets"]["main"].update(version="11"), "format", "/design/sets/main/version"),
         (lambda d: d["design"]["sets"]["main"].update(tls="maybe"), "format", "/design/sets/main/tls"),

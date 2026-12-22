@@ -192,9 +192,12 @@ def test_load_balancers_are_filtered_here_only(vendor, mock_api):
 
 def test_object_support():
     support = {entry["object_type"]: entry["operations"] for entry in UpCloud.object_support()}
-    assert list(support) == ["vms", "volumes", "networking", "load_balancers", "object_storage"]
-    for operations_of_type in support.values():
-        assert operations_of_type == ["info", "list", "status", "create", "update", "delete"]
+    assert list(support) == ["vms", "volumes", "networking", "load_balancers", "object_storage", "placement_groups"]
+    for object_type, operations_of_type in support.items():
+        if object_type == "placement_groups":
+            assert operations_of_type == ["list", "status", "create", "update", "delete"]
+        else:
+            assert operations_of_type == ["info", "list", "status", "create", "update", "delete"]
     assert UpCloud.feature_sets == ("CoreCompute",)
     assert UpCloud.native_projects is False
 
@@ -446,6 +449,119 @@ def test_status_vms(vendor, mock_api):
         {"uuid": "01aa", "title": "db2 disk", "size_gb": 80, "tier": "maxiops", "boot_disk": True}
     ]
     assert status["properties"]["ip_addresses"][0]["address"] == "94.237.1.1"
+    # the private address is told by its interface, and the size by its plan
+    assert vendor.addresses("vms", status) == {"public": "94.237.1.1", "private": "10.0.0.5"}
+    assert status["properties"]["size"] == "2xCPU-4GB"
+
+
+def test_a_listed_vm_has_its_public_address_only(vendor, mock_api):
+    _servers(mock_api)
+    db1, _ = vendor.list_objects("vms")
+    assert vendor.addresses("vms", db1) == {"public": "94.237.1.1", "private": None}
+
+
+SERVER_GROUP = "0b000000-0000-4000-8000-000000000001"
+STORAGE = "01000000-0000-4000-8000-0000000000d1"
+
+
+def test_a_vm_joins_a_server_group_attaches_storages_and_gets_its_firewall_rules(mock_api):
+    _creatable(mock_api)
+    mock_api.add("GET", "/1.3/storage/normal", json={"storages": {"storage": [
+        {"uuid": STORAGE, "title": "shop-test-db-1-data", "zone": "de-fra1", "size": 40}]}})
+    mock_api.add("GET", "/1.3/server-group", json={"server_groups": {"server_group": [
+        {"uuid": SERVER_GROUP, "title": "shop-test", "anti_affinity_policy": "yes"}]}})
+    mock_api.add("PUT", f"/1.3/server/{SERVER_A}/firewall_rule", json=None, status=204)
+    instance = UpCloud(api_key=TOKEN)
+    try:
+        instance.create_object("vms", {
+            "name": "shop-test-db-1", "size": "2xCPU-4GB", "location": "de-fra1",
+            "image": "Ubuntu Server 24.04 LTS (Noble Numbat)", "ssh_keys": [SSH_KEY],
+            "volumes": ["shop-test-db-1-data"], "placement_group": "shop-test",
+            "firewall_rules": [
+                {"direction": "in", "protocol": "tcp", "port": "22", "source_ips": ["203.0.113.4/32"],
+                 "description": "SSH"},
+            ],
+        })
+    finally:
+        instance.close()
+
+    [request] = mock_api.requests_to("POST", "/1.3/server")
+    server = request["json"]["server"]
+    assert server["server_group"] == SERVER_GROUP and server["firewall"] == "on"
+    assert server["storage_devices"]["storage_device"][1] == {"action": "attach", "storage": STORAGE, "type": "disk"}
+    assert not {"volumes", "placement_group", "firewall_rules"} & set(server), "resolved, not passed through"
+    [rules] = mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}/firewall_rule")
+    assert rules["json"] == {"firewall_rules": {"firewall_rule": [
+        {"direction": "in", "action": "accept", "family": "IPv4", "protocol": "tcp",
+         "source_address_start": "203.0.113.4", "source_address_end": "203.0.113.4",
+         "destination_port_start": "22", "destination_port_end": "22", "comment": "SSH", "position": "1"},
+        {"direction": "in", "action": "drop", "position": "2"},
+    ]}}
+
+
+def test_firewall_rules_take_ranges_and_both_families():
+    assert upcloud.firewall_rules([
+        {"protocol": "udp", "port": "4567-4568", "source_ips": ["10.20.0.0/24", "2001:db8::/126"]},
+        {"protocol": "icmp", "port": "9", "source_ips": ["10.20.0.0/24"]},
+    ]) == [
+        {"direction": "in", "action": "accept", "family": "IPv4", "protocol": "udp",
+         "source_address_start": "10.20.0.0", "source_address_end": "10.20.0.255",
+         "destination_port_start": "4567", "destination_port_end": "4568", "position": "1"},
+        {"direction": "in", "action": "accept", "family": "IPv6", "protocol": "udp",
+         "source_address_start": "2001:db8::", "source_address_end": "2001:db8::3",
+         "destination_port_start": "4567", "destination_port_end": "4568", "position": "2"},
+        {"direction": "in", "action": "accept", "family": "IPv4", "protocol": "icmp",
+         "source_address_start": "10.20.0.0", "source_address_end": "10.20.0.255", "position": "3"},
+        {"direction": "in", "action": "drop", "position": "4"},
+    ]
+    assert upcloud.firewall_rules(None) == []
+
+
+@pytest.mark.parametrize("rule, message", [
+    ({"protocol": "gre", "source_ips": ["10.0.0.1"]}, "protocol is one of tcp, udp, icmp"),
+    ({"protocol": "tcp"}, "needs source_ips"),
+    # the field's own check, before the rules are converted
+    ({"protocol": "tcp", "source_ips": ["nowhere"]}, r"firewall_rules\[0\].source_ips\[0\] must be an IP address"),
+    ({"protocol": "tcp", "source_ips": ["10.0.0.1"], "action": "drop"}, "Unsupported firewall rule keys: action"),
+])
+def test_a_bad_firewall_rule_of_a_vm_is_refused_before_any_request(vendor, mock_api, rule, message):
+    with pytest.raises(DbaError, match=message):
+        vendor.check_create_settings("vms", {
+            "name": "x", "size": "2xCPU-4GB", "location": "de-fra1", "image": TEMPLATE, "ssh_keys": [SSH_KEY],
+            "firewall_rules": [rule]})
+    assert mock_api.requests == []
+
+
+# --- placement_groups: server groups ------------------------------------------
+
+
+def test_server_groups_are_created_listed_changed_and_deleted(mock_api):
+    group = {"uuid": SERVER_GROUP, "title": "shop-test", "anti_affinity_policy": "yes",
+             "labels": {"label": _label(dba_project="shop", dba_deployment="dp-1")},
+             "servers": {"server": [SERVER_A]}}
+    mock_api.add("POST", "/1.3/server-group", json={"server_group": group})
+    mock_api.add("GET", "/1.3/server-group", json={"server_groups": {"server_group": [
+        group, {**group, "uuid": "other", "title": "elsewhere", "labels": {"label": []}}]}})
+    mock_api.add("PATCH", f"/1.3/server-group/{SERVER_GROUP}", json={"server_group": group})
+    mock_api.add("DELETE", f"/1.3/server-group/{SERVER_GROUP}", json=None, status=204)
+    instance = UpCloud(api_key=TOKEN, project="shop")
+    try:
+        created = instance.create_object("placement_groups", {"name": "shop-test", "labels": {"dba_deployment": "dp-1"}})
+        [listed] = instance.list_objects("placement_groups", {"dba_deployment": "dp-1"})
+        instance.update_object("placement_groups", "shop-test", {"labels": {"dba_deployment": "dp-2"}})
+        instance.delete_object("placement_groups", "shop-test")
+    finally:
+        instance.close()
+
+    [request] = mock_api.requests_to("POST", "/1.3/server-group")
+    assert request["json"] == {"server_group": {"title": "shop-test", "anti_affinity_policy": "yes", "labels": {
+        "label": [{"key": "dba_deployment", "value": "dp-1"}, {"key": "dba_project", "value": "shop"}]}}}
+    assert created == listed
+    assert listed["id"] == SERVER_GROUP and listed["object_type"] == "placement_groups"
+    assert listed["properties"] == {"policy": "yes", "servers": [SERVER_A]}
+    [patch] = mock_api.requests_to("PATCH", f"/1.3/server-group/{SERVER_GROUP}")
+    assert patch["json"]["server_group"]["labels"]["label"][0] == {"key": "dba_deployment", "value": "dp-2"}
+    assert mock_api.requests_to("DELETE", f"/1.3/server-group/{SERVER_GROUP}")
 
 
 def test_delete_vms_stops_the_server_first(vendor, mock_api, monkeypatch):

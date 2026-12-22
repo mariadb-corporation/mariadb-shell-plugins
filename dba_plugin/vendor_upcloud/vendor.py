@@ -40,11 +40,16 @@ volumes and networking. What the API made awkward, and how it is handled:
 * Managed Databases offer MySQL, PostgreSQL, OpenSearch and Valkey, not
   MariaDB, so UpCloud implements CoreCompute only. Firewall rules belong to
   one server each at UpCloud, with no named rule set to list or apply, so
-  firewalls are not supported either.
+  firewalls are not supported either: a VM takes its rules in its own
+  ``firewall_rules`` setting instead, in the shape of a firewall's rules.
+* Placement groups are UpCloud's server groups, with anti-affinity: UpCloud
+  puts their servers on different hosts where it can. A VM joins one when it
+  is created (``placement_group``).
 """
 
 # cSpell:ignore mysqlsh MariaDB upcloud ucat maxiops upclouduser
 
+import ipaddress
 import re
 import time
 from typing import Optional
@@ -75,6 +80,12 @@ DEFAULT_STORAGE_TIER = "maxiops"
 
 # Paging of the APIs that page with limit and offset.
 PAGE_SIZE = 100
+
+# The protocols a firewall rule of a VM can be for, and the anti-affinity a
+# placement group (a server group) is created with: "yes" spreads its servers
+# where the zone has the hosts, "strict" refuses to start one that cannot be.
+FIREWALL_PROTOCOLS = ("tcp", "udp", "icmp")
+ANTI_AFFINITY = "yes"
 
 # Replaced by the tests, so that waiting for a server takes no time.
 _sleep = time.sleep
@@ -177,6 +188,52 @@ def _ip(ip: dict) -> dict:
     return {"address": ip.get("address"), "access": ip.get("access"), "family": ip.get("family")}
 
 
+def _port_range(port) -> tuple:
+    """A port or a range of them, ``3306`` or ``4567-4568``, as its first and last port."""
+    first, _, last = str(port).partition("-")
+    return first.strip(), (last or first).strip()
+
+
+def firewall_rules(rules) -> list:
+    """A VM's firewall rules, in the shape of a firewall's, as UpCloud takes them.
+
+    Each address or range of a rule becomes one UpCloud rule, since UpCloud
+    takes a range as its first and last address. A rule set lets through
+    what its rules allow and nothing else, as a firewall does at the other
+    vendors: each direction a rule is given for ends with a rule dropping
+    the rest of it.
+
+    Raises:
+        DbaError: A rule is malformed.
+    """
+    converted, directions = [], []
+    for rule in v.as_list(rules):
+        direction, protocol, ips_key, ips = v.firewall_rule(rule, FIREWALL_PROTOCOLS)
+        side = ips_key.split("_")[0]
+        if direction not in directions:
+            directions.append(direction)
+        for ip in ips:
+            try:
+                network = ipaddress.ip_network(str(ip).strip(), strict=False)
+            except ValueError as e:
+                raise DbaError(f"'{ip}' is no IP address or range.") from e
+            item = {
+                "direction": direction,
+                "action": "accept",
+                "family": f"IPv{network.version}",
+                "protocol": protocol,
+                f"{side}_address_start": str(network.network_address),
+                f"{side}_address_end": str(network.broadcast_address),
+            }
+            if rule.get("port") not in (None, "") and protocol != "icmp":
+                item["destination_port_start"], item["destination_port_end"] = _port_range(rule["port"])
+            if rule.get("description"):
+                item["comment"] = str(rule["description"])[:250]
+            converted.append(item)
+    converted += [{"direction": direction, "action": "drop"} for direction in directions]
+    return [{**item, "position": str(position)} for position, item in enumerate(converted, 1)]
+
+
 def _system_disk(server: dict):
     """The storage device a server was created with, the one it boots from.
 
@@ -228,6 +285,9 @@ class UpCloud(v.Vendor):
                 "The server's hostname; made of its name by default.",
                 group="networking", pattern=sf.HOSTNAME_PATTERN, max_length=128, advanced=True,
             ),
+            "volumes": {"description": "The names or uuids of storages to attach, in the server's zone."},
+            "placement_group": {"description": "The name or uuid of the server group to put the server in: "
+                                "UpCloud runs a group's servers on different hosts where it can."},
         },
         types.VOLUMES: {
             **_RENAMED,
@@ -252,12 +312,14 @@ class UpCloud(v.Vendor):
             }},
         },
         types.OBJECT_STORAGE: {"labels": _RENAMED["labels"]},
+        types.PLACEMENT_GROUPS: dict(_RENAMED),
     }
 
     create_settings = {
         types.VMS: {
             "required": ("name", "size", "location", "image", "ssh_keys"),
-            "supported": ("size", "location", "image", "ssh_keys", "user_data", "networks"),
+            "supported": ("size", "location", "image", "ssh_keys", "user_data", "networks", "volumes",
+                          "placement_group", "firewall_rules"),
         },
         types.VOLUMES: {"required": ("name", "size_gb"), "supported": ("size_gb", "location", "vm")},
         types.NETWORKING: {"required": ("name", "ip_range", "location")},
@@ -278,6 +340,10 @@ class UpCloud(v.Vendor):
                 "OpenSSH format, e.g. 'ssh-ed25519 AAAA... user@host'.",
                 "ssh_keys",
             )
+        try:
+            firewall_rules(settings.get("firewall_rules"))
+        except DbaError as e:
+            raise SettingError(str(e), "firewall_rules") from e
 
     @staticmethod
     def _check_volumes(settings) -> None:
@@ -374,6 +440,8 @@ class UpCloud(v.Vendor):
             labels_from_api(server.get("labels")),
             _created(server.get("created")),
             "server",
+            # size as every vendor reports it, plan as UpCloud names it
+            size=server.get("plan"),
             plan=server.get("plan"),
             cores=_int(server.get("core_number")),
             memory_gb=_gb(server.get("memory_amount")),
@@ -399,6 +467,16 @@ class UpCloud(v.Vendor):
 
     def _server_details_object(self, server: dict) -> dict:
         addresses = [_ip(ip) for ip in _wrapped(server, "ip_addresses", "ip_address")]
+        # an address on a private network is told by its interface, whether or
+        # not the server's own list repeats it
+        listed = {ip["address"] for ip in addresses}
+        for interface in _wrapped(server.get("networking") or {}, "interfaces", "interface"):
+            if interface.get("type") == "private":
+                addresses += [
+                    {**_ip(ip), "access": "private"}
+                    for ip in _wrapped(interface, "ip_addresses", "ip_address")
+                    if ip.get("address") and ip["address"] not in listed
+                ]
         storages = [
             {
                 "uuid": device.get("storage"),
@@ -496,13 +574,22 @@ class UpCloud(v.Vendor):
     def _create_vms(self, settings) -> dict:
         settings = self.check_create_settings(types.VMS, settings)
         ssh_keys = v.as_list(settings["ssh_keys"])
+        attach = v.as_list(settings.get("volumes"))
+        rules = firewall_rules(settings.get("firewall_rules"))
 
-        plan = next((p for p in self._plans() if p.get("name") == settings["size"]), None)
+        # every object named by name or uuid, each listing asked for side by side
+        plans, template, storages, server_groups = v.parallel(
+            self._plans,
+            lambda: self._find_template(settings["image"]),
+            lambda: self._storages() if attach else [],
+            lambda: self._server_groups() if settings.get("placement_group") else [],
+        )
+        plan = next((p for p in plans if p.get("name") == settings["size"]), None)
         if plan is None:
             raise DbaError(
                 f"There is no UpCloud plan '{settings['size']}'. See objectInfo('vms') for the sizes."
             )
-        template = self._find_template(settings["image"])
+        attached = [_find_one(storages, volume, "title", "UpCloud storage")["uuid"] for volume in attach]
 
         interfaces = [
             {"type": "public", "ip_addresses": {"ip_address": [{"family": "IPv4"}]}},
@@ -534,6 +621,7 @@ class UpCloud(v.Vendor):
                         "tier": plan.get("storage_tier") or DEFAULT_STORAGE_TIER,
                     }
                 ]
+                + [{"action": "attach", "storage": uuid, "type": "disk"} for uuid in attached]
             },
             "networking": {"interfaces": {"interface": interfaces}},
             "login_user": {
@@ -544,10 +632,38 @@ class UpCloud(v.Vendor):
         }
         if settings.get("user_data"):
             server["user_data"] = settings["user_data"]
+        if settings.get("placement_group"):
+            server["server_group"] = _find_one(
+                server_groups, settings["placement_group"], "title", "UpCloud server group"
+            )["uuid"]
+        if rules:
+            server["firewall"] = "on"
         server.update(settings["vendor_settings"])
 
         created = (self.client.post("/server", json={"server": server}) or {}).get("server") or {}
+        if rules:
+            # the rules of a server are set in one batch once it exists
+            self.client.put(
+                f"/server/{created.get('uuid')}/firewall_rule",
+                json={"firewall_rules": {"firewall_rule": rules}},
+            )
         return self._server_details_object(created)
+
+    def _storages(self, labels=None) -> list:
+        return _wrapped(self.client.get("/storage/normal", params=_label_filter(labels)), "storages", "storage")
+
+    @staticmethod
+    def _addresses_vms(obj: dict) -> dict:
+        addresses = (obj.get("properties") or {}).get("ip_addresses") or []
+
+        def first(access):
+            return next(
+                (ip["address"] for ip in addresses
+                 if ip.get("access") == access and ip.get("family", "IPv4") == "IPv4" and ip.get("address")),
+                None,
+            )
+
+        return {"public": first("public"), "private": first("private")}
 
     def _update_vms(self, obj: dict, settings) -> dict:
         server = {}
@@ -620,10 +736,7 @@ class UpCloud(v.Vendor):
         )
 
     def _list_volumes(self, labels=None) -> list:
-        storages = _wrapped(
-            self.client.get("/storage/normal", params=_label_filter(labels)), "storages", "storage"
-        )
-        return [self._storage_object(storage) for storage in storages]
+        return [self._storage_object(storage) for storage in self._storages(labels)]
 
     def _info_volumes(self) -> dict:
         return {
@@ -938,3 +1051,53 @@ class UpCloud(v.Vendor):
         # a second DELETE meanwhile answers 500. The dba task waits it out.
         self.client.delete(f"/object-storage-2/{obj['id']}")
         return {"status": "deleting"}
+
+    # --- placement_groups: server groups ------------------------------------
+
+    def _server_groups(self) -> list:
+        return _wrapped(self.client.get("/server-group"), "server_groups", "server_group")
+
+    @staticmethod
+    def _server_group_object(group: dict) -> dict:
+        servers = group.get("servers")
+        return v.make_object(
+            types.PLACEMENT_GROUPS,
+            group.get("uuid"),
+            group.get("title"),
+            v.STATUS_ACTIVE,
+            None,
+            labels_from_api(group.get("labels")),
+            None,
+            "server-group",
+            policy=group.get("anti_affinity_policy"),
+            servers=_wrapped(group, "servers", "server") if isinstance(servers, dict) else servers,
+        )
+
+    def _list_placement_groups(self) -> list:
+        return [self._server_group_object(group) for group in self._server_groups()]
+
+    def _create_placement_groups(self, settings) -> dict:
+        settings = self.check_create_settings(types.PLACEMENT_GROUPS, settings)
+        group = {
+            "title": settings["name"],
+            "anti_affinity_policy": ANTI_AFFINITY,
+            "labels": {"label": labels_to_api(settings["labels"])},
+        }
+        group.update(settings["vendor_settings"])
+        created = (self.client.post("/server-group", json={"server_group": group}) or {}).get("server_group")
+        return self._server_group_object(created or {})
+
+    def _update_placement_groups(self, obj: dict, settings) -> dict:
+        group = {}
+        if "name" in settings:
+            group["title"] = settings["name"]
+        if "labels" in settings:
+            group["labels"] = {"label": labels_to_api(settings["labels"])}
+        updated = (self.client.patch(f"/server-group/{obj['id']}", json={"server_group": group}) or {}).get(
+            "server_group"
+        )
+        return self._server_group_object(updated) if updated else obj
+
+    def _delete_placement_groups(self, obj: dict) -> dict:
+        self.client.delete(f"/server-group/{obj['id']}")
+        return {"status": "deleted"}

@@ -37,6 +37,10 @@ class BilledObjectError(DbaError):
     """
 
 
+class NotOffered(DbaError):
+    """Something this version, or this target, does not offer."""
+
+
 class SettingError(DbaError):
     """A setting to create an object with that is not valid, naming the settings it is about.
 

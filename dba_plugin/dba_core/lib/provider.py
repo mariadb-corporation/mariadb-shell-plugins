@@ -1,0 +1,718 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""The provisioner: a topology's target as vendor objects, and its nodes
+(dba_plugin/docs/topology-manager-contract.md, section 9.2).
+
+:class:`NodeProvider` is one class over the vendor contract
+(:mod:`.vendor`), not one per vendor: it creates, lists, changes and deletes
+only through :class:`Vendor` methods, and reads what a vendor can do from
+the object types and settings it offers - never from its name. A deployment
+on a cloud vendor is:
+
+* a private network over the target's ``network`` range;
+* a firewall letting SSH and HTTPS in from the target's ``ssh_sources`` and
+  everything from the private range - a firewall object applied to every
+  VM, or each VM's own rules where the vendor has no firewall objects;
+* a placement group spreading the nodes of the database set and of the
+  monitoring across hosts;
+* the design's SSH keys, stored at a vendor that keeps keys (a key the
+  project holds already is used, never stored twice);
+* per node a VM, and a data volume where the group has one.
+
+Every object carries the labels of section 9.2, so that it is found again by
+the deployment's id alone: a plan compares those found with those the file
+asks for, ``apply`` creates what is missing and skips what exists, and
+``destroy`` deletes what carries the label. A VM's data volume outlives the
+VM: deleting a node, or a deployment without ``delete_data``, keeps it, and
+the next node of that name takes it again.
+
+The plan covers vendor objects only; the engine adds the member and
+component changes of the contract's section 6.2.
+"""
+
+# cSpell:ignore mysqlsh MariaDB cloudinit NOPASSWD
+
+import functools
+import ipaddress
+import itertools
+import json
+import re
+from dataclasses import dataclass, field, replace
+from typing import Optional, TypedDict
+
+from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
+from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, quoted
+from dba_plugin.dba_core.lib.topology import catalogue as cat
+from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.lib.topology import validation
+
+# --- Labels (contract section 9.2) --------------------------------------------------
+
+LABEL_PROJECT = vendor_lib.PROJECT_LABEL
+LABEL_DEPLOYMENT = "dba_deployment"
+LABEL_TOPOLOGY = "dba_topology"
+LABEL_TARGET = "dba_target"
+LABEL_SET = "dba_set"
+LABEL_GROUP = "dba_group"
+LABEL_NODE = "dba_node"
+LABEL_COMPONENTS = "dba_components"
+LABEL_DESIGN = "dba_design"
+# The labels the provisioner owns: those it sets, and replaces on a relabel.
+LABELS = (LABEL_DEPLOYMENT, LABEL_TOPOLOGY, LABEL_TARGET, LABEL_SET, LABEL_GROUP, LABEL_NODE,
+          LABEL_COMPONENTS, LABEL_DESIGN)
+
+# --- What a vendor can do for a deployment --------------------------------------------
+
+CAP_FIREWALLS = "firewalls"            # traffic to the nodes is filtered
+CAP_HOST_SPREADING = "host_spreading"  # nodes run on different hosts
+CAP_VOLUMES = "volumes"                # data volumes that outlive a VM
+CAP_SSH_KEY_STORE = "ssh_key_store"    # SSH keys are stored, and named on a VM
+
+# --- Changes -------------------------------------------------------------------------
+
+OP_CREATE = "create"
+OP_DELETE = "delete"
+OP_REPLACE = "replace"    # delete and create, for what cannot change in place
+OP_RESIZE = "resize"      # a volume grows
+OP_UPDATE = "update"      # a firewall's rules change
+OP_RELABEL = "relabel"    # the labels change: the design revision, the components of a node
+_CHANGES_IN_PLACE = (OP_RESIZE, OP_UPDATE, OP_RELABEL)
+
+# The types a deployment is made of, in the order they are created: each
+# names those before it. They are deleted in the reverse order.
+ORDER = (types.NETWORKING, types.FIREWALLS, types.PLACEMENT_GROUPS, types.SSH_KEYS, types.VOLUMES, types.VMS)
+# The types that cost money while they exist.
+BILLED = frozenset({types.VMS, types.VOLUMES})
+
+# The user every node gets, with the design's SSH keys and sudo: the account
+# node access logs in with, whatever the vendor's own login user is.
+ADMIN_USER = "dba"
+# The ports the target's ssh_sources may reach: SSH, and HTTPS on what serves it.
+PUBLIC_PORTS = (("22", "SSH"), ("443", "HTTPS"))
+ALL_PORTS = "1-65535"
+
+DATA_VOLUME_SUFFIX = "-data"
+
+_INDEX = re.compile(r"-(\d+)$")
+
+
+class Node(TypedDict):
+    """A node of a deployment, as the engine and the status see it."""
+
+    name: str
+    id: str
+    group: Optional[str]
+    index: Optional[int]
+    set: Optional[str]
+    components: list
+    private_address: Optional[str]
+    public_address: Optional[str]
+    state: str
+    labels: dict
+
+
+@dataclass(frozen=True)
+class Change:
+    """One change of a vendor object.
+
+    ``settings`` are what the vendor is given: the create settings of a
+    create or a replace, the settings that change otherwise. ``object_id``
+    names the object a delete, replace, resize, update or relabel works on.
+    """
+
+    op: str
+    object_type: str
+    name: str
+    settings: dict
+    reason: str
+    group: Optional[str] = None
+    node: Optional[str] = None
+    object_id: Optional[str] = None
+
+    @property
+    def billed(self) -> bool:
+        """Whether the change creates, deletes or grows an object that costs money."""
+        return self.object_type in BILLED and self.op != OP_RELABEL
+
+    def as_dict(self) -> dict:
+        """The change as a plan reports it, without the settings."""
+        answer = {"op": self.op, "what": self.object_type, "name": self.name, "billed": self.billed,
+                  "reason": self.reason}
+        answer.update((key, value) for key, value in (("group", self.group), ("node", self.node)) if value)
+        return answer
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What the provisioner would do: ``changes``, and ``not_applied``, the
+    differences it leaves alone on purpose, each ``{what, name, message}``."""
+
+    changes: list
+    not_applied: list = field(default_factory=list)
+
+    @property
+    def billed(self) -> bool:
+        """Whether a change creates or deletes an object that costs money."""
+        return any(change.billed for change in self.changes)
+
+
+@dataclass(frozen=True)
+class _Offer:
+    """What a vendor offers a deployment, read once per call."""
+
+    capabilities: frozenset
+    vm_fields: dict
+    firewall_objects: bool
+
+
+def node_index(name) -> Optional[int]:
+    """The index a node name ends in, or None."""
+    found = _INDEX.search(str(name or ""))
+    return int(found.group(1)) if found else None
+
+
+def _singular(object_type: str) -> str:
+    """An object type as a message names one object of it: vms - vm, ssh_keys - ssh key."""
+    return object_type.rstrip("s").replace("_", " ")
+
+
+def _not_applied(what: str, name: str, message: str) -> dict:
+    return {"what": what, "name": name, "message": message}
+
+
+def _rule_key(rule: dict) -> tuple:
+    """A firewall rule in one spelling, whatever the vendor made of its addresses."""
+
+    def networks(ips):
+        try:
+            return tuple(sorted(str(ipaddress.ip_network(str(ip), strict=False)) for ip in ips or ()))
+        except ValueError:
+            return tuple(sorted(str(ip) for ip in ips or ()))
+
+    return (
+        str(rule.get("direction") or "in"),
+        str(rule.get("protocol") or ""),
+        None if rule.get("port") in (None, "") else str(rule["port"]),
+        networks(rule.get("source_ips")),
+        networks(rule.get("destination_ips")),
+    )
+
+
+def _same_rules(current, wanted) -> bool:
+    return sorted(map(_rule_key, current or ())) == sorted(map(_rule_key, wanted or ()))
+
+
+def _key_material(public_key) -> str:
+    """A public key without its comment: its type and its base64 blob."""
+    return " ".join(str(public_key or "").split()[:2])
+
+
+def cloud_config(public_keys) -> str:
+    """The cloud-init user data of every node: the admin user, with the
+    design's SSH keys and sudo without a password. Everything else is done
+    over node access, in steps that can be repeated."""
+    config = {
+        "users": [
+            "default",
+            {
+                "name": ADMIN_USER,
+                "shell": "/bin/bash",
+                "groups": ["sudo"],
+                "sudo": "ALL=(ALL) NOPASSWD:ALL",
+                "lock_passwd": True,
+                "ssh_authorized_keys": list(public_keys),
+            },
+        ],
+    }
+    # JSON is YAML, so cloud-init reads it as it is
+    return "#cloud-config\n" + json.dumps(config, indent=2) + "\n"
+
+
+def firewall_rules(spec: dict) -> list:
+    """The firewall rules of every node of a target: SSH and HTTPS from its
+    ssh_sources, and everything from its private network."""
+    sources = list(spec["ssh_sources"])
+    private = {"direction": "in", "source_ips": [spec["network"]], "description": "The private network"}
+    return (
+        [{"direction": "in", "protocol": "tcp", "port": port, "source_ips": sources, "description": what}
+         for port, what in PUBLIC_PORTS]
+        + [{**private, "protocol": protocol, "port": ALL_PORTS} for protocol in ("tcp", "udp")]
+        + [{**private, "protocol": "icmp"}]
+    )
+
+
+class NodeProvider:
+    """A deployment's vendor objects and nodes, over the vendor contract.
+
+    Args:
+        vendor (Vendor): The vendor, opened with the target's project and its
+            API key; closed by its owner, not here.
+        deployment_id (str): The deployment's id, its ``dba_deployment`` label.
+    """
+
+    def __init__(self, vendor, deployment_id: str):
+        if not isinstance(deployment_id, str) or not deployment_id:
+            raise DbaError("A deployment needs its id.")
+        self.vendor = vendor
+        self.deployment_id = deployment_id
+
+    # --- What the vendor can do -------------------------------------------------
+
+    def _offer(self) -> _Offer:
+        """What the vendor offers, read from the types it creates and the
+        settings of its VMs.
+
+        Raises:
+            NotOffered: The vendor creates no VMs.
+        """
+        creatable = {entry["object_type"] for entry in self.vendor.object_support()
+                     if "create" in entry["operations"]}
+        if types.VMS not in creatable:
+            raise NotOffered(f"{self.vendor.display_name} creates no VMs, so it cannot host the nodes of a "
+                             "topology.")
+        vm_fields = self.vendor.fields(types.VMS)
+        firewall_objects = types.FIREWALLS in creatable and "firewalls" in vm_fields
+        found = set()
+        if firewall_objects or "firewall_rules" in vm_fields:
+            found.add(CAP_FIREWALLS)
+        if types.PLACEMENT_GROUPS in creatable and "placement_group" in vm_fields:
+            found.add(CAP_HOST_SPREADING)
+        if types.VOLUMES in creatable and "volumes" in vm_fields:
+            found.add(CAP_VOLUMES)
+        if types.SSH_KEYS in creatable:
+            found.add(CAP_SSH_KEY_STORE)
+        return _Offer(frozenset(found), vm_fields, firewall_objects)
+
+    def capabilities(self) -> frozenset:
+        """What the vendor offers a deployment: ``firewalls``,
+        ``host_spreading``, ``volumes`` and ``ssh_key_store``.
+
+        Raises:
+            NotOffered: The vendor creates no VMs.
+        """
+        return self._offer().capabilities
+
+    # --- What exists ------------------------------------------------------------------
+
+    def _listing(self, all_keys: bool = False) -> tuple:
+        """The deployment's objects by type, as :meth:`resources` answers them,
+        and with ``all_keys`` every SSH key of the project too - asked for in
+        the same listing, not twice."""
+        labels = {LABEL_DEPLOYMENT: self.deployment_id}
+        supported = self.vendor.object_types()
+        listed = [object_type for object_type in ORDER if object_type in supported]
+        unfiltered = types.SSH_KEYS if all_keys else None
+        answers = vendor_lib.parallel(*[
+            functools.partial(self.vendor.list_objects, object_type, None if object_type == unfiltered else labels)
+            for object_type in listed
+        ])
+        found, keys = {}, []
+        for object_type, objects in zip(listed, answers):
+            if object_type == unfiltered:
+                keys = objects
+                objects = [obj for obj in objects if vendor_lib.matches_tags(obj, labels)]
+            if objects:
+                found[object_type] = [{**obj, "node": obj["labels"].get(LABEL_NODE)} for obj in objects]
+        return found, keys
+
+    def resources(self) -> dict:
+        """Every object carrying the deployment's label, by type: each as
+        the vendor contract makes objects, with ``node`` set on those that
+        belong to one. Types the deployment has none of are left out."""
+        return self._listing()[0]
+
+    def nodes(self) -> list:
+        """The deployment's nodes, by group and index: its VMs, as :class:`Node`."""
+        vms = self.vendor.list_objects(types.VMS, {LABEL_DEPLOYMENT: self.deployment_id})
+        # a listing may leave the private address out: the status of a
+        # ready VM tells it, asked for side by side
+        lacking = [vm for vm in vms if vm["state"] == vendor_lib.STATE_READY
+                   and self.vendor.addresses(types.VMS, vm)["private"] is None]
+        details = dict(zip((vm["id"] for vm in lacking),
+                           vendor_lib.parallel(*[functools.partial(self._details, vm) for vm in lacking])))
+        nodes = [self._node(vm, details.get(vm["id"], vm)) for vm in vms]
+        return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
+
+    def _details(self, vm: dict) -> dict:
+        try:
+            return self.vendor.current_status(types.VMS, vm)
+        except vendor_lib.ObjectNotFound:
+            return vm
+
+    def _node(self, vm: dict, details: dict) -> Node:
+        addresses = self.vendor.addresses(types.VMS, details)
+        labels = vm["labels"]
+        name = labels.get(LABEL_NODE) or vm["name"]
+        return Node(
+            name=name,
+            id=vm["id"],
+            group=labels.get(LABEL_GROUP),
+            index=node_index(name),
+            set=labels.get(LABEL_SET) or None,
+            components=[c for c in str(labels.get(LABEL_COMPONENTS) or "").split(".") if c],
+            private_address=addresses["private"],
+            public_address=addresses["public"],
+            state=vm["state"],
+            labels=labels,
+        )
+
+    def access(self, node: Node):
+        """Node access to a node. Comes with ``SshAccess`` (contract section 11, item 2).
+
+        Raises:
+            NotOffered: Always, in this version.
+        """
+        raise NotOffered(f"Reaching the node `{node['name']}` is not available in this version yet: node "
+                         "access comes with the topology engine.")
+
+    # --- The plan -----------------------------------------------------------------------
+
+    def plan(self, document: dict, target: str, remove_nodes=None) -> Plan:
+        """What creates, changes and deletes the vendor objects of a file's
+        target, compared with those carrying the deployment's label.
+
+        Args:
+            document (dict): The topology document.
+            target (str): The target, on this provider's vendor.
+            remove_nodes (list): Node names to remove where a group's count
+                went down; the highest indexes without them.
+
+        Raises:
+            DbaError: The document cannot be deployed to the target, or
+                ``remove_nodes`` does not match the counts.
+            NotOffered: The vendor creates no VMs.
+        """
+        self._check_target(document, target)
+        offer = self._offer()
+        existing, keys = self._listing(all_keys=CAP_SSH_KEY_STORE in offer.capabilities)
+        not_applied = []
+        wanted = self._wanted(document, target, offer, existing, keys, remove_nodes or [], not_applied)
+        return Plan(self._diff(wanted, existing, not_applied), not_applied)
+
+    def _check_target(self, document: dict, target: str) -> None:
+        if target not in as_dict(document.get("targets")):
+            raise DbaError(f"The topology `{document.get('name')}` has no target `{target}`.")
+        errors = [f["message"] for f in validation.blocking(validation.validate(document), target)]
+        if errors:
+            raise DbaError(f"The target `{target}` cannot be deployed: " + " ".join(errors[:3])
+                           + (f" ({len(errors) - 3} more.)" if len(errors) > 3 else ""))
+        vendor = document["targets"][target].get("vendor")
+        if vendor != self.vendor.name:
+            raise DbaError(f"The target `{target}` is on `{vendor}`, not on `{self.vendor.name}`.")
+        if not cat.VENDORS.get(vendor, {}).get("image"):
+            raise NotOffered(f"Deploying to `{vendor}` is not available in this version: it names no image to "
+                             "create nodes from.")
+
+    def _wanted(self, document, target, offer, existing, keys, remove_nodes, not_applied) -> list:
+        """The objects the file asks for, as the changes creating them, in
+        the order they are created."""
+        capabilities = offer.capabilities
+        design = document["design"]
+        spec = document["targets"][target]
+        prefix = f"{document['name']}-{target}"
+        labels = {LABEL_DEPLOYMENT: self.deployment_id, LABEL_TOPOLOGY: document["name"], LABEL_TARGET: target,
+                  LABEL_DESIGN: doc_lib.design_revision(document, target)}
+        if spec.get("project"):
+            labels[LABEL_PROJECT] = spec["project"]
+        vendor = self.vendor.display_name
+
+        wanted = [Change(OP_CREATE, types.NETWORKING, prefix, {"name": prefix, "ip_range": spec["network"],
+                                                               "location": spec["location"], "labels": labels},
+                         "The deployment's private network.")]
+        public_keys = as_dict(design.get("ssh_keys"))
+        vm_common = {"location": spec["location"], "image": cat.VENDORS[self.vendor.name]["image"],
+                     "networks": [prefix], "user_data": cloud_config(public_keys.values())}
+
+        rules = firewall_rules(spec)
+        if offer.firewall_objects:
+            wanted.append(Change(OP_CREATE, types.FIREWALLS, prefix, {"name": prefix, "rules": rules, "labels": labels},
+                                 f"Lets SSH and HTTPS in from {', '.join(spec['ssh_sources'])}, and the private "
+                                 "network."))
+            vm_common["firewalls"] = [prefix]
+        elif CAP_FIREWALLS in capabilities:
+            vm_common["firewall_rules"] = rules
+        else:
+            not_applied.append(_not_applied("firewall", prefix, f"{vendor} cannot filter the traffic to the nodes: "
+                                            "every port they listen on is reachable."))
+
+        spreading = CAP_HOST_SPREADING in capabilities
+        if spreading:
+            wanted.append(Change(OP_CREATE, types.PLACEMENT_GROUPS, prefix, {"name": prefix, "labels": labels},
+                                 "Runs the database nodes on different hosts."))
+        else:
+            not_applied.append(_not_applied("placement_group", prefix, f"{vendor} cannot spread the nodes across "
+                                            "hosts: one host failing may stop several."))
+
+        if CAP_SSH_KEY_STORE in capabilities:
+            vm_common["ssh_keys"], stored = self._ssh_keys(public_keys, keys, prefix, labels)
+            wanted += stored
+        else:
+            vm_common["ssh_keys"] = list(public_keys.values())
+
+        existing_vms = existing.get(types.VMS, [])
+        unknown = sorted(set(remove_nodes) - {vm["name"] for vm in existing_vms})
+        if unknown:
+            raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
+
+        for group, details in design["groups"].items():
+            target_group = as_dict(as_dict(spec.get("groups")).get(group))
+            count = target_group.get("count", details["count"])
+            have = sorted(index for index in (node_index(vm["name"]) for vm in existing_vms
+                                              if vm["labels"].get(LABEL_GROUP) == group) if index is not None)
+            components = list(details.get("components") or [])
+            spread = spreading and (details.get("set") or cat.MONITORING in components)
+            volume = target_group.get("volume")
+            if volume and CAP_VOLUMES not in capabilities:
+                not_applied.append(_not_applied("volume", f"{prefix}-{group}", (
+                    f"{vendor} has no volumes for the nodes: the data of the group `{group}` lives on the disk of "
+                    "each VM, and goes with it.")))
+                volume = None
+            reason = (f"A node of the group `{group}`." if not have else
+                      f"The group `{group}` has {len(have)} nodes and the file asks for {count}.")
+
+            for index in self._indexes(group, f"{prefix}-{group}", count, have, remove_nodes):
+                node = f"{prefix}-{group}-{index}"
+                node_labels = {**labels, LABEL_GROUP: group, LABEL_NODE: node,
+                               LABEL_COMPONENTS: ".".join(components)}
+                if details.get("set"):
+                    node_labels[LABEL_SET] = details["set"]
+                settings = {**vm_common, "name": node, "size": target_group["size"], "labels": node_labels}
+                if spread:
+                    settings["placement_group"] = prefix
+                if volume:
+                    data = node + DATA_VOLUME_SUFFIX
+                    settings["volumes"] = [data]
+                    wanted.append(Change(OP_CREATE, types.VOLUMES, data,
+                                         {"name": data, "size_gb": volume, "location": spec["location"],
+                                          "labels": node_labels},
+                                         f"The data volume of {node}.", group, node))
+                wanted.append(Change(OP_CREATE, types.VMS, node, settings, reason, group, node))
+        return wanted
+
+    def _ssh_keys(self, public_keys: dict, held_keys: list, prefix: str, labels: dict) -> tuple:
+        """What a VM names as its SSH keys, and the keys to store for it.
+
+        A key the project holds already is named as it is there - a vendor
+        may refuse to store one key twice - and the others are stored for
+        the deployment.
+        """
+        held = {}
+        for obj in held_keys:
+            material = _key_material((obj.get("properties") or {}).get("public_key"))
+            # a key of this deployment's wins over another's with the same material
+            if material and (material not in held or obj["labels"].get(LABEL_DEPLOYMENT) == self.deployment_id):
+                held[material] = obj
+        names, stored, storing = [], [], {}
+        for key_name, public_key in public_keys.items():
+            material = _key_material(public_key)
+            obj = held.get(material)
+            if obj is not None and obj["labels"].get(LABEL_DEPLOYMENT) != self.deployment_id:
+                names.append(obj["name"])
+                continue
+            if material in storing:
+                # the design names one key twice: it is stored once
+                continue
+            name = obj["name"] if obj is not None else f"{prefix}-{key_name}"
+            storing[material] = name
+            names.append(name)
+            stored.append(Change(OP_CREATE, types.SSH_KEYS, name,
+                                 {"name": name, "public_key": public_key, "labels": labels},
+                                 f"The SSH key `{key_name}` of the design."))
+        return names, stored
+
+    @staticmethod
+    def _indexes(group: str, prefix: str, count: int, have: list, remove_nodes) -> list:
+        """The indexes a group's nodes have once the plan is applied.
+
+        Nodes are removed by name where ``remove_nodes`` names them - exactly
+        as many as the count went down by - else the highest indexes; new
+        nodes take the lowest free indexes.
+        """
+        named = sorted(index for index in have if f"{prefix}-{index}" in remove_nodes)
+        if named and len(have) - len(named) != count:
+            raise DbaError(f"The group `{group}` goes from {len(have)} nodes to {count}: `remove_nodes` must name "
+                           f"{max(len(have) - count, 0)} of them, not {len(named)}.")
+        keep = [index for index in have if index not in named][:count]
+        free = (index for index in range(1, count + len(have) + 1) if index not in have)
+        while len(keep) < count:
+            keep.append(next(free))
+        return sorted(keep)
+
+    @staticmethod
+    def _diff(wanted: list, existing: dict, not_applied: list) -> list:
+        """The changes that make what exists what the file asks for."""
+        found = {(object_type, obj["name"]): obj for object_type, objects in existing.items() for obj in objects}
+        changes, replaced = [], set()
+
+        def change(item, op, settings, reason, obj):
+            changes.append(replace(item, op=op, settings=settings, reason=reason, object_id=obj["id"]))
+
+        for item in wanted:
+            obj = found.get((item.object_type, item.name))
+            if obj is None:
+                if (item.object_type == types.VOLUMES and (types.VMS, item.node) in found
+                        and item.node not in replaced):
+                    # a volume added to a node that exists is attached to it at
+                    # once, and goes where the VM is
+                    settings = {key: value for key, value in item.settings.items() if key != "location"}
+                    settings["vm"] = item.node
+                    item = replace(item, settings=settings)
+                changes.append(item)
+                continue
+            if item.object_type == types.VMS:
+                size = vendor_lib.current_value(obj, "size")
+                if size is not None and size != item.settings["size"]:
+                    replaced.add(item.name)
+                    change(item, OP_REPLACE, item.settings,
+                           f"{item.name} is a {size} and the file asks for a {item.settings['size']}: it is "
+                           "deleted and created again, its data volume kept.", obj)
+                    continue
+            if item.object_type == types.VOLUMES:
+                size = vendor_lib.current_value(obj, "size_gb")
+                if size is not None and size < item.settings["size_gb"]:
+                    change(item, OP_RESIZE, {"size_gb": item.settings["size_gb"]},
+                           f"{item.name} grows from {size} GB to {item.settings['size_gb']} GB.", obj)
+                elif size is not None and size > item.settings["size_gb"]:
+                    not_applied.append(_not_applied("volume", item.name, (
+                        f"{item.name} has {size} GB and the file asks for {item.settings['size_gb']} GB: a volume "
+                        "does not shrink.")))
+            if item.object_type == types.FIREWALLS and not _same_rules(
+                    (obj.get("properties") or {}).get("rules"), item.settings["rules"]):
+                change(item, OP_UPDATE, {"rules": item.settings["rules"]},
+                       f"The rules of {item.name} follow the target's ssh_sources and network.", obj)
+            labels = item.settings["labels"]
+            if {key: obj["labels"].get(key) for key in LABELS} != {key: labels.get(key) for key in LABELS}:
+                kept = {key: value for key, value in obj["labels"].items() if key not in LABELS}
+                change(item, OP_RELABEL, {"labels": {**kept, **labels}},
+                       f"{item.name} is labelled with the design applied.", obj)
+
+        names = {(item.object_type, item.name) for item in wanted}
+        for object_type in reversed(ORDER):
+            for obj in existing.get(object_type, []):
+                if (object_type, obj["name"]) in names:
+                    continue
+                if object_type == types.VOLUMES:
+                    not_applied.append(_not_applied("volume", obj["name"], (
+                        f"{obj['name']} is kept with its data: a node it belonged to is gone, or its group has no "
+                        "volume any more. dba.delete_deployment with delete_data deletes it.")))
+                    continue
+                changes.append(Change(OP_DELETE, object_type, obj["name"], {},
+                                      f"The file no longer asks for {obj['name']}.",
+                                      obj["labels"].get(LABEL_GROUP), obj["labels"].get(LABEL_NODE), obj["id"]))
+        return changes
+
+    # --- Applying a plan ----------------------------------------------------------------
+
+    def apply(self, changes: list, task) -> None:
+        """Makes the changes of a plan, and waits for the VMs created to be
+        ready. Safe to repeat: what a create would make and exists is
+        skipped, what a delete would delete and is gone too.
+
+        The order is the one the vendor needs: the objects a VM names first,
+        a VM replaced deleted before it is created again, deletions of VMs
+        before those of what they named. The changes of one step - the VMs
+        to create, the objects of one type to delete - are made side by side.
+
+        Args:
+            changes (list): The plan's changes.
+            task: The task the work runs in: its messages report each change.
+
+        Raises:
+            DbaError: A vendor refused a change; what was done stays done,
+                and applying the plan again completes it.
+        """
+        existing, _ = self._listing()
+        names = {(t, obj["name"]) for t, objects in existing.items() for obj in objects}
+        by_id = {(t, obj["id"]): obj for t, objects in existing.items() for obj in objects}
+        created = []
+        for _, step in itertools.groupby(sorted(changes, key=self._step), key=self._step):
+            # the changes of one object - a firewall's rules and its labels,
+            # a volume's size and its labels - are made one after the other:
+            # a vendor refuses a change to an object another one still works on
+            per_object = {}
+            for change in step:
+                current = by_id.get((change.object_type, change.object_id))
+                if change.op in (OP_CREATE, OP_REPLACE) and current is None:
+                    # exists already: created by an earlier run of the same plan
+                    if (change.object_type, change.name) in names:
+                        continue
+                elif current is None:
+                    continue  # gone already
+                verb = {OP_CREATE: "Creating", OP_REPLACE: "Replacing", OP_DELETE: "Deleting"}.get(
+                    change.op, "Changing")
+                task.message(f"{verb} the {_singular(change.object_type)} {change.name}."
+                             + (f" {change.reason}" if change.op in _CHANGES_IN_PLACE else ""))
+                key = (change.object_type, change.object_id or change.name)
+                per_object.setdefault(key, []).append((change, current))
+            work = [functools.partial(self._apply_all, pending) for pending in per_object.values()]
+            created += [obj for obj in vendor_lib.parallel(*work) if obj and obj["object_type"] == types.VMS]
+        for obj in created:
+            operations.wait_ready(task, self.vendor, types.VMS, f"The VM {obj['name']}", obj,
+                                  operations.CREATE_TIMEOUT)
+
+    def _apply_all(self, pending: list) -> Optional[dict]:
+        """Makes the changes of one object in turn; returns the object one created."""
+        created = None
+        for change, current in pending:
+            created = self._apply_one(change, current) or created
+        return created
+
+    def _apply_one(self, change: Change, current: Optional[dict]) -> Optional[dict]:
+        """Makes one change; returns the object it created."""
+        if change.op in (OP_DELETE, OP_REPLACE) and current is not None:
+            self.vendor.delete_found(change.object_type, current)
+        if change.op in (OP_CREATE, OP_REPLACE):
+            return self.vendor.create_object(change.object_type, change.settings)
+        if change.op in _CHANGES_IN_PLACE:
+            self.vendor.update_found(change.object_type, current, change.settings)
+        return None
+
+    @staticmethod
+    def _step(change: Change) -> tuple:
+        """Where a change goes in the order :meth:`apply` makes them in."""
+        position = ORDER.index(change.object_type) if change.object_type in ORDER else len(ORDER)
+        if change.op == OP_DELETE:
+            return (2, -position)
+        if change.op in _CHANGES_IN_PLACE:
+            return (1, position)
+        return (0, position)
+
+    # --- Deleting a deployment -----------------------------------------------------------
+
+    def destroy(self, task, *, keep_volumes: bool = True) -> None:
+        """Deletes every object carrying the deployment's label: the VMs
+        first, the network last, the objects of one type side by side. Kept
+        volumes keep their labels, so that a later deploy of the target
+        takes them again and a later destroy without ``keep_volumes``
+        deletes them.
+
+        Raises:
+            DbaError: A vendor refused a deletion; destroying again goes on.
+        """
+        existing = self.resources()
+        for object_type in reversed(ORDER):
+            if object_type == types.VOLUMES and keep_volumes:
+                continue
+            objects = existing.get(object_type, [])
+            for obj in objects:
+                task.message(f"Deleting the {_singular(object_type)} {obj['name']}.")
+            vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in objects])
+
+    def _delete(self, object_type: str, obj: dict) -> None:
+        try:
+            self.vendor.delete_found(object_type, obj)
+        except vendor_lib.ObjectNotFound:
+            pass

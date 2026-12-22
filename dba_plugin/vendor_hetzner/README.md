@@ -31,6 +31,7 @@ projects do not fall back on it.
 | `load_balancers` | load_balancer | info, list, status, create, update, delete  |
 | `dns`            | zone          | info, list, status, create, update, delete  |
 | `ssh_keys`       | ssh_key       | list, status, create, update, delete        |
+| `placement_groups` | placement_group | list, status, create, update, delete    |
 
 Object storage is not supported because it is S3-only and not part of the
 Cloud API. Hetzner offers no managed MariaDB services.
@@ -65,11 +66,16 @@ action is returned in the object's properties.
   network when one is given.
 - `dns`: `ttl` and `records` (`{name, type, value, ttl}`) are optional.
   Records of the same name and type become one RRSet.
-- `ssh_keys`: `public_key` is required.
+- `ssh_keys`: `public_key` is required. A listed key reports its
+  `public_key`, so that a key the project holds is found by its material.
+- `placement_groups`: the name only; a group is of Hetzner's one type,
+  `spread`: each of its servers runs on another host. A VM joins one with
+  its `placement_group` setting.
 
 ## Updates
 
-Every type's `name` and `labels` can change, except a DNS zone's name. New labels
+Every type's `name` and `labels` can change, except a DNS zone's name. A
+firewall's `rules` can change too: the rules given replace its rules. New labels
 replace the object's. A volume's `size_gb` only grows, also while attached; grow its
 filesystem yourself afterwards (`resize2fs`, `xfs_growfs`). A DNS zone's `ttl` changes
 for primary zones. The resize and TTL actions are waited for.

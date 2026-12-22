@@ -88,7 +88,7 @@ def test_the_vendor_is_registered_with_its_object_support():
     assert Hetzner.native_projects is True
     assert Hetzner.feature_sets == (types.CORE_COMPUTE,)
     assert Hetzner.object_types() == [
-        "vms", "volumes", "networking", "firewalls", "load_balancers", "dns", "ssh_keys",
+        "vms", "volumes", "networking", "firewalls", "load_balancers", "dns", "ssh_keys", "placement_groups",
     ]
 
     support = {entry["object_type"]: entry["operations"] for entry in Hetzner.object_support()}
@@ -312,8 +312,8 @@ def test_the_vm_settings_are_described_as_the_console_shows_them(vendor, mock_ap
     assert [c["value"] for c in settings["volumes"]["choices"]] == ["data1", "data2"]
     assert [c["value"] for c in settings["firewalls"]["choices"]] == ["mariadb"]
     assert settings["placement_group"]["choices"] == [
-        {"value": "galera-spread", "caption": "galera-spread", "description": None,
-         "details": {"id": 4, "type": "spread"}}
+        {"value": "galera-spread", "caption": "galera-spread", "description": "spread",
+         "details": {"id": "4", "location": None, "status": "active", "state": "ready", "labels": {}}}
     ]
 
     assert settings["name"]["is_updatable"] and settings["labels"]["is_updatable"]
@@ -790,6 +790,59 @@ def test_firewall_info():
     assert Hetzner(api_key=TOKEN).object_info("firewalls")["directions"] == ["in", "out"]
 
 
+def test_new_rules_replace_a_firewalls_rules(vendor, mock_api):
+    mock_api.add("GET", "/v1/firewalls", json=_page("firewalls", [_firewall(7, "mariadb")]))
+    mock_api.add(
+        "POST", "/v1/firewalls/7/actions/set_rules", status=201,
+        json={"actions": [{"id": 80, "command": "set_firewall_rules", "status": "success", "progress": 100}]},
+    )
+    updated = vendor.update_object("firewalls", "mariadb", {"rules": [
+        {"protocol": "tcp", "port": "22", "source_ips": ["203.0.113.0/28"], "description": "SSH"}]})
+    [request] = mock_api.requests_to("POST", "/v1/firewalls/7/actions/set_rules")
+    assert request["json"] == {"rules": [
+        {"direction": "in", "protocol": "tcp", "port": "22", "source_ips": ["203.0.113.0/28"], "description": "SSH"}]}
+    assert updated["properties"]["rules"] == request["json"]["rules"]
+    assert updated["properties"]["actions"][0]["command"] == "set_firewall_rules"
+    assert not mock_api.requests_to("PUT", "/v1/firewalls/7"), "no name or labels to change"
+    # Hetzner takes CIDR ranges only: a single address becomes one
+    vendor.update_object("firewalls", "mariadb", {"rules": [
+        {"protocol": "tcp", "port": "22", "source_ips": ["203.0.113.5", "2001:db8::1"]}]})
+    request = mock_api.requests_to("POST", "/v1/firewalls/7/actions/set_rules")[-1]
+    assert request["json"]["rules"][0]["source_ips"] == ["203.0.113.5/32", "2001:db8::1/128"]
+    with pytest.raises(DbaError, match="needs source_ips"):
+        vendor.update_object("firewalls", "mariadb", {"rules": [{"protocol": "tcp", "port": "22"}]})
+
+
+# --- placement_groups -------------------------------------------------------------
+
+
+def test_a_spread_placement_group_is_created_listed_and_deleted(vendor, mock_api):
+    group = {"id": 31, "name": "shop-test", "type": "spread", "servers": [1, 2], "labels": {"dba_deployment": "dp-1"},
+             "created": "2026-10-01T10:00:00Z"}
+    mock_api.add("POST", "/v1/placement_groups", status=201, json={"placement_group": group, "action": None})
+    mock_api.add("GET", "/v1/placement_groups", json=_page("placement_groups", [group]))
+    mock_api.add("PUT", "/v1/placement_groups/31", json={"placement_group": {**group, "labels": {}}})
+    mock_api.add("DELETE", "/v1/placement_groups/31", status=204)
+
+    created = vendor.create_object("placement_groups", {"name": "shop-test", "labels": {"dba_deployment": "dp-1"}})
+    assert mock_api.requests_to("POST", "/v1/placement_groups")[0]["json"] == {
+        "name": "shop-test", "type": "spread", "labels": {"dba_deployment": "dp-1"}}
+    assert created["properties"] == {"policy": "spread", "servers": [1, 2]}
+
+    [listed] = vendor.list_objects("placement_groups", {"dba_deployment": "dp-1"})
+    assert listed == created
+    assert mock_api.requests_to("GET", "/v1/placement_groups")[0]["params"]["label_selector"] == "dba_deployment=dp-1"
+    assert vendor.update_object("placement_groups", "shop-test", {"labels": {}})["labels"] == {}
+    assert vendor.delete_object("placement_groups", "shop-test")["result"] == {"status": "deleted"}
+
+
+def test_a_vms_addresses():
+    server = hetzner._server(_server(1, "db1"))
+    assert Hetzner(api_key=TOKEN).addresses("vms", server) == {"public": "192.0.2.10", "private": "10.0.0.2"}
+    bare = hetzner._server({**_server(2, "db2"), "public_net": {}, "private_net": []})
+    assert Hetzner(api_key=TOKEN).addresses("vms", bare) == {"public": None, "private": None}
+
+
 # --- load_balancers -------------------------------------------------------------
 
 
@@ -957,7 +1010,8 @@ def test_an_ssh_key_is_created_listed_and_deleted(vendor, mock_api):
 
     created = vendor.create_object("ssh_keys", {"name": "admin", "public_key": " ssh-ed25519 AAAA admin\n"})
     assert mock_api.requests_to("POST", "/v1/ssh_keys")[0]["json"] == {"name": "admin", "public_key": "ssh-ed25519 AAAA admin"}
-    assert created["properties"] == {"fingerprint": "b7:2f:30"}
+    # the public key, so that a key the project holds is found by its material
+    assert created["properties"] == {"fingerprint": "b7:2f:30", "public_key": "ssh-ed25519 AAAA admin"}
 
     assert vendor.list_objects("ssh_keys")[0]["name"] == "admin"
     assert vendor.delete_object("ssh_keys", "admin")["result"] == {"status": "deleted"}

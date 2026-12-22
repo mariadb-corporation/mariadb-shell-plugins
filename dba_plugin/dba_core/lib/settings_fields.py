@@ -188,6 +188,40 @@ SIZE_COLUMNS = [
     {"key": "prices.monthly", "caption": "Price / mo"},
 ]
 
+# The keys of a firewall rule, as a firewall's rules and a VM's own rules take it.
+_FIREWALL_RULE_FIELDS = {
+    "direction": field(
+        "Direction",
+        "in for incoming, out for outgoing traffic.",
+        choices=["in", "out"],
+        strict=True,
+        default="in",
+    ),
+    "protocol": field(
+        "Protocol",
+        "The protocol the rule is for.",
+        choices_from={"info": "protocols"},
+        strict=True,
+        required=True,
+    ),
+    "port": field(
+        "Port", "The port or port range, for tcp and udp.", format=FORMAT_PORT
+    ),
+    "source_ips": field(
+        "Source addresses",
+        "The IP addresses or CIDR ranges an incoming rule allows.",
+        LIST,
+        format=FORMAT_IP_OR_CIDR,
+    ),
+    "destination_ips": field(
+        "Destination addresses",
+        "The IP addresses or CIDR ranges an outgoing rule allows.",
+        LIST,
+        format=FORMAT_IP_OR_CIDR,
+    ),
+    "description": field("Description", "What the rule is for."),
+}
+
 COMMON_FIELDS = {
     "name": field("Name", "The object's name. Required.", min_length=1, group="general"),
     "labels": field(
@@ -322,6 +356,33 @@ FIELDS = {
             choices_from={"objects": types.FIREWALLS},
             display={"style": "checkboxes"},
         ),
+        "firewall_rules": field(
+            "Firewall rules",
+            "The VM's own firewall rules, where the vendor has no firewalls to apply: "
+            "{direction, protocol, port, source_ips | destination_ips, description}. "
+            "They let through only what they allow in each direction they name.",
+            OBJECT_LIST,
+            group="security",
+            advanced=True,
+            item_fields=_FIREWALL_RULE_FIELDS,
+        ),
+        "volumes": field(
+            "Volumes",
+            "The names or ids of the volumes to attach, in the VM's location.",
+            LIST,
+            group="storage",
+            choices_from={"objects": types.VOLUMES},
+            filter=[_IN_LOCATION],
+            display={"style": "checkboxes"},
+        ),
+        "placement_group": field(
+            "Placement group",
+            "The name or id of the placement group to put the VM in: the vendor runs a "
+            "group's VMs on different hosts.",
+            group="placement",
+            choices_from={"objects": types.PLACEMENT_GROUPS},
+            advanced=True,
+        ),
         "user_data": field(
             "Cloud config",
             "Cloud-init user data.",
@@ -376,38 +437,7 @@ FIELDS = {
             "A list of rules: {direction, protocol, port, source_ips | destination_ips, description}.",
             OBJECT_LIST,
             group="rules",
-            item_fields={
-                "direction": field(
-                    "Direction",
-                    "in for incoming, out for outgoing traffic.",
-                    choices=["in", "out"],
-                    strict=True,
-                    default="in",
-                ),
-                "protocol": field(
-                    "Protocol",
-                    "The protocol the rule is for.",
-                    choices_from={"info": "protocols"},
-                    strict=True,
-                    required=True,
-                ),
-                "port": field(
-                    "Port", "The port or port range, for tcp and udp.", format=FORMAT_PORT
-                ),
-                "source_ips": field(
-                    "Source addresses",
-                    "The IP addresses or CIDR ranges an incoming rule allows.",
-                    LIST,
-                    format=FORMAT_IP_OR_CIDR,
-                ),
-                "destination_ips": field(
-                    "Destination addresses",
-                    "The IP addresses or CIDR ranges an outgoing rule allows.",
-                    LIST,
-                    format=FORMAT_IP_OR_CIDR,
-                ),
-                "description": field("Description", "What the rule is for."),
-            },
+            item_fields=_FIREWALL_RULE_FIELDS,
         ),
         "vms": field(
             "Apply to",
@@ -519,6 +549,8 @@ FIELDS = {
             group="general",
         ),
     },
+    # A placement group needs a name only: the vendor spreads its VMs.
+    types.PLACEMENT_GROUPS: {},
 }
 
 

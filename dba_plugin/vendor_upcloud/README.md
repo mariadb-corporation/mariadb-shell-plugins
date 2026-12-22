@@ -27,16 +27,18 @@ for a project is labelled `dba_project=<project>`.
 
 ## Object types
 
-Every type supports `info`, `list`, `status`, `create`, `update` and `delete`.
+Every type supports `info`, `list`, `status`, `create`, `update` and `delete`,
+except `placement_groups`, which has no `info`.
 `labels` and `vendor_settings` are accepted for every type.
 
 | Type | UpCloud object | Settings |
 | --- | --- | --- |
-| `vms` | server | `name`, `size` (plan), `location` (zone), `image` (template name or uuid), `ssh_keys` (required: public keys in OpenSSH format), `user_data`, `networks` (private network names or uuids) |
+| `vms` | server | `name`, `size` (plan), `location` (zone), `image` (template name or uuid), `ssh_keys` (required: public keys in OpenSSH format), `user_data`, `networks` (private network names or uuids), `volumes` (storages to attach), `placement_group` (a server group's name or uuid), `firewall_rules` (see below) |
 | `volumes` | storage | `name`, `size_gb`, `location` and/or `vm` (attaches it) |
 | `networking` | SDN private network | `name`, `ip_range`, `location` |
 | `load_balancers` | Managed Load Balancer | `name`, `size` (plan), `location`, `network` (private network), `targets` (VMs on that network), `services` (`[{protocol: tcp\|http, listen_port, destination_port}]`) |
 | `object_storage` | Managed Object Storage | `name`, `location` (region) |
+| `placement_groups` | server group, anti-affinity `yes` | `name` |
 
 Notes:
 
@@ -54,7 +56,16 @@ Notes:
 * A volume attached to a server is not deleted; detach it or delete the
   server.
 * Firewalls are not supported: UpCloud firewall rules belong to one server
-  each, with no rule set to name, list or apply to several.
+  each, with no rule set to name, list or apply to several. A VM takes its
+  own instead, in `firewall_rules`, given as a firewall's `rules` are
+  (`{direction, protocol, port, source_ips | destination_ips,
+  description}`; protocols `tcp`, `udp` and `icmp`). With them the server's
+  firewall is on, each address range becomes one UpCloud rule, and each
+  direction named ends with a rule dropping the rest of it. The rules are
+  set once, after the server is created.
+* A placement group is a server group with anti-affinity `yes`: UpCloud
+  runs its servers on different hosts where the zone has them. A VM joins
+  one when it is created.
 
 ## Updates
 

@@ -41,6 +41,7 @@ What the API makes worth knowing:
 # cSpell:ignore mysqlsh MariaDB hetzner rrsets proxyprotocol
 
 import copy
+import ipaddress
 import time
 
 from dba_plugin.dba_core.lib import object_types as types, rest_client, vendor as v, vendors
@@ -67,7 +68,7 @@ DNS_RECORD_TYPES = (
 )
 
 # The keys of a firewall rule in the standardized settings.
-FIREWALL_RULE_KEYS = ("direction", "protocol", "port", "source_ips", "destination_ips", "description")
+FIREWALL_RULE_KEYS = v.FIREWALL_RULE_KEYS
 FIREWALL_PROTOCOLS = ("tcp", "udp", "icmp", "esp", "gre")
 
 # A server's name is its hostname.
@@ -335,6 +336,22 @@ def _ssh_key(ssh_key: dict) -> dict:
         ssh_key.get("created"),
         "ssh_key",
         fingerprint=ssh_key.get("fingerprint"),
+        public_key=ssh_key.get("public_key"),
+    )
+
+
+def _placement_group(group: dict) -> dict:
+    return v.make_object(
+        types.PLACEMENT_GROUPS,
+        group.get("id"),
+        group.get("name"),
+        v.STATUS_ACTIVE,
+        None,
+        group.get("labels"),
+        group.get("created"),
+        group.get("type"),
+        policy=group.get("type"),
+        servers=list(group.get("servers") or []),
     )
 
 
@@ -360,6 +377,7 @@ _UPDATED = {
     types.LOAD_BALANCERS: ("load_balancers", "load_balancer", _load_balancer),
     types.DNS: ("zones", "zone", _zone),
     types.SSH_KEYS: ("ssh_keys", "ssh_key", _ssh_key),
+    types.PLACEMENT_GROUPS: ("placement_groups", "placement_group", _placement_group),
 }
 
 
@@ -416,24 +434,14 @@ class Hetzner(v.Vendor):
                 "Whether the server gets a public IPv6 address, free of charge.",
                 sf.BOOLEAN, group="networking", default=True, vendor_key="public_net.enable_ipv6",
             ),
-            "volumes": sf.field(
-                "Volumes",
-                "The names or ids of the volumes to attach, in the server's location.",
-                sf.LIST, group="storage", choices_from={"objects": types.VOLUMES},
-                filter=[{"setting": "location", "detail": "location"}],
-                display={"style": "checkboxes"},
-            ),
+            "volumes": {"description": "The names or ids of the volumes to attach, in the server's location."},
             "automount": sf.field(
                 "Mount volumes automatically",
                 "Whether the volumes attached are mounted on the server.",
                 sf.BOOLEAN, group="storage", default=False,
             ),
-            "placement_group": sf.field(
-                "Placement group",
-                "The name or id of the placement group to put the server in: a spread group's "
-                "servers run on different hosts.",
-                group="placement", choices_from={"info": "placement_groups"}, advanced=True,
-            ),
+            "placement_group": {"description": "The name or id of the placement group to put the server "
+                                "in: a spread group's servers run on different hosts."},
             "start_after_create": sf.field(
                 "Start after creation",
                 "Whether the server starts once it is created; the create task ends for a "
@@ -456,7 +464,7 @@ class Hetzner(v.Vendor):
             "location": {"caption": "Network zone", "choices_from": {"info": "network_zones"},
                          "strict": False},
         },
-        types.FIREWALLS: dict(_RENAMED),
+        types.FIREWALLS: {**_RENAMED, "rules": {"is_updatable": True}},
         types.LOAD_BALANCERS: {
             **_RENAMED,
             "algorithm": sf.field(
@@ -476,6 +484,7 @@ class Hetzner(v.Vendor):
             "ttl": {"minimum": 60, "is_updatable": True},
         },
         types.SSH_KEYS: dict(_RENAMED),
+        types.PLACEMENT_GROUPS: dict(_RENAMED),
     }
     # The order of Hetzner's own console.
     settings_order = {
@@ -486,7 +495,12 @@ class Hetzner(v.Vendor):
     }
 
     create_settings = {
-        types.VMS: {"required": ("name", "size", "image")},
+        # firewall_rules are for vendors without firewalls to apply
+        types.VMS: {
+            "required": ("name", "size", "image"),
+            "supported": ("size", "location", "image", "networks", "ssh_keys", "firewalls", "user_data",
+                          "volumes", "placement_group"),
+        },
         types.VOLUMES: {
             "required": ("name", "size_gb"),
             "supported": ("size_gb", "location", "vm", "format"),
@@ -512,7 +526,7 @@ class Hetzner(v.Vendor):
                 "A server without public addresses needs a private network: name one in networks.",
                 ("enable_ipv4", "enable_ipv6", "networks"),
             )
-        if settings["vendor_settings"].get("automount") and not settings["vendor_settings"].get("volumes"):
+        if settings["vendor_settings"].get("automount") and not settings.get("volumes"):
             raise SettingError("automount mounts the volumes attached: name them in volumes.", "automount")
 
     @staticmethod
@@ -535,6 +549,8 @@ class Hetzner(v.Vendor):
     def _check_firewalls(self, settings) -> None:
         for rule in v.as_list(settings.get("rules")):
             self._check_setting("rules", lambda rule=rule: self._firewall_rule(rule))
+
+    _check_update_firewalls = _check_firewalls
 
     def _check_load_balancers(self, settings) -> None:
         for service in v.as_list(settings.get("services")):
@@ -759,16 +775,12 @@ class Hetzner(v.Vendor):
         vendor_settings = dict(settings["vendor_settings"])
         # every object named by name or id, each listing asked for side by side
         volumes, placement_group, ssh_keys, networks, firewalls = v.parallel(
-            lambda: self._resolve_ids("volumes", "volume", vendor_settings.get("volumes")),
-            lambda: self._resolve_id("placement_groups", "placement group", vendor_settings.get("placement_group")),
+            lambda: self._resolve_ids("volumes", "volume", settings.get("volumes")),
+            lambda: self._resolve_id("placement_groups", "placement group", settings.get("placement_group")),
             lambda: self._resolve_ids("ssh_keys", "SSH key", settings.get("ssh_keys")),
             lambda: self._resolve_ids("networks", "network", settings.get("networks")),
             lambda: self._resolve_ids("firewalls", "firewall", settings.get("firewalls")),
         )
-        if vendor_settings.get("volumes"):
-            vendor_settings["volumes"] = volumes
-        if vendor_settings.get("placement_group") not in (None, ""):
-            vendor_settings["placement_group"] = placement_group
 
         body = _body(
             name=settings["name"],
@@ -778,6 +790,8 @@ class Hetzner(v.Vendor):
             ssh_keys=ssh_keys,
             networks=networks,
             firewalls=[{"firewall": firewall_id} for firewall_id in firewalls],
+            volumes=volumes,
+            placement_group=placement_group,
             user_data=settings.get("user_data"),
             labels=settings["labels"],
         )
@@ -792,6 +806,11 @@ class Hetzner(v.Vendor):
 
     def _update_vms(self, obj: dict, settings) -> dict:
         return self._updated(types.VMS, obj, settings)
+
+    @staticmethod
+    def _addresses_vms(obj: dict) -> dict:
+        properties = obj.get("properties") or {}
+        return {"public": properties.get("ipv4"), "private": next(iter(properties.get("private_ips") or []), None)}
 
     def _delete_vms(self, obj: dict) -> dict:
         return self._deleted(self.client.delete(f"/servers/{obj['id']}"))
@@ -905,29 +924,12 @@ class Hetzner(v.Vendor):
     @staticmethod
     def _firewall_rule(rule) -> dict:
         """A standardized firewall rule as Hetzner takes it."""
-        if not isinstance(rule, dict):
-            raise DbaError("Each firewall rule must be a dict.")
-        unknown = sorted(set(rule) - set(FIREWALL_RULE_KEYS))
-        if unknown:
-            raise DbaError(
-                f"Unsupported firewall rule keys: {', '.join(unknown)}. "
-                f"Supported: {', '.join(FIREWALL_RULE_KEYS)}."
-            )
-
-        direction = str(rule.get("direction") or "in").lower()
-        if direction not in ("in", "out"):
-            raise DbaError(f"A firewall rule's direction is 'in' or 'out', not '{direction}'.")
-        protocol = str(rule.get("protocol") or "").lower()
-        if protocol not in FIREWALL_PROTOCOLS:
-            raise DbaError(
-                f"A firewall rule's protocol is one of {', '.join(FIREWALL_PROTOCOLS)}, "
-                f"not '{rule.get('protocol')}'."
-            )
-        ips_key = "source_ips" if direction == "in" else "destination_ips"
-        ips = v.as_list(rule.get(ips_key))
-        if not ips:
-            raise DbaError(f"A firewall rule of direction '{direction}' needs {ips_key}.")
-
+        direction, protocol, ips_key, ips = v.firewall_rule(rule, FIREWALL_PROTOCOLS)
+        try:
+            # Hetzner takes CIDR notation only: a single address becomes its /32 or /128
+            ips = [str(ipaddress.ip_network(str(ip).strip(), strict=False)) for ip in ips]
+        except ValueError as e:
+            raise DbaError(f"A firewall rule's {ips_key} are IP addresses or CIDR ranges: {e}") from e
         return _body(
             direction=direction,
             protocol=protocol,
@@ -954,7 +956,18 @@ class Hetzner(v.Vendor):
         return _created(_firewall(answer.get("firewall") or {}), answer)
 
     def _update_firewalls(self, obj: dict, settings) -> dict:
-        return self._updated(types.FIREWALLS, obj, settings)
+        if "rules" not in settings:
+            return self._updated(types.FIREWALLS, obj, settings)
+        # The rules given replace the firewall's; set_rules answers with an
+        # action per resource the firewall is applied to.
+        rules = [self._firewall_rule(rule) for rule in v.as_list(settings["rules"])]
+        answer = self.client.post(f"/firewalls/{obj['id']}/actions/set_rules", json={"rules": rules}) or {}
+        done = [action for action in map(self._wait, answer.get("actions") or []) if action]
+        updated = self._updated(types.FIREWALLS, obj, settings)
+        updated["properties"]["rules"] = rules
+        if done:
+            updated["properties"]["actions"] = done
+        return updated
 
     def _delete_firewalls(self, obj: dict) -> dict:
         result = {}
@@ -1150,3 +1163,26 @@ class Hetzner(v.Vendor):
 
     def _delete_ssh_keys(self, obj: dict) -> dict:
         return self._deleted(self.client.delete(f"/ssh_keys/{obj['id']}"))
+
+    # --- placement_groups -------------------------------------------------
+
+    def _list_placement_groups(self, labels=None) -> list:
+        return [
+            _placement_group(group)
+            for group in self._all("placement_groups", **_label_selector(labels))
+        ]
+
+    def _create_placement_groups(self, settings) -> dict:
+        settings = self.check_create_settings(types.PLACEMENT_GROUPS, settings)
+        # spread is the one type Hetzner has: each server on another host
+        body = _body(name=settings["name"], type="spread", labels=settings["labels"])
+        body.update(settings["vendor_settings"])
+
+        answer = self.client.post("/placement_groups", json=body) or {}
+        return _created(_placement_group(answer.get("placement_group") or {}), answer)
+
+    def _update_placement_groups(self, obj: dict, settings) -> dict:
+        return self._updated(types.PLACEMENT_GROUPS, obj, settings)
+
+    def _delete_placement_groups(self, obj: dict) -> dict:
+        return self._deleted(self.client.delete(f"/placement_groups/{obj['id']}"))
