@@ -248,8 +248,8 @@ def _comment_above(text: str, starts: list, floor: int, first: int, kind: str,
     never at or above `floor`. Blank lines, DELIMITER lines and the object's
     DROP ... IF EXISTS between it and the statement are passed over; a
     comment under a rule line, a blank line apart, heads a group and is no
-    comment of the object, and a banner naming the object (statements.banner's, `-- CREATE <KIND>
-    \`name\``) is left out."""
+    comment of the object, and a banner naming the object (statements.banner's
+    "-- CREATE <KIND> `name`") is left out."""
 
     def line(number: int) -> str:
         end = starts[number + 1] - 1 if number + 1 < len(starts) else len(text)
