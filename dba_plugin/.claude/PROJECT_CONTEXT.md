@@ -12,6 +12,16 @@ is its own member plugin `vendor_<name>/` (`hetzner`, `upcloud`,
 name a vendor folder. The MCP plugin serves the functions as the `dba` group
 (see [`mcp_plugin/.claude/context/dba.md`](../../mcp_plugin/.claude/context/dba.md)).
 
+The plugin is growing a **topology manager**: deploy and manage whole MariaDB
+topologies (async replication and Galera sets, MaxScale, REST Daemons, a
+management node) on containers and cloud VMs, driven entirely through MCP
+tools by both the GUI and agents. Design: `docs/topology-manager-analysis.md`
+(phase 1 analysis: risks, phases, decisions) and
+`docs/topology-manager-contract.md` (phase 2 contract: file format, five MCP
+tools, status, actions, interfaces). The project file format and its
+validation are built (`lib/topology/`); the engine, the tools and the views
+are not.
+
 ## Architecture / key decisions
 
 - **Text files are opened with `encoding="utf-8"`** (`open`, `Path.read_text`/`write_text`, `subprocess` with `text=True`): Windows would use its ANSI code page otherwise. CI checks the `open`/`Path` calls with `ruff check` (repo-root `ruff.toml`, PLW1514); `subprocess` calls need a reviewer.
@@ -207,6 +217,34 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   - The API description (`apidocs.skysql.com/openapi.json`) is not reliable on
     required fields: it says `nodes` does not apply to es-single.
 
+- **Topology project file** (`lib/topology/`, contract sections 3.x):
+  - `<name>.topology.json`, format `mariadb-topology/1`, written with sorted
+    keys and 2-space indentation; `document.save` is atomic (temp file in the
+    same folder + `os.replace`), keeps the old file's mode (0644 for a new
+    one) and returns the hash.
+  - `document_hash` (whole document, the `base_hash` of an edit) and
+    `design_revision(document, target)` (design + that target's entry): sha256
+    of compact sorted JSON, first 16 hex chars.
+  - Design = database sets (kind `async`/`galera`; `raft` reserved; one set
+    and no links in version 1), node groups (count, components, set), ssh
+    keys; targets per vendor (`container`, `hetzner`, `upcloud`,
+    `mariadb_cloud`) may override a group's count.
+  - `catalogue.py` is data, not code: `COMPONENTS` (member, set_kinds, key,
+    needs, single, with, settings), `VENDORS` (settings, group_settings,
+    ssh_key), `PACKAGE_SOURCES`, engine-owned server options. Settings are
+    `settings_fields.field()` dicts; validation adds a strict JSON type check
+    first, since a file is stricter than a dialog. `AVAILABLE_KINDS` /
+    `AVAILABLE_COMPONENTS` gate what the engine can deploy yet (empty).
+  - `validation.validate(document, download_key=, available_kinds=,
+    available_components=)` never raises: findings `{code, path (JSON
+    pointer), message, severity, targets?}`; an error without `targets`
+    blocks every target, with `targets` only those (`deployable(findings,
+    target)`). Galera votes (database nodes + garbd) must be >= 3; even is a
+    warning. Values of the wrong JSON type are checked before any dict/set
+    lookup (unhashable values would crash it).
+  - `is_engine_option` strips `loose-` and one of `enable-`/`disable-`/
+    `skip-`/`maximum-` before checking, so `skip-log-bin` is refused.
+
 ## Current state
 
 - Core and three vendors built, with mock-API unit tests per vendor and
@@ -266,28 +304,40 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   `--deploy-free`, `--deploy`, `env_api_key` for `DBA_TEST_<VENDOR>_API_KEY`,
   `env_credentials(vendor, kind)` for a kind's key + org),
   `tests/unit/test_core.py`.
+- `lib/topology/document.py` (load, save, hashes, `new_document`),
+  `lib/topology/catalogue.py` (components, vendors, options),
+  `lib/topology/validation.py` (`validate`, `deployable`),
+  `tests/unit/test_topology.py`.
+- `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 - `../vendor_<name>/vendor.py`, `plugin.json` + `tests/unit/test_<name>.py`.
 - `../__init__.py`: the group package. `tools/update_version/update_version.py`
   (repo root) lists the group's `general.py` and `package.json` paths.
 
 ## Next steps
 
-1. The vscode-extension: move from `util.*` to the `task.*` tools (see the MCP
+1. Topology manager, rest of phase 2 (contract section 11): the five MCP tools
+   (`dba.get_topology`, `dba.edit_topology` with an edit list against
+   `base_hash`, `dba.get_deployment`, `dba.change_deployment`,
+   `dba.delete_deployment`), the policy check and the store interface,
+   `NodeAccess` / `NodeProvider` with a `FakeAccess`, moving the package
+   downloaders out of `mcp_plugin`, and the ported pure-logic modules (GTID,
+   `grastate.dat`). Open points are in contract section 12.
+2. The vscode-extension: move from `util.*` to the `task.*` tools (see the MCP
    plugin's `context/dba.md`), then a dba UI on top of them.
-2. The mariadb-shell release workflows (`shell-release.yml`, `rocky-linux.yml`)
+3. The mariadb-shell release workflows (`shell-release.yml`, `rocky-linux.yml`)
    must bundle the `dba_plugin` group folder, and `scripts/verify_package.sh`
    must find the group's members (`vendor_<name>` -> `dba.vendor.<camel>`)
    one level down.
-3. Run the plugins against a shell with `plugin.json` support: the vendors
+4. Run the plugins against a shell with `plugin.json` support: the vendors
    load after `dba_core`, and without `dba_core` each is reported by name.
-4. Label filters on UpCloud load balancers and object storage and on MariaDB
+5. Label filters on UpCloud load balancers and object storage and on MariaDB
    Cloud services, once their syntax is verified against objects that carry
    labels (their APIs accept `label` / `tags` parameters without an error).
-5. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
+6. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
    create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
    on an account with a payment method); how Galera is sized on a tier that
    offers it.
-6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
+7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
 

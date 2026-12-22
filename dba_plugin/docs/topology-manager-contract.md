@@ -147,13 +147,13 @@ A target holds only what differs per place.
 | Key | Value | Vendors |
 |---|---|---|
 | `vendor` | A vendor name from `dba.list_vendors`: `container`, `hetzner`, `upcloud`, `mariadb_cloud` | all |
-| `project` | The vendor project whose API key is used | cloud |
+| `project` | The vendor project whose API key is used | cloud, `mariadb_cloud` |
 | `location` | The vendor's location | cloud |
 | `network` | The private range, as a CIDR | cloud |
 | `ssh_sources` | Addresses or ranges allowed to reach SSH and 443 | cloud |
 | `groups.<group>.size` | The vendor's VM size | cloud |
 | `groups.<group>.volume` | Data volume size; without it the data lives on the VM's disk | cloud |
-| `groups.<group>.count` | Overrides the design's count for this target, for example fewer nodes on a laptop | all |
+| `groups.<group>.count` | Overrides the design's count for this target, for example fewer nodes on a laptop | container, cloud |
 | `publish.<component>` | A host port to publish, for example `{"nginx": 8443, "mariadb": 13306}` | container |
 | `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
 | `service` | The name of an existing managed service | `mariadb_cloud` |
@@ -200,13 +200,19 @@ planned or deployed.
 | `key_required` | `maxscale` or `enterprise` packages without a registered download key | error |
 | `engine_option` | `options` names an option the engine owns | error |
 | `target_setting` | A target setting its vendor does not know, or a group it does not have | error |
-| `target_incomplete` | A cloud target without `location`, `network`, `ssh_sources` or a size for a group | error, on that target only |
+| `target_incomplete` | A target without a setting its vendor requires: on a cloud vendor `location`, `network`, `ssh_sources` and a size for every group; on `mariadb_cloud` the `service` | error, on that target only |
 | `ssh_key` | A value that is no public key; no key at all with a cloud target | error |
 | `ssh_open` | `ssh_sources` contains `0.0.0.0/0` or `::/0` | warning |
 | `not_available` | A component or kind this version cannot deploy yet (section 11) | warning |
 
 `target_incomplete` and `target_setting` block only their own target; the
-other targets stay deployable.
+other targets stay deployable. Findings that hold for some targets only
+carry `targets`, the list of those targets.
+
+The settings of components and targets are described as fields in the
+catalogue (`topology/catalogue.py`), in the shape the vendor objects' settings
+use, and checked by that description. A file is stricter than a dialog:
+`"3"` is no number and a single value is no list.
 
 ### 3.7 Revisions
 
