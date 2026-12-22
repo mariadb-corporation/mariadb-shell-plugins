@@ -53,6 +53,19 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   fails - and ends the sessions open on them (`db_functions._drop_connections_on`,
   as `db.delete_connection` does); `store_connection` does the same for the
   spellings it supersedes. Objects without an address (VMs) get none.
+- **The five topology tools** (`_register_topology_tools`, see dba_plugin's
+  `context/topology-manager.md`): `dba.get_topology`, `dba.edit_topology`,
+  `dba.get_deployment`, `dba.change_deployment` (`starts_tasks`),
+  `dba.delete_deployment` (`starts_tasks`, destructive), served to every
+  client; the two reads are `read_only`. Async: `_call` authorizes
+  `topology_path` with `general.require_allowed_path` (as msm does; a
+  deployment named by id is authorized by the project file its record
+  names), then runs the library off the event loop through the same `_run`
+  as the vendor tools. The caller is a person with `--gui`, else an agent;
+  the policy is `DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects())`;
+  a policy `ask` goes to the user through `general.confirm` via
+  `anyio.from_thread.run`. Defaults (`detail`, `lines`, `limit`) are the
+  library's: the wrappers pass None.
 - **Create, update and delete start a task** owned by the client
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.
@@ -123,7 +136,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `lib/setup_dba.py`; `lib/setup_cli.py` (`DBA_API_KEY_OPTIONS`,
   `_check_dba_combination`, `_resolve_dba_api_key`).
 - `tests/unit/test_dba.py` (stub vendor `stubcloud`, a stdio `SimpleNamespace`
-  ctx, `_ended()` waits for a task), `tests/unit/test_util.py` (of the
+  ctx, `_ended()` waits for a task; `_call(tools, name, **args)` runs an async
+  topology tool; `deployed_shop` writes a record into the test home's store), `tests/unit/test_util.py` (of the
   registry only what the MCP side adds: client ownership, the cap and a
   failed start as tool errors).
 
@@ -135,6 +149,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 - `task.list` in the shell and `task.list` here see different tasks: the
   shell's own (owner None) vs. the client's. An MCP server never waits for
   its tasks at exit.
+- `test_tool_names.py` lists every read-only tool: a new reading tool goes
+  there too.
 - The `--gui` server's `owner` for stdio is `ClientIdentity(None, None, None)`
   normalized - not None - which is what keeps the exit wait away from it.
 - `drop_connections` deliberately drops the connections of both kinds, also
