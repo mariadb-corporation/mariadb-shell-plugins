@@ -10,33 +10,33 @@
                     "10": [
                         {
                             "os": "darwin-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-11.8.10-macos15-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "42aace1ddff7334fed384ea520195bf3065aef606918a88a4ab6828687554488"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-11.8.10-macos15-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "a535337faec3e581247f424c1bb8dd2b8ce7606a7a70d6940862846e2db750d5"
                         },
                         {
                             "os": "darwin-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-11.8.10-macos15-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "075058396a24f9b79bc5681645784b0314a9460905e8be2375401018977ff630"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-11.8.10-macos15-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "4531b7e2fc38709ba64cbf4f6a9888924f19213894c1c531522f8378bfeb6d2d"
                         },
                         {
                             "os": "linux-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-11.8.10-linux-glibc2.34-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "b098372c5d6b8bf70366fddc5af79624eac45f3b3c809aa846cf84803420ca23"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-11.8.10-linux-glibc2.34-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "4356800c69a0fab7c97c9b9e1ac635c5882bd6f2c89fb4e1495a188998dfe990"
                         },
                         {
                             "os": "linux-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-11.8.10-linux-glibc2.34-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "916d3a14b6a69d276955956865097d4359e4beb3c24d0f1f6d1d13c1c42083d9"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-11.8.10-linux-glibc2.34-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "6c9522e4214d59f8243e02e703aad09965157fd1cf869cb2a5a4671ded3ba578"
                         },
                         {
                             "os": "win32-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-11.8.10-windows-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "e6fa1352a8fbfbf0de82f496ddaf09cb227d64e696d4fd972c9636898517aed0"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-11.8.10-windows-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "c99caab1091c0a0db716e75f6876f5a8ee92b771194f1636dd28b26d047827a7"
                         },
                         {
                             "os": "win32-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-11.8.10-windows-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "53c6c59e8ce8c9caade3ea75319cf2dbcf653c3406ba67cb72314b746d7382ba"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-11.8.10-windows-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "b9635f70fb143b4ce4e512207295cf87e4ff8b0cdc5c0e2c4e4a9bb230656fdb"
                         }
                     ]
                 }
@@ -51,33 +51,33 @@
                     "4": [
                         {
                             "os": "darwin-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-12.3.4-macos15-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "9a8b1e6946e0fa3ba9ed7935529d45ed538fd9bc9239852fbba1d31beafc9e43"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-12.3.4-macos15-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "440ac86c823a4d702f6aaacddfcba35e988ee1b70571c1375cac9130027fdd26"
                         },
                         {
                             "os": "darwin-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-12.3.4-macos15-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "281bc69cc836e8c79b5c030e27941b9f0f48365ea0a064d3db9c4af38e9c9d38"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-12.3.4-macos15-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "b8244d1175c12516b7287d6969f44507e1481492a004517d3810b073c9ed764a"
                         },
                         {
                             "os": "linux-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-12.3.4-linux-glibc2.34-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "708d9da9f32024ffde2e55c4b59f12e80b414f2c67f3760d0f1a48bda3af8d70"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-12.3.4-linux-glibc2.34-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "7be3fb0e4817c2cfbea28cb38ddd9203d5b913134bce3a7179b7e0323aab1a69"
                         },
                         {
                             "os": "linux-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-12.3.4-linux-glibc2.34-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "3166fd6249034245816db8744b616f44b5c4756d2abd312de9895cb59cfe98d8"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-12.3.4-linux-glibc2.34-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "8adb5229ba9c6d6085abf340fe030c8b7040ef1e254b1b6320139b28e74a0c00"
                         },
                         {
                             "os": "win32-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-12.3.4-windows-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "b82cd30cb051c89dce649c2714391a1ba3344231ce7aa888e7f58582135f0592"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-12.3.4-windows-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "e0ddd65d64d769d9163ae4a4f834ef9321121eb4c0b5ae10f69573ab7e2bbfa4"
                         },
                         {
                             "os": "win32-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-12.3.4-windows-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "4fd793bfdea9042b809b6d45dc0cec71b0985875693d5d3cf9b5bce54f306d1e"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-12.3.4-windows-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "f6672045b11360f863832767fb4865975adda0c6562cb04d4660a91b5ed426e1"
                         }
                     ]
                 }
@@ -92,33 +92,33 @@
                     "1": [
                         {
                             "os": "darwin-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-13.2.1-macos15-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "e5d15de6130e0ae853e611f19549198160cf2160205bc15b1d88366a5a262167"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-13.2.1-macos15-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "be00232ce9e55c47eea40533623e5b0714faba44c1dd6596818aac60e618fa24"
                         },
                         {
                             "os": "darwin-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-13.2.1-macos15-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "59c512ecc4a11acc02aa715d44182b770c048d58f5b1f5f3805763ba97462978"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-13.2.1-macos15-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "e401045a7ddb0ccf0e58427b61d428de41e5f6caeddbaf1ce0f5db5325535b42"
                         },
                         {
                             "os": "linux-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-13.2.1-linux-glibc2.34-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "c8dcbec92f7424c52a4d391d1aeff7d78ddc72fc08aeb2d3a651facd1b5415ab"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-13.2.1-linux-glibc2.34-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "d6d3a743c94e40309405ea95c12666b893de11990f4f55998b6a21967d759cb8"
                         },
                         {
                             "os": "linux-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-13.2.1-linux-glibc2.34-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "7b67c2e61d6197463607194a064db9b35ef49c22d5d2f13c74d7a81b4cc26f95"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-13.2.1-linux-glibc2.34-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "85f04db9b877ca032596bc4b7ba774526d02b2144f6b0a087061725f62cabbef"
                         },
                         {
                             "os": "win32-arm64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-13.2.1-windows-arm-64bit-sandbox.tar.gz",
-                            "sha256sum": "8a6f5b79a9de8bd04bddce7c90e51ad24ccb95f04b2c9a6785c83ebaa28a00de"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-13.2.1-windows-arm-64bit-sandbox.tar.gz",
+                            "sha256sum": "ec6816b42c59f69db889fbf7662bd783f1f5eaefb2e3614120128bc6312cfa97"
                         },
                         {
                             "os": "win32-x64",
-                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.1/mariadb-13.2.1-windows-x86-64bit-sandbox.tar.gz",
-                            "sha256sum": "dc5c297e28693abb7b5eb9786998e4b34fe67e99146462732de9b4bfe39c76ce"
+                            "url": "https://github.com/mariadb-corporation/mariadb-shell/releases/download/v26.12.2/mariadb-13.2.1-windows-x86-64bit-sandbox.tar.gz",
+                            "sha256sum": "6cbc216d81bd389270e62f1768fa0fbb09e446186dbe21818d0bd27871e9c299"
                         }
                     ]
                 }
