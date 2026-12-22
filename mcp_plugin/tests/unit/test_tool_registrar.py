@@ -83,8 +83,9 @@ def test_a_shell_error_becomes_a_tool_error_with_its_text_intact():
     `mysqlsh.Error` is what the shell APIs and plugin functions behind the db,
     msm and sandbox tools raise, and on SDK 2.1 it is also the one the SDK would
     treat as a crash and strip the message from.
-    The text has to survive verbatim, `Shell Error: ` prefix included - that
-    prefix is `str(mysqlsh.Error)`, not something added here.
+    The text has to survive verbatim: it is `str(mysqlsh.Error)`, whatever the
+    shell puts in it (older shells start it with `Shell Error: `), and nothing
+    is added here.
     """
     pytest.importorskip("mcp")
 
@@ -92,15 +93,18 @@ def test_a_shell_error_becomes_a_tool_error_with_its_text_intact():
 
     import mysqlsh
 
+    error = mysqlsh.Error("Access to path '/nope' is not allowed.")
+
     def refuses():
-        raise mysqlsh.Error("Access to path '/nope' is not allowed.")
+        raise error
 
     wrapper, _ = _register(refuses, name="db.refuses")
 
     with pytest.raises(ToolError) as raised:
         wrapper()
 
-    assert str(raised.value) == "Shell Error: Access to path '/nope' is not allowed."
+    assert str(raised.value) == str(error)
+    assert "Access to path '/nope' is not allowed." in str(raised.value)
     assert isinstance(raised.value.__cause__, mysqlsh.Error)
 
 
@@ -117,15 +121,17 @@ def test_a_shell_error_from_an_async_tool_becomes_a_tool_error():
 
     import mysqlsh
 
+    error = mysqlsh.Error("'x@y:3306' is not a configured connection.")
+
     async def refuses():
-        raise mysqlsh.Error("'x@y:3306' is not a configured connection.")
+        raise error
 
     wrapper, _ = _register(refuses, name="msm.refuses")
 
     with pytest.raises(ToolError) as raised:
         asyncio.run(wrapper())
 
-    assert str(raised.value) == "Shell Error: 'x@y:3306' is not a configured connection."
+    assert str(raised.value) == str(error)
 
 
 # --- what must pass through untouched ------------------------------------

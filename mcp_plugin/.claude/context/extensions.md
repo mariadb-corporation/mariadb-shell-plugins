@@ -82,7 +82,7 @@ the tasks in [util.md](util.md) and [dba.md](dba.md).
   signature inspection); `setup_cli.extension_group_rows()` is the listing the
   menu and `--show` share.
 - **Errors**: the plugin raises `mysqlsh.Error`; `tool_registrar` converts it
-  (client sees `Shell Error: ...`). Our own refusals use `tool_error`.
+  (client sees `str()` of it). Our own refusals use `tool_error`.
 - **Logging**: one `[mcp] server: serving extension tool <tool> of <FQN>` line
   per tool, one `... not served: <why>` per refusal. `gui` tools without
   `--gui` are left out silently.

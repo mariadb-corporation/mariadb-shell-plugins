@@ -87,7 +87,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - **`run_tests.py -k` pastes the pattern UNQUOTED into a shell command**, so
   `-k "a or b"` silently runs nothing ("file or directory not found: and"). Run one
   single-word pattern per call. `-k` runs also skip `test_sandbox_deploy`, so every
-  sandbox-dependent test fails or errors there (`MySQL Error (2002)`); only a full run
+  sandbox-dependent test fails or errors there (`(2002)`); only a full run
   judges those.
 
 - **The test runner isolates the secret store, a manual smoke test does not.**

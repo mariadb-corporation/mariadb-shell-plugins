@@ -976,7 +976,7 @@ def test_a_provisioning_failure_leaves_the_extracted_copy_and_says_so(
     setup_migrator.manage()
 
     output = capsys.readouterr().out
-    # mysqlsh.Error stringifies with a "Shell Error: " prefix, hence the split.
+    # Older shells start str(mysqlsh.Error) with "Shell Error: ", hence the split.
     assert "Could not prepare the virtual environment:" in output
     assert "no space left on device" in output
     # Still installed - just not yet runnable, which is what the message says.

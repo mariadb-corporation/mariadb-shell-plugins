@@ -256,7 +256,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 
 - **`REGEXP_LIKE` does not exist in MariaDB** (MySQL 8 only). `mysql_tasks`' SQL calls it
   (e.g. `mysql_tasks_3.0.2.sql:1809`), so 3 rest_plugin tests die with
-  `MySQL Error (1305): FUNCTION ... REGEXP_LIKE does not exist`. MariaDB form is the
+  `(1305) FUNCTION ... REGEXP_LIKE does not exist`. MariaDB form is the
   `REGEXP` operator / `REGEXP_REPLACE`. (The pattern `';[:space:]*$'` there also looks like
   a typo for `';[[:space:]]*$'`.) A real portability bug, not a test issue.
 

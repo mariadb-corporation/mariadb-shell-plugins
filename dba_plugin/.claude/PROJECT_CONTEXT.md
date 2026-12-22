@@ -331,6 +331,7 @@ name a vendor folder. The MCP plugin serves the functions as the `dba` group
   delete strays.
 - Docstrings are parsed: a line ending in `:` is a section header (also inside
   Args), and every parameter must be documented.
-- Through the shell global a `mysqlsh.Error` arrives as `RuntimeError`.
+- Through the shell global a `mysqlsh.Error` arrives as itself (older shells: as
+  `RuntimeError`).
 - Create settings on the CLI: `--name=db1 --size=...` map into the `settings`
-  dict; an error reads `Error: Shell Error: ...` (the shell's format).
+  dict; an error reads `ERROR: Error: ...` (older shells: `Error: Shell Error: ...`).
