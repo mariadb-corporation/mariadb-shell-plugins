@@ -1,0 +1,864 @@
+# Topology manager in dba_plugin: phase 2 contract
+
+Status: draft for review. No code has changed.
+
+This document fixes what phase 2 of
+[topology-manager-analysis.md](topology-manager-analysis.md) builds against:
+the project file, the five MCP tools, the status answer, the actions, and
+the Python interfaces between the layers. The extension, the Workbench and
+agents build on the tools; the engine of phases 3 to 6 builds on the
+interfaces. Section numbers of the analysis are cited as "A 4.5".
+
+Three decisions the analysis left open are proposed in section 10 and need
+review: how the engine runs SQL, the deployment lock, and TLS.
+
+## 1. Conventions
+
+- **Names.** MCP tools are `dba.<verb>_<noun>`. Each has a shell function
+  of the same meaning, `dba.<verb>.<noun>` with camelCase options, as the
+  vendor functions have today (`dba.get.vendor.objectStatus`).
+- **Where the code lives.** Everything is in `dba_plugin/dba_core`. The MCP
+  wrappers in `mcp_plugin/lib/dba_functions.py` only translate arguments,
+  pass the caller on and turn `DbaError` into a tool error, as they do for
+  the vendor tools. `dba_plugin` imports nothing from `mcp_plugin`.
+- **Errors** are messages a person can act on. A message names what was
+  refused, why, and what to do. Validation findings also carry a stable
+  `code` (section 3.6), because the editor attaches them to figures.
+- **Names in the file** (topology, target, set, group) match
+  `[a-z][a-z0-9-]*`. A topology name has at most 20 characters, the others
+  at most 12, so a node name fits a host name and a label value (63
+  characters at the vendors).
+- **Hashes** are opaque strings. A caller passes back what it was given and
+  never computes one.
+- **Times** are ISO 8601 in UTC. **Sizes** are GB. **Durations** are
+  seconds.
+- **Secrets** never appear in a file, an argument, an answer, a task
+  message or a history record (A 4.2, A 10).
+
+## 2. Terms and ids
+
+| Term | Meaning | Id |
+|---|---|---|
+| Topology | The design in one project file | The file's `name` |
+| Target | Where a topology is deployed: a vendor and its settings | Its name in the file |
+| Deployment | One topology deployed to one target | `deployment_id`, for example `dp-4c1f09ab`, generated at the first deploy. Shown to people as `<topology>/<target>`, for example `shop/test` |
+| Database set | MariaDB nodes that replicate with each other in one kind | Its name in the file |
+| Node group | Nodes of one shape: a count and the components they host | Its name in the file |
+| Node | One VM, or on containers one group of containers with one address | `<topology>-<target>-<group>-<index>`, for example `shop-test-db-2` |
+| Component instance | One component on one node | `<node>/<component>`, for example `shop-test-db-2/mariadb`. A third part, an instance name, is reserved (A 17.5) |
+
+Node indexes start at 1. A removed node's index is free again, and a new
+node takes the lowest free index. A database node's `server_id` is its
+index.
+
+## 3. The project file
+
+One JSON file per topology, `<name>.topology.json`, written with sorted
+keys and two-space indentation so that diffs stay small. Maps keyed by name
+are used in place of lists wherever order has no meaning. Only the tools
+write it.
+
+### 3.1 Example
+
+```json
+{
+  "deployments": {
+    "test": {
+      "deployment_id": "dp-4c1f09ab",
+      "design_revision": "9b2e41c07a55",
+      "project": "shop-test",
+      "vendor": "hetzner"
+    }
+  },
+  "design": {
+    "components": {
+      "agent": {"collectors": ["node", "mariadb"], "interval": 60},
+      "nginx": {"certificate": "self_signed"}
+    },
+    "groups": {
+      "db": {"components": ["mariadb", "rest_daemon", "agent"], "count": 2, "set": "main"},
+      "mgmt": {"components": ["monitoring", "garbd"], "count": 1, "set": "main"},
+      "proxy": {"components": ["nginx", "agent"], "count": 1}
+    },
+    "links": [],
+    "sets": {
+      "main": {"kind": "galera", "options": {}, "packages": "community", "tls": "on", "version": "11.8"}
+    },
+    "ssh_keys": {
+      "anna": "ssh-ed25519 AAAAC3... anna@example.com"
+    }
+  },
+  "format": "mariadb-topology/1",
+  "layouts": {
+    "logical": {"figures": {"set:main": {"left": 120, "top": 80}}},
+    "physical": {"test": {"figures": {"node:db-1": {"left": 40, "top": 60}}}}
+  },
+  "name": "shop",
+  "targets": {
+    "local": {"vendor": "container"},
+    "test": {
+      "groups": {"db": {"size": "cx32", "volume": 40}, "mgmt": {"size": "cx22"}, "proxy": {"size": "cx22"}},
+      "location": "fsn1",
+      "network": "10.20.0.0/24",
+      "project": "shop-test",
+      "ssh_sources": ["203.0.113.4/32"],
+      "vendor": "hetzner"
+    }
+  }
+}
+```
+
+### 3.2 `design`
+
+| Key | Value |
+|---|---|
+| `sets.<set>.kind` | `async` or `galera`. `raft` is reserved (A 9.3) |
+| `sets.<set>.version` | A server series, `11.8`, or an exact version, `11.8.10`. A series means its newest patch at the first deploy. Later patches are applied only by the `upgrade` action |
+| `sets.<set>.packages` | `community` (default) or `enterprise` (A 9.4) |
+| `sets.<set>.tls` | `off`, `on` or `required` (section 10.3) |
+| `sets.<set>.options` | Server options the engine does not own, as a map. Options the engine sets itself (A 3.1: `server_id`, binlog, GTID, `wsrep_*`, `read_only`) are refused here |
+| `links` | Reserved. Must be `[]` in format version 1 |
+| `groups.<group>.count` | 1 or more |
+| `groups.<group>.components` | A list from section 3.3 |
+| `groups.<group>.set` | Required when the group hosts `mariadb` or `garbd` |
+| `components.<component>` | Settings that hold for every instance of a component; the keys per component are in section 3.3 |
+| `ssh_keys.<name>` | A public key installed for the admin user on every node |
+
+### 3.3 Components
+
+| Component | Hosted by | Settings in `design.components` | Needs |
+|---|---|---|---|
+| `mariadb` | A group with a `set` | None; a server is described by its set | — |
+| `garbd` | A group with a Galera `set` | — | The `garbd` binary (A 16.2) |
+| `maxscale` | Any group | `listeners` | The download key |
+| `rest_daemon` | Any group | `metadata_schema` | A `mariadb` or `maxscale` to connect to |
+| `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
+| `agent` | Any group | `collectors` (list), `interval` (seconds) | A `monitoring` in the topology |
+| `monitoring` | One group of count 1 | `retention_days` | — |
+| `workbench` | The group hosting `monitoring` | — | — |
+
+A group's `components` list is what its nodes host. The same component may
+be in several groups.
+
+### 3.4 `targets`
+
+A target holds only what differs per place.
+
+| Key | Value | Vendors |
+|---|---|---|
+| `vendor` | A vendor name from `dba.list_vendors`: `container`, `hetzner`, `upcloud`, `mariadb_cloud` | all |
+| `project` | The vendor project whose API key is used | cloud |
+| `location` | The vendor's location | cloud |
+| `network` | The private range, as a CIDR | cloud |
+| `ssh_sources` | Addresses or ranges allowed to reach SSH and 443 | cloud |
+| `groups.<group>.size` | The vendor's VM size | cloud |
+| `groups.<group>.volume` | Data volume size; without it the data lives on the VM's disk | cloud |
+| `groups.<group>.count` | Overrides the design's count for this target, for example fewer nodes on a laptop | all |
+| `publish.<component>` | A host port to publish, for example `{"nginx": 8443, "mariadb": 13306}` | container |
+| `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
+| `service` | The name of an existing managed service | `mariadb_cloud` |
+| `private_nodes` | Reserved for the strict variant of A 7; must be absent or `false` | cloud |
+
+### 3.5 `layouts` and `deployments`
+
+- **`layouts.logical.figures`** holds one entry per figure of the logical
+  view, and **`layouts.physical.<target>.figures`** one per figure of a
+  target's physical view (A 15.3). A figure id is `set:<set>`,
+  `group:<group>`, `node:<group>-<index>`,
+  `component:<group>-<index>/<component>`, `clients` or `frame`. An entry
+  has `left` and `top`, and optionally `width`, `height` and `collapsed`.
+  A figure without an entry is placed by the editor. Zoom and scroll are
+  not stored here.
+- **`deployments.<target>`** is written by the engine at the first deploy
+  of a shared target: `deployment_id`, `vendor`, `project`,
+  `design_revision`. It lets a colleague's shell find the deployment. It is
+  no status. A container target has no entry here; its record is in the
+  store (section 9.4).
+
+### 3.6 Validation
+
+Validation never needs a vendor request or a node. Each finding is
+`{"code", "path", "message", "severity"}`; `path` is a JSON pointer into the
+document, and `severity` is `error` or `warning`. A file with errors is
+written all the same, so a design can be saved half done, but it cannot be
+planned or deployed.
+
+| Code | Rule | Severity |
+|---|---|---|
+| `format` | `format` is `mariadb-topology/1`; no unknown keys | error |
+| `name` | Names match section 1 | error |
+| `one_set` | Exactly one database set; `links` is empty | error |
+| `set_needs_nodes` | Each set has at least one group hosting `mariadb` | error |
+| `group_needs_set` | A group hosting `mariadb` or `garbd` names an existing set | error |
+| `one_kind_per_node` | A group hosts at most one of `mariadb` and `garbd` | error |
+| `galera_votes` | In a Galera set, database nodes plus `garbd` number at least three | error |
+| `galera_even_votes` | That number is odd | warning |
+| `garbd_kind` | `garbd` only in a Galera set, and only once per set | error |
+| `async_nodes` | An async set with one node cannot fail over | warning |
+| `component_needs` | The "Needs" column of section 3.3 | error |
+| `monitoring_once` | At most one `monitoring`, in a group of count 1; `workbench` in the same group | error |
+| `key_required` | `maxscale` or `enterprise` packages without a registered download key | error |
+| `engine_option` | `options` names an option the engine owns | error |
+| `target_setting` | A target setting its vendor does not know, or a group it does not have | error |
+| `target_incomplete` | A cloud target without `location`, `network`, `ssh_sources` or a size for a group | error, on that target only |
+| `ssh_key` | A value that is no public key; no key at all with a cloud target | error |
+| `ssh_open` | `ssh_sources` contains `0.0.0.0/0` or `::/0` | warning |
+| `not_available` | A component or kind this version cannot deploy yet (section 11) | warning |
+
+`target_incomplete` and `target_setting` block only their own target; the
+other targets stay deployable.
+
+### 3.7 Revisions
+
+- **`hash`** covers the whole document. It is the `base_hash` of an edit.
+- **`design_revision`** of a target covers `design` and that target's entry,
+  and nothing else. Moving a figure or adding another target does not
+  change it. It is the value of the `dba_design` label (section 8) and the
+  basis of the plan.
+
+## 4. `dba.get_topology`
+
+Read-only.
+
+| Argument | Meaning |
+|---|---|
+| `topology_path` | The project file. Without it, only `detail: "options"` is answered |
+| `detail` | `document` (default) or `options` |
+
+`detail: "document"` answers:
+
+```json
+{
+  "path": "/work/shop/shop.topology.json",
+  "hash": "c81e728d9d4c",
+  "document": { "...": "the file, as in 3.1" },
+  "validation": [
+    {"code": "galera_even_votes", "path": "/design/groups/db/count",
+     "message": "The Galera set `main` has 4 votes. Use an odd number: with 4, losing 2 nodes stops the set, as with 3.",
+     "severity": "warning"}
+  ],
+  "targets": {
+    "local": {"deployable": true, "design_revision": "1f0e3dad9990", "deployed": false},
+    "test": {"deployable": true, "design_revision": "9b2e41c07a55", "deployed": true,
+             "deployment_id": "dp-4c1f09ab", "in_sync": false}
+  }
+}
+```
+
+`in_sync` compares the target's `design_revision` with the one recorded at
+the last deploy. It needs no vendor request; the live difference is the plan
+(section 6).
+
+`detail: "options"` answers what a form or an agent may choose from, so that
+neither hard-codes it: the kinds with the actions each supports, the
+components with their settings fields and what they need, the package
+sources with their versions, whether a download key is registered (as
+`true` or `false`, never the key), and the vendors that can be a target.
+Settings fields have the shape `dba.get_vendor_object_settings_info`
+reports, so the editor's existing form code renders them.
+
+## 5. `dba.edit_topology`
+
+| Argument | Meaning |
+|---|---|
+| `action` | `create`, `edit` or `set` |
+| `topology_path` | The project file |
+| `name`, `kind`, `nodes`, `version` | `create`: the topology's name, the set's kind, its node count (3 by default) and server series (the newest by default) |
+| `edits` | `edit`: a list of edits, applied in order, all or nothing |
+| `document` | `set`: a whole document, replacing the file |
+| `base_hash` | `edit` and `set`: the `hash` the change was made against. Required when the file exists |
+| `dry_run` | Answer what would be written, and write nothing |
+
+- **`create`** writes a new file with one set `main`, one group `db` and a
+  target `local` on containers. It refuses a path that exists.
+- **`edit` and `set`** refuse a stale `base_hash` with "The topology `<name>`
+  changed since the version the change was made against. Read it again with
+  dba.get_topology." Nothing is written then.
+- **The answer** is that of `dba.get_topology` for the new file, plus
+  `changed_targets`: the targets whose `design_revision` the change moved.
+- **Deployment records are not editable.** `set` keeps the stored
+  `deployments` whatever the document says.
+
+### 5.1 Edits
+
+Each edit is an object with `op` and its members. `null` as a value removes
+a key.
+
+| `op` | Members | Refused when |
+|---|---|---|
+| `set_set` | `set`, and any of `kind`, `version`, `packages`, `tls`, `options` | `kind` or `packages` changes while a deployment exists; `version` moves to an older series |
+| `add_group` | `group`, `count`, `components`, `set` | The group exists |
+| `set_group` | `group`, and any of `count`, `components`, `set` | `set` changes while a deployment exists |
+| `rename_group` | `group`, `new_name` | A deployment exists |
+| `remove_group` | `group` | — |
+| `set_component` | `component`, `settings` | — |
+| `add_target` | `target`, `vendor`, `settings` | The target exists |
+| `set_target` | `target`, `settings` | `vendor`, `project`, `location` or `network` changes while its deployment exists |
+| `rename_target` | `target`, `new_name` | Its deployment exists |
+| `remove_target` | `target` | Its deployment exists; delete the deployment first |
+| `set_ssh_key` | `name`, `public_key` (`null` removes) | — |
+| `set_layout` | `view`, `target` (physical only), `figures` (`null` for a figure removes its entry) | — |
+| `add_set`, `remove_set`, `add_link`, `remove_link` | Reserved | Always, in format version 1 |
+
+"A deployment exists" is read from the deployment records and the store,
+with no vendor request. Names are fixed while deployed because the labels
+and node names carry them.
+
+A change that a deployed target cannot follow in place is still accepted
+when it is not in this list: it shows in the plan as a replacement
+(section 6.2).
+
+## 6. `dba.get_deployment`
+
+Read-only.
+
+| Argument | Meaning |
+|---|---|
+| `topology_path`, `target` | The deployment of a file's target |
+| `deployment_id` | Or the deployment by id, where the file is not at hand; then `vendor` and `project` say where to look |
+| `detail` | `status` (default), `plan`, `resources`, `history` or `logs` |
+| `component` | `logs`: a component instance id |
+| `lines` | `logs`: how many lines, 200 by default |
+| `limit`, `before` | `history`: how many records, and older than which record id |
+
+Without `topology_path` and `deployment_id` it lists deployments: those in
+the store of this machine, and with `vendor` and `project` those found there
+by label. Each entry has `deployment_id`, `name`, `vendor`, `project`,
+`topology_path` where known, and `state` where it can be had without
+reaching the nodes.
+
+`plan` needs the file. `status`, `resources`, `history` and `logs` work by
+id as well, because everything they report is read from labels, the nodes
+and the store.
+
+### 6.1 `detail: "status"`
+
+```json
+{
+  "deployment_id": "dp-4c1f09ab",
+  "name": "shop/test",
+  "vendor": "hetzner",
+  "state": "degraded",
+  "design_revision": {"deployed": "9b2e41c07a55", "file": "9b2e41c07a55"},
+  "read_at": "2027-01-12T09:14:03Z",
+  "operation": null,
+  "sets": {
+    "main": {
+      "kind": "galera",
+      "version": "11.8.10",
+      "state": "no_tolerance",
+      "tolerates": 0,
+      "summary": "2 of 3 members are online. Losing one more stops the set.",
+      "writer": "shop-test-db-1",
+      "actions": ["switchover", "recover", "restart", "upgrade", "backup"],
+      "members": [
+        {"id": "shop-test-db-1/mariadb", "node": "shop-test-db-1", "role": "writer",
+         "state": "online", "detail": "Synced", "position": "…:1042", "view": "primary"},
+        {"id": "shop-test-db-2/mariadb", "node": "shop-test-db-2", "role": "reader",
+         "state": "unreachable", "detail": null, "position": null, "view": null},
+        {"id": "shop-test-mgmt-1/garbd", "node": "shop-test-mgmt-1", "role": "arbiter",
+         "state": "online", "detail": null, "position": null, "view": "primary"}
+      ]
+    }
+  },
+  "links": [],
+  "nodes": [
+    {"name": "shop-test-db-1", "group": "db", "state": "ready",
+     "private_address": "10.20.0.2", "public_address": "198.51.100.7",
+     "components": [
+       {"id": "shop-test-db-1/mariadb", "component": "mariadb", "state": "running"},
+       {"id": "shop-test-db-1/agent", "component": "agent", "state": "running"}
+     ]}
+  ],
+  "endpoints": [
+    {"component": "nginx", "url": "https://198.51.100.9/", "purpose": "rest"},
+    {"component": "monitoring", "url": "https://198.51.100.12/grafana/", "purpose": "dashboards"},
+    {"component": "monitoring", "url": "https://198.51.100.12/prometheus/", "purpose": "metrics"}
+  ],
+  "findings": [
+    {"severity": "error", "node": "shop-test-db-2", "message": "The node does not answer over SSH."}
+  ]
+}
+```
+
+States:
+
+| Of | States |
+|---|---|
+| Deployment | `ok` (every set `ok`, every component `running`), `degraded` (works, with something missing), `down` (a set is `no_quorum` or `unavailable`), `changing` (an operation is running), `not_deployed`, `unknown` |
+| Set | `ok`: all members online, and it tolerates a failure. `partial`: members missing, and it still tolerates a failure. `no_tolerance`: it works, and the next failure stops writes. `no_quorum`: members are up and none accepts writes. `unavailable`: no member is up. `unknown` |
+| Member | `online`, `joining` (state transfer, or a replica catching up), `donor`, `error` (a replication thread stopped with an error, or the node left the cluster), `offline` (node reachable, server stopped), `unreachable`, `unknown` |
+| Component | `running`, `stopped`, `failed`, `missing` (the design has it, the node does not), `unknown` |
+| Node | The vendor contract's states (`ready`, `pending`, `stopped`, `failed`, `deleting`, `unknown`), and `missing` |
+
+Rules:
+
+- **`role`** is `writer`, `reader` or `arbiter`. In an async set the writer
+  is the primary and readers are replicas; the views label them so.
+- **`tolerates`** is the number of further member failures after which the
+  set still accepts writes. Galera: `floor((online votes - 1) / 2)`. Async:
+  the number of replicas that pass the failover candidate check (A 3.1),
+  since each stands for one failover a person can trigger.
+- **`view`** is what a Galera member itself reports about the cluster
+  (`primary`, `non_primary`, `disconnected`). Members can disagree in a
+  partition, so it is per member.
+- **`actions`** per set lists the `dba.change_deployment` actions its kind
+  and this target support (A 4). A missing action is refused with a message
+  naming those that are offered.
+- **`operation`** is the running operation, if any:
+  `{"action", "task_id", "started", "caller"}`. It is read from the lock
+  (section 10.2), so a colleague's operation shows too.
+- **Unreachable nodes do not fail the call.** They are reported with what
+  the vendor knows, and the rest is read from the nodes that answer.
+- **Secrets and credentials are never part of it.**
+
+### 6.2 `detail: "plan"`
+
+The difference between the file and what exists, which `deploy` would
+complete.
+
+```json
+{
+  "deployment_id": "dp-4c1f09ab",
+  "name": "shop/test",
+  "design_revision": {"deployed": "9b2e41c07a55", "file": "5d1a77e0b3c2"},
+  "in_sync": false,
+  "action_class": "provision",
+  "changes": [
+    {"op": "create", "what": "vm", "name": "shop-test-db-3", "group": "db",
+     "billed": true, "price_hint": "cx32", "reason": "The group `db` has 2 nodes and the file asks for 3."},
+    {"op": "create", "what": "volume", "name": "shop-test-db-3-data", "group": "db", "billed": true},
+    {"op": "join", "what": "member", "name": "shop-test-db-3/mariadb", "set": "main"},
+    {"op": "configure", "what": "component", "name": "shop-test-proxy-1/nginx",
+     "reason": "A REST Daemon is added behind it."}
+  ],
+  "not_applied": [
+    {"what": "version", "set": "main", "message": "11.8.11 is available. Apply it with the upgrade action."}
+  ],
+  "blocked": []
+}
+```
+
+- **`op`** is `create`, `delete`, `replace` (delete and create, with a
+  warning in `reason`), `resize`, `configure`, `join`, `leave`, `install` or
+  `remove`.
+- **`action_class`** is `provision` when a change creates or deletes a
+  billed object, and `change` otherwise (section 9.3).
+- **`not_applied`** lists differences `deploy` leaves alone on purpose.
+- **`blocked`** lists what stops the deploy: validation errors, a missing
+  API key, a vendor capability the design needs (A 7), a lock held by
+  someone else.
+- **Removing nodes** shows as `leave` and `delete` of the highest indexes,
+  never of the writer. `deploy` takes the nodes to remove by name
+  (section 7.1).
+- For a target that is not deployed, the plan is everything that would be
+  created.
+
+### 6.3 `detail: "resources"`
+
+Everything that carries the deployment's label, as the vendor contract's
+uniform objects (`object_type`, `id`, `name`, `state`, `labels`,
+`properties`), grouped by object type, with `node` set on those that belong
+to one. This feeds the physical view and is what `dba.delete_deployment`
+will delete.
+
+### 6.4 `detail: "history"`
+
+Records of finished and running operations, newest first (section 9.4):
+
+```json
+{"records": [
+  {"id": "op-000041", "action": "switchover", "scope": {"set": "main"},
+   "caller": {"user": "anna", "kind": "person"},
+   "started": "2027-01-12T08:59:10Z", "finished": "2027-01-12T08:59:31Z",
+   "status": "succeeded", "summary": "The writer moved from shop-test-db-1 to shop-test-db-2.",
+   "stages": [{"name": "Lock the primary", "status": "succeeded", "seconds": 0.4}],
+   "task_id": "…"}
+], "more": false}
+```
+
+`status` is `running`, `succeeded`, `failed` or `cancelled`. A record keeps
+the last messages of the operation, scrubbed as task messages are.
+
+## 7. `dba.change_deployment`
+
+Starts a task and answers `{"task_id", "status"}`. The task is followed
+with `task.get` and stopped with `task.cancel`, like every other task. Its
+result is the status of section 6.1 as it is after the operation, plus
+`summary`.
+
+| Argument | Meaning |
+|---|---|
+| `action` | One of section 7.1 |
+| `topology_path`, `target` | The deployment. `deploy` and `upgrade` need the file; the other actions also take `deployment_id` |
+| `set`, `node`, `component` | The scope. `set` may be left out while there is one set |
+| `options` | The action's options, section 7.1 |
+| `confirm` | For a forced choice: the name of the node chosen |
+
+### 7.1 Actions
+
+| Action | Scope | Class | Kinds | Options | Does |
+|---|---|---|---|---|---|
+| `deploy` | deployment | change or provision | all | `remove_nodes`: node names to remove when a count went down | Completes the plan |
+| `switchover` | set | operate | async, galera | `to`: the node to move to; the best candidate without it | Moves the writer with all members up |
+| `failover` | set | operate | async | `to` | Promotes a replica when the primary is gone. Refuses when no candidate passes; a forced `to` needs `confirm` |
+| `recover` | set | operate | galera | `from`: the node to bootstrap from, with `confirm`; `method`: `auto`, `quorum` or `full` | Restores a set without quorum or after a full stop (A 3.1) |
+| `start` | deployment, set, node, component | operate | all | — | Starts in the right order; a stopped Galera set is bootstrapped from the right node |
+| `stop` | deployment, set, node, component | operate | all | — | Stops in the right order. Stopping the writer alone is refused; switch over first |
+| `restart` | deployment, set, node, component | operate | all | — | Rolling: readers first, then a switchover, then the old writer |
+| `kill` | node, component | operate | all | — | Ends it without a clean shutdown, to simulate a failure |
+| `rebuild` | node | change | all | `donor` | Wipes a database node's data and seeds it again |
+| `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to a newer version of the set's package source |
+| `backup` | set | operate | all | `bucket`, `endpoint`, `prefix` | Shell dump from a reader to an S3 endpoint |
+| `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
+
+- **One operation per deployment at a time.** A second is refused with who
+  runs the first, read from the lock.
+- **Actions outside a set's `actions` are refused** with a message naming
+  those offered. So are actions a target cannot do; `mariadb_cloud`
+  supports none of these and says what its service offers.
+- **`deploy` checks the plan first** and refuses a plan with `blocked`
+  entries. It applies the plan it computed, not one passed in, and names in
+  its first task message what it will create and delete.
+- **`remove_nodes`** must name exactly as many nodes of the group as the
+  count went down by, and never the writer.
+- **Every stage is safe to repeat.** A cancelled or failed operation leaves
+  the deployment in a state the same action, run again, completes.
+
+## 8. `dba.delete_deployment`
+
+Starts a task. Destructive.
+
+| Argument | Meaning |
+|---|---|
+| `topology_path`, `target` or `deployment_id` | The deployment |
+| `confirm` | The deployment's name, `<topology>/<target>` |
+| `confirm_project` | Cloud targets: the vendor project |
+| `delete_data` | Also delete the data volumes. `false` by default |
+| `confirm_delete_data` | Required with `delete_data`: the name again |
+
+- A wrong or missing confirmation is refused with what will be deleted: the
+  list of `detail: "resources"`.
+- Everything carrying the deployment's label is deleted, in an order the
+  vendor accepts. Kept volumes keep their labels, so a later deploy of the
+  same target finds and reuses them, and a later delete with `delete_data`
+  removes them.
+- The deployment record and the lock are removed last. History is kept.
+- An agent's call is always put to the user (section 9.3).
+
+## 9. Interfaces
+
+Proposed modules, all under `dba_plugin/dba_core/lib`:
+
+| Module | Holds |
+|---|---|
+| `topology/document.py`, `edits.py`, `validation.py`, `options.py` | The file format, edits, validation, the options catalogue |
+| `access/base.py`, `ssh.py`, `container.py`, `fake.py` | `NodeAccess` and its three implementations |
+| `provider.py` | `NodeProvider` over the vendor contract |
+| `policy.py` | The policy check and the default policy |
+| `store.py` | The storage interface and its file-backed implementation |
+| `deployments.py` | What the five tools call: status, plan, resources, history, the task per action |
+| `cluster/` | The engine (A 3.2), from phase 3 on |
+
+### 9.1 Node access
+
+```python
+@dataclass(frozen=True)
+class Result:
+    exit_code: int
+    stdout: bytes
+    stderr: bytes
+    seconds: float
+
+class NodeAccess:
+    node: Node
+    capabilities: frozenset[str]     # "run_offline", "put_file", "service", ...
+
+    def run(self, argv: list[str], *, stdin: bytes | None = None,
+            env: dict | None = None, timeout: float | None = None,
+            component: str | None = None, as_root: bool = False) -> Result: ...
+    def run_offline(self, component: str, argv: list[str], *,
+                    timeout: float | None = None) -> Result: ...
+    def put_file(self, path: str, data: bytes, *, mode: int = 0o600,
+                 owner: str | None = None, component: str | None = None) -> None: ...
+    def get_file(self, path: str, *, component: str | None = None) -> bytes: ...
+    def service(self, component: str, action: str) -> str: ...   # start, stop, restart, kill, status
+    def logs(self, component: str, *, lines: int = 200) -> str: ...
+    def close(self) -> None: ...
+```
+
+- `argv` is a list and is never passed through a shell. Secrets go in
+  `stdin` or a file.
+- `component` says whose file system and process space is meant. On a VM it
+  changes nothing; on containers it selects the container.
+- A non-zero exit code is a `Result`, not an exception. `NodeUnreachable`
+  and `NodeTimeout` (both `DbaError`) are raised when the command could not
+  be run at all, so the engine can tell "the node is gone" from "the
+  command failed".
+- `service(component, "status")` answers a component state of section 6.1.
+- `FakeAccess` is scripted: a test lists the calls it expects with their
+  answers, and a call that was not expected fails the test.
+
+### 9.2 Provisioner
+
+```python
+Node = TypedDict("Node", {
+    "name": str, "id": str, "group": str, "index": int, "set": str | None,
+    "components": list[str], "private_address": str | None,
+    "public_address": str | None, "state": str, "labels": dict,
+})
+
+@dataclass(frozen=True)
+class Change:
+    op: str            # create, delete, replace, resize
+    object_type: str   # the vendor contract's type
+    name: str
+    group: str | None
+    node: str | None
+    billed: bool
+    settings: dict
+    reason: str
+
+class NodeProvider:
+    def __init__(self, vendor, deployment_id: str): ...
+    def capabilities(self) -> frozenset[str]: ...   # "firewalls", "host_spreading", "volumes", ...
+    def plan(self, document: dict, target: str) -> list[Change]: ...
+    def apply(self, changes: list[Change], task) -> None: ...
+    def nodes(self) -> list[Node]: ...
+    def resources(self) -> dict[str, list[dict]]: ...
+    def destroy(self, task, *, keep_volumes: bool = True) -> None: ...
+    def access(self, node: Node) -> NodeAccess: ...
+```
+
+- It is one class over the vendor contract. It creates, lists and deletes
+  only through `Vendor` methods, so Hetzner and UpCloud keep their code.
+- `plan` covers vendor objects only. The engine adds the member and
+  component changes of section 6.2.
+- `apply` is safe to repeat: it creates what is missing and skips what
+  exists, found by label.
+
+Labels on every resource:
+
+| Label | Value |
+|---|---|
+| `dba_project` | The vendor project (existing) |
+| `dba_deployment` | The deployment id |
+| `dba_topology` | The topology's name |
+| `dba_target` | The target's name |
+| `dba_set` | The node's database set, where it has one |
+| `dba_group` | The node group |
+| `dba_node` | The node name, on a node and on what belongs to it |
+| `dba_components` | The components, joined with `.`, for example `mariadb.agent` |
+| `dba_design` | The design revision last applied to this resource |
+
+Label values keep to what both vendors and the container engine accept:
+letters, digits, `-`, `_` and `.`, at most 63 characters.
+
+### 9.3 Policy
+
+```python
+class ActionClass(str, Enum):
+    READ = "read"; OPERATE = "operate"; CHANGE = "change"
+    PROVISION = "provision"; DESTROY = "destroy"
+
+@dataclass(frozen=True)
+class Caller:
+    user: str | None       # the authenticated user, where the server has one
+    kind: str              # "person" or "agent"
+    scopes: frozenset[str]
+
+@dataclass(frozen=True)
+class PolicyRequest:
+    caller: Caller
+    tool: str
+    action: str | None
+    action_class: ActionClass
+    labels: dict           # dba_project, dba_deployment, dba_set, dba_group of what is touched
+    billed: bool           # the call creates or deletes billed objects
+
+@dataclass(frozen=True)
+class Decision:
+    outcome: str           # "allow", "refuse" or "ask"
+    message: str | None
+
+class Policy:
+    def check(self, request: PolicyRequest) -> Decision: ...
+```
+
+- **One place calls it.** `deployments.py` checks before any work starts,
+  and `deploy` checks again once the plan says whether it provisions.
+- **`kind`** comes from the server: a call through a server started with
+  `--gui` is a person's, any other MCP call is an agent's, and a call of
+  the shell function is a person's. In multi-tenant mode `user` and `scopes`
+  come from the authenticated principal the server already has
+  (`tool_registrar._check_caller`); the scope check there stays as it is
+  and runs first.
+- **`ask`** is put to the user through MCP elicitation, as the path check
+  does today. A client that cannot ask gets a refusal that says so.
+- **The policy is chosen by the host** through one setting. This plan ships
+  the default.
+
+The default policy:
+
+| Class | Person | Agent |
+|---|---|---|
+| read | allow | allow |
+| operate | allow | allow |
+| change | allow | allow |
+| provision | allow | allow when nothing billed is created or deleted (containers), or when the user allowed billed objects; otherwise refuse with the existing hint |
+| destroy | allow, with the confirmations of section 8 | ask, and with the confirmations |
+
+The existing rule for billed objects (`free_only`, `BILLED_HINT`) moves into
+this policy unchanged, and the vendor tools call it too.
+
+### 9.4 Store
+
+```python
+class Store:
+    def get_record(self, deployment_id: str) -> dict | None: ...
+    def put_record(self, deployment_id: str, record: dict) -> None: ...
+    def delete_record(self, deployment_id: str) -> None: ...
+    def list_records(self) -> list[dict]: ...
+    def append_history(self, deployment_id: str, record: dict) -> str: ...   # returns the record id
+    def update_history(self, deployment_id: str, record_id: str, changes: dict) -> None: ...
+    def list_history(self, deployment_id: str, *, limit: int = 50,
+                     before: str | None = None) -> list[dict]: ...
+```
+
+- **File-backed here.** Records and history live in
+  `<name>.topology.local.json` and `<name>.topology.history.jsonl` next to
+  the project file. `dba.edit_topology` `create` adds both patterns to the
+  folder's `.gitignore`, or says that it could not.
+- **A deployment record** holds `deployment_id`, `topology`, `target`,
+  `vendor`, `project`, `topology_path`, `design_revision`, `created` and
+  the versions resolved at the first deploy. For a shared target the first
+  four are also in the project file (section 3.5), so a colleague's store
+  can be filled from it.
+- **History is per machine here.** A colleague sees the running operation
+  through the lock, and their own history. A host with a shared store shows
+  everyone's (A 17.3).
+- History is capped at 500 records per deployment; the oldest are dropped.
+
+## 10. Proposals for the open decisions
+
+### 10.1 Engine SQL (A 13, risk 4)
+
+Proposal: the engine runs SQL through the `mariadb` client on the node, as
+the analysis suggests, with XML output.
+
+- **How.** `NodeAccess.run(["mariadb", "--batch", "--xml", ...],
+  stdin=<statements>, as_root=True, component="mariadb")`. The local `root`
+  account is authenticated by the Unix socket, so there is no password to
+  store or pass.
+- **Why XML.** The client's `--xml` output marks NULL, escapes every value
+  and works for `SHOW` statements as well as `SELECT`. One standard-library
+  parser reads every answer; no column splitting and no guessing at
+  escapes.
+- **One module.** `cluster/node_sql.py` is the only place that builds the
+  command and parses the answer. The engine calls typed functions
+  (`replica_status(access)`, `global_status(access, names)`), so the
+  transport can be replaced without touching the engine.
+- **Errors.** The client's exit code and its `ERROR <code> (<state>)` line
+  on stderr become a `SqlError` with `code` and `message`.
+- **Rejected:** a shell session through an SSH tunnel with a stored account.
+  It needs a database password per deployment in every colleague's secret
+  store (A 13, risk 5), and a tunnel per node.
+- **To verify in phase 3:** that `--xml` output of `SHOW REPLICA STATUS` and
+  of the `wsrep_info` tables is complete on 11.8, 12.3 and 13.x.
+
+### 10.2 Deployment lock (A 13, risk 6)
+
+Proposal: a lock file on one node of the deployment, with an expiry.
+
+- **Where.** `/var/lib/mariadb-dba/lock` on the lowest-index node that
+  answers, in this order of groups: the group hosting `monitoring`, then
+  the groups of the first set. On containers it is a file in the store,
+  since a container deployment belongs to one machine.
+- **How.** Created with exclusive-create semantics, so two callers cannot
+  both succeed. It holds `{"holder", "kind", "action", "task_id",
+  "started", "expires"}`; `holder` is the user and machine name.
+- **Expiry.** 15 minutes, renewed by the task at every stage. An expired
+  lock is taken over and the takeover is written to the history. This is
+  what recovers from a shell that was closed mid-operation (A 13, risk 10).
+- **Breaking it.** `options: {"break_lock": true}` on any action takes an
+  unexpired lock; the policy class is that of the action, and the history
+  records whose lock was broken.
+- **The first deploy** has no node yet. The gate is the creation of the
+  deployment's network, whose name is unique at the vendor; the loser gets
+  "the deployment is being created by someone else".
+- **Inside one shell** the existing claim of `operations._claim` already
+  refuses a second task on the same object; the deployment id is claimed
+  the same way.
+- **Known limit.** If the lock node is unreachable for one caller and not
+  for another, both can pick different nodes. Accepted for a test tool; a
+  host with a shared store can lock there.
+
+### 10.3 TLS (A 15.2, item 6)
+
+Proposal: a setting per database set, `tls`, with a deployment-internal
+certificate authority.
+
+| Value | Server | Replication, Galera and state transfer | SQL clients |
+|---|---|---|---|
+| `off` | No certificate | Plain | Plain |
+| `on` (default) | Certificate from the internal authority | Encrypted | May use TLS |
+| `required` | As `on` | Encrypted | Must use TLS (`require_secure_transport`) |
+
+- **The authority** is the one of A 8, created at the first deploy. Its key
+  is kept on the nodes, readable by root only, on the node that holds the
+  lock file. A colleague who can reach the nodes over SSH can therefore
+  add a node, which matches "SSH access is the root of trust" (A 13,
+  risk 5). It is not stored in the project file or on the user's machine.
+- **Certificates** are issued per node, with the node name and its private
+  address as names, valid for one year. `deploy` renews one that expires
+  within 30 days and reports it in the plan.
+- **Clients** get the authority's certificate through
+  `dba.get_deployment`'s `endpoints`, as a file path, never the key.
+- **Dependency.** An encrypted state transfer is not tested yet (A 6.5).
+  If the phase 4 test fails, the default falls back to `off` until it is
+  fixed, and `on` carries a `not_available` warning.
+
+## 11. What phase 2 delivers
+
+Built and tested in phase 2, with no node and no vendor request needed for
+the tests:
+
+1. The file format, edits and validation (sections 3 to 5), with
+   `dba.get_topology` and `dba.edit_topology` complete.
+2. `NodeAccess` with `FakeAccess`; `SshAccess` once the libssh work in
+   `mariadb-shell` is there (A 12).
+3. `NodeProvider` over Hetzner and UpCloud: `plan`, `apply`, `nodes`,
+   `resources`, `destroy`, tested against the vendors' fake clients.
+   Hetzner placement groups, UpCloud firewall rules and server groups
+   (A 2). The vendors work without behaviour changes for existing callers.
+4. The policy check with the default policy, and the vendor tools moved
+   onto it.
+5. The store, file-backed.
+6. `dba.get_deployment` with `plan`, `resources`, `history` and the list;
+   `status` for nodes and components. Set status arrives with the engine.
+7. `dba.change_deployment` and `dba.delete_deployment` with their
+   arguments, confirmations, policy check, lock and history. `deploy`
+   creates and deletes vendor objects. Every other action answers "not
+   available yet" through the same capability refusal that later says "not
+   supported by this target".
+8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
+   can use them (A 2).
+
+Not in phase 2: the container vendor (phase 3), anything that configures a
+server (phases 3 to 5), REST Daemon and nginx (6), the commercial
+components (6b), the management node's services (6c), the editor (7).
+
+Until a phase delivers a component or kind, validation reports it with
+`not_available`, and the options catalogue marks it, so the editor can show
+it as coming and an agent does not plan with it.
+
+## 12. Open points
+
+| # | Point | Proposal |
+|---|---|---|
+| 1 | `dba.get_deployment` with `detail` serves five different answers from one tool | Kept, to hold the tool count at five (A 4.5). The answers share the top-level keys `deployment_id` and `name` |
+| 2 | Whether the per-target `count` override (section 3.4) is wanted | Kept; a laptop target with fewer nodes is the common case |
+| 3 | The lock's known limit (section 10.2) | Accepted here |
+| 4 | Where the authority's key lives (section 10.3) | On the nodes; review |
+| 5 | Whether an agent's `destroy` should be asked for containers too, which cost nothing | Ask always; a deleted local deployment still loses data |
+| 6 | History per machine in this plan (section 9.4) | Accepted here; shared on a host |
