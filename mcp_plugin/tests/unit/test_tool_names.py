@@ -249,7 +249,7 @@ _READS = {
     "db.get_object_details", "db.get_schema_columns",
     "dba.list_vendors", "dba.list_vendor_object_support", "dba.get_vendor_object_info",
     "dba.get_vendor_object_settings_info", "dba.validate_vendor_object_settings",
-    "dba.list_vendor_objects", "dba.get_vendor_object_status",
+    "dba.list_vendor_objects", "dba.get_vendor_object_status", "dba.get_topology", "dba.get_deployment",
     "rest.version", "rest.get_sdk_base_classes", "rest.get_sdk_options",
     "rest.get_folder_mrs_script_language", "rest.get_folder_mrs_script_definitions",
     "rest.get_file_mrs_script_definitions", "rest.get_sdk_service_classes",

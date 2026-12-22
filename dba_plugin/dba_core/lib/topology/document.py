@@ -87,6 +87,40 @@ def file_name(name: str) -> str:
     return f"{name}{FILE_SUFFIX}"
 
 
+def _absolute(path, what) -> str:
+    if not isinstance(path, str) or not path.strip():
+        raise DbaError(f"`topology_path` must name {what}.")
+    return os.path.abspath(os.path.expanduser(path))
+
+
+def resolve_path(path) -> str:
+    """The absolute path of a project file, refusing one of another kind of file.
+
+    Raises:
+        DbaError: The path names no topology file.
+    """
+    path = _absolute(path, "a topology file")
+    if not path.endswith(FILE_SUFFIX):
+        raise DbaError(f"A topology file's name ends in `{FILE_SUFFIX}`; {path} does not.")
+    return path
+
+
+def creation_path(path, name: str) -> str:
+    """Where a new topology called ``name`` is written: ``path`` itself, or
+    the file named after the topology in the folder ``path`` names.
+
+    Raises:
+        DbaError: The path names another file.
+    """
+    path = _absolute(path, "the topology file, or the folder to create it in")
+    if os.path.isdir(path):
+        return os.path.join(path, file_name(name))
+    if os.path.basename(path) != file_name(name):
+        raise DbaError(f"The file of the topology `{name}` is named {file_name(name)}; "
+                       "give that name, or the folder to create it in.")
+    return path
+
+
 def dumps(document: dict) -> str:
     """A document as its file holds it."""
     return json.dumps(document, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
@@ -135,8 +169,18 @@ def save(path: str, document: dict) -> str:
     Raises:
         TopologyFileError: It cannot be written.
     """
+    write_atomically(path, dumps(document))
+    return document_hash(document)
+
+
+def write_atomically(path: str, text: str) -> None:
+    """Writes a text file whole, through a temporary file in the same folder
+    renamed over it, keeping the mode the file had.
+
+    Raises:
+        TopologyFileError: It cannot be written.
+    """
     folder = os.path.dirname(os.path.abspath(path))
-    text = dumps(document)
     temporary = None
     try:
         # A temporary file is made readable by its owner only; the file keeps
@@ -156,7 +200,6 @@ def save(path: str, document: dict) -> str:
         if temporary is not None and os.path.exists(temporary):
             os.remove(temporary)
         raise TopologyFileError(f"{path} cannot be written: {e}") from e
-    return document_hash(document)
 
 
 def new_document(name: str, version: str, kind: str = catalogue.KIND_GALERA, nodes: int = 3) -> dict:

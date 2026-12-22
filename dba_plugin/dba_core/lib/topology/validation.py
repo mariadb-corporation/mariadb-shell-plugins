@@ -50,6 +50,7 @@ import re
 import struct
 
 from dba_plugin.dba_core.lib import settings_fields as sf
+from dba_plugin.dba_core.lib.general import is_int, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology.document import FORMAT
 
@@ -79,23 +80,20 @@ def pointer(*parts) -> str:
     return "".join("/" + str(part).replace("~", "~0").replace("/", "~1") for part in parts)
 
 
-def _is_int(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def is_valid_name(name, limit: int = NAME_LENGTH) -> bool:
+    """Whether a topology, target, set or group name follows the naming rule."""
+    return isinstance(name, str) and bool(_NAME.fullmatch(name)) and len(name) <= limit
 
 
 def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _quoted(names) -> str:
-    return ", ".join(f"`{name}`" for name in names)
-
-
 # The JSON type each field type takes, and how a message names it.
 _FIELD_JSON_TYPES = {
     sf.STRING: (lambda v: isinstance(v, str), "text"),
     sf.TEXT: (lambda v: isinstance(v, str), "text"),
-    sf.INTEGER: (_is_int, "a whole number"),
+    sf.INTEGER: (is_int, "a whole number"),
     sf.BOOLEAN: (lambda v: isinstance(v, bool), "true or false"),
     sf.LIST: (lambda v: isinstance(v, list), "a list"),
     sf.OBJECT_LIST: (lambda v: isinstance(v, list) and all(isinstance(i, dict) for i in v), "a list of objects"),
@@ -128,7 +126,7 @@ def ssh_key_problem(value) -> str | None:
         return "is not a public key: it needs a type and a key, as in `ssh-ed25519 AAAA... name`"
     key_type, blob = parts[0], parts[1]
     if key_type not in SSH_KEY_TYPES:
-        return f"has the type `{key_type}`, which is no public key type (use one of {_quoted(SSH_KEY_TYPES)})"
+        return f"has the type `{key_type}`, which is no public key type (use one of {quoted(SSH_KEY_TYPES)})"
     try:
         data = base64.b64decode(blob, validate=True)
         (length,) = struct.unpack(">I", data[:4])
@@ -175,7 +173,7 @@ class _Checker:
     def unknown_keys(self, value: dict, allowed, path, what, code="format", targets=None) -> None:
         for key in sorted(set(value) - set(allowed)):
             self.add(code, pointer(*path, key),
-                     f"{what} has no setting `{key}`. It takes {_quoted(sorted(allowed))}.",
+                     f"{what} has no setting `{key}`. It takes {quoted(sorted(allowed))}.",
                      targets=targets)
 
     def mapping(self, parent: dict, key, path, what, required=False, code="format", targets=None) -> dict:
@@ -212,7 +210,7 @@ class _Checker:
                     self.add(code, pointer(*path, key), problem, targets=targets)
 
     def name(self, name, path, what, limit=NAME_LENGTH) -> None:
-        if not (isinstance(name, str) and _NAME.fullmatch(name) and len(name) <= limit):
+        if not is_valid_name(name, limit):
             self.add("name", path,
                      f"{what} `{name}` is not a valid name. Use lowercase letters, digits and dashes, "
                      f"starting with a letter, at most {limit} characters.")
@@ -274,7 +272,7 @@ class _Checker:
                          f"The kind `{kind}` is reserved for a later version of the format.")
             elif kind not in cat.KINDS:
                 self.add("format", pointer(*path, "kind"),
-                         f"The set `{name}` needs a kind: one of {_quoted(cat.KINDS)}.")
+                         f"The set `{name}` needs a kind: one of {quoted(cat.KINDS)}.")
             version = value.get("version")
             if not (isinstance(version, str) and _VERSION.fullmatch(version)):
                 self.add("format", pointer(*path, "version"),
@@ -283,7 +281,7 @@ class _Checker:
             for key, allowed in (("packages", cat.PACKAGE_SOURCES), ("tls", cat.TLS_MODES)):
                 if key in value and not (isinstance(value[key], str) and value[key] in allowed):
                     self.add("format", pointer(*path, key),
-                             f"`{key}` of the set `{name}` is `{value[key]}`; use one of {_quoted(allowed)}.")
+                             f"`{key}` of the set `{name}` is `{value[key]}`; use one of {quoted(allowed)}.")
             options = self.mapping(value, "options", path, "`options`")
             for option, setting in options.items():
                 if cat.is_engine_option(option):
@@ -304,7 +302,7 @@ class _Checker:
             self.unknown_keys(value, _GROUP_KEYS, path, f"The group `{name}`")
             good = True
             count = value.get("count")
-            if not _is_int(count) or count < 1:
+            if not is_int(count) or count < 1:
                 self.add("format", pointer(*path, "count"),
                          f"The group `{name}` needs a count of 1 or more.")
                 good = False
@@ -318,7 +316,7 @@ class _Checker:
                 for index, component in enumerate(components):
                     if not (isinstance(component, str) and component in cat.COMPONENTS):
                         self.add("format", pointer(*path, "components", index),
-                                 f"`{component}` is no component. Use one of {_quoted(cat.COMPONENTS)}.")
+                                 f"`{component}` is no component. Use one of {quoted(cat.COMPONENTS)}.")
                         good = False
                     elif component in seen:
                         self.add("format", pointer(*path, "components", index),
@@ -337,7 +335,7 @@ class _Checker:
         for component, value, path in self.entries(settings, ("design", "components"), "The settings of `{}`"):
             if component not in cat.COMPONENTS:
                 self.add("format", pointer(*path),
-                         f"`{component}` is no component. Use one of {_quoted(cat.COMPONENTS)}.")
+                         f"`{component}` is no component. Use one of {quoted(cat.COMPONENTS)}.")
                 continue
             self.fields(value, cat.COMPONENTS[component].get("settings", {}), path, f"`{component}`")
 
@@ -350,7 +348,7 @@ class _Checker:
             vendor = value.get("vendor")
             if not (isinstance(vendor, str) and vendor in cat.VENDORS):
                 self.add("target_setting", pointer(*path, "vendor"),
-                         f"The target `{name}` needs a vendor: one of {_quoted(cat.VENDORS)}.",
+                         f"The target `{name}` needs a vendor: one of {quoted(cat.VENDORS)}.",
                          targets=[name])
                 continue
             self.targets[name] = value
@@ -373,7 +371,7 @@ class _Checker:
         missing = [key for key, details in vendor["settings"].items()
                    if details.get("required") and value.get(key) in (None, "", [])]
         if missing:
-            bad((), f"The target `{name}` cannot be deployed without {_quoted(missing)}.", "target_incomplete")
+            bad((), f"The target `{name}` cannot be deployed without {quoted(missing)}.", "target_incomplete")
 
         if vendor["group_settings"]:
             groups = self.mapping(value, "groups", path, "`groups`", code="target_setting", targets=only)
@@ -414,7 +412,7 @@ class _Checker:
         for component, port in (publish.items() if isinstance(publish, dict) else ()):
             if component not in self.hosted:
                 bad(("publish", component), f"`{component}` is published, but no group of the design hosts it.")
-            if not (_is_int(port) and 1 <= port <= 65535):
+            if not (is_int(port) and 1 <= port <= 65535):
                 bad(("publish", component), "A port is a number from 1 to 65535.")
 
     def read_ssh_keys(self, design) -> None:
@@ -492,11 +490,11 @@ class _Checker:
             set_name = group.get("set")
             if len(members) > 1:
                 self.add("one_kind_per_node", pointer(*path, "components"),
-                         f"The group `{name}` hosts {_quoted(members)}. A node is a member of its set in one "
+                         f"The group `{name}` hosts {quoted(members)}. A node is a member of its set in one "
                          "way only; put them in separate groups.")
             if members and set_name is None:
                 self.add("group_needs_set", pointer(*path),
-                         f"The group `{name}` hosts {_quoted(members)} and needs the `set` it belongs to.")
+                         f"The group `{name}` hosts {quoted(members)} and needs the `set` it belongs to.")
             elif members and set_name not in self.set_names:
                 self.add("group_needs_set", pointer(*path, "set"),
                          f"The group `{name}` names the set `{set_name}`, which the design does not have.")
@@ -508,7 +506,7 @@ class _Checker:
                 allowed = cat.COMPONENTS[member].get("set_kinds")
                 if kind and allowed and kind not in allowed:
                     self.add("garbd_kind", pointer(*path, "components"),
-                             f"`{member}` can only be a member of a {_quoted(allowed)} set, and the set "
+                             f"`{member}` can only be a member of a {quoted(allowed)} set, and the set "
                              f"`{set_name}` is `{kind}`.")
 
     def counts(self, target=None) -> dict:
@@ -539,7 +537,7 @@ class _Checker:
         def hosting(group_names, component):
             return sum(counts[g] for g in group_names if component in self.groups[g]["components"])
 
-        where = f" on {_quoted(targets)}" if targets else ""
+        where = f" on {quoted(targets)}" if targets else ""
         for set_name, settings in self.sets.items():
             in_set = groups_by_set.get(set_name, [])
             nodes = hosting(in_set, cat.MARIADB)
@@ -570,7 +568,7 @@ class _Checker:
             single = [c for c in group["components"] if cat.COMPONENTS[c].get("single")]
             if single and counts[name] != 1:
                 self.add("monitoring_once", count_path(name),
-                         f"The group `{name}` hosts {_quoted(single)}, so it has one node; it has "
+                         f"The group `{name}` hosts {quoted(single)}, so it has one node; it has "
                          f"{counts[name]}{where}.", targets=targets)
 
     def check_components(self) -> None:
@@ -579,7 +577,7 @@ class _Checker:
                 hosting = [name for name, g in self.groups.items() if component in g["components"]]
                 if len(hosting) > 1:
                     self.add("monitoring_once", pointer("design", "groups"),
-                             f"`{component}` is hosted by {_quoted(hosting)}; a deployment runs it on one node.")
+                             f"`{component}` is hosted by {quoted(hosting)}; a deployment runs it on one node.")
         for name, group, component, path in self.placements():
             details = cat.COMPONENTS[component]
             needs = details.get("needs")

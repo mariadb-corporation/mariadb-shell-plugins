@@ -1,6 +1,6 @@
 # Topology manager in dba_plugin: phase 2 contract
 
-Status: draft for review. No code has changed.
+Status: draft for review. Section 11 says what of it is built.
 
 This document fixes what phase 2 of
 [topology-manager-analysis.md](topology-manager-analysis.md) builds against:
@@ -561,7 +561,7 @@ Proposed modules, all under `dba_plugin/dba_core/lib`:
 | `topology/document.py`, `edits.py`, `validation.py`, `options.py` | The file format, edits, validation, the options catalogue |
 | `access/base.py`, `ssh.py`, `container.py`, `fake.py` | `NodeAccess` and its three implementations |
 | `provider.py` | `NodeProvider` over the vendor contract |
-| `policy.py` | The policy check and the default policy |
+| `policy.py` | The policy check, the action classes and the default policy |
 | `store.py` | The storage interface and its file-backed implementation |
 | `deployments.py` | What the five tools call: status, plan, resources, history, the task per action |
 | `cluster/` | The engine (A 3.2), from phase 3 on |
@@ -686,6 +686,7 @@ class PolicyRequest:
 class Decision:
     outcome: str           # "allow", "refuse" or "ask"
     message: str | None
+    billed: bool = False   # a refusal about billed objects, which the user can allow
 
 class Policy:
     def check(self, request: PolicyRequest) -> Decision: ...
@@ -731,10 +732,15 @@ class Store:
                      before: str | None = None) -> list[dict]: ...
 ```
 
-- **File-backed here.** Records and history live in
-  `<name>.topology.local.json` and `<name>.topology.history.jsonl` next to
-  the project file. `dba.edit_topology` `create` adds both patterns to the
-  folder's `.gitignore`, or says that it could not.
+- **File-backed here.** The records of every deployment on the machine
+  live in one file in the shell's plugin data folder, so a deployment is
+  found by its id and listed without its project file. Each deployment's
+  history lives next to its project file, in
+  `<name>.topology.history.jsonl`; `dba.edit_topology` `create` adds that
+  pattern to the folder's `.gitignore`, or says that it could not.
+- **The five tools take the store as an argument**, as they take the
+  policy, so a host can supply its own; without one they use this file
+  store.
 - **A deployment record** holds `deployment_id`, `topology`, `target`,
   `vendor`, `project`, `topology_path`, `design_revision`, `created` and
   the versions resolved at the first deploy. For a shared target the first
@@ -849,6 +855,17 @@ the tests:
    supported by this target".
 8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
    can use them (A 2).
+
+Built so far: items 1 and 5; the policy of item 4, which the five tools
+call and the vendor tools do not yet; and the five tools of items 6 and 7
+with their arguments, confirmations and policy check. `get_deployment`
+answers the list of this machine's deployments, the history, and the status
+and resources of a target that is not deployed. What needs the provisioner
+or the engine (the plan, the status and resources of a deployment, its
+logs, every action and the delete) is refused as not offered yet. No
+commercial download key can be registered yet, so `download_key` is
+`false`, and `create` needs `version` until the package downloaders of
+item 8 give the newest series.
 
 Not in phase 2: the container vendor (phase 3), anything that configures a
 server (phases 3 to 5), REST Daemon and nginx (6), the commercial

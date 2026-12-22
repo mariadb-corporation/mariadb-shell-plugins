@@ -127,12 +127,16 @@ VENDOR_MARIADB_CLOUD = "mariadb_cloud"
 
 _COUNT = field("Nodes", "How many nodes the group has on this target, in place of the design's count.",
                sf.INTEGER, minimum=1)
-_PROJECT = field("Project", "The vendor project whose API key is used.", min_length=1)
+# A setting with ``fixed_while_deployed`` places a deployment; it cannot
+# change while the target has one.
+_PROJECT = field("Project", "The vendor project whose API key is used.", min_length=1,
+                 fixed_while_deployed=True)
 _CLOUD_SETTINGS = {
     "project": _PROJECT,
-    "location": field("Location", "Where the nodes run.", min_length=1, required=True),
+    "location": field("Location", "Where the nodes run.", min_length=1, required=True,
+                      fixed_while_deployed=True),
     "network": field("Network", "The private network range.", format=sf.FORMAT_CIDR, min_length=1,
-                     required=True),
+                     required=True, fixed_while_deployed=True),
     "ssh_sources": field("SSH sources", "The addresses allowed to reach SSH and HTTPS.", sf.LIST,
                          format=sf.FORMAT_IP_OR_CIDR, min_length=1, required=True),
     "private_nodes": field("Private nodes", "Reserved: database nodes without a public address.",
@@ -147,28 +151,33 @@ _CLOUD_GROUP_SETTINGS = {
 
 # The vendors a target can name. Each has the fields of the target's own
 # settings and of its groups.<group> entries - a field with ``required`` is
-# one the target cannot be deployed without - and whether its nodes need a
-# public SSH key.
+# one the target cannot be deployed without - whether its nodes need a
+# public SSH key, and whether it is ``managed``: a service the vendor runs,
+# on which the topology manager runs no actions.
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
             "endpoint": field("Endpoint", "The container engine's endpoint; found automatically without one.",
-                              min_length=1),
+                              min_length=1, fixed_while_deployed=True),
             "publish": field("Published ports", "Host ports to publish, by component.", sf.DICT),
         },
         "group_settings": {"count": _COUNT},
         "ssh_key": False,
+        "managed": False,
     },
-    "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True},
-    "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True},
+    "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
+                "managed": False},
+    "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
+                "managed": False},
     VENDOR_MARIADB_CLOUD: {
         "settings": {
             "project": _PROJECT,
             "service": field("Service", "The name of the existing managed service.", min_length=1,
-                             required=True),
+                             required=True, fixed_while_deployed=True),
         },
         "group_settings": {},
         "ssh_key": False,
+        "managed": True,
     },
 }
 
@@ -195,3 +204,22 @@ def is_engine_option(name: str) -> bool:
     name = name.removeprefix("loose_")
     names = [name] + [name[len(p):] for p in _SERVER_OPTION_PREFIXES if name.startswith(p)]
     return any(n in ENGINE_OPTIONS or n.startswith(ENGINE_OPTION_PREFIXES) for n in names)
+
+
+def fixed_while_deployed(vendor) -> set:
+    """The target settings that cannot change while a target on a vendor has
+    a deployment: the vendor itself, and the settings that place it."""
+    settings = VENDORS.get(vendor, {}).get("settings", {}) if isinstance(vendor, str) else {}
+    return {"vendor"} | {key for key, details in settings.items() if details.get("fixed_while_deployed")}
+
+
+def is_managed(vendor) -> bool:
+    """Whether a target's vendor runs the service itself, so that the
+    topology manager runs no actions on it."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("managed"))
+
+
+def has_projects(vendor) -> bool:
+    """Whether a target on a vendor lives in a vendor project, which deleting
+    its deployment has to name."""
+    return isinstance(vendor, str) and "project" in VENDORS.get(vendor, {}).get("settings", {})
