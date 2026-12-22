@@ -38,7 +38,7 @@ import json
 import os
 import tempfile
 
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue
 
 FORMAT = "mariadb-topology/1"
@@ -67,6 +67,14 @@ def _hash(value) -> str:
 def document_hash(document: dict) -> str:
     """The hash of a whole document, which a change names as its base_hash."""
     return _hash(document)
+
+
+def group_counts(document: dict, target: str) -> dict:
+    """Each group's node count as a target gets it: the target's own count,
+    else the design's."""
+    overrides = as_dict(as_dict(as_dict(document.get("targets")).get(target)).get("groups"))
+    return {name: as_dict(overrides.get(name)).get("count", as_dict(group).get("count"))
+            for name, group in as_dict(as_dict(document.get("design")).get("groups")).items()}
 
 
 def design_revision(document: dict, target: str) -> str:

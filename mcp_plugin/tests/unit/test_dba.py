@@ -644,6 +644,29 @@ def test_an_agents_delete_is_put_to_the_user(stub_vendor, clean_config, deployed
     assert asked == ["An agent asks to delete `shop/test` and everything in it. Allow it?"]
 
 
+def test_the_deployment_tools_use_the_agents_keys_and_own_their_tasks(stub_vendor, clean_config, deployed_shop,
+                                                                      monkeypatch):
+    from dba_plugin.dba_core.lib import deployments
+
+    seen = {}
+
+    def stub(name):
+        def call(*args, **kwargs):
+            seen[name] = kwargs
+            return {"task_id": "t", "status": "running"}
+        return call
+
+    for name in ("change", "delete", "get"):
+        monkeypatch.setattr(deployments, f"{name}_deployment", stub(name))
+    tools = _tools()
+    _call(tools, "dba.change_deployment", action="deploy", topology_path=deployed_shop, target="test")
+    _call(tools, "dba.delete_deployment", topology_path=deployed_shop, target="test")
+    _call(tools, "dba.get_deployment", topology_path=deployed_shop, target="test")
+    assert {name: kwargs["context"] for name, kwargs in seen.items()} == {
+        "change": api_keys.CONTEXT_MCP, "delete": api_keys.CONTEXT_MCP, "get": api_keys.CONTEXT_MCP}
+    assert seen["change"]["owner"] is not None and seen["delete"]["owner"] == seen["change"]["owner"]
+
+
 def test_a_deployment_named_by_id_is_authorized_by_its_project_file(stub_vendor, clean_config, deployed_shop):
     tools = _tools()
     assert _call(tools, "dba.get_deployment", deployment_id="dp-00000001", detail="history")["name"] == "shop/test"

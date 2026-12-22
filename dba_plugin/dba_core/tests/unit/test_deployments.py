@@ -1,0 +1,231 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""Tests for the topology tools on top of the provisioner: the plan, the
+status and resources of a deployment, deploy and delete as tasks, with the
+lock, the records and the history. The vendor is the in-memory one of
+:mod:`..fake_cloud`, opened wherever the tools open a vendor."""
+
+# cSpell:ignore mysqlsh MariaDB
+
+import time
+
+import pytest
+from mysqlsh import task_manager
+
+from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.policy import AGENT, BilledRefusal, Caller, DefaultPolicy
+from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop
+from dba_plugin.dba_core.tests.fixtures import task_ended as ended
+
+AN_AGENT = Caller(kind=AGENT)
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    """The fake vendor, which every vendor the tools open is."""
+    vendor = fake_vendor()
+    monkeypatch.setattr(operations, "open_vendor", lambda name, project=None, context=None: vendor)
+    monkeypatch.setattr(operations, "shared_vendor", lambda name, project=None, context=None: vendor)
+    monkeypatch.setattr(operations, "POLL_INTERVAL", 0)
+    task_manager.clear()
+    yield vendor
+    for task in task_manager.list_tasks():
+        task.cancel()
+    task_manager.clear()
+
+
+@pytest.fixture
+def files(tmp_path):
+    return store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+
+
+@pytest.fixture
+def project(tmp_path):
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    path = str(folder / "shop.topology.json")
+    doc_lib.save(path, shop())
+    return path
+
+
+def deploy(project, files, **kwargs) -> dict:
+    snapshot = ended(deployments.change_deployment("deploy", project, "test", store=files, **kwargs))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    return snapshot["result"]
+
+
+def the_record(files) -> dict:
+    [record] = files.list_records()
+    return record
+
+
+# --- The plan ------------------------------------------------------------------------
+
+
+def test_the_plan_of_a_target_not_deployed_is_everything_to_create(cloud, project, files):
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert plan["deployment_id"] is None and plan["name"] == "shop/test"
+    assert plan["action_class"] == "provision" and plan["blocked"] == [] and plan["in_sync"] is False
+    assert [c["what"] for c in plan["changes"]][:4] == ["network", "firewall", "placement_group", "ssh_key"]
+    assert {c["name"]: c.get("price_hint") for c in plan["changes"] if c["what"] == "vm"} == {
+        "shop-test-db-1": "cx32", "shop-test-db-2": "cx32", "shop-test-mgmt-1": "cx22", "shop-test-proxy-1": "cx22"}
+    assert plan["not_applied"][-1]["what"] == "components", "the engine's part is said to be missing"
+    assert cloud.created == [], "a plan changes nothing"
+
+
+def test_validation_errors_block_the_plan(cloud, project, files):
+    document = doc_lib.load(project)
+    del document["targets"]["test"]["ssh_sources"]
+    doc_lib.save(project, document)
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert plan["changes"] == [] and [b["what"] for b in plan["blocked"]] == ["validation"]
+    with pytest.raises(DbaError, match="`shop/test` cannot be deployed: "):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    assert files.list_records() == [] and cloud.created == []
+
+
+# --- Deploy ----------------------------------------------------------------------------
+
+
+def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, files):
+    result = deploy(project, files)
+    assert len(result["nodes"]) == 4 and result["state"] == "unknown" and result["findings"] == []
+    assert "has 4 nodes at Fake Cloud" in result["summary"] and "topology engine" in result["summary"]
+    record = the_record(files)
+    revision = doc_lib.design_revision(doc_lib.load(project), "test")
+    assert record["design_revision"] == revision and record["topology_path"] == project
+    assert doc_lib.load(project)["deployments"]["test"] == {
+        "deployment_id": record["deployment_id"], "vendor": "hetzner", "project": "shop-test",
+        "design_revision": revision}, "a colleague's shell finds it through the file"
+    assert files.get_lock(record["deployment_id"]) is None, "the lock goes with the task"
+    [history] = files.list_history(record["deployment_id"])
+    assert (history["action"], history["status"]) == ("deploy", "succeeded") and history["summary"]
+
+    assert deployments.get_topology(project, store=files)["targets"]["test"]["in_sync"] is True
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True and plan["action_class"] == "change"
+
+
+def test_the_status_and_resources_of_a_deployment_are_read_by_id_too(cloud, project, files):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    status = deployments.get_deployment(deployment_id=deployment_id, store=files)
+    assert status["name"] == "shop/test" and status["operation"] is None
+    assert status["design_revision"]["file"] is None, "the file is not read by id"
+    node = next(n for n in status["nodes"] if n["name"] == "shop-test-mgmt-1")
+    assert node["public_address"] and node["private_address"]
+    assert node["components"] == [
+        {"id": "shop-test-mgmt-1/monitoring", "component": "monitoring", "state": "unknown"},
+        {"id": "shop-test-mgmt-1/garbd", "component": "garbd", "state": "unknown"}]
+    resources = deployments.get_deployment(deployment_id=deployment_id, detail="resources", store=files)
+    assert sorted(resources["resources"]) == ["firewalls", "networking", "placement_groups", "ssh_keys", "vms",
+                                              "volumes"]
+
+
+def test_a_node_gone_missing_degrades_the_status(cloud, project, files):
+    deploy(project, files)
+    vm = next(obj for obj in cloud.objects["vms"].values() if obj["name"] == "shop-test-db-2")
+    del cloud.objects["vms"][vm["id"]]
+    status = deployments.get_deployment(project, "test", store=files)
+    assert status["state"] == "degraded"
+    assert [f["message"] for f in status["findings"]] == [
+        "The group `db` has 1 of 2 nodes. Deploy to create the others."]
+    assert status["sets"]["main"]["state"] == "unknown"
+
+
+def test_an_agent_may_not_create_billed_objects_unless_allowed(cloud, project, files):
+    with pytest.raises(BilledRefusal, match="objects the vendor bills"):
+        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files)
+    assert files.list_records() == [] and cloud.created == []
+    deploy(project, files, caller=AN_AGENT, policy=DefaultPolicy(allow_billed=True))
+    assert the_record(files)["design_revision"]
+
+
+def test_one_operation_at_a_time(cloud, project, files):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    files.take_lock(deployment_id, {"token": "t", "holder": "ben@laptop", "kind": "person", "action": "restart",
+                                    "task_id": "task-9", "started": "2027-01-12T08:59:10Z",
+                                    "expires": "2999-01-01T00:00:00Z"})
+    with pytest.raises(store_lib.LockHeld, match="ben@laptop runs `restart` since 2027-01-12T08:59:10Z, task task-9"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert [b["what"] for b in plan["blocked"]] == ["lock"]
+    status = deployments.get_deployment(project, "test", store=files)
+    assert status["state"] == "changing" and status["operation"]["action"] == "restart"
+
+    deploy(project, files, options={"break_lock": True})
+    [taken, _] = files.list_history(deployment_id)
+    assert taken["lock_taken_over"]["holder"] == "ben@laptop"
+    assert files.get_lock(deployment_id) is None
+
+
+def test_a_failed_deploy_is_in_the_history_and_leaves_no_lock(cloud, project, files, monkeypatch):
+    def refused(settings):
+        raise DbaError("The vendor refused the VM.")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cloud, "_create_vms", refused)
+        snapshot = ended(deployments.change_deployment("deploy", project, "test", store=files))
+    assert snapshot["status"] == task_manager.FAILED
+    record = the_record(files)
+    assert record["design_revision"] is None, "nothing is deployed yet"
+    [history] = files.list_history(record["deployment_id"])
+    assert history["status"] == "failed" and "refused the VM" in history["summary"]
+    assert files.get_lock(record["deployment_id"]) is None
+    deploy(project, files)
+    assert the_record(files)["deployment_id"] == record["deployment_id"], "deploying again completes it"
+
+
+# --- Delete ----------------------------------------------------------------------------
+
+
+def test_delete_keeps_the_data_volumes_for_the_next_deploy(cloud, project, files):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
+                                           store=files)
+    snapshot = ended(answer)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert snapshot["result"]["kept_volumes"] == ["shop-test-db-1-data", "shop-test-db-2-data"]
+    assert cloud.objects["vms"] == {} and len(cloud.objects["volumes"]) == 2
+    assert files.list_records() == [] and files.get_lock(deployment_id) is None
+    assert "test" not in doc_lib.load(project)["deployments"]
+
+    cloud.created.clear()
+    deploy(project, files)
+    assert the_record(files)["deployment_id"] == deployment_id, "the kept volumes' deployment is taken again"
+    assert "volumes" not in {object_type for object_type, _ in cloud.created}
+
+
+def test_delete_with_its_data(cloud, project, files):
+    deploy(project, files)
+    answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
+                                           delete_data=True, confirm_delete_data="shop/test", store=files)
+    assert ended(answer)["status"] == task_manager.COMPLETED
+    assert all(objects == {} for objects in cloud.objects.values())
+
+
+def test_the_lock_is_renewed_while_an_operation_runs(files, monkeypatch):
+    monkeypatch.setattr(deployments, "LOCK_RENEW_SECONDS", 0.01)
+    files.take_lock("dp-1", {"token": "t", "expires": "2000-01-01T00:00:00Z"})
+    with deployments._renewing(files, "dp-1", "t"):
+        deadline = time.monotonic() + 2
+        while store_lib.lock_expired(files.get_lock("dp-1")):
+            assert time.monotonic() < deadline, "the lock was not renewed"
+            time.sleep(0.01)

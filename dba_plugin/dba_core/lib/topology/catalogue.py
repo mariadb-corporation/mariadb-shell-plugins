@@ -221,6 +221,12 @@ def is_managed(vendor) -> bool:
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("managed"))
 
 
+def can_provision(vendor) -> bool:
+    """Whether the provisioner creates a target's nodes at the vendor: VMs
+    from the image the catalogue names for it."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
+
+
 def has_projects(vendor) -> bool:
     """Whether a target on a vendor lives in a vendor project, which deleting
     its deployment has to name."""

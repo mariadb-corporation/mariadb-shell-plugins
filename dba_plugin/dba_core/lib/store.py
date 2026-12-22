@@ -25,13 +25,22 @@ with a database. :class:`FileStore` is the one this plugin uses:
 * each deployment's history next to its project file, in
   ``<name>.topology.history.jsonl``: one operation record per line, oldest
   first, at most :data:`HISTORY_LIMIT` per deployment. ``dba.edit_topology``
-  keeps it out of git.
+  keeps it out of git;
+* each deployment's lock, while an operation runs, in ``locks/<id>.lock``
+  next to the records file, created exclusively so that two operations
+  cannot both take it. It locks out the operations of this machine; the
+  lock on a node of the deployment (contract section 10.2), which locks out
+  a colleague's too, comes with node access, and a host with a shared store
+  locks there.
 """
 
 # cSpell:ignore mysqlsh MariaDB jsonl
 
+import functools
 import json
 import os
+import threading
+from datetime import datetime, timezone
 
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology.document import FILE_SUFFIX, TopologyFileError, dumps, write_atomically
@@ -41,10 +50,56 @@ HISTORY_SUFFIX = ".topology.history.jsonl"
 GITIGNORE_PATTERNS = (f"*{HISTORY_SUFFIX}",)
 HISTORY_LIMIT = 500
 RECORDS_FILE = "deployments.json"
+LOCKS_FOLDER = "locks"
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+# The files are read, changed and written back by the tasks of this process
+# side by side - deploys of two targets, a lock renewal and its release -
+# one at a time, so that no change is lost.
+_guard = threading.RLock()
+
+
+def _guarded(method):
+    @functools.wraps(method)
+    def wrapper(*args, **kwargs):
+        with _guard:
+            return method(*args, **kwargs)
+    return wrapper
 
 
 class StoreError(DbaError):
     """The store cannot be read or written."""
+
+
+class LockHeld(DbaError):
+    """Another operation holds a deployment's lock; ``lock`` is that lock."""
+
+    def __init__(self, deployment_id: str, lock: dict):
+        self.lock = lock
+        super().__init__(f"{lock_text(lock)} on the deployment {deployment_id}, so no other operation can start. "
+                         "Wait for it to end, or pass `break_lock` if it was left behind.")
+
+
+def timestamp(moment: datetime | None = None) -> str:
+    """A moment, UTC, as records and locks keep it."""
+    return (moment or datetime.now(timezone.utc)).strftime(TIME_FORMAT)
+
+
+def lock_expired(lock, now: datetime | None = None) -> bool:
+    """Whether a lock has run out, or cannot be read."""
+    try:
+        expires = datetime.strptime(str(as_dict(lock).get("expires")), TIME_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    return expires <= (now or datetime.now(timezone.utc))
+
+
+def lock_text(lock: dict) -> str:
+    """Who holds a lock, for a message."""
+    lock = as_dict(lock)
+    task = f", task {lock['task_id']}" if lock.get("task_id") else ""
+    return (f"{lock.get('holder') or 'Someone'} runs `{lock.get('action') or 'an operation'}` since "
+            f"{lock.get('started') or 'a moment unknown'}{task}")
 
 
 class Store:
@@ -73,6 +128,31 @@ class Store:
         raise NotImplementedError
 
     def list_history(self, deployment_id: str, *, limit: int = 50, before: str | None = None) -> list:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_lock(self, deployment_id: str) -> dict | None:  # pragma: no cover
+        """The deployment's lock, expired or not; None where there is none."""
+        raise NotImplementedError
+
+    def take_lock(self, deployment_id: str, lock: dict, *, break_lock: bool = False) -> dict | None:  # pragma: no cover
+        """Takes the deployment's lock: ``lock`` holds ``token``, ``holder``,
+        ``kind``, ``action``, ``task_id``, ``started`` and ``expires``.
+
+        Returns:
+            dict: The lock it replaced - expired, or broken with
+            ``break_lock`` - or None where there was none.
+
+        Raises:
+            LockHeld: An unexpired lock is held, and ``break_lock`` is not given.
+        """
+        raise NotImplementedError
+
+    def update_lock(self, deployment_id: str, token: str, changes: dict) -> None:  # pragma: no cover
+        """Changes the lock holding ``token`` - its expiry, its task; another one is left alone."""
+        raise NotImplementedError
+
+    def release_lock(self, deployment_id: str, token: str) -> None:  # pragma: no cover
+        """Removes the lock holding ``token``; another one is left alone."""
         raise NotImplementedError
 
 
@@ -105,7 +185,10 @@ def _read_text(path: str) -> str | None:
 
 def _write_text(path: str, text: str) -> None:
     try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         write_atomically(path, text)
+    except OSError as e:
+        raise StoreError(f"{path} cannot be written: {e}") from e
     except TopologyFileError as e:
         raise StoreError(str(e)) from e
 
@@ -145,6 +228,7 @@ class FileStore(Store):
     def get_record(self, deployment_id: str) -> dict | None:
         return self._records().get(deployment_id)
 
+    @_guarded
     def put_record(self, deployment_id: str, record: dict) -> None:
         records = self._records()
         record = {**record, "deployment_id": deployment_id}
@@ -152,6 +236,7 @@ class FileStore(Store):
             records[deployment_id] = record
             _write_text(self.records_path, dumps({"records": records}))
 
+    @_guarded
     def delete_record(self, deployment_id: str) -> None:
         records = self._records()
         if records.pop(deployment_id, None) is not None:
@@ -185,6 +270,7 @@ class FileStore(Store):
     def _write_history(path: str, records: list) -> None:
         _write_text(path, "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in records))
 
+    @_guarded
     def append_history(self, deployment_id: str, record: dict) -> str:
         path = self._history_path(deployment_id)
         records = self._history(path)
@@ -199,6 +285,7 @@ class FileStore(Store):
         self._write_history(path, records)
         return record_id
 
+    @_guarded
     def update_history(self, deployment_id: str, record_id: str, changes: dict) -> None:
         path = self._history_path(deployment_id)
         records = self._history(path)
@@ -217,6 +304,61 @@ class FileStore(Store):
             cut = _history_number(before)
             mine = [r for r in mine if _history_number(r.get("id")) < cut]
         return mine[:limit]
+
+    # --- the lock ------------------------------------------------------------------
+
+    def _lock_path(self, deployment_id: str) -> str:
+        if not isinstance(deployment_id, str) or not deployment_id or os.sep in deployment_id or "/" in deployment_id:
+            raise StoreError(f"`{deployment_id}` is no deployment id.")
+        return os.path.join(os.path.dirname(os.path.abspath(self.records_path)), LOCKS_FOLDER,
+                            f"{deployment_id}.lock")
+
+    def get_lock(self, deployment_id: str) -> dict | None:
+        text = _read_text(self._lock_path(deployment_id))
+        if text is None:
+            return None
+        try:
+            return as_dict(json.loads(text))
+        except json.JSONDecodeError:
+            return {}  # cut short by a crash: expired
+
+    @_guarded
+    def take_lock(self, deployment_id: str, lock: dict, *, break_lock: bool = False) -> dict | None:
+        path = self._lock_path(deployment_id)
+        text = dumps(lock)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            current = self.get_lock(deployment_id)
+            if current is not None:
+                if not break_lock and not lock_expired(current):
+                    raise LockHeld(deployment_id, current) from None
+                _write_text(path, text)
+                return current
+            return self.take_lock(deployment_id, lock, break_lock=break_lock)  # released meanwhile
+        except OSError as e:
+            raise StoreError(f"The lock {path} cannot be created: {e}") from e
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        return None
+
+    @_guarded
+    def update_lock(self, deployment_id: str, token: str, changes: dict) -> None:
+        current = self.get_lock(deployment_id)
+        if current and current.get("token") == token:
+            _write_text(self._lock_path(deployment_id), dumps({**current, **changes}))
+
+    @_guarded
+    def release_lock(self, deployment_id: str, token: str) -> None:
+        current = self.get_lock(deployment_id)
+        if current is not None and current.get("token") == token:
+            try:
+                os.remove(self._lock_path(deployment_id))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise StoreError(f"The lock of the deployment {deployment_id} cannot be removed: {e}") from e
 
 
 def ignore_in_git(folder: str) -> str | None:

@@ -110,6 +110,9 @@ COMMON_OPTIONS = {"break_lock": "Take over the deployment's lock from whoever ho
 # until then an action is refused as not offered, with the same message a
 # target that cannot do it gives.
 AVAILABLE_ACTIONS = frozenset()
+# The actions the provisioner does without the engine, on a target whose
+# nodes it creates: deploy creates, changes and deletes the vendor objects.
+PROVISIONER_ACTIONS = frozenset({"deploy"})
 
 
 def offered_actions(kind=None, vendor=None) -> list:
@@ -118,7 +121,9 @@ def offered_actions(kind=None, vendor=None) -> list:
     if cat.is_managed(vendor):
         return []
     return [name for name, action in ACTIONS.items()
-            if name in AVAILABLE_ACTIONS and (kind is None or kind in action["kinds"])]
+            if (name in AVAILABLE_ACTIONS
+                or (name in PROVISIONER_ACTIONS and (vendor is None or cat.can_provision(vendor))))
+            and (kind is None or kind in action["kinds"])]
 
 
 # --- The options answer --------------------------------------------------------
@@ -174,6 +179,7 @@ def options(download_key: bool = False) -> dict:
                 "settings": _fields(vendor["settings"]),
                 "group_settings": _fields(vendor["group_settings"]),
                 "needs_ssh_key": vendor["ssh_key"],
+                "deploys": cat.can_provision(name),
             }
             for name, vendor in cat.VENDORS.items()
         },
@@ -184,7 +190,7 @@ def options(download_key: bool = False) -> dict:
                 "kinds": list(action["kinds"]),
                 "options": {**action["options"], **COMMON_OPTIONS},
                 "does": action["does"],
-                "available": name in AVAILABLE_ACTIONS,
+                "available": name in AVAILABLE_ACTIONS or name in PROVISIONER_ACTIONS,
             }
             for name, action in ACTIONS.items()
         },

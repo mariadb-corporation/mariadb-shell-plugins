@@ -468,7 +468,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
     import anyio.to_thread
     from mcp.server.mcpserver import Context
 
-    from dba_plugin.dba_core.lib import deployments
+    from dba_plugin.dba_core.lib import api_keys, deployments
     from dba_plugin.dba_core.lib.policy import AGENT, PERSON, Caller, DefaultPolicy
 
     def _caller(ctx) -> Caller:
@@ -476,6 +476,12 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
 
     def _policy() -> DefaultPolicy:
         return DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects())
+
+    # the vendor API keys of the client's kind, as the vendor tools use them
+    context = api_keys.CONTEXT_GUI if gui else api_keys.CONTEXT_MCP
+
+    def _owner(ctx):
+        return tasks.owner(general.get_client_identity(ctx))
 
     def _ask(ctx):
         def ask(message: str) -> bool:
@@ -619,7 +625,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         return await _call(ctx, topology_path, lambda: deployments.get_deployment(
             topology_path, target, deployment_id, vendor=vendor, project=project, detail=detail,
             component=component, lines=lines, limit=limit, before=before, caller=_caller(ctx),
-            policy=_policy()), deployment_id)
+            policy=_policy(), context=context), deployment_id)
 
     @tool(name="dba.change_deployment", starts_tasks=True)
     async def change_deployment(
@@ -662,8 +668,8 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         """
         return await _call(ctx, topology_path, lambda: deployments.change_deployment(
             action, topology_path, target, deployment_id, set_name=set, node=node, component=component,
-            options=options, confirm=confirm, caller=_caller(ctx), policy=_policy(), ask=_ask(ctx)),
-            deployment_id)
+            options=options, confirm=confirm, caller=_caller(ctx), policy=_policy(), ask=_ask(ctx),
+            context=context, owner=_owner(ctx)), deployment_id)
 
     @tool(name="dba.delete_deployment", starts_tasks=True, destructive=True)
     async def delete_deployment(
@@ -698,4 +704,4 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         return await _call(ctx, topology_path, lambda: deployments.delete_deployment(
             topology_path, target, deployment_id, confirm=confirm, confirm_project=confirm_project,
             delete_data=delete_data, confirm_delete_data=confirm_delete_data, caller=_caller(ctx),
-            policy=_policy(), ask=_ask(ctx)), deployment_id)
+            policy=_policy(), ask=_ask(ctx), context=context, owner=_owner(ctx)), deployment_id)

@@ -38,10 +38,23 @@ folders of their own, get the same fixtures and options.
 import json
 import os
 import re
+import time
 
 import pytest
 
 from dba_plugin.dba_core.lib import rest_client
+
+
+def task_ended(answer: dict, owner=None, timeout: float = 5.0) -> dict:
+    """The snapshot of the task a call started, once it ended."""
+    from mysqlsh import task_manager
+
+    task = task_manager.get(answer["task_id"], owner)
+    deadline = time.monotonic() + timeout
+    while task.status not in task_manager.FINISHED_STATES:
+        assert time.monotonic() < deadline, f"the task is still {task.status}"
+        task.wait_for_change(task.version, 0.1)
+    return task.snapshot()
 
 
 def pytest_addoption(parser):

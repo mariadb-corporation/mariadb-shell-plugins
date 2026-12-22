@@ -64,8 +64,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   as the vendor tools. The caller is a person with `--gui`, else an agent;
   the policy is `DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects())`;
   a policy `ask` goes to the user through `general.confirm` via
-  `anyio.from_thread.run`. Defaults (`detail`, `lines`, `limit`) are the
-  library's: the wrappers pass None.
+  `anyio.from_thread.run`. The deployment tools pass `context` (GUI keys
+  with `--gui`, else MCP keys) and the client's task `owner`. Defaults
+  (`detail`, `lines`, `limit`) are the library's: the wrappers pass None.
 - **Create, update and delete start a task** owned by the client
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.

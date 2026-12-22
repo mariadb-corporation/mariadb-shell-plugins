@@ -66,7 +66,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
     every vendor (Hetzner takes CIDR only, so it turns addresses into /32 or
     /128); Hetzner updates a firewall's rules in place (`set_rules`).
 - **Reading operations share an open vendor** per vendor, project, key
-  context and API key (`operations._shared_vendor`), so its connections stay
+  context and API key (`operations.shared_vendor`), so its connections stay
   open between calls; a new key gets a new vendor. Tasks open their own.
 - **Functions** (shell names; MCP: `dba.<verb>_<rest>`): `dba.list.vendors
   ([featureSet])`, `dba.set.apiKey`, `dba.list.vendor.objectSupport`,
@@ -93,8 +93,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   the one rule (string, stripped, empty = none). Only a supporting vendor's
   reads fetch the org (`read_credentials(..., with_organization=False)`
   otherwise: each secret read is a credential-helper call on the hot
-  `_shared_vendor` path). `Vendor(api_key, project,
-  organization)`; `_shared_vendor` keys on the organization too.
+  `shared_vendor` path). `Vendor(api_key, project,
+  organization)`; `shared_vendor` keys on the organization too.
   `api_keys.is_dba_secret(name)` is the test fixtures' filter for both kinds.
   `list_vendors` adds `supports_organization` and, for such a vendor,
   `api_key_organizations` ({project: org}); `list_api_keys` entries carry

@@ -169,9 +169,9 @@ A target holds only what differs per place.
   has `left` and `top`, and optionally `width`, `height` and `collapsed`.
   A figure without an entry is placed by the editor. Zoom and scroll are
   not stored here.
-- **`deployments.<target>`** is written by the engine at the first deploy
-  of a shared target: `deployment_id`, `vendor`, `project`,
-  `design_revision`. It lets a colleague's shell find the deployment. It is
+- **`deployments.<target>`** is written by `deploy` once a deploy of a
+  shared target succeeded, and updated by each one after it:
+  `deployment_id`, `vendor`, `project`, `design_revision`. It lets a colleague's shell find the deployment. It is
   no status. A container target has no entry here; its record is in the
   store (section 9.4).
 
@@ -764,6 +764,11 @@ class Store:
     def update_history(self, deployment_id: str, record_id: str, changes: dict) -> None: ...
     def list_history(self, deployment_id: str, *, limit: int = 50,
                      before: str | None = None) -> list[dict]: ...
+    def get_lock(self, deployment_id: str) -> dict | None: ...
+    def take_lock(self, deployment_id: str, lock: dict, *,
+                  break_lock: bool = False) -> dict | None: ...   # the lock it replaced; LockHeld
+    def update_lock(self, deployment_id: str, token: str, changes: dict) -> None: ...
+    def release_lock(self, deployment_id: str, token: str) -> None: ...
 ```
 
 - **File-backed here.** The records of every deployment on the machine
@@ -832,6 +837,12 @@ Proposal: a lock file on one node of the deployment, with an expiry.
 - **The first deploy** has no node yet. The gate is the creation of the
   deployment's network, whose name is unique at the vendor; the loser gets
   "the deployment is being created by someone else".
+- **Until node access exists** the lock is kept by the store
+  (`Store.take_lock`, `update_lock`, `release_lock`, `get_lock`): the file
+  store creates `locks/<deployment_id>.lock` next to its records
+  exclusively, so it locks out this machine's operations, and a host with a
+  shared store locks everyone's. A timer of the task renews it once a
+  minute while the operation runs.
 - **Inside one shell** the existing claim of `operations._claim` already
   refuses a second task on the same object; the deployment id is claimed
   the same way.
@@ -890,18 +901,30 @@ the tests:
 8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
    can use them (A 2).
 
-Built so far: items 1 and 5; the policy of item 4, which the five tools
-call and the vendor tools do not yet; the five tools of items 6 and 7
-with their arguments, confirmations and policy check; and the
-`NodeProvider` of item 3 with the vendor additions it needs (Hetzner
-placement groups and firewall rule updates, UpCloud server groups, a VM's
-own firewall rules and storages attached at its creation), tested against
-an in-memory vendor and the vendors' mocked APIs. The tools do not call the
-provider yet. `get_deployment`
-answers the list of this machine's deployments, the history, and the status
-and resources of a target that is not deployed. What needs the provisioner
-or the engine (the plan, the status and resources of a deployment, its
-logs, every action and the delete) is refused as not offered yet. No
+Built so far: items 1, 3 and 5; the policy of item 4, which the five tools
+call and the vendor tools do not yet; and items 6 and 7 on a target whose
+nodes the provisioner creates (Hetzner and UpCloud):
+
+- `NodeProvider` with the vendor additions it needs (Hetzner placement
+  groups and firewall rule updates, UpCloud server groups, a VM's own
+  firewall rules and storages attached at its creation), tested against an
+  in-memory vendor and the vendors' mocked APIs.
+- `dba.get_deployment` answers the list of this machine's deployments, the
+  plan (with `blocked` and a `not_applied` entry saying that the components
+  come with the engine), the resources, the history, and the status of the
+  nodes; sets and components are `unknown`, and the deployment's state is
+  `changing`, `degraded` (a node not ready or missing) or `unknown`.
+- `deploy` runs as a task: it plans, refuses a blocked plan, checks the
+  policy again with `billed`, takes the lock, applies the plan, and writes
+  the record, the file's `deployments` entry (once a deploy succeeded) and
+  the history. `dba.delete_deployment` destroys as a task under the lock,
+  then removes the file's entry and the record. A first deploy takes the id
+  of objects the target's labels carry already, so kept volumes are reused.
+- The lock is the store's (section 9.4), so it locks out this machine's
+  operations; the lock on a node of section 10.2 comes with node access.
+
+Not yet: the other actions, the logs and the set states (the engine);
+finding or listing deployments at a vendor by label; container targets. No
 commercial download key can be registered yet, so `download_key` is
 `false`, and `create` needs `version` until the package downloaders of
 item 8 give the newest series.

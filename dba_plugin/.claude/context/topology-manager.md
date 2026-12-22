@@ -89,11 +89,39 @@ files, commits or PRs.
   ask. `get_topology` / `edit_topology` are complete (`create`, `edit`
   against `base_hash`, `set` keeping the file's deployment records and
   refusing what the edits refuse while deployed, `dry_run`,
-  `changed_targets`). `get_deployment` answers the machine's list, history,
-  and the status/resources of a target not deployed (`not_deployed`); the
-  plan, a deployment's status/resources, logs, every action and the delete
-  raise `NotOffered` ("... comes with the topology engine"). A target's
-  record is this machine's, else the one in the file's `deployments`.
+  `changed_targets`). A target's record is this machine's, else the one in
+  the file's `deployments`. `get/change/delete_deployment` also take
+  `context` (whose vendor API keys; MCP passes its own) and `owner` (task
+  owner).
+- **Deployments on the provisioner** (`deployments.py`; a target whose
+  vendor `cat.can_provision`, i.e. has a catalogue `image`):
+  - `get_deployment`: `plan` (`_plan`: validation errors and a held lock
+    go into `blocked`, never raised; `not_applied` always ends with the
+    "components come with the engine" entry), `resources`, `status` (nodes
+    from `provider.nodes()`, sets and components `unknown`; state
+    `changing` / `degraded` (node not ready, group short) / `unknown`),
+    `history`. Reads use `operations.shared_vendor`. Logs, the list at a
+    vendor and every other target stay `NotOffered`.
+  - `deploy` (the only action offered: `options.PROVISIONER_ACTIONS`): plan,
+    refuse `blocked`, policy again with `billed`, `_remember` the record,
+    then `_run_locked` -> a task that plans again under the lock (refuses if
+    the changes differ), applies, writes `design_revision` to the record and
+    the file's `deployments` entry (only after success: the entry needs a
+    revision). A first deploy takes its id from `provider.labelled_deployment`
+    (objects carrying the target's labels, e.g. kept volumes), else a new
+    `dp-<hex>`.
+  - `delete_deployment`: confirmations, policy (an agent is asked), then a
+    task: `destroy` (returns the kept volumes), and `finish` removes the
+    file entry (only if it names this id) and the record after the history.
+  - `_run_locked`: lock, history record (`running` -> `succeeded`/`failed`/
+    `cancelled`, `lock_taken_over` when it broke one), a renewal thread
+    (`_renewing`, once a minute), lock released in `finally`; the task kind
+    is `<action>_deployment`, claimed on `("deployments", id)`.
+- **Lock** (`Store.get/take/update/release_lock`, contract 10.2): the file
+  store keeps `locks/<id>.lock` next to its records, created `O_EXCL`,
+  `token`-owned, 15 minutes, `break_lock` takes it over. It locks this
+  machine only; the node lock comes with node access. `FileStore` writes are
+  serialised in-process (`_guard`).
 - **Provisioner** (`lib/provider.py`, contract 9.2): one `NodeProvider`
   over the vendor contract; capabilities (`firewalls`, `host_spreading`,
   `volumes`, `ssh_key_store`) are read from the types a vendor creates and
@@ -116,8 +144,13 @@ files, commits or PRs.
     asked; `access` raises `NotOffered` until node access exists.
   - Known gaps: a VM's own `firewall_rules` (UpCloud) are set at create and
     never compared or updated, so new `ssh_sources` do not reach UpCloud
-    nodes; Hetzner allows at most 10 servers in a spread placement group and
-    the provider puts all spread nodes into one.
+    nodes, and a failed rules PUT after the server create leaves a node
+    without rules that later deploys skip; Hetzner allows at most 10 servers
+    in a spread placement group and the provider puts all spread nodes into
+    one.
+  - Lock gaps: two first deploys of one target racing before either has a
+    record get different ids and different locks; taking over an expired
+    lock is not atomic between processes.
 - `download_key_registered()` is False until the commercial key exists;
   `create` needs `version` until the package downloaders move out of
   `mcp_plugin` (contract section 11, item 8).
@@ -131,15 +164,17 @@ files, commits or PRs.
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
   five functions; the `files` fixture is a store in the test's own folder),
-  `tests/unit/test_provider.py` (`fake_vendor(...)`: a real `Vendor` keeping
-  objects in memory, supporting what each test asks; `FakeTask`).
+  `tests/unit/test_provider.py`, `tests/unit/test_deployments.py` (the tools
+  on the provider; the `cloud` fixture patches `operations.open_vendor` /
+  `shared_vendor` to the fake). `tests/fake_cloud.py`: `fake_vendor(...)`, a
+  real `Vendor` keeping objects in memory, supporting what each test asks;
+  `FakeTask`, `shop()`, `ssh_key()`. `tests/fixtures.py` `task_ended`.
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Next steps
 
-1. Wire `lib/deployments.py` to `NodeProvider`: the plan, `deploy`, a
-   deployment's status/resources and the delete, with the deployment lock
-   (contract 10.2) and the store's records.
+1. A live run of deploy and delete on Hetzner and UpCloud (ask the user
+   first: it creates billed VMs), checking the unverified UpCloud shapes.
 2. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
    commands and file copy are in `mariadb-shell`.
 3. Move the vendor tools onto the policy (item 4), and the package
@@ -147,8 +182,10 @@ files, commits or PRs.
    newest series.
 4. A single status builder shared with the engine, and
    `download_key_registered` beside `api_keys`.
-5. The provider's known gaps above (UpCloud VM rules, Hetzner's 10-server
-   spread groups).
+5. The provider's and the lock's known gaps above. When the engine lands,
+   one table of what each action and detail needs (provisioner or engine)
+   in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
+   `_require_provisioned`.
 6. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.
