@@ -1139,7 +1139,7 @@ def test_a_connection_that_fails_to_open_gives_its_slot_back(
     with pytest.raises(ToolError) as failed:
         tools["db.connect"](context, uri)
 
-    assert "MySQL Error (2003)" in str(failed.value)
+    assert "(2003)" in str(failed.value)
     # And nothing is left holding the client's one slot.
     assert db_functions._sessions == {}
 

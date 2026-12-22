@@ -1508,7 +1508,7 @@ restarted, an administrator `KILL`s the connection, or a firewall or load
 balancer between the two drops it for being idle sooner than the 30 minutes
 above. The shell cannot tell such a connection from a live one - it only knows
 whether it still holds a handle locally - so the failure surfaces as the statement
-that hits it: `MySQL Error (2013): Lost connection to server during query`.
+that hits it: `(2013) Lost connection to server during query`.
 
 That statement fails and the error is reported as it is; it is not retried, since
 it may have run in part and anything it had open (a transaction above all) went

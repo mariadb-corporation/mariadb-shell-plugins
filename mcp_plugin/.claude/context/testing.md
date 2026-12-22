@@ -254,9 +254,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   `mysqlsh.Error`; so do the shell APIs (`open_session`, `run_sql`, the msm plugin).
   Those reach a client through `tool_registrar`'s conversion, so assert `ToolError`
   through the registered wrapper and `mysqlsh.Error` for a direct call. A tool's own
-  refusal carries no `"Shell Error: "` prefix any more; a converted one still does.
+  refusal carries no `"Shell Error: "` prefix; a converted one does on older shells.
 
-- **`str(mysqlsh.Error)` carries a `"Shell Error: "` PREFIX.** Asserting
+- **`str(mysqlsh.Error)` carries a `"Shell Error: "` PREFIX on older shells** (newer
+  ones give the message, or `(code) message`). Asserting
   `"Could not X: <message>"` as one contiguous string fails; assert the two halves
   separately. This cost two failing tests.
 

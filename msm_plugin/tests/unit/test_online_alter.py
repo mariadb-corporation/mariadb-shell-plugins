@@ -41,7 +41,8 @@ from msm_plugin.lib.online_alter import (
 
 class FakeError(Exception):
     def __init__(self, code: int, message: str = ""):
-        super().__init__(f"MySQL Error ({code}): {message}")
+        # as str(mysqlsh.DBError) reads
+        super().__init__(f"({code}) {message}")
         self.code = code
 
 
@@ -114,7 +115,7 @@ def test_no_step_accepted_needs_an_external_tool():
     assert result.method == NEEDS_EXTERNAL and not result.applied
     assert result.reason == (
         "the server refused INSTANT, NOCOPY, INPLACE, COPY, SHARED_LOCK, EXCLUSIVE_LOCK "
-        "(last: MySQL Error (1846): ALGORITHM=INSTANT is not supported)")
+        "(last: (1846) ALGORITHM=INSTANT is not supported)")
     assert [sql.split(", ", 1)[-1] for sql in session.alters()] == [
         "ALGORITHM=INSTANT", "ALGORITHM=NOCOPY, LOCK=NONE", "ALGORITHM=INPLACE, LOCK=NONE",
         "ALGORITHM=COPY, LOCK=NONE", "LOCK=SHARED", "LOCK=EXCLUSIVE"]
@@ -129,7 +130,7 @@ def test_a_table_over_max_rebuild_bytes_gets_no_rebuild():
     # Each reason once, then what the server refused anyway
     assert result.reason == (
         f"{skip}; the server refused INSTANT, NOCOPY, SHARED_LOCK, EXCLUSIVE_LOCK "
-        "(last: MySQL Error (1846): ALGORITHM=INSTANT is not supported)")
+        "(last: (1846) ALGORITHM=INSTANT is not supported)")
     assert not any(re.search("ALGORITHM=(COPY|INPLACE)", sql) for sql in session.alters())
     # In step order: the skips where their steps would have run
     assert result.steps[2:4] == [
@@ -322,7 +323,7 @@ def test_galera_nbo_refusing_the_statement():
                                       Options(nbo_lock="SHARED"))
     assert result.method == NEEDS_EXTERNAL
     assert result.reason.endswith(
-        "; the server refused INSTANT, NBO (last: MySQL Error (1235): not supported)")
+        "; the server refused INSTANT, NBO (last: (1235) not supported)")
 
 
 def test_galera_on_rsu_is_refused():

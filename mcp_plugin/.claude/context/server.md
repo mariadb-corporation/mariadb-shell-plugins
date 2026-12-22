@@ -32,8 +32,8 @@ session machinery the db tools sit on is in
     checks, the shell APIs' `mysqlsh.Error`/`mysqlsh.DBError` (`open_session`, `run_sql`,
     the msm plugin) — to `ToolError(str(e))`, so that SDK 2.1 does not strip the message.
     It is the safety net, not the way to raise your own refusals.
-  - Visible difference: a converted `mysqlsh.Error` reads `Shell Error: ...`, and a
-    `tool_error` does not. Nothing may match on that prefix.
+  - A converted `mysqlsh.Error` reads as its `str()` (older shells prefix it with
+    `Shell Error: `), a `tool_error` as its own text. Nothing may match on a prefix.
 
 - **GUI mode (`mcp start-server --gui`)** — the server is being driven by the MariaDB
   VS Code extension (`code_ext`) rather than by an autonomous agent. Set by
