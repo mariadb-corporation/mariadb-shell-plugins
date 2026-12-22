@@ -1,0 +1,127 @@
+# dba_plugin: the topology manager
+
+Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to
+`dba_core/` unless they say otherwise.
+
+## Project
+
+Deploy and manage whole MariaDB topologies (async replication and Galera
+sets, MaxScale, REST Daemons, a management node with monitoring and the
+Workbench) on containers and cloud VMs, driven entirely through MCP tools by
+both the GUI (VS Code extension, Workbench) and agents. Open source part of a
+larger product direction; never name confidential product plans in repo
+files, commits or PRs.
+
+- `../docs/topology-manager-analysis.md`: phase 1 analysis (scope, risks,
+  phases 0-7, decisions, the management node, central-host alignment).
+- `../docs/topology-manager-contract.md`: phase 2 contract (file format,
+  the five tools, status, actions, interfaces, open decisions). Section 11
+  says what of phase 2 is built.
+
+## Architecture / key decisions
+
+- **Topology project file** (`lib/topology/`, contract sections 3.x):
+  - `<name>.topology.json`, format `mariadb-topology/1`, written with sorted
+    keys and 2-space indentation; `document.save` is atomic (temp file in the
+    same folder + `os.replace`), keeps the old file's mode (0644 for a new
+    one) and returns the hash. `document.resolve_path` / `creation_path`
+    hold the path rules (suffix, a folder given for `create`).
+  - `document_hash` (whole document, the `base_hash` of an edit) and
+    `design_revision(document, target)` (design + that target's entry): sha256
+    of compact sorted JSON, first 16 hex chars.
+  - Design = database sets (kind `async`/`galera`; `raft` reserved; one set
+    and no links in version 1), node groups (count, components, set), ssh
+    keys; targets per vendor (`container`, `hetzner`, `upcloud`,
+    `mariadb_cloud`) may override a group's count.
+  - `catalogue.py` is data, not code: `COMPONENTS` (member, set_kinds, key,
+    needs, single, with, settings), `VENDORS` (settings, group_settings,
+    ssh_key, `managed`), `PACKAGE_SOURCES`, engine-owned server options.
+    Settings are `settings_fields.field()` dicts; a field with
+    `fixed_while_deployed` places a deployment. `fixed_while_deployed(vendor)`,
+    `is_managed(vendor)`, `has_projects(vendor)` are what the edits and tools
+    read, so no code names a vendor. `AVAILABLE_KINDS` /
+    `AVAILABLE_COMPONENTS` gate what the engine can deploy yet (empty).
+  - `validation.validate(document, download_key=, available_kinds=,
+    available_components=)` never raises: findings `{code, path (JSON
+    pointer), message, severity, targets?}`; an error without `targets`
+    blocks every target, with `targets` only those (`deployable(findings,
+    target)`). Galera votes (database nodes + garbd) must be >= 3; even is a
+    warning. Values of the wrong JSON type are checked before any dict/set
+    lookup (unhashable values would crash it). A file is stricter than a
+    dialog: validation checks the JSON type before `field_errors`.
+  - `is_engine_option` strips `loose-` and one of `enable-`/`disable-`/
+    `skip-`/`maximum-` before checking, so `skip-log-bin` is refused.
+- **Edits** (`lib/topology/edits.py`): `apply_edits(document, edits,
+  deployed)` on a copy, in order, all or nothing ("Edit N (`op`): ... No edit
+  was applied."). `null` removes a key, a dict merges into a dict at any
+  depth, lists are replaced. Renaming or removing a group carries its target
+  settings and figures (`group:<g>`, `node:<g>-<i>`,
+  `component:<g>-<i>/<c>`; `figure_group` parses them) along. While a target
+  is deployed: no renames, no kind/packages/group-set change, no change of
+  the target's `fixed_while_deployed` settings; a series never goes back.
+  `add_set`/`remove_set`/`add_link`/`remove_link` are reserved.
+- **Options and actions** (`lib/topology/options.py`): `ACTIONS` (scopes,
+  policy class, kinds, options) is the action table of
+  `dba.change_deployment`; `COMMON_OPTIONS` adds `break_lock`.
+  `AVAILABLE_ACTIONS` is empty, so every action is refused through
+  `offered_actions` with the message a target that cannot do it will give.
+  `options()` is `dba.get_topology`'s `detail: "options"`; fields have the
+  `dba.get_vendor_object_settings_info` shape (key, position, defaults).
+- **Policy** (`lib/policy.py`): action classes read/operate/change/
+  provision/destroy live here. `enforce(policy, PolicyRequest, ask)`;
+  `Decision(outcome, message, billed)`. `DefaultPolicy(allow_billed)`: a
+  person may do anything; an agent may not provision billed objects unless
+  allowed (`BilledRefusal`, a `BilledObjectError` too, so the MCP
+  `BILLED_HINT` applies), and an agent's destroy is asked. The vendor tools
+  still use their own `free_only` check, not this policy.
+- **Store** (`lib/store.py`): `Store` keyed by deployment id; `FileStore`
+  keeps this machine's records in `deployments.json` in the shell's plugin
+  data folder (`dba_plugin`) and each deployment's history in
+  `<name>.topology.history.jsonl` next to its project file (found through the
+  record's `topology_path`; at most 500 per deployment; ids `op-NNNNNN`).
+  `create` adds the history pattern to the folder's `.gitignore`. An
+  unchanged record is not rewritten.
+- **The five tools** (`lib/deployments.py`, shell functions in
+  `functions.py` under `dba.get/edit/change/delete`, MCP wrappers in
+  `mcp_plugin/lib/dba_functions.py` `_register_topology_tools`): every
+  function takes `caller`, `policy` and `store` (defaults: a person, the
+  default policy, the machine's file store), and `ask` where the policy can
+  ask. `get_topology` / `edit_topology` are complete (`create`, `edit`
+  against `base_hash`, `set` keeping the file's deployment records and
+  refusing what the edits refuse while deployed, `dry_run`,
+  `changed_targets`). `get_deployment` answers the machine's list, history,
+  and the status/resources of a target not deployed (`not_deployed`); the
+  plan, a deployment's status/resources, logs, every action and the delete
+  raise `NotOffered` ("... comes with the topology engine"). A target's
+  record is this machine's, else the one in the file's `deployments`.
+- `download_key_registered()` is False until the commercial key exists;
+  `create` needs `version` until the package downloaders move out of
+  `mcp_plugin` (contract section 11, item 8).
+
+## Files that matter
+
+- `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
+  `options.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
+  `lib/general.py` (`quoted`, `is_int`, `as_dict`).
+- `tests/unit/test_topology.py` (file and validation),
+  `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
+  five functions; the `files` fixture is a store in the test's own folder).
+- `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
+
+## Next steps
+
+1. The provisioner (contract section 11, item 3): `NodeProvider` over
+   Hetzner and UpCloud (`plan`, `apply`, `nodes`, `resources`, `destroy`,
+   labels of section 9.2), tested against the vendors' fake clients. It makes
+   `deploy`, the plan, a deployment's status/resources and the delete real.
+2. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
+   commands and file copy are in `mariadb-shell`.
+3. Move the vendor tools onto the policy (item 4), and the package
+   downloaders out of `mcp_plugin` (item 8), then let `create` default to the
+   newest series.
+4. With the provisioner: the deployment lock (contract 10.2), a single status
+   builder shared with the engine, and `download_key_registered` beside
+   `api_keys`.
+5. Open points: contract section 12; the three proposals of section 10
+   (engine SQL through the node's client with `--xml`, the lock, TLS) await
+   review.
