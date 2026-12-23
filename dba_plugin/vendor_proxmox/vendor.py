@@ -480,11 +480,19 @@ class Proxmox(v.Vendor):
         pooled = [resource for resource in resources
                   if resource.get("type") in (KIND_LXC, KIND_QEMU) and not resource.get("template")
                   and resource.get("pool")]
-        configs = v.parallel(*[
-            (lambda r=resource: self._data(self._guest_path(r["node"], r["type"], r["vmid"]) + "/config") or {})
-            for resource in pooled
-        ])
-        return list(zip(pooled, configs))
+        configs = v.parallel(*[(lambda r=resource: self._config(r)) for resource in pooled])
+        # a guest deleted since the listing is left out
+        return [(resource, config) for resource, config in zip(pooled, configs) if config is not None]
+
+    def _config(self, resource: dict):
+        """A guest's configuration, or None once it is gone."""
+        try:
+            return self._data(self._guest_path(resource["node"], resource["type"], resource["vmid"])
+                              + "/config") or {}
+        except rest_client.VendorApiError as e:
+            if _gone(e, resource["vmid"]):
+                return None
+            raise
 
     def _list_vms(self) -> list:
         # the plugin's guests are in a pool: only those guests' notes are read
@@ -755,10 +763,19 @@ class Proxmox(v.Vendor):
     def _delete_vms(self, obj: dict) -> dict:
         node = _node_of(obj)
         path = self._path_of(obj)
-        current = self._data(f"{path}/status/current") or {}
+        gone = f"There is no Proxmox VE guest {obj['id']}."
+        current = self._live({"node": node, "type": (obj.get("properties") or {}).get("kind") or KIND_LXC,
+                              "vmid": obj["id"]})
+        if current is None:
+            raise v.ObjectNotFound(gone)
         if current.get("status") == "running":
             self._wait_task(node, self._post(f"{path}/status/stop"), f"stop the guest {obj['id']}")
-        upid = self._delete(path, {"purge": 1, "destroy-unreferenced-disks": 1})
+        try:
+            upid = self._delete(path, {"purge": 1, "destroy-unreferenced-disks": 1})
+        except rest_client.VendorApiError as e:
+            if _gone(e, obj["id"]):
+                raise v.ObjectNotFound(gone) from e
+            raise
         if upid:
             self._wait_task(node, upid, f"delete the guest {obj['id']}")
         return {"task": upid, "status": "deleted"}

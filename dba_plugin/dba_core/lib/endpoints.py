@@ -73,7 +73,8 @@ def normalize_url(url) -> str:
         raise DbaError(f"The endpoint '{url}' is not a URL: {e}.") from e
     if parts.scheme != "https":
         raise DbaError(f"The endpoint '{url}' must start with https://: the API key is never sent in plain text.")
-    if not parts.hostname or parts.path or parts.query or parts.fragment or parts.username:
+    # no credentials: "@" in the authority is a user, a password or both
+    if not parts.hostname or parts.path or parts.query or parts.fragment or "@" in parts.netloc:
         raise DbaError(f"The endpoint '{url}' must be https://<host>[:<port>], with no path.")
     return f"https://{parts.netloc}"
 

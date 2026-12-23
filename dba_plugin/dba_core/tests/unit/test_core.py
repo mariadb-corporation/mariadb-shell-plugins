@@ -351,6 +351,28 @@ def test_an_endpoint_is_stored_read_and_deleted_with_its_key(clean_api_keys):
     assert not [name for name in shell.list_secrets() if api_keys.is_dba_secret(name)]
 
 
+def test_a_key_whose_endpoint_cannot_be_stored_is_not_kept(clean_api_keys, monkeypatch):
+    """Never a new key with the old endpoint, nor a new key without its own."""
+    from mysqlsh.globals import shell
+
+    api_keys.store_api_key("stubcloud", "k1", endpoint=ENDPOINT)
+
+    class FailingEndpoint:
+        def __getattr__(self, name):
+            return getattr(shell, name)
+
+        def store_secret(self, name, value):
+            if ":DBA_ENDPOINT:" in name:
+                raise RuntimeError("the credential helper failed")
+            shell.store_secret(name, value)
+
+    monkeypatch.setattr(api_keys, "_shell", FailingEndpoint)
+    with pytest.raises(DbaError, match="not stored: the secret store failed .the credential helper failed"):
+        api_keys.store_api_key("stubcloud", "k2", endpoint={**ENDPOINT, "url": "https://192.0.2.99:8006"})
+    monkeypatch.undo()
+    assert not [name for name in shell.list_secrets() if api_keys.is_dba_secret(name)]
+
+
 def test_a_damaged_endpoint_is_an_error(clean_api_keys):
     from mysqlsh.globals import shell
 

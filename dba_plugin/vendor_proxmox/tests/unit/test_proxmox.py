@@ -20,6 +20,7 @@
 import pytest
 
 from dba_plugin.dba_core.lib import api_keys, operations
+from dba_plugin.dba_core.lib import vendor as v
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
 from dba_plugin.vendor_proxmox import vendor as proxmox
@@ -430,6 +431,20 @@ def test_a_guest_that_is_gone_is_not_found(mock_api, status, answer):
     gone = proxmox.guest({"type": "lxc", "vmid": 9101, "node": "pve2"}, {})
     with pytest.raises(DbaError, match="no Proxmox VE guest 9101"):
         _vendor().current_status("vms", gone)
+    # deleting it finds it gone too: the provisioner takes that as deleted
+    with pytest.raises(v.ObjectNotFound):
+        _vendor().delete_found("vms", gone)
+    assert mock_api.requests_to("DELETE", r".*") == []
+
+
+def test_a_guest_deleted_since_the_listing_is_left_out(mock_api):
+    labels = {"dba_project": "default"}
+    _cluster(mock_api, guests=[
+        {"type": "lxc", "vmid": vmid, "name": f"g{vmid}", "node": "pve1", "pool": "dba"} for vmid in (9001, 9002)])
+    mock_api.add("GET", r"/api2/json/nodes/pve1/lxc/9001/config", {"data": {"description": proxmox.notes(labels)}})
+    mock_api.add("GET", r"/api2/json/nodes/pve1/lxc/9002/config",
+                 {"errors": "Configuration file 'nodes/pve1/lxc/9002.conf' does not exist"}, status=500)
+    assert [config["description"] for _, config in _vendor()._pooled()] == [proxmox.notes(labels)]
 
 
 def test_a_running_container_is_stopped_then_deleted_with_its_disks(mock_api):
@@ -545,3 +560,32 @@ def test_a_new_node_goes_to_the_host_with_the_fewest_and_a_node_keeps_its_host(m
     # db-1 is on pve2, so db-2 takes pve1; the management node takes the first of two hosts with one each
     assert [(c.name, c.settings.get("location")) for c in plan.changes if c.op == "create"] == [
         ("shop-test-db-2", "pve1"), ("shop-test-mgmt-1", "pve1"), ("shop-test-proxy-1", None)]
+
+
+def test_the_nodes_kept_are_counted_before_a_new_one_is_placed(mock_api):
+    """db-1 comes back while db-2 stays on pve1: db-1 takes the empty host, though it is placed first."""
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    labels = {"dba_deployment": "dp-1", "dba_group": "db", "dba_node": "shop-test-db-2", "dba_set": "main",
+              "dba_project": "default"}
+    _cluster(mock_api, guests=[{"type": "lxc", "vmid": 9002, "name": "shop-test-db-2", "node": "pve1",
+                                "pool": "dba", "maxcpu": 2, "maxmem": 4 * GIB}])
+    mock_api.add("GET", r"/api2/json/nodes/pve1/lxc/9002/config", {"data": {"description": proxmox.notes(labels)}})
+    mock_api.add("GET", r"/api2/json/nodes/pve1/lxc/9002/status/current",
+                 {"data": {"name": "shop-test-db-2", "status": "running"}})
+    vendor = _vendor()
+    vendor.project = "default"
+    plan = NodeProvider(vendor, "dp-1").plan(_shop(), "test")
+    assert [(c.name, c.settings.get("location")) for c in plan.changes if c.op == "create"] == [
+        ("shop-test-db-1", "pve2"), ("shop-test-mgmt-1", "pve1"), ("shop-test-proxy-1", None)]
+
+
+def test_without_a_host_to_spread_over_the_plan_says_so(mock_api):
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    _cluster(mock_api, nodes=[{"type": "node", "node": "pve1", "status": "offline", "maxcpu": 16,
+                               "maxmem": 32 * GIB}])
+    plan = NodeProvider(_vendor(), "dp-1").plan(_shop(), "test")
+    assert [entry["what"] for entry in plan.not_applied] == ["network", "firewall", "placement_group"]
+    assert "offers no host" in plan.not_applied[2]["message"]
+    assert not [c.name for c in plan.changes if {"placement_group", "location"} & set(c.settings)]

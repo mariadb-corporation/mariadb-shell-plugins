@@ -183,7 +183,8 @@ def store_api_key(
 
     Raises:
         DbaError: The key is empty, or what was stored with the old key
-            could not be removed (nothing is stored then).
+            could not be removed (nothing is changed then), or the new key
+            or what goes with it could not be stored (neither is kept then).
     """
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
@@ -194,13 +195,20 @@ def store_api_key(
         organization_secret_key(vendor_name, project, context): organization,
         endpoint_secret_key(vendor_name, project, context): json.dumps(endpoint) if endpoint else None,
     }
-    # Before the key: an old organization or endpoint left behind would send
-    # the new key's requests to it, so a failure stores nothing
-    _remove_beside([n for n, value in beside.items() if not value], "The API key was not stored")
-    _shell().store_secret(name, key.strip())
-    for beside_name, value in beside.items():
-        if value:
-            _shell().store_secret(beside_name, value)
+    # All of it before the key: an old organization or endpoint next to the
+    # new key would send its requests there, so a failure changes nothing
+    _remove_beside(list(beside), "The API key was not stored")
+    try:
+        _shell().store_secret(name, key.strip())
+        for beside_name, value in beside.items():
+            if value:
+                _shell().store_secret(beside_name, value)
+    except Exception as e:  # noqa: BLE001 - the secret store's own error
+        # a key without what goes with it would work elsewhere: none is kept
+        for stored_name in [name, *beside]:
+            _delete_secret(stored_name)
+        raise DbaError(f"The API key was not stored: the secret store failed ({e}). No key is stored for "
+                       "the project now; store it again.") from e
     return name
 
 

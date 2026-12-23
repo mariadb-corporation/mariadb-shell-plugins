@@ -513,6 +513,10 @@ class NodeProvider:
         elif not spreading:
             not_applied.append(_not_applied("placement_group", prefix, f"{vendor} cannot spread the nodes across "
                                             "hosts: one host failing may stop several."))
+        elif not hosts:
+            spreading = False
+            not_applied.append(_not_applied("placement_group", prefix, f"{vendor} offers no host to spread the "
+                                            "nodes across: one host failing may stop several."))
 
         if CAP_SSH_KEY_STORE in capabilities:
             vm_common["ssh_keys"], stored = self._ssh_keys(public_keys, keys, prefix, labels)
@@ -528,17 +532,34 @@ class NodeProvider:
         counts = doc_lib.group_counts(document, target)
         # the VM settings a group's settings name, such as a vendor's own disk size
         passed = [key for key in cat.VENDORS[self.vendor.name]["group_settings"] if key in offer.vm_fields]
-        # the spread nodes per host, so that a new node goes where there are fewest; a node keeps its host
+
+        def spread_group(details) -> bool:
+            # the database set's nodes and the monitoring's are spread
+            return bool(spreading and (details.get("set") or cat.MONITORING in (details.get("components") or [])))
+
+        # each group's node indexes: those it has, and those it has once the plan is applied
+        indexes = {}
+        for group in design["groups"]:
+            have = sorted(index for index in (node_index(vm["name"]) for vm in existing_vms
+                                              if vm["labels"].get(LABEL_GROUP) == group) if index is not None)
+            indexes[group] = have, self._indexes(group, f"{prefix}-{group}", counts[group], have, remove_nodes)
+        # the spread nodes per host, so that a new node goes where there are fewest; a node keeps its host,
+        # so every one kept is counted before the first new one is placed
         on_host = dict.fromkeys(hosts, 0)
         located = {vm["name"]: vm.get("location") for vm in existing_vms}
+        for group, details in design["groups"].items():
+            if spread_group(details):
+                for index in set(indexes[group][0]) & set(indexes[group][1]):
+                    host = located.get(f"{prefix}-{group}-{index}")
+                    if host in on_host:
+                        on_host[host] += 1
         spread_nodes = 0
         for group, details in design["groups"].items():
             target_group = as_dict(as_dict(spec.get("groups")).get(group))
             count = counts[group]
-            have = sorted(index for index in (node_index(vm["name"]) for vm in existing_vms
-                                              if vm["labels"].get(LABEL_GROUP) == group) if index is not None)
+            have, kept = indexes[group]
             components = list(details.get("components") or [])
-            spread = spreading and (details.get("set") or cat.MONITORING in components)
+            spread = spread_group(details)
             volume = target_group.get("volume")
             if volume and CAP_VOLUMES not in capabilities:
                 not_applied.append(_not_applied("volume", f"{prefix}-{group}", (
@@ -548,7 +569,7 @@ class NodeProvider:
             reason = (f"A node of the group `{group}`." if not have else
                       f"The group `{group}` has {len(have)} nodes and the file asks for {count}.")
 
-            for index in self._indexes(group, f"{prefix}-{group}", count, have, remove_nodes):
+            for index in kept:
                 node = f"{prefix}-{group}-{index}"
                 node_labels = {**labels, LABEL_GROUP: group, LABEL_NODE: node,
                                LABEL_COMPONENTS: ".".join(components)}
@@ -558,9 +579,11 @@ class NodeProvider:
                 settings.update((key, target_group[key]) for key in passed
                                 if key != "size" and target_group.get(key) is not None)
                 if spread and hosts:
-                    host = located.get(node) or min(hosts, key=lambda name: on_host[name])
+                    host = located.get(node)
+                    if not host:
+                        host = min(hosts, key=lambda name: on_host[name])
+                        on_host[host] += 1
                     settings["location"] = host
-                    on_host[host] = on_host.get(host, 0) + 1
                     spread_nodes += 1
                 elif spread:
                     settings["placement_group"] = prefix

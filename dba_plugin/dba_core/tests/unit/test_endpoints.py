@@ -127,6 +127,7 @@ def test_a_url_is_checked_and_trimmed(url, expected):
     ("http://192.0.2.10:8006", "must start with https"),
     ("https://192.0.2.10:8006/api2/json", "no path"),
     ("https://user@192.0.2.10:8006", "no path"),
+    ("https://:s3cret@192.0.2.10:8006", "no path"),
     ("https://192.0.2.10:port", "not a URL"),
     ("", "the API's URL"),
 ])
