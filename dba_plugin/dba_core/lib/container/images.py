@@ -47,12 +47,13 @@ import tempfile
 from dataclasses import dataclass
 
 from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
+from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.container import layout
 from dba_plugin.dba_core.lib.general import DbaError
 
 BASE_IMAGE = "debian:13-slim"
 REPOSITORY = "mariadb-dba-node"
-SERVER_HOME = "/opt/mariadb"
+SERVER_HOME = server.SERVER_HOME
 # What a Galera state transfer calls that the server package does not ship.
 TOOLS = ("socat", "iproute2", "rsync", "openssl")
 

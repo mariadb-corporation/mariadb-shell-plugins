@@ -21,7 +21,7 @@ scripted FakeAccess the engine's tests run on."""
 import pytest
 
 from dba_plugin.dba_core.lib.access.base import CAP_SERVICE, NodeAccess, NodeUnreachable, Result
-from dba_plugin.dba_core.lib.access.fake import FakeAccess, UnexpectedCall
+from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeNodes, UnexpectedCall, fake_node
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 
 
@@ -142,6 +142,9 @@ def test_unknown_methods_are_refused_when_scripted():
     (lambda a: a.service("mariadb", "reload"), "one of start, stop, restart, kill, status"),
     (lambda a: a.logs("mariadb", lines=0), "positive number"),
     (lambda a: a.logs("mariadb", lines=True), "positive number"),
+    (lambda a: a.define_service("MariaDB", ["mariadbd"]), "lowercase letters"),
+    (lambda a: a.define_service("mariadb", "mariadbd --user=mysql"), "never one string for a shell"),
+    (lambda a: a.define_service("mariadb", ["mariadbd"], user="mysql:mysql"), "a user name or number"),
 ])
 def test_what_every_implementation_is_given_is_checked_before_it_runs(call, message):
     with pytest.raises(DbaError, match=message):
@@ -175,3 +178,24 @@ def test_access_closes_as_a_context_manager():
     with FakeAccess() as access:
         assert not access.closed
     assert access.closed
+
+
+def test_a_service_is_defined_from_its_command():
+    access = FakeAccess().expect("define_service", component="mariadb", argv=["/opt/mariadb/bin/mariadbd"],
+                                 user="mysql", answer=True)
+    assert access.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is True
+    access.assert_done()
+
+
+def test_fake_nodes_hand_out_one_access_per_node_and_check_them_all():
+    nodes = FakeNodes([fake_node("shop-local-db-1", group="db", index=1, set="main"), "shop-local-db-2"])
+    assert nodes.nodes[0]["components"] == ["mariadb"] and nodes.nodes[1]["components"] == []
+    first = nodes.access(nodes.nodes[0])
+    assert first is nodes["shop-local-db-1"] and first.node is nodes.nodes[0]
+    first.expect("service", component="mariadb", action="status", answer="running")
+    nodes.stub("run", answer=0)
+    assert nodes["shop-local-db-2"].run(["true"]).ok
+    with pytest.raises(AssertionError, match="shop-local-db-1: not called: service"):
+        nodes.assert_done()
+    assert first.service("mariadb", "status") == "running"
+    nodes.assert_done()

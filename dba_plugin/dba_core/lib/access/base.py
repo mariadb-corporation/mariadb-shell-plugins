@@ -44,7 +44,8 @@ CAP_PUT_FILE = "put_file"
 CAP_GET_FILE = "get_file"
 CAP_SERVICE = "service"
 CAP_LOGS = "logs"
-CAPABILITIES = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS})
+CAP_DEFINE_SERVICE = "define_service"   # a component's service made from its command
+CAPABILITIES = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_DEFINE_SERVICE})
 
 SERVICE_ACTIONS = ("start", "stop", "restart", "kill", "status")
 # What service(component, "status") answers: a component state of section 6.1.
@@ -108,6 +109,8 @@ def _check_command(*, stdin, env, timeout) -> None:
 
 # A user or group by name, or by number (a container volume's files often have no named owner).
 _OWNER = re.compile(r"([a-z_][a-z0-9_.-]*|[0-9]+)(:([a-z_][a-z0-9_.-]*|[0-9]+))?", re.IGNORECASE)
+# A component's name: what a container's name and a service unit's name are made of.
+_COMPONENT = re.compile(r"[a-z][a-z0-9_]*")
 
 
 class NodeAccess:
@@ -221,6 +224,30 @@ class NodeAccess:
                            f"{answer!r}, which is no component state.")
         return answer
 
+    def define_service(self, component: str, argv, *, user: Optional[str] = None) -> bool:
+        """Makes a component's service run a command, without starting it:
+        on a VM a service unit, on containers the component's container,
+        joining the node's network namespace and its volumes. A service
+        defined so already is left as it is; one defined otherwise is made
+        again - stopped first where it runs - and what was written into its
+        own file system then is gone (on containers), so the caller writes
+        its files after this.
+
+        Args:
+            component (str): The component, such as ``mariadb``.
+            argv: The command its service runs, never through a shell.
+            user (str): The user it runs as; root without one.
+
+        Returns:
+            bool: Whether the service was made or made again.
+        """
+        self._offers(CAP_DEFINE_SERVICE)
+        if not isinstance(component, str) or not _COMPONENT.fullmatch(component):
+            raise DbaError(f"A component is named in lowercase letters, digits and `_`, not {component!r}.")
+        if user is not None and not (isinstance(user, str) and _OWNER.fullmatch(user) and ":" not in user):
+            raise DbaError(f"A service's user is a user name or number, not {user!r}.")
+        return bool(self._define_service(component, _check_argv(argv), user=user))
+
     def logs(self, component: str, *, lines: int = 200) -> str:
         """The last lines of a component's log."""
         self._offers(CAP_LOGS)
@@ -249,4 +276,7 @@ class NodeAccess:
         raise NotImplementedError
 
     def _logs(self, component: str, *, lines: int) -> str:
+        raise NotImplementedError
+
+    def _define_service(self, component: str, argv: list, *, user) -> bool:
         raise NotImplementedError

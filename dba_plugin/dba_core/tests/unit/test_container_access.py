@@ -183,6 +183,50 @@ def test_an_offline_command_needs_the_component_stopped(docker, node):
         node.run_offline("mariadb", ["mariadbd", "--wsrep-recover"])
 
 
+def test_an_offline_command_is_given_the_components_configuration(docker, node):
+    component = docker.add_container("shop-local-db-1-mariadb", image="mariadb-dba-node:11.8.10-abc", state="exited")
+    component["files"]["/etc/my.cnf"] = {"data": b"[mariadb]\nserver_id=10\n", "mode": 0o644, "uid": 0, "gid": 0}
+    seen = []
+    docker.commands = lambda container, argv, stdin, user: seen.append(dict(container["files"])) or (0, b"", b"")
+    node.run_offline("mariadb", ["mariadbd", "--wsrep-recover"])
+    assert seen[0]["/etc/my.cnf"]["data"] == b"[mariadb]\nserver_id=10\n"
+
+
+def test_a_service_is_the_components_container_in_the_nodes_namespace(docker, node):
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is True
+    component = docker.by_name("shop-local-db-1-mariadb")
+    node_id = docker.by_name("shop-local-db-1")["Id"]
+    assert component["State"]["Status"] == "created", "defined, not started"
+    assert component["Config"]["Image"] == "mariadb-dba-node:11.8.10-abc"
+    assert component["Config"]["Cmd"] == ["/opt/mariadb/bin/mariadbd"] and component["Config"]["User"] == "mysql"
+    assert component["Config"]["Labels"] == {**LABELS, "dba_component": "mariadb"}
+    assert component["HostConfig"]["NetworkMode"] == f"container:{node_id}"
+    assert component["HostConfig"]["VolumesFrom"] == ["shop-local-db-1"]
+    assert component["HostConfig"]["RestartPolicy"] == {"Name": "unless-stopped"}
+
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is False, "as defined"
+    assert docker.by_name("shop-local-db-1-mariadb")["Id"] == component["Id"]
+    node.service("mariadb", "start")
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
+    again = docker.by_name("shop-local-db-1-mariadb")
+    assert again["Id"] != component["Id"] and again["Config"]["Cmd"][-1] == "--verbose"
+
+
+def test_a_service_joined_to_a_replaced_node_container_is_made_again(docker, node):
+    node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql")
+    before = docker.by_name("shop-local-db-1-mariadb")["Id"]
+    del docker.containers[docker.by_name("shop-local-db-1")["Id"]]
+    docker.add_container("shop-local-db-1", image="mariadb-dba-node:11.8.10-abc")
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is True
+    assert docker.by_name("shop-local-db-1-mariadb")["Id"] != before
+
+
+def test_a_service_needs_its_node_container(docker, node):
+    del docker.containers[docker.by_name("shop-local-db-1")["Id"]]
+    with pytest.raises(NodeUnreachable, match="has no container"):
+        node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"])
+
+
 def test_without_a_components_container_the_offline_command_takes_the_node_containers_volumes(docker, node):
     # the node container runs - it always does - and holds no server
     seen = []

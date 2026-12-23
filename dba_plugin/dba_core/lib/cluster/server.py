@@ -1,0 +1,217 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""One MariaDB server on a node, as the engine sets it up
+(topology-manager-analysis.md, sections 4.3, 6.3 and 7).
+
+Where things are on every node - a container's or a VM's - so that the
+engine never asks what kind of node it works on:
+
+* the server package unpacked to :data:`SERVER_HOME` (the node image on
+  containers, the install step on VMs);
+* the data directory :data:`DATA_DIR` - the node's data volume - owned by
+  :data:`SERVER_USER`;
+* one option file, :data:`CONFIG_FILE`, which both ``mariadbd`` and the
+  ``mariadb`` client read by default: the client finds the server's socket
+  there, so the engine's SQL (:mod:`.node_sql`) needs no option of its own;
+* ``mariadbd`` as the component's service, running as :data:`SERVER_USER`
+  (:meth:`NodeAccess.define_service`).
+
+Each function is one step a stage of the engine runs, safe to repeat: it
+compares what is there with what it wants and does only what is missing,
+answering whether it changed anything.
+"""
+
+# cSpell:ignore MariaDB mariadbd basedir datadir
+
+import re
+from typing import Optional
+
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+from dba_plugin.dba_core.lib.cluster import node_sql
+from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.topology import catalogue as cat
+
+SERVER_HOME = "/opt/mariadb"
+DATA_DIR = "/var/lib/mysql"
+CONFIG_FILE = "/etc/my.cnf"
+SOCKET = "/run/mysqld/mysqld.sock"
+PORT = 3306
+SERVER_USER = "mysql"
+MARIADBD = f"{SERVER_HOME}/bin/mariadbd"
+INSTALL_DB = f"{SERVER_HOME}/scripts/mariadb-install-db"
+# The binary and relay logs' base name, the same on every member, so that
+# the logs keep their names whatever the node is called.
+LOG_BASENAME = "mariadb"
+# How long a started server may take to answer.
+READY_SECONDS = 180
+INSTALL_SECONDS = 600
+_POLL_SECONDS = 1.0
+
+_HEADER = "# Written by the dba plugin's topology engine; a deploy writes it again.\n"
+_OPTION = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+_SERVER_ID = re.compile(r"^\s*server[_-]id\s*=\s*(\d+)\s*$", re.MULTILINE)
+
+
+def _value(name: str, value) -> str:
+    if isinstance(value, bool):
+        return "ON" if value else "OFF"
+    text = str(value)
+    if any(c in text for c in "\r\n\0"):
+        raise DbaError(f"The option `{name}` holds a line break, which an option file cannot.")
+    return text
+
+
+def options_section(options: dict) -> str:
+    """A set's ``options`` as a ``[mariadb]`` section, sorted by name; empty
+    without any.
+
+    Raises:
+        DbaError: A name is no option name, or a value cannot be written.
+    """
+    lines = []
+    for name, value in sorted((options or {}).items()):
+        if not isinstance(name, str) or not _OPTION.fullmatch(name):
+            raise DbaError(f"`{name}` is no server option name.")
+        lines.append(f"{name}={_value(name, value)}")
+    return "[mariadb]\n" + "\n".join(lines) + "\n" if lines else ""
+
+
+def config_file(*, bind_address: Optional[str], member_config: str, options: Optional[dict] = None) -> str:
+    """The whole option file of a member: where the server and the client
+    find each other, where the server lives and listens, the member's part
+    of its set (:mod:`.replication_config`, :mod:`.galera_config`) and the
+    set's own ``options``.
+
+    Args:
+        bind_address (str): The node's private address; every address
+            without one.
+        member_config (str): The member's configuration, an option file.
+        options (dict): The set's ``options``.
+    """
+    server = ["[mariadb]", f"basedir={SERVER_HOME}", f"datadir={DATA_DIR}", f"socket={SOCKET}", f"port={PORT}"]
+    if bind_address:
+        server.append(f"bind_address={bind_address}")
+    return (_HEADER + f"[client-server]\nsocket={SOCKET}\nport={PORT}\n\n" + "\n".join(server) + "\n\n"
+            + member_config + ("\n" + options_section(options) if options else ""))
+
+
+def server_id_of(content: Optional[str]) -> Optional[int]:
+    """The ``server_id`` an option file gives; None without one."""
+    found = _SERVER_ID.findall(content or "")
+    return int(found[-1]) if found else None
+
+
+# --- The steps ---------------------------------------------------------------------------
+
+
+def read_config(access) -> Optional[str]:
+    """The member's option file as it is on the node; None where there is
+    none (or no component yet to hold it).
+
+    Raises:
+        NodeUnreachable: The node does not answer.
+    """
+    try:
+        return access.get_file(CONFIG_FILE, component=cat.MARIADB).decode("utf-8", "replace")
+    except NodeUnreachable:
+        raise
+    except DbaError:
+        return None
+
+
+def define(access) -> bool:
+    """The server's service: ``mariadbd`` as :data:`SERVER_USER`."""
+    return access.define_service(cat.MARIADB, [MARIADBD], user=SERVER_USER)
+
+
+def configure(access, content: str) -> bool:
+    """Writes the option file where it differs."""
+    if read_config(access) == content:
+        return False
+    access.put_file(CONFIG_FILE, content.encode("utf-8"), mode=0o644, component=cat.MARIADB)
+    return True
+
+
+def initialized(access) -> bool:
+    """Whether the data directory holds a server's system tables."""
+    return access.run(["test", "-d", f"{DATA_DIR}/mysql"]).ok
+
+
+def initialize(access) -> bool:
+    """Creates the system tables in an empty data directory, with ``root``
+    logging in over the Unix socket only: the engine's account, which no
+    password opens."""
+    if initialized(access):
+        return False
+    result = access.run_offline(cat.MARIADB, [INSTALL_DB, f"--user={SERVER_USER}",
+                                              "--auth-root-authentication-method=socket", "--skip-test-db"],
+                                as_root=True, timeout=INSTALL_SECONDS)
+    if not result.ok:
+        raise DbaError(f"The data directory of `{access.node['name']}` could not be initialized: "
+                       + _tail(result.stderr or result.stdout))
+    return True
+
+
+def start(access) -> bool:
+    """Starts the server where it does not run."""
+    if access.service(cat.MARIADB, "status") == "running":
+        return False
+    access.service(cat.MARIADB, "start")
+    return True
+
+
+def restart(access) -> bool:
+    """Restarts the server, so that it reads its option file again."""
+    access.service(cat.MARIADB, "restart")
+    return True
+
+
+def wait_ready(access, task, seconds: float = READY_SECONDS) -> bool:
+    """Waits until the server answers the engine's SQL.
+
+    Raises:
+        DbaError: Its service stopped or failed, or it did not answer in
+            time; the message ends with the last lines of its log.
+    """
+    waited = 0.0
+    while True:
+        try:
+            node_sql.query(access, "SELECT 1 AS ready", timeout=30)
+            return False
+        except (node_sql.SqlError, NodeUnreachable) as e:
+            if isinstance(e, node_sql.SqlError) and not e.server_down:
+                raise
+            failure = e
+        state = access.service(cat.MARIADB, "status")
+        if state in ("stopped", "failed", "missing") or waited >= seconds:
+            why = (f"its server is {state}" if state != "running" else
+                   f"its server did not answer within {int(seconds)} seconds ({failure})")
+            raise DbaError(f"`{access.node['name']}` is not ready: {why}. {_log_tail(access)}".strip())
+        task.sleep(_POLL_SECONDS)
+        waited += _POLL_SECONDS
+
+
+def _tail(output: bytes, lines: int = 5) -> str:
+    text = (output or b"").decode("utf-8", "replace").strip().splitlines()
+    return " / ".join(text[-lines:]) or "no output"
+
+
+def _log_tail(access, lines: int = 8) -> str:
+    try:
+        log = access.logs(cat.MARIADB, lines=lines).strip()
+    except DbaError:
+        return ""
+    return f"Its log ends: {' / '.join(log.splitlines()[-lines:])}" if log else ""

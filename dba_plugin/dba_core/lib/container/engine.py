@@ -838,7 +838,7 @@ class EngineClient:
         raise EngineError(f"The container engine did not report the end of the command {exec_id}.")
 
     def run_once(self, name: str, body: dict, *, stdin: Optional[bytes] = None,
-                 timeout: Optional[float] = None) -> tuple:
+                 timeout: Optional[float] = None, files=()) -> tuple:
         """Runs a one-off container to its end and removes it.
 
         Args:
@@ -846,6 +846,8 @@ class EngineClient:
             body (dict): The engine's create body; ``Cmd`` is the command.
             stdin (bytes): What the command reads; nothing where None.
             timeout (float): Seconds it may take.
+            files: ``(folder, tar archive)`` pairs unpacked into the
+                container before it starts.
 
         Returns:
             tuple: Its exit code, stdout and stderr.
@@ -862,6 +864,8 @@ class EngineClient:
                 "AttachStdout": True, "AttachStderr": True, "Tty": False}
         container = self.create_container(name, body)
         try:
+            for folder, archive in files:
+                self.put_archive(container, folder, archive)
             if stdin is not None and not attach_stdin:
                 self.put_archive(container, "/tmp", single_file_tar(os.path.basename(path), stdin, 0o600))
             params = {"stream": "1", "stdout": "1", "stderr": "1", "stdin": "1" if attach_stdin else None}
