@@ -169,7 +169,8 @@ def setup(**options) -> None:
         set_dba_api_key (str): The cloud vendor, e.g. hetzner, to store the
             REST API key of, for the dba tools an agent gets. The key is read
             from dba_api_key_stdin or dba_api_key_env, or prompted for. Needs
-            the dba plugin.
+            the dba plugin. A vendor that checks keys (proxmox) refuses one
+            its API rejects, and prints the key's privileges.
         delete_dba_api_key (str): The cloud vendor to delete the API key of.
         dba_project (str): The project the API key of set_dba_api_key or
             delete_dba_api_key is for. Defaults to default.
@@ -177,6 +178,23 @@ def setup(**options) -> None:
             key of set_dba_api_key works in, for a key that reaches several
             (MariaDB Cloud). Omitted, the key works in its default
             organization and an organization stored before is deleted.
+        dba_endpoint (str): The URL of the API of a vendor on your own
+            machines, such as https://192.0.2.10:8006 for Proxmox VE, stored
+            with the key of set_dba_api_key. Required for such a vendor.
+        dba_tls_ca_file (str): With dba_endpoint: a PEM file with the
+            certificate of the CA the API's certificate is signed by, such as
+            a copy of a Proxmox cluster's /etc/pve/pve-root-ca.pem. Trusts
+            every node it signed, across certificate renewals.
+        dba_tls_fingerprint (str): With dba_endpoint, instead: the SHA-256
+            fingerprint of the API's own certificate, which is read from the
+            server and pinned if it matches. Stored again when the server's
+            certificate changes. Without this or dba_tls_ca_file, the
+            system's CAs are trusted.
+        dba_address_range (str): With dba_endpoint: the fixed IPv4 addresses
+            the servers the vendor creates may get, such as 192.0.2.230-239
+            or 192.0.2.230-192.0.2.239: a range on your network that nothing
+            else uses, outside its DHCP range. Without it, servers get their
+            addresses by DHCP.
         dba_api_key_env (str): The NAME of an environment variable holding
             the API key for set_dba_api_key.
         dba_api_key_stdin (bool): Read the API key for set_dba_api_key from

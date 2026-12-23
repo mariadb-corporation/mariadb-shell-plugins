@@ -489,17 +489,17 @@ def test_the_windows_menu_leaves_the_entry_out_and_renumbers(monkeypatch):
     from mcp_plugin.lib import setup
 
     supported = setup._menu_entries()
-    # Connections, paths and the dba plugin's three entries (two for the API
-    # keys, one for billed objects) come first.
-    assert len(supported) == 8
-    assert "migration tooling" in supported[-1][0]
+    # Adding a connection, a path and a deployment vendor and the advanced
+    # settings come first; deleting an entry is last.
+    assert len(supported) == 6
+    assert "migration tooling" in supported[-2][0]
 
     monkeypatch.setattr(setup_migrator, "is_supported", lambda: False)
     unsupported = setup._menu_entries()
-    assert len(unsupported) == 7
+    assert len(unsupported) == 5
     assert not any("migration" in label for label, _ in unsupported)
     # The labels that remain are unchanged and in the same order.
-    assert [label for label, _ in unsupported] == [label for label, _ in supported[:7]]
+    assert [label for label, _ in unsupported] == [label for label, _ in supported[:-2] + supported[-1:]]
 
 
 def test_the_data_home_follows_the_xdg_specification(monkeypatch):

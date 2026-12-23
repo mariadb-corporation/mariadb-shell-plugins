@@ -33,12 +33,13 @@ started. One object is worked on by one task at a time.
 # cSpell:ignore mysqlsh MariaDB
 
 import atexit
+import json
 import threading
 import time
 
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import api_keys, object_types as types, vendor as vendor_lib, vendors
+from dba_plugin.dba_core.lib import api_keys, endpoints, object_types as types, vendor as vendor_lib, vendors
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.policy import CLASS_CHANGE, CLASS_PROVISION, check_call
 
@@ -74,10 +75,12 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
     Returns:
         list: One dict per vendor: ``name``, ``display_name``,
         ``feature_sets``, ``object_types``, ``api_key_projects``, the
-        projects an API key is stored for, and ``supports_organization``,
-        whether an organization can be stored with a key; for such a
-        vendor also ``api_key_organizations``, the organization stored with
-        each project's key that has one.
+        projects an API key is stored for, ``supports_organization``,
+        whether an organization can be stored with a key, and
+        ``needs_endpoint``, whether a key needs the API's URL stored with
+        it; for such vendors also ``api_key_organizations`` /
+        ``api_key_endpoints``, the organization / URL stored with each
+        project's key that has one.
     """
     wanted = types.check_feature_set(feature_set) if feature_set else None
     keys = api_keys.list_api_keys(context)
@@ -94,11 +97,14 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
             "object_types": vendor_cls.object_types(),
             "api_key_projects": [key["project"] for key in own],
             "supports_organization": vendor_cls.supports_organization,
+            "needs_endpoint": vendor_cls.needs_endpoint,
         }
         if vendor_cls.supports_organization:
             entry["api_key_organizations"] = {
                 key["project"]: key["organization"] for key in own if key.get("organization")
             }
+        if vendor_cls.needs_endpoint:
+            entry["api_key_endpoints"] = {key["project"]: key["endpoint"] for key in own if key.get("endpoint")}
         result.append(entry)
     return result
 
@@ -141,7 +147,7 @@ def object_support(vendor_name=None) -> list:
     ]
 
 
-def check_api_key_options(vendor_name: str, organization=None, project=None) -> tuple:
+def check_api_key_options(vendor_name: str, organization=None, project=None, endpoint=None) -> tuple:
     """Checks what set_api_key() is given besides the key, so a caller that
     has to ask for the key (mcp setup) can refuse before it does.
 
@@ -149,14 +155,17 @@ def check_api_key_options(vendor_name: str, organization=None, project=None) -> 
         vendor_name (str): The vendor.
         organization (str): The organization; None (or empty) for none.
         project (str): The project; None for the default one.
+        endpoint (str): The API's URL; required by a vendor that
+            ``needs_endpoint``, refused by others.
 
     Returns:
         tuple: The vendor's class and the organization, stripped (None for
         none).
 
     Raises:
-        DbaError: The vendor is unknown, the project name invalid, or an
-            organization is given to a vendor without organizations.
+        DbaError: The vendor is unknown, the project name invalid, an
+            organization is given to a vendor without organizations, or an
+            endpoint is missing or given where it does not belong.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
     # The key's secret name is not used: making it refuses an invalid project
@@ -166,13 +175,25 @@ def check_api_key_options(vendor_name: str, organization=None, project=None) -> 
         raise DbaError(
             f"{vendor_cls.display_name} has no organizations: store its API key without one."
         )
+    if vendor_cls.needs_endpoint and not endpoint:
+        raise DbaError(
+            f"{vendor_cls.display_name} runs on your own machines: store its API key with the API's URL, "
+            "such as https://192.0.2.10:8006, and the certificate it is trusted by."
+        )
+    if endpoint and not vendor_cls.needs_endpoint:
+        raise DbaError(f"{vendor_cls.display_name} has a fixed API URL: store its API key without one.")
+    if endpoint:
+        endpoints.normalize_url(endpoint)
     return vendor_cls, organization
 
 
 def set_api_key(
-    vendor_name: str, key: str, project=None, context=api_keys.CONTEXT_GUI, organization=None
+    vendor_name: str, key: str, project=None, context=api_keys.CONTEXT_GUI, organization=None,
+    endpoint=None, tls_ca_certificate=None, tls_fingerprint=None, address_range=None,
 ) -> dict:
-    """Stores a vendor's API key, with the organization it works in.
+    """Stores a vendor's API key, with the organization it works in or the
+    endpoint it works at. A vendor that can check a key
+    (``Vendor.check_api_key``) refuses one its API rejects, before it is stored.
 
     Args:
         vendor_name (str): The vendor.
@@ -182,18 +203,44 @@ def set_api_key(
         organization (str): The organization, for a vendor that
             ``supports_organization``; None (or empty) for the key's default
             one, which also deletes an organization stored before.
+        endpoint (str): For a vendor that ``needs_endpoint``: the API's URL,
+            such as https://192.0.2.10:8006.
+        tls_ca_certificate (str): With endpoint: the PEM certificate of the
+            CA the API's certificate must chain to.
+        tls_fingerprint (str): Or the SHA-256 fingerprint of the API's own
+            certificate, which is read from the server and pinned. Without
+            either, the system's CAs are trusted.
+        address_range (str): With endpoint: the fixed IPv4 addresses the
+            vendor may give the servers it creates, such as
+            192.0.2.230-239, reserved for it on the user's network. Without
+            one, servers get their addresses by DHCP.
 
     Returns:
         dict: ``vendor``, ``project`` and ``secret`` (the secret store key
-        it was stored under), and ``organization`` where one was stored.
-        Never the API key.
+        it was stored under), ``organization`` and ``endpoint`` (its URL and
+        trust, described) where one was stored, and ``checked``, what the
+        vendor's API said of the key where it checks keys. Never the API key.
 
     Raises:
-        DbaError: The vendor is unknown, the key empty, or an organization
-            given to a vendor without organizations.
+        DbaError: The vendor is unknown, the key empty or rejected, or an
+            organization or endpoint given where it does not belong.
     """
-    vendor_cls, organization = check_api_key_options(vendor_name, organization, project)
-    name = api_keys.store_api_key(vendor_cls.name, key, project, context, organization)
+    vendor_cls, organization = check_api_key_options(vendor_name, organization, project, endpoint)
+    if (tls_ca_certificate or tls_fingerprint or address_range) and not endpoint:
+        raise DbaError("A TLS certificate, fingerprint or address range goes with an endpoint only.")
+    if endpoint:
+        endpoint = endpoints.make_endpoint(endpoint, tls_ca_certificate or None, tls_fingerprint or None,
+                                           address_range or None)
+    if not isinstance(key, str) or not key.strip():
+        raise DbaError("The API key is empty.")
+    checked = None
+    if vendor_cls.check_api_key is not vendor_lib.Vendor.check_api_key:
+        vendor = _new_vendor(vendor_cls, key.strip(), project, organization, endpoint)
+        try:
+            checked = vendor.check_api_key()
+        finally:
+            vendor.close()
+    name = api_keys.store_api_key(vendor_cls.name, key, project, context, organization, endpoint)
     result = {
         "vendor": vendor_cls.name,
         "project": name.rsplit(":", 1)[1],
@@ -201,35 +248,45 @@ def set_api_key(
     }
     if organization:
         result["organization"] = organization
+    if endpoint:
+        result["endpoint"] = endpoints.describe(endpoint)
+    if checked:
+        result["checked"] = checked
     return result
 
 
 def _credentials(vendor_cls, project, context) -> tuple:
-    """The API key of the project and the organization stored with it, or a
-    refusal saying how to store a key.
+    """The API key of the project and what is stored with it, or a refusal
+    saying how to store a key.
 
     Returns:
-        tuple: ``(key, organization)``, organization None where none is
-        stored or the vendor has none.
+        api_keys.Credentials: ``(key, organization, endpoint)``, organization
+        and endpoint None where none is stored or the vendor has none.
 
     Raises:
-        DbaError: No key is stored.
+        DbaError: No key is stored, or a vendor that needs an endpoint has none.
     """
-    key, organization = api_keys.read_credentials(
+    credentials = api_keys.read_credentials(
         vendor_cls.name,
         project,
         context,
         fall_back_to_default=not vendor_cls.native_projects,
         with_organization=vendor_cls.supports_organization,
+        with_endpoint=vendor_cls.needs_endpoint,
     )
-    if not key:
+    if credentials.key and vendor_cls.needs_endpoint and not credentials.endpoint:
+        raise DbaError(f"The {vendor_cls.display_name} API key has no endpoint stored with it. Store it again "
+                       "with the API's URL.")
+    if not credentials.key:
         where = (
             f"dba.set.apiKey('{vendor_cls.name}', <key>"
             + (f", '{project}'" if project else "")
+            + (", endpoint=<url>" if vendor_cls.needs_endpoint else "")
             + ")"
             if context == api_keys.CONTEXT_GUI
             else f"mariadb-shell -- mcp setup --setDbaApiKey={vendor_cls.name}"
             + (f" --dbaProject={project}" if project else "")
+            + (" --dbaEndpoint=<url> --dbaTlsCaFile=<ca.pem>" if vendor_cls.needs_endpoint else "")
             + " --dbaApiKeyStdin"
         )
         raise DbaError(
@@ -238,7 +295,14 @@ def _credentials(vendor_cls, project, context) -> tuple:
             + f". Store one with {where}."
             + (f" {vendor_cls.api_key_help}" if vendor_cls.api_key_help else "")
         )
-    return key, organization
+    return credentials
+
+
+def _new_vendor(vendor_cls, key, project, organization, endpoint):
+    """A vendor instance; the endpoint only goes to one that ``needs_endpoint``,
+    so a vendor written before endpoints existed is made as it was."""
+    extra = {"endpoint": endpoint} if vendor_cls.needs_endpoint else {}
+    return vendor_cls(api_key=key, project=project, organization=organization, **extra)
 
 
 def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
@@ -248,8 +312,8 @@ def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
         DbaError: There is no such vendor, or no key for it.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    key, organization = _credentials(vendor_cls, project, context)
-    return vendor_cls(api_key=key, project=project, organization=organization)
+    key, organization, endpoint = _credentials(vendor_cls, project, context)
+    return _new_vendor(vendor_cls, key, project, organization, endpoint)
 
 
 # The vendors the reading operations share, one per vendor, project, key
@@ -267,14 +331,14 @@ def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI):
     it replaced is closed.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    key, organization = _credentials(vendor_cls, project, context)
-    wanted = (vendor_cls.name, project, context, key, organization)
+    key, organization, endpoint = _credentials(vendor_cls, project, context)
+    wanted = (vendor_cls.name, project, context, key, organization, json.dumps(endpoint, sort_keys=True))
     with _shared_lock:
         vendor = _shared.get(wanted)
         if vendor is None:
             for stale in [k for k in _shared if k[:3] == wanted[:3]]:
                 _shared.pop(stale).close()
-            vendor = vendor_cls(api_key=key, project=project, organization=organization)
+            vendor = _new_vendor(vendor_cls, key, project, organization, endpoint)
             # made here, under the lock: threads sharing the vendor share one client
             vendor.client  # noqa: B018 - creates it
             _shared[wanted] = vendor

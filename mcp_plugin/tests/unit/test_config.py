@@ -37,7 +37,7 @@ import mysqlsh
 from mcp_plugin.lib import config, setup, setup_dba, setup_migrator, setup_prompts
 import mcp_plugin.tests.unit.helpers as helpers
 
-# The management menu's entries for the cloud vendor API keys, which it offers
+# The management menu's entries for the deployment vendors, which it offers
 # where the dba plugin is installed - as it is in a run_tests.py run.
 DBA_MENU_LABELS = [label for label, _ in setup_dba.menu_entries()]
 
@@ -992,13 +992,15 @@ def test_setup_menu_add_and_delete(clean_config, tmp_path, monkeypatch, capsys):
         "1",                       # menu: add a connection
         "setup_b@127.0.0.1:3306",  # URI
         "pw",                      # password
-        "3",                       # menu: add an allowed path
+        "2",                       # menu: add an allowed path
         path,                      # path
-        "4",                       # menu: delete an allowed path
+        "6",                       # menu: delete an entry ...
+        "2",                       # ... an allowed path
         "1",                       # select first path
-        "2",                       # menu: delete a connection
+        "6",                       # menu: delete an entry ...
+        "1",                       # ... a connection
         "1",                       # select first connection
-        "9",                       # menu: finish
+        "7",                       # menu: finish
     ]
     fake_shell = _FakeShell(answers)
     monkeypatch.setattr(setup_prompts, "shell", lambda: fake_shell)
@@ -1021,13 +1023,16 @@ def test_setup_menu_add_and_delete(clean_config, tmp_path, monkeypatch, capsys):
     assert menus, "the management menu was never offered as a select prompt"
     assert menus[0] == [
         "Add a connection",
-        "Delete a connection",
         "Add an allowed path",
-        "Delete an allowed path",
         *DBA_MENU_LABELS,
+        setup.ADVANCED_LABEL,
         setup_migrator.menu_label(),
+        "Delete an entry",
         setup.MENU_FINISH_LABEL,
     ]
+    # the delete step offers the kinds, with a way back, once per deletion
+    assert [c for c in selects if c and c[-1] == "Back"] == [
+        ["A connection", "An allowed path", "A deployment vendor", "Back"]] * 2
 
     # The two deletions each offered their one item plus a way out, in the
     # order the menu drove them.
@@ -1035,6 +1040,32 @@ def test_setup_menu_add_and_delete(clean_config, tmp_path, monkeypatch, capsys):
         [os.path.abspath(path), setup_prompts.CANCEL_LABEL],
         ["mariadb://setup_b@127.0.0.1:3306", setup_prompts.CANCEL_LABEL],
     ]
+
+
+def test_the_advanced_settings_hold_what_agents_may_create(clean_config, monkeypatch):
+    """The billed-objects switch is a step down, in the advanced settings,
+    and the step goes back to the menu after one change."""
+    _clear_config()
+    config.set_allowed_paths([])
+    allowed = config.get_dba_allow_billed_objects()
+    offered = [label for label, _ in setup._advanced_entries()] + ["Back"]
+    switch = str(offered.index(setup_dba.advanced_entries()[0][0]) + 1)
+    try:
+        fake_shell = _FakeShell(["4", switch, "7"])  # menu: advanced, the switch, then finish
+        monkeypatch.setattr(setup_prompts, "shell", lambda: fake_shell)
+        setup.run_setup()
+        assert config.get_dba_allow_billed_objects() is (not allowed)
+        assert [c for c in fake_shell.select_prompts() if c and c[-1] == "Back"] == [offered]
+    finally:
+        config.set_dba_allow_billed_objects(allowed)
+
+
+def test_the_extension_groups_switch_is_an_advanced_setting(monkeypatch):
+    monkeypatch.setattr(setup.setup_cli, "extension_group_rows", lambda: [("shop", False, "shop.order")])
+    labels = [label for label, _ in setup._advanced_entries()]
+    assert labels[0] == "Switch an extension group on or off"
+    assert labels[1:] == [label for label, _ in setup_dba.advanced_entries()]
+    assert "Switch an extension group on or off" not in [label for label, _ in setup._menu_entries()]
 
 
 def test_setup_menu_hides_the_migrator_where_it_is_unsupported(
@@ -1045,29 +1076,29 @@ def test_setup_menu_hides_the_migrator_where_it_is_unsupported(
     Driven through run_setup rather than through _menu_entries (see
     tests/unit/test_setup_migrator.py) because "not shown" covers the status line the
     menu prints above itself as well as the entry itself - and because the
-    scripted answers are what prove the renumbering: "8" has to be Finish, so a
-    menu that still had nine choices would select the migration entry instead and
+    scripted answers are what prove the renumbering: "6" has to be Finish, so a
+    menu that still had seven choices would select the migration entry instead and
     then leave its prompts unanswered, which _FakeShell fails on.
     """
     _clear_config()
     config.set_allowed_paths([])
     monkeypatch.setattr(setup_migrator, "is_supported", lambda: False)
 
-    fake_shell = _FakeShell(["8"])  # menu: finish, which is 8 without the entry
+    fake_shell = _FakeShell(["6"])  # menu: finish, which is 6 without the entry
     monkeypatch.setattr(setup_prompts, "shell", lambda: fake_shell)
 
     setup.run_setup()
 
     # The choices the select prompt was given are the menu now, so the absent
     # entry is asserted there - and this pins that Finish really is the
-    # eighth, which the scripted "8" relies on.
+    # sixth, which the scripted "6" relies on.
     assert fake_shell.select_prompts() == [
         [
             "Add a connection",
-            "Delete a connection",
             "Add an allowed path",
-            "Delete an allowed path",
             *DBA_MENU_LABELS,
+            setup.ADVANCED_LABEL,
+            "Delete an entry",
             setup.MENU_FINISH_LABEL,
         ]
     ]
@@ -1095,7 +1126,7 @@ def test_setup_stores_a_connection_under_one_spelling(clean_config, monkeypatch)
         "1",                                # menu: add a connection
         "  mariadb://setup_c@127.0.0.1  ",  # the same connection, spelled out
         "pw",                               # password
-        "9",                                # menu: finish
+        "7",                                # menu: finish
     ]
     fake_shell = _FakeShell(answers)
     monkeypatch.setattr(setup_prompts, "shell", lambda: fake_shell)
@@ -1119,7 +1150,7 @@ def test_setup_refuses_a_connection_too_long_to_store(clean_config, monkeypatch)
     answers = [
         "1",                                                 # add a connection
         "mariadb://setup_long@127.0.0.1:3306/" + "s" * 220,  # too long
-        "9",                                                 # finish
+        "7",                                                 # finish
     ]
     fake_shell = _FakeShell(answers)
     monkeypatch.setattr(setup_prompts, "shell", lambda: fake_shell)

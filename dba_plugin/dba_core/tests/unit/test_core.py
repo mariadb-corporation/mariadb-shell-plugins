@@ -18,6 +18,7 @@ operations and the shell functions, over a stub vendor."""
 
 # cSpell:ignore mysqlsh MariaDB
 
+import json
 import threading
 import time
 
@@ -31,7 +32,7 @@ from dba_plugin.dba_core.lib import settings_fields as sf
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.dba_core.lib.policy import REFUSE, BilledRefusal, Decision, DefaultPolicy, PolicyRefusal
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
-from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended
+from dba_plugin.dba_core.tests.fixtures import AN_AGENT, TEST_CA_PEM, task_ended
 
 # What a plugin's mysqlsh.Error is when it comes back through the shell global:
 # itself, or a RuntimeError with its message on shells older than the error rebrand.
@@ -275,13 +276,13 @@ def test_an_organization_is_stored_and_read_with_its_key(clean_api_keys):
     api_keys.store_api_key("stubcloud", "k2", "beta")
     assert shell.read_secret("GUI:DBA_ORGANIZATION:stubcloud:default") == "org-1"
 
-    assert api_keys.read_credentials("stubcloud") == ("k1", "org-1")
+    assert api_keys.read_credentials("stubcloud")[:2] == ("k1", "org-1")
     # a project falling back on the default key gets its organization ...
-    assert api_keys.read_credentials("gamma", fall_back_to_default=True) == (None, None)
-    assert api_keys.read_credentials("stubcloud", "gamma", fall_back_to_default=True) == ("k1", "org-1")
+    assert api_keys.read_credentials("gamma", fall_back_to_default=True)[:2] == (None, None)
+    assert api_keys.read_credentials("stubcloud", "gamma", fall_back_to_default=True)[:2] == ("k1", "org-1")
     # ... but a project with a key of its own never the default key's one
-    assert api_keys.read_credentials("stubcloud", "beta", fall_back_to_default=True) == ("k2", None)
-    assert api_keys.read_credentials("stubcloud", "beta", api_keys.CONTEXT_MCP) == (None, None)
+    assert api_keys.read_credentials("stubcloud", "beta", fall_back_to_default=True)[:2] == ("k2", None)
+    assert api_keys.read_credentials("stubcloud", "beta", api_keys.CONTEXT_MCP)[:2] == (None, None)
     assert api_keys.list_api_keys() == [
         {"vendor": "stubcloud", "project": "beta"},
         {"vendor": "stubcloud", "project": "default", "organization": "org-1"},
@@ -289,7 +290,7 @@ def test_an_organization_is_stored_and_read_with_its_key(clean_api_keys):
 
     # the key stored anew without one drops it, so it never outlives its key
     api_keys.store_api_key("stubcloud", "k3", organization="  ")
-    assert api_keys.read_credentials("stubcloud") == ("k3", None)
+    assert api_keys.read_credentials("stubcloud")[:2] == ("k3", None)
     api_keys.store_api_key("stubcloud", "k4", organization="org-2")
     assert api_keys.delete_api_key("stubcloud") is True
     assert "GUI:DBA_ORGANIZATION:stubcloud:default" not in shell.list_secrets()
@@ -318,12 +319,114 @@ def test_an_organization_that_cannot_be_removed_is_an_error(clean_api_keys, monk
     with pytest.raises(DbaError, match="not deleted: .*could not be removed"):
         api_keys.delete_api_key("stubcloud")
     monkeypatch.undo()
-    assert api_keys.read_credentials("stubcloud") == ("k1", "org-1")
+    assert api_keys.read_credentials("stubcloud")[:2] == ("k1", "org-1")
 
     # Nothing stored to remove: nothing is deleted, so nothing can fail
     api_keys.store_api_key("stubcloud", "k3", "beta")
     monkeypatch.setattr(api_keys, "_shell", FailingDelete)
     api_keys.store_api_key("stubcloud", "k4", "beta")
+
+
+ENDPOINT = {"url": "https://192.0.2.10:8006", "ca_certificate": "-----BEGIN CERTIFICATE-----\nx\n"}
+
+
+def test_an_endpoint_is_stored_read_and_deleted_with_its_key(clean_api_keys):
+    from mysqlsh.globals import shell
+
+    api_keys.store_api_key("stubcloud", "k1", endpoint=ENDPOINT)
+    assert json.loads(shell.read_secret("GUI:DBA_ENDPOINT:stubcloud:default")) == ENDPOINT
+    assert api_keys.read_credentials("stubcloud", with_endpoint=True) == ("k1", None, ENDPOINT)
+    assert api_keys.read_credentials("stubcloud").endpoint is None, "read only when asked for"
+    # a project falling back on the default key gets its endpoint too
+    assert api_keys.read_credentials("stubcloud", "beta", fall_back_to_default=True,
+                                     with_endpoint=True).endpoint == ENDPOINT
+    # the URL is listed, the certificate is not
+    assert api_keys.list_api_keys() == [
+        {"vendor": "stubcloud", "project": "default", "endpoint": "https://192.0.2.10:8006"}]
+
+    api_keys.store_api_key("stubcloud", "k2")
+    assert "GUI:DBA_ENDPOINT:stubcloud:default" not in shell.list_secrets(), "never outlives its key"
+    api_keys.store_api_key("stubcloud", "k3", endpoint=ENDPOINT)
+    assert api_keys.delete_api_key("stubcloud") is True
+    assert not [name for name in shell.list_secrets() if api_keys.is_dba_secret(name)]
+
+
+def test_a_damaged_endpoint_is_an_error(clean_api_keys):
+    from mysqlsh.globals import shell
+
+    api_keys.store_api_key("stubcloud", "k1", endpoint=ENDPOINT)
+    shell.store_secret("GUI:DBA_ENDPOINT:stubcloud:default", "{not json")
+    with pytest.raises(DbaError, match="damaged"):
+        api_keys.read_credentials("stubcloud", with_endpoint=True)
+    assert api_keys.list_api_keys() == [{"vendor": "stubcloud", "project": "default"}]
+
+
+class EndpointVendor(StubVendor):
+    """A vendor on the user's own machines that checks keys."""
+
+    name = "endpointcloud"
+    display_name = "Endpoint Cloud"
+    needs_endpoint = True
+    made = []
+
+    def __init__(self, api_key=None, project=None, organization=None, endpoint=None):
+        super().__init__(api_key, project, organization)
+        EndpointVendor.made.append(endpoint)
+
+    def check_api_key(self):
+        if self.api_key == "bad":
+            raise DbaError("Endpoint Cloud rejected the key.")
+        return {"token": "t1", "privileges": {"/": ["VM.Audit"]}}
+
+
+@pytest.fixture
+def endpoint_vendor(stub, monkeypatch):
+    monkeypatch.setitem(vendors._vendors, EndpointVendor.name, EndpointVendor)
+    monkeypatch.setattr(EndpointVendor, "made", [])
+    return EndpointVendor
+
+
+def test_a_vendor_on_own_machines_needs_an_endpoint(endpoint_vendor):
+    with pytest.raises(DbaError, match="runs on your own machines: store its API key with the API's URL"):
+        operations.set_api_key("endpointcloud", "k1")
+    with pytest.raises(DbaError, match="has a fixed API URL"):
+        operations.set_api_key("stubcloud", "k1", endpoint="https://192.0.2.10:8006")
+    with pytest.raises(DbaError, match="must start with https"):
+        operations.check_api_key_options("endpointcloud", endpoint="http://192.0.2.10:8006")
+    with pytest.raises(DbaError, match="goes with an endpoint only"):
+        operations.set_api_key("stubcloud", "k1", tls_fingerprint="00" * 32)
+
+
+def test_a_key_is_checked_before_it_is_stored(endpoint_vendor):
+    with pytest.raises(DbaError, match="rejected the key"):
+        operations.set_api_key("endpointcloud", "bad", endpoint="https://192.0.2.10:8006",
+                               tls_ca_certificate=TEST_CA_PEM)
+    assert api_keys.list_api_keys() == [], "a rejected key is not stored"
+
+    stored = operations.set_api_key("endpointcloud", "k1", endpoint="https://192.0.2.10:8006/",
+                                    tls_ca_certificate=TEST_CA_PEM)
+    assert stored["endpoint"] == "https://192.0.2.10:8006, trusted by its CA certificate"
+    assert stored["checked"] == {"token": "t1", "privileges": {"/": ["VM.Audit"]}}
+    assert EndpointVendor.made[-1]["url"] == "https://192.0.2.10:8006"
+
+    # the vendor opened later gets the endpoint; a vendor without one never an argument for it
+    operations.open_vendor("endpointcloud").close()
+    assert EndpointVendor.made[-1] == api_keys.read_credentials("endpointcloud", with_endpoint=True).endpoint
+    listed = next(v for v in operations.list_vendors() if v["name"] == "endpointcloud")
+    assert listed["needs_endpoint"] is True
+    assert listed["api_key_endpoints"] == {"default": "https://192.0.2.10:8006"}
+    assert next(v for v in operations.list_vendors() if v["name"] == "stubcloud")["needs_endpoint"] is False
+
+
+def test_a_key_without_its_endpoint_is_refused_at_use(endpoint_vendor):
+    api_keys.store_api_key("endpointcloud", "k1")
+    with pytest.raises(DbaError, match="has no endpoint stored with it"):
+        operations.open_vendor("endpointcloud")
+
+
+def test_the_missing_key_message_names_the_endpoint_options(endpoint_vendor):
+    with pytest.raises(DbaError, match="--dbaEndpoint=<url> --dbaTlsCaFile=<ca.pem>"):
+        operations.open_vendor("endpointcloud", context=api_keys.CONTEXT_MCP)
 
 
 def test_api_key_names_are_checked(clean_api_keys):

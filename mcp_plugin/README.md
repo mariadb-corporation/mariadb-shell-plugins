@@ -111,10 +111,14 @@ nothing else. Run `mariadb-shell -- mcp setup --help` for the generated list.
 | `--deletePaths=<list>` | Stop allowing directories. |
 | `--installMigrator` | Download, provision and wrap the migration tooling. |
 | `--removeMigrator` | Remove every installed release, and the wrapper. |
-| `--setDbaApiKey=<vendor>` | Store a cloud vendor's REST API key for the `dba` tools (needs the dba plugin). The key is read from `--dbaApiKeyStdin` or `--dbaApiKeyEnv`, or prompted for; there is no option taking the key itself. |
+| `--setDbaApiKey=<vendor>` | Store a cloud vendor's REST API key for the `dba` tools (needs the dba plugin). The key is read from `--dbaApiKeyStdin` or `--dbaApiKeyEnv`, or prompted for; there is no option taking the key itself. A vendor that checks keys (Proxmox VE) refuses a key its API rejects, stores nothing then, and prints the key's privileges. |
 | `--deleteDbaApiKey=<vendor>` | Delete a cloud vendor's API key. |
 | `--dbaProject=<name>` | The project the key of `--setDbaApiKey` or `--deleteDbaApiKey` is for (default `default`). |
 | `--dbaOrganization=<id>` | The id of the vendor's organization the key of `--setDbaApiKey` works in, for a key that reaches several (MariaDB Cloud, sent as `X-MDB-Org`). Omitted, the key works in its default organization and an organization stored before is deleted. |
+| `--dbaEndpoint=<url>` | The URL of the API of a vendor on your own machines, such as `https://192.0.2.10:8006` for Proxmox VE, stored with the key of `--setDbaApiKey`. Required for such a vendor, refused for the others. |
+| `--dbaTlsCaFile=<file>` | With `--dbaEndpoint`: a PEM file with the certificate of the CA the API's certificate is signed by, such as a copy of a Proxmox cluster's `/etc/pve/pve-root-ca.pem`. It trusts every node that CA signed, across certificate renewals, and the host name is checked. |
+| `--dbaTlsFingerprint=<sha256>` | With `--dbaEndpoint`, instead: the SHA-256 fingerprint of the API's own certificate (as the browser shows it), read from the server and pinned if it matches. Exactly that certificate is trusted; store the key again when the server's certificate changes. Without this or `--dbaTlsCaFile`, the system's CAs are trusted. |
+| `--dbaAddressRange=<range>` | With `--dbaEndpoint`: the fixed IPv4 addresses the vendor may give the servers it creates, such as `192.0.2.230-239`, outside the network's DHCP range. Without it, servers get their addresses by DHCP. Proxmox VE uses it. |
 | `--dbaApiKeyEnv=<VARNAME>` | Read the API key from the *named* environment variable. |
 | `--dbaApiKeyStdin` | Read the API key from the first line of stdin. |
 | `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
@@ -959,7 +963,7 @@ that only has the `dba` tools that read.
 | `dba.delete_vendor_object` | `--gui` only. Starts a task deleting an object; it ends once the object is gone. |
 
 They wrap the [dba plugin](../dba_plugin/dba_core/README.md) and are registered **only where it is
-installed**; the vendors are its vendor plugins (Hetzner, UpCloud, MariaDB Cloud).
+installed**; the vendors are its vendor plugins (Hetzner, UpCloud, MariaDB Cloud, Proxmox VE).
 
 An agent - a server started without `--gui` - gets the seven tools that **read**: it can
 neither store a key nor create or delete anything that costs money or holds data. It works
@@ -971,6 +975,8 @@ which the server instructions tell it to ask the user to store rather than ask f
 vault read -field=token cloud/hetzner | mariadb-shell -- mcp setup --setDbaApiKey=hetzner --dbaProject=prod --dbaApiKeyStdin
 # A MariaDB Cloud key, working in another of the user's organizations than the default one
 vault read -field=key cloud/mariadb | mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaOrganization=<organization id> --dbaApiKeyStdin
+# A Proxmox VE API token (<user>@<realm>!<token id>=<secret>), at a node of the cluster, trusted by the cluster's CA
+vault read -field=token pve/dba | mariadb-shell -- mcp setup --setDbaApiKey=proxmox --dbaEndpoint=https://192.0.2.10:8006 --dbaTlsCaFile=pve-root-ca.pem --dbaApiKeyStdin
 ```
 
 The VS Code extension (`--gui`) gets every tool and works with its own keys

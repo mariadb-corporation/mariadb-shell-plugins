@@ -33,9 +33,17 @@ have the organization to work in stored next to it, under
 ``<context>:DBA_ORGANIZATION:<vendor>:<project>``. It belongs to the key of
 the same project: it is stored and deleted with it, and read from the
 project whose key is used (see :func:`read_credentials`).
+
+A key of a vendor whose API runs on the user's own machines (Proxmox VE) is
+stored with its endpoint - the API's URL and the certificate it is trusted by
+(:mod:`.endpoints`) - under ``<context>:DBA_ENDPOINT:<vendor>:<project>``, as
+JSON, in the same way: stored, deleted and read with the key.
 """
 
 # cSpell:ignore mysqlsh MariaDB
+
+import json
+from typing import NamedTuple
 
 from dba_plugin.dba_core.lib.general import DbaError
 
@@ -48,6 +56,15 @@ DEFAULT_PROJECT = "default"
 
 _KEY_NAME = "DBA_API_KEY"
 _ORGANIZATION_NAME = "DBA_ORGANIZATION"
+_ENDPOINT_NAME = "DBA_ENDPOINT"
+
+
+class Credentials(NamedTuple):
+    """A key and what is stored with it."""
+
+    key: object
+    organization: object = None
+    endpoint: object = None
 
 
 def _shell():
@@ -97,10 +114,19 @@ def organization_secret_key(vendor_name: str, project=None, context=CONTEXT_GUI)
     return f"{check_context(context)}:{_ORGANIZATION_NAME}:{vendor_name}:{_project(project)}"
 
 
+def endpoint_secret_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> str:
+    """Returns the secret store key the endpoint of a key is stored under.
+
+    Returns:
+        str: ``<context>:DBA_ENDPOINT:<vendor>:<project>``.
+    """
+    return f"{check_context(context)}:{_ENDPOINT_NAME}:{vendor_name}:{_project(project)}"
+
+
 def is_dba_secret(name: str) -> bool:
-    """Whether a secret store key is one this module stores: a key or an
-    organization, of any context."""
-    return f":{_KEY_NAME}:" in name or f":{_ORGANIZATION_NAME}:" in name
+    """Whether a secret store key is one this module stores: a key, an
+    organization or an endpoint, of any context."""
+    return any(f":{kind}:" in name for kind in (_KEY_NAME, _ORGANIZATION_NAME, _ENDPOINT_NAME))
 
 
 def normalize_organization(organization):
@@ -132,12 +158,14 @@ def _read_secret(name):
 
 
 def store_api_key(
-    vendor_name: str, key: str, project=None, context=CONTEXT_GUI, organization=None
+    vendor_name: str, key: str, project=None, context=CONTEXT_GUI, organization=None,
+    endpoint=None,
 ) -> str:
     """Stores a vendor's API key, replacing the one stored before.
 
-    The organization stored with the key before is replaced too, or deleted
-    when none is given, so that it never outlives the key it was for.
+    The organization and the endpoint stored with the key before are
+    replaced too, or deleted when none is given, so that they never outlive
+    the key they were for.
 
     Args:
         vendor_name (str): The vendor.
@@ -146,63 +174,73 @@ def store_api_key(
         context (str): GUI or MCP.
         organization (str): The vendor's organization the key works in;
             None for the key's default one.
+        endpoint (dict): Where the vendor's API is and how it is trusted
+            (:func:`endpoints.make_endpoint`); None for a vendor at a fixed URL.
 
     Returns:
         str: The secret store key it was stored under.
 
     Raises:
-        DbaError: The key is empty, or the organization stored with the old
-            key could not be removed (nothing is stored then).
+        DbaError: The key is empty, or what was stored with the old key
+            could not be removed (nothing is stored then).
     """
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
     organization = normalize_organization(organization)
 
     name = secret_key(vendor_name, project, context)
-    org_name = organization_secret_key(vendor_name, project, context)
-    if not organization:
-        # Before the key: an old organization left behind would send the new
-        # key's requests to it, so a failure stores nothing
-        _remove_organization(org_name, "The API key was not stored")
+    beside = {
+        organization_secret_key(vendor_name, project, context): organization,
+        endpoint_secret_key(vendor_name, project, context): json.dumps(endpoint) if endpoint else None,
+    }
+    # Before the key: an old organization or endpoint left behind would send
+    # the new key's requests to it, so a failure stores nothing
+    _remove_beside([n for n, value in beside.items() if not value], "The API key was not stored")
     _shell().store_secret(name, key.strip())
-    if organization:
-        _shell().store_secret(org_name, organization)
+    for beside_name, value in beside.items():
+        if value:
+            _shell().store_secret(beside_name, value)
     return name
 
 
-def _remove_organization(org_name: str, outcome: str) -> None:
-    """Removes an organization stored with a key, where one is stored.
+def _remove_beside(names: list, outcome: str) -> None:
+    """Removes what is stored with a key - its organization, its endpoint -
+    where it is stored.
 
     Args:
-        org_name (str): Its secret store key.
+        names (list): Their secret store keys.
         outcome (str): What the caller leaves undone on a failure, for the
             message.
 
     Raises:
-        DbaError: The secret store could not list or remove it.
+        DbaError: The secret store could not list or remove them.
     """
     try:
-        if org_name in list(_shell().list_secrets()):
-            _shell().delete_secret(org_name)
+        stored = set(_shell().list_secrets())
+        for name in names:
+            if name in stored:
+                _shell().delete_secret(name)
     except Exception as e:  # noqa: BLE001 - the secret store's own error
         raise DbaError(
-            f"{outcome}: the organization stored with the key could not be removed ({e}). "
-            "The key and its organization stay as they were."
+            f"{outcome}: what is stored with the key could not be removed ({e}). "
+            "The key and what is stored with it stay as they were."
         ) from e
 
 
 def delete_api_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> bool:
-    """Deletes a vendor's API key and the organization stored with it.
+    """Deletes a vendor's API key and the organization and endpoint stored with it.
 
     Returns:
         bool: Whether there was a key to delete.
 
     Raises:
-        DbaError: The organization could not be removed; the key is then
-            kept too, so it never works without its organization.
+        DbaError: What is stored with it could not be removed; the key is
+            then kept too, so it never works without it.
     """
-    _remove_organization(
-        organization_secret_key(vendor_name, project, context), "The API key was not deleted"
+    _remove_beside(
+        [organization_secret_key(vendor_name, project, context),
+         endpoint_secret_key(vendor_name, project, context)],
+        "The API key was not deleted",
     )
     return _delete_secret(secret_key(vendor_name, project, context))
 
@@ -225,7 +263,7 @@ def read_api_key(
     """
     return read_credentials(
         vendor_name, project, context, fall_back_to_default, with_organization=False
-    )[0]
+    ).key
 
 
 def read_credentials(
@@ -234,11 +272,12 @@ def read_credentials(
     context=CONTEXT_GUI,
     fall_back_to_default=False,
     with_organization=True,
-) -> tuple:
-    """Returns a vendor's API key and the organization stored with it.
+    with_endpoint=False,
+) -> Credentials:
+    """Returns a vendor's API key and the organization and endpoint stored with it.
 
-    The organization comes from the project whose key is returned: a project
-    falling back on the default project's key also gets its organization.
+    They come from the project whose key is returned: a project falling back
+    on the default project's key also gets its organization and endpoint.
 
     Args:
         vendor_name (str): The vendor.
@@ -247,10 +286,15 @@ def read_credentials(
         fall_back_to_default (bool): See :func:`read_api_key`.
         with_organization (bool): Whether to read the organization; False
             for a vendor without organizations, saving a secret store read.
+        with_endpoint (bool): Whether to read the endpoint, for a vendor
+            that ``needs_endpoint``.
 
     Returns:
-        tuple: ``(key, organization)``; ``(None, None)`` without a key, and
-        organization None where none is stored.
+        Credentials: ``(key, organization, endpoint)``, all None without a
+        key; organization and endpoint None where none is stored.
+
+    Raises:
+        DbaError: The endpoint stored is not JSON.
     """
     projects = [project]
     if fall_back_to_default:
@@ -259,11 +303,23 @@ def read_credentials(
     for candidate in projects:
         key = _read_secret(secret_key(vendor_name, candidate, context))
         if key:
-            if not with_organization:
-                return key, None
-            return key, _read_secret(organization_secret_key(vendor_name, candidate, context))
+            organization = (_read_secret(organization_secret_key(vendor_name, candidate, context))
+                            if with_organization else None)
+            endpoint = (_read_endpoint(endpoint_secret_key(vendor_name, candidate, context))
+                        if with_endpoint else None)
+            return Credentials(key, organization, endpoint)
 
-    return None, None
+    return Credentials(None)
+
+
+def _read_endpoint(name: str):
+    text = _read_secret(name)
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise DbaError("The endpoint stored with the API key is damaged. Store the key again.") from e
 
 
 def list_api_keys(context=CONTEXT_GUI) -> list:
@@ -274,12 +330,14 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
 
     Returns:
         list: One ``{"vendor", "project"}`` dict per key, sorted, with
-        ``organization`` where one is stored with the key. An
-        organization is no secret: it only picks where the key works.
+        ``organization`` where one is stored with the key, and ``endpoint``,
+        the API's URL, where one is. Neither is a secret: they only pick
+        where the key works.
     """
     context = check_context(context)
     prefix = f"{context}:{_KEY_NAME}:"
     org_prefix = f"{context}:{_ORGANIZATION_NAME}:"
+    endpoint_prefix = f"{context}:{_ENDPOINT_NAME}:"
     names = list(_shell().list_secrets())
     stored = set(names)
     found = []
@@ -293,6 +351,13 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
         organization = _read_secret(org_prefix + rest) if org_prefix + rest in stored else None
         if organization:
             entry["organization"] = organization
+        if endpoint_prefix + rest in stored:
+            try:
+                endpoint = _read_endpoint(endpoint_prefix + rest)
+            except DbaError:
+                endpoint = None
+            if isinstance(endpoint, dict) and endpoint.get("url"):
+                entry["endpoint"] = endpoint["url"]
         found.append(entry)
 
     return sorted(found, key=lambda entry: (entry["vendor"], entry["project"]))

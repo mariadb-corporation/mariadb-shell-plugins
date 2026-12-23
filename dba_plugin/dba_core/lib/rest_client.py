@@ -137,6 +137,9 @@ class RestClient:
             among them.
         auth (tuple): A (user, password) pair for HTTP basic authentication.
         timeout (float): Seconds a request may take.
+        verify (ssl.SSLContext): The TLS trust, for an API whose certificate
+            the system's CAs do not trust (:func:`endpoints.ssl_context`);
+            None for the system's CAs.
     """
 
     def __init__(
@@ -146,6 +149,7 @@ class RestClient:
         headers: Optional[dict] = None,
         auth: Optional[tuple] = None,
         timeout: float = DEFAULT_TIMEOUT,
+        verify=None,
     ):
         import httpx2
 
@@ -157,6 +161,8 @@ class RestClient:
         }
         if auth is not None:
             options["auth"] = auth
+        if verify is not None:
+            options["verify"] = verify
         if _transport_factory is not None:
             options["transport"] = _transport_factory()
 
