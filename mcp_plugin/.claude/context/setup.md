@@ -106,6 +106,11 @@ menu entries by number count them in.
 
 - lib/setup.py -> the interactive `mcp.setup`: connections, allowed paths, `_first_run`,
   `_menu_entries` / `_menu` (built, not written out — see Architecture) and `run_setup`.
+  The menu keeps the adding entries at the top level; rarely changed settings (the
+  extension groups, the dba billed switch) sit behind "Advanced settings"
+  (`_advanced_entries`, shown only when there are any), and every delete behind one
+  "Delete an entry" step, last before Finish, that asks what kind to delete
+  (`_delete_entries`: a connection, an allowed path, a deployment vendor).
   Needs `import os` for the paths section. 87% covered.
 
 - lib/setup_cli.py -> the non-interactive `mcp.setup`: `apply()` (the fixed-order
