@@ -31,6 +31,10 @@ folders of their own, get the same fixtures and options.
   (a serverless service) are marked ``deploy_free`` and run with
   ``--deploy-free``; the others are marked ``deploy``. ``--deploy`` runs
   both.
+* Node access against real SSH servers: tests marked ``ssh`` run against
+  sshd containers they start on this machine's container engine
+  (``--ssh``), those marked ``proxmox`` on a container they create at the
+  Proxmox VE cluster of the stored ``proxmox`` key (``--proxmox``).
 """
 
 # cSpell:ignore mysqlsh MariaDB httpx
@@ -82,6 +86,19 @@ def pytest_addoption(parser):
         help="Also run every test deploying objects at the vendors, billed ones too "
         "('deploy' and 'deploy_free').",
     )
+    parser.addoption(
+        "--ssh",
+        action="store_true",
+        default=False,
+        help="Also run the tests marked 'ssh', against sshd containers on this machine's container engine.",
+    )
+    parser.addoption(
+        "--proxmox",
+        action="store_true",
+        default=False,
+        help="Also run the tests marked 'proxmox', on a container they create at the Proxmox VE cluster of "
+        "the stored proxmox key.",
+    )
 
 
 def pytest_configure(config):
@@ -98,6 +115,14 @@ def pytest_configure(config):
         "markers",
         "deploy: test creating billed objects at a vendor. Skipped unless --deploy is given.",
     )
+    config.addinivalue_line(
+        "markers",
+        "ssh: test of node access against sshd containers. Skipped unless --ssh is given.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "proxmox: test of node access on a Proxmox VE container. Skipped unless --proxmox is given.",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
@@ -106,6 +131,8 @@ def pytest_collection_modifyitems(config, items):
         ("deploy_free", ("--deploy-free", "--deploy"),
          "a test deploying objects the vendor does not bill: pass --deploy-free to run it"),
         ("deploy", ("--deploy",), "a test deploying billed objects: pass --deploy to run it"),
+        ("ssh", ("--ssh",), "a test against sshd containers: pass --ssh to run it"),
+        ("proxmox", ("--proxmox",), "a test on a Proxmox VE container: pass --proxmox to run it"),
     ):
         if any(config.getoption(option) for option in options):
             continue

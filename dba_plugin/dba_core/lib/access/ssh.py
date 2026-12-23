@@ -476,8 +476,9 @@ class SshAccess(NodeAccess):
     def _service(self, component, action) -> str:
         unit = unit_name(component)
         if action == "status":
+            # as root: without D-Bus only root reaches systemd
             answer = self._run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], stdin=None,
-                               env=None, timeout=None, component=None, as_root=False)
+                               env=None, timeout=None, component=None, as_root=True)
             return service_state(_text(answer.stdout)) if answer.ok else "unknown"
         argv = ["systemctl", "kill", "--signal=SIGKILL", "--", unit] if action == "kill" else \
             ["systemctl", action, "--", unit]
