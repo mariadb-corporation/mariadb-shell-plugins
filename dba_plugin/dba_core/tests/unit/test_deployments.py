@@ -235,6 +235,22 @@ def test_a_first_deploy_losing_the_lock_leaves_the_record_to_the_one_that_won(cl
     assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
 
 
+def test_a_deploy_whose_task_does_not_start_keeps_the_record(cloud, project, files, monkeypatch):
+    # another first deploy of the target, with the same id, may run with the
+    # record, its history kept through it
+    def refused(*args, **kwargs):
+        raise DbaError("The task cannot start: another task works on the deployment.")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(deployments.operations, "start_task", refused)
+        with pytest.raises(DbaError, match="cannot start"):
+            deployments.change_deployment("deploy", project, "test", store=files)
+    assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
+    assert files.get_lock(_new_id(project)) is None, "the lock goes with the task that did not start"
+    deploy(project, files)
+    assert the_record(files)["design_revision"] is not None, "deploying again completes it"
+
+
 # --- Delete ----------------------------------------------------------------------------
 
 

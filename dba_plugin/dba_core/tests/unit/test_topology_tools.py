@@ -313,6 +313,21 @@ def test_a_released_lock_is_no_lock(files):
     assert files.get_lock("dp-1")["token"] == "b"
 
 
+def test_a_released_lock_is_free_when_the_clock_moved_back(files):
+    _fresh_lock(files, expires="2999-01-01T00:00:00Z")
+    files.release_lock("dp-1", "a")
+    path = files._lock_path("dp-1")
+    with open(path, "r+", encoding="utf-8") as f:
+        lock = json.load(f)
+        f.seek(0)
+        f.write(json.dumps({**lock, "expires": "2999-01-01T00:00:00Z"}))  # released "in the future"
+        f.truncate()
+    assert files.get_lock("dp-1") is None
+    assert files.take_lock("dp-1", {"token": "b", "expires": "2999-01-01T00:00:00Z"}) is None, \
+        "a released lock is free whatever its expiry says"
+    assert files.get_lock("dp-1")["token"] == "b"
+
+
 def test_the_store_files_are_ignored_in_git_once(tmp_path):
     (tmp_path / ".gitignore").write_text("node_modules", encoding="utf-8")
     assert store_lib.ignore_in_git(str(tmp_path)) is None

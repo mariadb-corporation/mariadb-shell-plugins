@@ -99,6 +99,12 @@ def lock_expired(lock, now: datetime | None = None) -> bool:
     return expires <= (now or datetime.now(timezone.utc))
 
 
+def lock_released(lock) -> bool:
+    """Whether a lock was released: marked so in place, it is no lock, even
+    where the clock moved back behind its ``expires``."""
+    return bool(as_dict(lock).get("released"))
+
+
 def lock_text(lock: dict) -> str:
     """Who holds a lock, for a message."""
     lock = as_dict(lock)
@@ -402,7 +408,7 @@ class FileStore(Store):
     def get_lock(self, deployment_id: str) -> dict | None:
         text = _read_text(self._lock_path(deployment_id))
         lock = None if text is None else _parse_lock(text)
-        return None if lock is not None and lock.get("released") else lock
+        return None if lock_released(lock) else lock
 
     @_guarded
     def take_lock(self, deployment_id: str, lock: dict, *, break_lock: bool = False) -> dict | None:
@@ -421,13 +427,13 @@ class FileStore(Store):
                 if seen is None:
                     continue  # released meanwhile
                 current = _parse_lock(seen)
-                if not break_lock and not lock_expired(current):
+                if not break_lock and not lock_released(current) and not lock_expired(current):
                     raise LockHeld(deployment_id, current)
                 # None: released or moved aside by another process meanwhile;
                 # False: replaced meanwhile by a lock that was not read, put back
                 if _remove_if_unchanged(path, seen):
                     # a lock released, but not removed yet, is no lock
-                    replaced = None if current.get("released") else current
+                    replaced = None if lock_released(current) else current
         except OSError as e:
             raise StoreError(f"The lock {path} cannot be created: {e}") from e
 

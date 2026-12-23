@@ -120,9 +120,10 @@ files, commits or PRs.
     `new_deployment_id(vendor, project, topology, target)`: `dp-` + 8 hex
     of a hash of them, so two first deploys of one target (file copies,
     two machines) share the id, meet on its lock and the plan-again check.
-    A deploy that never started deletes the record it made only if the
-    failure is not `LockHeld` (the winner, same id, uses that record) and
-    the record is unchanged.
+    A deploy whose task never started keeps the record it made, as a
+    failed deploy does: another first deploy of the target (same id) may
+    run with it and keep its history through it. Deploying again completes
+    the target; `delete_deployment` removes it.
   - `delete_deployment`: confirmations, policy (an agent is asked), then a
     task: `destroy` (returns the kept volumes), and `finish` removes the
     file entry (only if it names this id) and the record after the history.
@@ -158,8 +159,9 @@ files, commits or PRs.
   (`_rewrite_lock`, padded with spaces to the old length): a takeover moves
   that file aside first, so a renewal never writes over a new lock. A
   release marks the lock `"released": true` (expired) and leaves the file:
-  `get_lock` reads it as no lock, `take_lock` replaces it without reporting
-  a takeover; removing it would open a moment without the file in which a
+  `lock_released` is the one test, so `get_lock` reads it as no lock and
+  `take_lock` replaces it without reporting a takeover, whatever its expiry
+  says (a clock moved back); removing it would open a moment without the file in which a
   takeover's lock is lost. `LOCK_HELD_HINT` is the one "wait or
   `break_lock`" text. `FileStore` writes are serialised in-process
   (`_guard`). The node lock (10.2: `put_file(exclusive=True)`, takeover by
