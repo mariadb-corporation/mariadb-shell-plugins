@@ -24,7 +24,8 @@ Nothing here reaches a vendor or a node.
 
 What the engine read is ``readings``::
 
-    {"sets": {"main": {"version": "11.8.10",
+    {"sets": {"main": {"kind": "galera",            # where the design lacks the set
+                       "version": "11.8.10",
                        "members": [{"id", "node", "role", "state", "detail",
                                     "position", "view"}, ...],
                        "failover_candidates": 1}},   # async sets only
@@ -32,8 +33,10 @@ What the engine read is ``readings``::
      "endpoints": [...],
      "findings": [...]}
 
-A set or component without a reading is ``unknown``. The readers map what
-they read to the contract's words; the builder trusts them.
+A set that was read and is not among the design's - the file is not at hand -
+is reported too, of the ``kind`` its reading names; without one its state is
+``unknown``. A set or component without a reading is ``unknown``. The readers
+map what they read to the contract's words; the builder trusts them.
 """
 
 # cSpell:ignore mysqlsh MariaDB garbd
@@ -67,19 +70,21 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     included and whatever its state - a donor or a joiner is part of the
     primary component; the set accepts writes while an online database
     member is in it, and
-    tolerates ``floor((votes - 1) / 2)`` failures. Async: the set accepts
+    tolerates ``floor((votes - 1) / 2)`` failures; its summary counts a
+    member as online only inside the primary view. Async: the set accepts
     writes while its writer is online, and tolerates one failure per replica
     that passes the failover candidate check - ``failover_candidates``.
     """
-    if not members or any(m["state"] == "unknown" for m in members):
+    if kind not in cat.KINDS or not members or any(m["state"] == "unknown" for m in members):
         return "unknown", None, _NOT_READ
     total = len(members)
-    online = sum(m["state"] == "online" for m in members)
     if kind == cat.KIND_GALERA:
         votes = [m for m in members if m.get("view") == "primary"]
+        online = sum(m["state"] == "online" for m in votes)
         writable = any(m["role"] != "arbiter" and m["state"] == "online" for m in votes)
         complete = len(votes) == total and online == total
     else:
+        online = sum(m["state"] == "online" for m in members)
         writable = any(m["role"] == "writer" and m["state"] == "online" for m in members)
         complete = online == total
     if not writable:
@@ -101,11 +106,12 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
 
 
 def _set(details: dict, reading: dict, vendor) -> dict:
-    kind = details.get("kind")
+    kind = details.get("kind") or reading.get("kind")
     members = list(reading.get("members") or [])
     state, tolerates, summary = set_state(kind, members, reading.get("failover_candidates"))
     return {"kind": kind, "version": reading.get("version") or details.get("version"),
-            "actions": options_lib.offered_actions(kind, vendor), "state": state, "tolerates": tolerates,
+            "actions": options_lib.offered_actions(kind, vendor) if kind in cat.KINDS else [],
+            "state": state, "tolerates": tolerates,
             "summary": summary, "writer": next((m["node"] for m in members if m["role"] == "writer"), None),
             "members": members}
 
@@ -178,8 +184,9 @@ def build(*, deployment_id, name: str, vendor, vendor_name: str, deployed_revisi
                  for group, count in as_dict(group_counts).items() if is_int(count) and counts[group] < count]
     findings += readings.get("findings") or []
     read_sets = as_dict(readings.get("sets"))
-    set_entries = {set_name: _set(as_dict(details), as_dict(read_sets.get(set_name)), vendor)
-                   for set_name, details in as_dict(sets).items()}
+    designed = as_dict(sets)
+    set_entries = {set_name: _set(as_dict(designed.get(set_name)), as_dict(read_sets.get(set_name)), vendor)
+                   for set_name in dict.fromkeys([*designed, *read_sets])}
     components = as_dict(readings.get("components"))
     node_entries = [_node(node, components) for node in nodes]
     return _answer(deployment_id, name, vendor, deployment_state(operation, set_entries, node_entries, findings),

@@ -67,7 +67,8 @@ def test_a_galera_member_outside_the_primary_view_does_not_vote():
     members = galera("online", "online", "online")
     for m in members[1:]:
         m["view"] = "non_primary"
-    assert status.set_state(cat.KIND_GALERA, members)[:2] == ("no_tolerance", 0)
+    assert status.set_state(cat.KIND_GALERA, members) == (
+        "no_tolerance", 0, "1 of 3 members are online. Losing one more stops the set.")
     for m in members:
         m["view"] = "non_primary"
     assert status.set_state(cat.KIND_GALERA, members)[0] == "no_quorum"
@@ -140,6 +141,27 @@ def test_with_the_engine_the_deployment_is_ok_down_or_degraded():
 def test_a_set_the_engine_could_not_read_is_unknown():
     answer = build([node("db-1")], {"sets": {}, "components": {"db-1/mariadb": "running"}})
     assert answer["sets"]["main"]["state"] == "unknown" and answer["state"] == "unknown"
+
+
+def test_a_set_read_without_the_file_is_reported():
+    read = readings("unreachable", "offline", "unreachable")
+    answer = status.build(deployment_id="dp-1", name="shop/test", vendor="hetzner", vendor_name="Hetzner",
+                          deployed_revision="a", file_revision=None, read_at="2027-01-12T09:14:03Z",
+                          operation=None, nodes=[node("db-1"), node("db-2"), node("db-3")], readings=read)
+    assert answer["sets"]["main"]["state"] == "unknown" and answer["state"] == "unknown", "its kind is not known"
+    assert answer["sets"]["main"]["actions"] == []
+    read["sets"]["main"]["kind"] = cat.KIND_GALERA
+    answer = status.build(deployment_id="dp-1", name="shop/test", vendor="hetzner", vendor_name="Hetzner",
+                          deployed_revision="a", file_revision=None, read_at="2027-01-12T09:14:03Z",
+                          operation=None, nodes=[node("db-1"), node("db-2"), node("db-3")], readings=read)
+    assert answer["sets"]["main"]["state"] == "unavailable" and answer["state"] == "down"
+
+
+def test_a_set_without_a_kind_is_offered_no_actions():
+    answer = status.build(deployment_id="dp-1", name="shop/test", vendor="hetzner", vendor_name="Hetzner",
+                          deployed_revision="a", file_revision="a", read_at="2027-01-12T09:14:03Z",
+                          operation=None, nodes=[node("db-1")], sets={"main": {}})
+    assert answer["sets"]["main"]["actions"] == [] and answer["sets"]["main"]["state"] == "unknown"
 
 
 def test_nothing_read_is_not_ok():
