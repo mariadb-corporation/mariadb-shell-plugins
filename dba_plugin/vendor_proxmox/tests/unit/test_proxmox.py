@@ -290,8 +290,9 @@ def test_what_is_given_wins_over_what_is_found(mock_api):
 RANGE_ENDPOINT = {"url": URL, "addresses": {"first": "192.0.2.230", "last": "192.0.2.232"}}
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def no_claims(monkeypatch):
+    """Each test starts with no names or addresses claimed by an earlier one."""
     monkeypatch.setattr(proxmox, "_CLAIMS", {})
 
 
@@ -589,3 +590,30 @@ def test_without_a_host_to_spread_over_the_plan_says_so(mock_api):
     assert [entry["what"] for entry in plan.not_applied] == ["network", "firewall", "placement_group"]
     assert "offers no host" in plan.not_applied[2]["message"]
     assert not [c.name for c in plan.changes if {"placement_group", "location"} & set(c.settings)]
+
+
+def test_a_name_just_created_is_refused_before_the_listing_shows_it(mock_api):
+    """The cluster's listing lags seconds behind a create: the name is claimed meanwhile."""
+    _cluster(mock_api)
+    _created_guest(mock_api)
+    vendor = _vendor()
+    created = vendor.create_object("vms", _settings())
+    with pytest.raises(DbaError, match="named 'db-1' already"):
+        vendor.create_object("vms", _settings())
+    assert len(mock_api.requests_to("POST", r"/api2/json/nodes/pve\d/lxc")) == 1
+
+    # deleted, the name is free again: a node replaced is created anew under it
+    _status(mock_api, status="stopped")
+    mock_api.add("DELETE", r"/api2/json/nodes/pve2/lxc/9101", {"data": "UPID:pve2:destroy"})
+    vendor.delete_found("vms", created)
+    vendor.create_object("vms", _settings())
+    assert len(mock_api.requests_to("POST", r"/api2/json/nodes/pve\d/lxc")) == 2
+
+
+def test_a_create_that_fails_leaves_its_name_free(mock_api):
+    _cluster(mock_api)
+    vendor = _vendor()
+    with pytest.raises(DbaError, match="no container template"):
+        vendor.create_object("vms", _settings(image="ubuntu-24.04-standard"))
+    _created_guest(mock_api)
+    vendor.create_object("vms", _settings())

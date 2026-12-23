@@ -183,22 +183,34 @@ def _status(status, lock=None) -> str:
     return f"{lock}_locked" if lock else status
 
 
-# Addresses given to guests whose configuration may not show them yet, per
-# endpoint: {url: {address: when}}. A claim ends after TASK_TIMEOUT.
-_ADDRESS_LOCK = threading.Lock()
+# The names and addresses given to guests the cluster's listing may not show
+# yet - it lags several seconds behind a create - per endpoint and kind:
+# {(url, "name" | "address"): {value: when}}. Checked and taken under
+# _CLAIM_LOCK, so parallel creates never take the same one; a claim ends
+# after TASK_TIMEOUT, or when its create fails or its guest is deleted.
+_CLAIM_LOCK = threading.Lock()
 _CLAIMS: dict = {}
 
 
-def _claimed(endpoint) -> set:
-    claims = _CLAIMS.setdefault((endpoint or {}).get("url"), {})
+def _claims(endpoint, kind: str) -> dict:
+    return _CLAIMS.setdefault(((endpoint or {}).get("url"), kind), {})
+
+
+def _claimed(endpoint, kind: str) -> set:
+    claims = _claims(endpoint, kind)
     now = time.monotonic()
-    for address in [address for address, when in claims.items() if now - when > TASK_TIMEOUT]:
-        del claims[address]
+    for value in [value for value, when in claims.items() if now - when > TASK_TIMEOUT]:
+        del claims[value]
     return set(claims)
 
 
-def _claim(endpoint, address: str) -> None:
-    _CLAIMS.setdefault((endpoint or {}).get("url"), {})[address] = time.monotonic()
+def _claim(endpoint, kind: str, value: str) -> None:
+    _claims(endpoint, kind)[value] = time.monotonic()
+
+
+def _release(endpoint, kind: str, value) -> None:
+    with _CLAIM_LOCK:
+        _claims(endpoint, kind).pop(value, None)
 
 
 def _configured_addresses(config: dict) -> list:
@@ -543,7 +555,7 @@ class Proxmox(v.Vendor):
     def _address(self, wanted, node: str, bridge: str, pooled: list) -> str:
         """The ``ip=`` part of a guest's network: ``dhcp``, the given address, or the next free one of the
         endpoint's range, with the bridge's prefix and gateway. ``pooled`` (:meth:`_pooled`) holds the
-        addresses taken. The address is chosen and claimed under :data:`_ADDRESS_LOCK`, so parallel
+        addresses taken. The address is chosen and claimed under :data:`_CLAIM_LOCK`, so parallel
         creates take different ones; no request is made under it."""
         wanted = str(wanted or "").strip().lower()
         pool = endpoints.addresses(self.endpoint)
@@ -556,8 +568,8 @@ class Proxmox(v.Vendor):
                 raise SettingError(f"'{wanted}' is no IPv4 address: give one, or dhcp.", "address") from None
         subnet, gateway = self._subnet(node, bridge)
         configured = {address for _, config in pooled for address in _configured_addresses(config)}
-        with _ADDRESS_LOCK:
-            used = configured | _claimed(self.endpoint)
+        with _CLAIM_LOCK:
+            used = configured | _claimed(self.endpoint, "address")
             if wanted:
                 if wanted in used:
                     raise SettingError(f"A guest in a pool has the address {wanted} already.", "address")
@@ -569,7 +581,7 @@ class Proxmox(v.Vendor):
                                        "taken. Delete a guest, store a larger range, or use dhcp.", "address")
             if ipaddress.IPv4Address(address) not in subnet:
                 raise SettingError(f"The address {address} is not on the bridge's subnet {subnet}.", "address")
-            _claim(self.endpoint, address)
+            _claim(self.endpoint, "address", address)
         return f"ip={address}/{subnet.prefixlen}" + (f",gw={gateway}" if gateway else "")
 
     def _bridges(self, node: str) -> list:
@@ -684,9 +696,22 @@ class Proxmox(v.Vendor):
         # one listing for the name check, the placement and the addresses taken
         resources, pools = self._resources_and_pools()
         pooled = self._pooled(resources)
-        if any((config.get("hostname") or resource.get("name")) == name
-               and labels_of(config.get("description")) is not None for resource, config in pooled):
-            raise SettingError(f"There is a Proxmox VE guest named '{name}' already.", "name")
+        listed = any((config.get("hostname") or resource.get("name")) == name
+                     and labels_of(config.get("description")) is not None for resource, config in pooled)
+        with _CLAIM_LOCK:
+            # a guest created a moment ago is not listed yet: its name is claimed
+            if listed or name in _claimed(self.endpoint, "name"):
+                raise SettingError(f"There is a Proxmox VE guest named '{name}' already.", "name")
+            _claim(self.endpoint, "name", name)
+        try:
+            return self._create_guest(settings, resources, pools, pooled)
+        except Exception:
+            _release(self.endpoint, "name", name)
+            raise
+
+    def _create_guest(self, settings, resources: list, pools: list, pooled: list) -> dict:
+        """Creates a container whose name is checked and claimed."""
+        name = settings["name"]
         place = self._placement(settings, resources, pools)
         own = settings["vendor_settings"]
         passed = {key: value for key, value in own.items() if key not in self._OWN_SETTINGS}
@@ -778,4 +803,6 @@ class Proxmox(v.Vendor):
             raise
         if upid:
             self._wait_task(node, upid, f"delete the guest {obj['id']}")
+        # its name is free again: a node replaced is created anew under it
+        _release(self.endpoint, "name", obj.get("name"))
         return {"task": upid, "status": "deleted"}

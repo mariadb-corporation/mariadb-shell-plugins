@@ -143,7 +143,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   - `/cluster/resources` lags a few seconds (a new guest has no name and an
     old status), so listing reads each guest's `status/current`. After a
     delete the guest has left the pool and the token gets 403 on it: that
-    403 means gone (`_gone`).
+    403 means gone (`_gone`). Verified live 2026-12-23: a new guest was
+    still missing from the listing 5 s after its create (and the token got
+    403 on its config for ~2 s, until it joined the pool), so a second
+    create of the same name went through; names are now claimed in-process
+    like addresses (`_claims`, released when a create fails or the guest is
+    deleted). Two processes creating the same name at once still can.
   - Status: `creating` while the create task runs (`create_failed: ...`),
     then Proxmox's; a running container is `starting` until it has an IPv4
     address (from the API, no guest agent); its one LAN address is both
