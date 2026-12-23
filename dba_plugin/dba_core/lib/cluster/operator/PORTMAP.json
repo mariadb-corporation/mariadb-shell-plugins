@@ -153,6 +153,8 @@
       ],
       "pkg/sql/error.go": [
         "SQLConnectionNotExists",
+        "SQLNonexistingGrant",
+        "SQLUnknownSystemVariable",
         "IgnoreNonExistingGrant"
       ],
       "pkg/sql/sql.go": [
@@ -161,20 +163,30 @@
         "SetSystemVariable",
         "GetReadOnly",
         "EnableReadOnly",
+        "DisableReadOnly",
         "IsSemiSyncMasterEnabled",
         "EnableSemiSyncMaster",
+        "DisableSemiSyncMaster",
         "SemiSyncMasterClients",
         "GtidCurrentPos",
+        "GtidBinlogPos",
+        "GtidBinlogState",
+        "GtidDomainId",
+        "GtidStrictMode",
         "SetGtidSlavePos",
         "ResetGtidSlavePos",
         "EnableGtidStrictMode",
+        "DisableGtidStrictMode",
         "ResetMaster",
         "ResetBinlogState",
+        "SetBinlogState",
         "WaitForReplicaGtid",
         "parseThreadRunning",
         "ReplicaStatus",
+        "IsReplicationReplica",
         "HasConnectedReplicas",
         "ChangeMaster",
+        "buildChangeMasterQuery",
         "StartSlave",
         "StopSlave",
         "StopAllSlaves",
@@ -186,8 +198,11 @@
         "UserExists",
         "DropUser",
         "Revoke",
+        "hasAllPrivileges",
         "ChangeWsrepSSTAuth",
-        "GaleraClusterSize"
+        "GaleraClusterSize",
+        "GaleraClusterStatus",
+        "GaleraLocalState"
       ]
     },
     "lib/cluster/replication_config.py": {
