@@ -68,12 +68,20 @@ files, commits or PRs.
   `options()` is `dba.get_topology`'s `detail: "options"`; fields have the
   `dba.get_vendor_object_settings_info` shape (key, position, defaults).
 - **Policy** (`lib/policy.py`): action classes read/operate/change/
-  provision/destroy live here. `enforce(policy, PolicyRequest, ask)`;
-  `Decision(outcome, message, billed)`. `DefaultPolicy(allow_billed)`: a
-  person may do anything; an agent may not provision billed objects unless
+  provision/destroy live here. `check_call(policy, caller, tool, class,
+  action, labels=, billed=, subject=, ask=)` (a person and `DefaultPolicy`
+  without them) -> `enforce(policy, PolicyRequest, ask)`;
+  `Decision(outcome, message, billed)`. `PolicyRequest.billed` may be a
+  function, read only through the cached `is_billed` (it may ask the
+  vendor); `subject` names the call in messages. `DefaultPolicy(allow_billed)`:
+  a person may do anything; an agent may not provision billed objects unless
   allowed (`BilledRefusal`, a `BilledObjectError` too, so the MCP
-  `BILLED_HINT` applies), and an agent's destroy is asked. The vendor tools
-  still use their own `free_only` check, not this policy.
+  `BILLED_HINT` applies), and an agent's destroy is asked. Callers: the
+  topology tools (`deployments.py`) and the vendor tools
+  (`operations.create_object` / `delete_object` as `provision`, billed
+  unless `Vendor.is_free_to_create` / `is_free`; `update_object` as
+  `change`; `caller`/`policy` arguments, a person by default). Gap: an
+  agent's resize to a billed size is a `change`, not refused.
 - **Store** (`lib/store.py`): `Store` keyed by deployment id; `FileStore`
   keeps this machine's records in `deployments.json` in the shell's plugin
   data folder (`dba_plugin`) and each deployment's history in
@@ -196,9 +204,8 @@ files, commits or PRs.
 
 ## Next steps
 
-1. Move the vendor tools onto the policy (item 4), and the package
-   downloaders out of `mcp_plugin` (item 8), then let `create` default to the
-   newest series.
+1. Move the package downloaders out of `mcp_plugin` (item 8), then let
+   `create` default to the newest series.
 2. A single status builder shared with the engine, and
    `download_key_registered` beside `api_keys`.
 3. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)

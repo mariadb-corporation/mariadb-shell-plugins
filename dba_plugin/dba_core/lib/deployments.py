@@ -48,7 +48,7 @@ from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted
-from dba_plugin.dba_core.lib.policy import Caller, DefaultPolicy, PolicyRequest
+from dba_plugin.dba_core.lib.policy import Caller
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.lib.topology import edits as edits_lib
@@ -74,15 +74,6 @@ def download_key_registered() -> bool:
     """Whether a commercial download key is registered. None can be yet: the
     key and the commercial packages come in a later phase."""
     return False
-
-
-def _check(policy, caller, tool, action_class, action=None, labels=None, ask=None, billed=False) -> None:
-    policy_lib.enforce(
-        policy or DefaultPolicy(),
-        PolicyRequest(caller=caller or Caller(), tool=tool, action=action, action_class=action_class,
-                      labels=labels or {}, billed=billed),
-        ask,
-    )
 
 
 def _whole(value, name: str, least: int = 1, most: int | None = None) -> int:
@@ -145,7 +136,7 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
     detail = detail or "document"
     if detail not in DETAILS_TOPOLOGY:
         raise DbaError(f"`detail` is one of {quoted(DETAILS_TOPOLOGY)}.")
-    _check(policy, caller, "dba.get_topology", policy_lib.CLASS_READ)
+    policy_lib.check_call(policy, caller, "dba.get_topology", policy_lib.CLASS_READ)
     if detail == "options":
         return options_lib.options(download_key_registered())
     if topology_path is None:
@@ -247,7 +238,7 @@ def edit_topology(action: str, topology_path, *, name=None, kind=None, nodes=Non
     """
     if action not in EDIT_ACTIONS:
         raise DbaError(f"`action` is one of {quoted(EDIT_ACTIONS)}.")
-    _check(policy, caller, "dba.edit_topology", policy_lib.CLASS_CHANGE, action)
+    policy_lib.check_call(policy, caller, "dba.edit_topology", policy_lib.CLASS_CHANGE, action)
     store = store or store_lib.FileStore()
     if action == "create":
         path, after = _new_document(topology_path, name, kind, nodes, version)
@@ -517,7 +508,7 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
     detail = detail or "status"
     if detail not in DETAILS_DEPLOYMENT:
         raise DbaError(f"`detail` is one of {quoted(DETAILS_DEPLOYMENT)}.")
-    _check(policy, caller, "dba.get_deployment", policy_lib.CLASS_READ, detail)
+    policy_lib.check_call(policy, caller, "dba.get_deployment", policy_lib.CLASS_READ, detail)
     store = store or store_lib.FileStore()
     if topology_path is None and deployment_id is None:
         if target is not None:
@@ -767,8 +758,9 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
             raise DbaError(f"`{deployment.name}` cannot be deployed: "
                            + " ".join(b["message"] for b in answer["blocked"]))
         # checked again, now that the plan says whether it creates or deletes billed objects
-        _check(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
-               deployment.labels(dba_deployment=deployment_id), ask, billed=plan.billed)
+        policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
+                              labels=deployment.labels(dba_deployment=deployment_id), ask=ask,
+                              billed=plan.billed)
         remembered = store.get_record(deployment_id) is None
         _remember(store, deployment, deployment_id)
     except BaseException:
@@ -855,8 +847,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     set_name, kind = _scope(deployment, action, set_name, node, component)
     if deployment.record is None and action != "deploy":
         raise DbaError(f"`{deployment.name}` is not deployed. Deploy it first with the deploy action.")
-    _check(policy, caller, "dba.change_deployment", spec["class"], action,
-           deployment.labels(dba_set=set_name), ask)
+    policy_lib.check_call(policy, caller, "dba.change_deployment", spec["class"], action,
+                          labels=deployment.labels(dba_set=set_name), ask=ask)
 
     if cat.is_managed(deployment.vendor):
         raise NotOffered(f"`{deployment.name}` is a service its vendor runs: `{action}` is done there, in "
@@ -918,8 +910,8 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
         raise DbaError(f"To delete `{deployment.name}`, pass {' and '.join(wrong)}. Everything carrying its "
                        "label at the vendor is deleted" + (", its data volumes included." if delete_data else
                                                          "; its data volumes are kept."))
-    _check(policy, caller, "dba.delete_deployment", policy_lib.CLASS_DESTROY, "delete",
-           deployment.labels(), ask)
+    policy_lib.check_call(policy, caller, "dba.delete_deployment", policy_lib.CLASS_DESTROY, "delete",
+                          labels=deployment.labels(), ask=ask)
     _require_provisioned(deployment, "Deleting a deployment")
     deployment_id = deployment.deployment_id
     vendor = operations.open_vendor(deployment.vendor, project, context)

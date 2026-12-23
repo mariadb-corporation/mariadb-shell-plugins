@@ -146,10 +146,6 @@ def register_dba_tools(server, function_groups=()) -> None:
         except DbaError as e:
             raise tool_error(str(e)) from e
 
-    def _free_only() -> bool:
-        """Whether this client may create and delete only objects the vendors do not bill."""
-        return not gui and not config.get_dba_allow_billed_objects()
-
     @tool(name="dba.list_vendors", read_only=True)
     def list_vendors(feature_set: Optional[str] = None) -> list:
         """Lists the cloud vendors MariaDB can be deployed on.
@@ -344,7 +340,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.create_object(
                 vendor_name, object_type, settings, project, context, owner,
                 on_ready=functools.partial(store_connection, connection_kind),
-                free_only=_free_only(),
+                **_policy_args(gui, ctx),
             )
         )
 
@@ -381,7 +377,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.delete_object(
                 vendor_name, object_type, object_name, project, context, owner,
                 on_deleted=drop_connections,
-                free_only=_free_only(),
+                **_policy_args(gui, ctx),
             )
         )
 
@@ -448,9 +444,23 @@ def register_dba_tools(server, function_groups=()) -> None:
         owner = tasks.owner(general.get_client_identity(ctx))
         return _run(
             lambda: operations.update_object(
-                vendor_name, object_type, object_name, settings, project, context, owner
+                vendor_name, object_type, object_name, settings, project, context, owner,
+                **_policy_args(gui, ctx),
             )
         )
+
+
+def _policy_args(gui: bool, ctx) -> dict:
+    """The ``caller`` and ``policy`` of a dba call, for the plugin's policy:
+    the extension's calls are a person's, every other client's an agent's;
+    the default policy with the user's switch for billed objects, read at
+    every call."""
+    from dba_plugin.dba_core.lib.policy import AGENT, PERSON, Caller, DefaultPolicy
+
+    return {
+        "caller": Caller(kind=PERSON if gui else AGENT, user=general.get_client_identity(ctx).user),
+        "policy": DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects()),
+    }
 
 
 def _register_topology_tools(tool, gui: bool, run_dba) -> None:
@@ -469,13 +479,6 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
     from mcp.server.mcpserver import Context
 
     from dba_plugin.dba_core.lib import api_keys, deployments
-    from dba_plugin.dba_core.lib.policy import AGENT, PERSON, Caller, DefaultPolicy
-
-    def _caller(ctx) -> Caller:
-        return Caller(kind=PERSON if gui else AGENT, user=general.get_client_identity(ctx).user)
-
-    def _policy() -> DefaultPolicy:
-        return DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects())
 
     # the vendor API keys of the client's kind, as the vendor tools use them
     context = api_keys.CONTEXT_GUI if gui else api_keys.CONTEXT_MCP
@@ -527,7 +530,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
             deployed, and for a deployed one deployment_id and in_sync).
         """
         return await _call(ctx, topology_path, lambda: deployments.get_topology(
-            topology_path, detail, caller=_caller(ctx), policy=_policy()))
+            topology_path, detail, **_policy_args(gui, ctx)))
 
     @tool(name="dba.edit_topology")
     async def edit_topology(
@@ -582,7 +585,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         """
         return await _call(ctx, topology_path, lambda: deployments.edit_topology(
             action, topology_path, name=name, kind=kind, nodes=nodes, version=version, edits=edits,
-            document=document, base_hash=base_hash, dry_run=dry_run, caller=_caller(ctx), policy=_policy()))
+            document=document, base_hash=base_hash, dry_run=dry_run, **_policy_args(gui, ctx)))
 
     @tool(name="dba.get_deployment", read_only=True)
     async def get_deployment(
@@ -624,8 +627,8 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         """
         return await _call(ctx, topology_path, lambda: deployments.get_deployment(
             topology_path, target, deployment_id, vendor=vendor, project=project, detail=detail,
-            component=component, lines=lines, limit=limit, before=before, caller=_caller(ctx),
-            policy=_policy(), context=context), deployment_id)
+            component=component, lines=lines, limit=limit, before=before, **_policy_args(gui, ctx),
+            context=context), deployment_id)
 
     @tool(name="dba.change_deployment", starts_tasks=True)
     async def change_deployment(
@@ -668,7 +671,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         """
         return await _call(ctx, topology_path, lambda: deployments.change_deployment(
             action, topology_path, target, deployment_id, set_name=set, node=node, component=component,
-            options=options, confirm=confirm, caller=_caller(ctx), policy=_policy(), ask=_ask(ctx),
+            options=options, confirm=confirm, **_policy_args(gui, ctx), ask=_ask(ctx),
             context=context, owner=_owner(ctx)), deployment_id)
 
     @tool(name="dba.delete_deployment", starts_tasks=True, destructive=True)
@@ -703,5 +706,5 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         """
         return await _call(ctx, topology_path, lambda: deployments.delete_deployment(
             topology_path, target, deployment_id, confirm=confirm, confirm_project=confirm_project,
-            delete_data=delete_data, confirm_delete_data=confirm_delete_data, caller=_caller(ctx),
-            policy=_policy(), ask=_ask(ctx), context=context, owner=_owner(ctx)), deployment_id)
+            delete_data=delete_data, confirm_delete_data=confirm_delete_data, **_policy_args(gui, ctx),
+            ask=_ask(ctx), context=context, owner=_owner(ctx)), deployment_id)

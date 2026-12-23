@@ -724,7 +724,9 @@ class PolicyRequest:
     action: str | None
     action_class: ActionClass
     labels: dict           # dba_project, dba_deployment, dba_set, dba_group of what is touched
-    billed: bool           # the call creates or deletes billed objects
+    billed: bool | Callable[[], bool]   # creates or deletes billed objects; a
+                                        # function where answering asks the vendor
+    subject: str | None    # how a message names what the call does
 
 @dataclass(frozen=True)
 class Decision:
@@ -736,8 +738,15 @@ class Policy:
     def check(self, request: PolicyRequest) -> Decision: ...
 ```
 
-- **One place calls it.** `deployments.py` checks before any work starts,
-  and `deploy` checks again once the plan says whether it provisions.
+- **Two places call it.** `deployments.py` checks before any work starts,
+  and `deploy` checks again once the plan says whether it provisions; the
+  vendor tools' create, update and delete (`operations.py`) check before
+  their task starts: create and delete are `provision`, billed unless the
+  vendor says the object is pay-per-use at its smallest, update is `change`.
+  Whether an object is billed is asked only by a policy that needs it. A policy reads it as `is_billed`, asked at most once.
+  Known gap: an update is `change`, so an agent's resize of a free object
+  to a billed size is not refused (no vendor says yet whether an object is
+  free after an update).
 - **`kind`** comes from the server: a call through a server started with
   `--gui` is a person's, any other MCP call is an agent's, and a call of
   the shell function is a person's. In multi-tenant mode `user` and `scopes`
@@ -759,8 +768,8 @@ The default policy:
 | provision | allow | allow when nothing billed is created or deleted (containers), or when the user allowed billed objects; otherwise refuse with the existing hint |
 | destroy | allow, with the confirmations of section 8 | ask, and with the confirmations |
 
-The existing rule for billed objects (`free_only`, `BILLED_HINT`) moves into
-this policy unchanged, and the vendor tools call it too.
+The existing rule for billed objects is this policy's, and the vendor tools
+call it too; the MCP server still adds `BILLED_HINT` to a billed refusal.
 
 ### 9.4 Store
 
@@ -918,9 +927,8 @@ the tests:
 8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
    can use them (A 2).
 
-Built so far: items 1, 3 and 5; of item 2 `NodeAccess` and `FakeAccess`;
-the policy of item 4, which the five tools call and the vendor tools do not
-yet; and items 6 and 7 on a target whose nodes the provisioner creates
+Built so far: items 1, 3, 4 and 5; of item 2 `NodeAccess` and
+`FakeAccess`; and items 6 and 7 on a target whose nodes the provisioner creates
 (Hetzner and UpCloud):
 
 - `NodeProvider` with the vendor additions it needs (Hetzner placement

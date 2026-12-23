@@ -43,6 +43,11 @@ import time
 import pytest
 
 from dba_plugin.dba_core.lib import rest_client
+from dba_plugin.dba_core.lib.policy import AGENT, Caller
+
+
+# An agent's call, as the MCP server makes it for any client but the editor.
+AN_AGENT = Caller(kind=AGENT)
 
 
 def task_ended(answer: dict, owner=None, timeout: float = 5.0) -> dict:

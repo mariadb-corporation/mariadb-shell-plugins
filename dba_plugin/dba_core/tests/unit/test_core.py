@@ -29,8 +29,9 @@ from mysqlsh import task_manager
 from dba_plugin.dba_core.lib import api_keys, object_types, objects, operations, vendor as vendor_lib, vendors
 from dba_plugin.dba_core.lib import settings_fields as sf
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
+from dba_plugin.dba_core.lib.policy import REFUSE, BilledRefusal, Decision, DefaultPolicy, PolicyRefusal
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
-from dba_plugin.dba_core.tests.fixtures import task_ended
+from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended
 
 # What a plugin's mysqlsh.Error is when it comes back through the shell global:
 # itself, or a RuntimeError with its message on shells older than the error rebrand.
@@ -477,6 +478,49 @@ def test_new_labels_keep_the_project_at_a_vendor_without_projects(stub):
     task_ended(operations.update_object("stubcloud", "vms", "db1", {"name": "db1b", "labels": {"env": "dev"}}, "alpha"))
     assert StubVendor.updated == [{"name": "db1b", "labels": {"env": "dev", vendor_lib.PROJECT_LABEL: "alpha"}}]
     assert operations.object_status("stubcloud", "vms", "db1b", "alpha")["labels"]["env"] == "dev"
+
+
+def test_an_agent_is_refused_billed_objects_by_the_policy(stub, monkeypatch):
+    operations.set_api_key("stubcloud", "k")
+    with pytest.raises(BilledRefusal, match=r"Creating the vms 'db9' as given on Stub Cloud would create or "
+                                            r"delete objects the vendor bills"):
+        operations.create_object("stubcloud", "vms", {"name": "db9"}, caller=AN_AGENT)
+    with pytest.raises(BilledRefusal, match=r"Deleting the vms 'db1' on Stub Cloud"):
+        operations.delete_object("stubcloud", "vms", "db1", caller=AN_AGENT)
+    assert task_manager.list_tasks() == []
+
+    # free objects, or billed ones once the user allowed them, are created and deleted
+    monkeypatch.setattr(StubVendor, "_free_to_create_vms", lambda self, settings: True, raising=False)
+    created = task_ended(operations.create_object("stubcloud", "vms", {"name": "db9"}, caller=AN_AGENT))
+    assert created["status"] == task_manager.COMPLETED
+    deleted = task_ended(operations.delete_object("stubcloud", "vms", "db1", caller=AN_AGENT,
+                                                  policy=DefaultPolicy(allow_billed=True)))
+    assert deleted["status"] == task_manager.COMPLETED
+
+
+def test_a_person_never_makes_the_vendor_say_whether_an_object_is_billed(stub, monkeypatch):
+    operations.set_api_key("stubcloud", "k")
+    def asked(*args):
+        raise AssertionError("asked whether it is billed")
+
+    monkeypatch.setattr(StubVendor, "is_free_to_create", asked)
+    monkeypatch.setattr(StubVendor, "is_free", asked)
+    assert task_ended(operations.create_object("stubcloud", "vms", {"name": "db9"}))["status"] == (
+        task_manager.COMPLETED)
+    assert task_ended(operations.delete_object("stubcloud", "vms", "db1"))["status"] == task_manager.COMPLETED
+
+
+def test_a_policy_refusal_starts_no_task(stub):
+    operations.set_api_key("stubcloud", "k")
+    class Refusing(DefaultPolicy):
+        def check(self, request):
+            assert (request.tool, request.action, request.action_class) == (
+                "dba.update_vendor_object", "update", "change")
+            return Decision(REFUSE, "Not on Sundays.")
+
+    with pytest.raises(PolicyRefusal, match="Not on Sundays"):
+        operations.update_object("stubcloud", "vms", "db1", {"name": "db7"}, policy=Refusing())
+    assert task_manager.list_tasks() == []
 
 
 @pytest.mark.parametrize(
