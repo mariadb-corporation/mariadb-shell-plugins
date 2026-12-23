@@ -444,6 +444,24 @@ files, commits or PRs.
   tests as tables, plus `test_cluster_port_map.py`.
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
+## Integration branch and live tests
+
+- `dba/topology-integration` (local, not pushed) merges the night's
+  branches on main: `dba/contract-decisions`, `dba/status-review-fixes`,
+  `dba/provider-gaps`, `dba/engine-port-a`, `dba/node-sql`,
+  `dba/container-backend` (each rebased on main with the Proxmox VE vendor,
+  each kept for its own PR). New streams (the engine on containers, Galera,
+  node commands, `SshAccess`) branch from it. Its own commits: the
+  `node_sql.py` entry in `operator/PORTMAP.json` (markers one function per
+  line, standing alone), contract 10.1 recorded as verified.
+- Live test vendor for engine work: the user's Proxmox VE cluster first
+  (free; tokens under vendor `proxmox`, projects `default` (limited, pool
+  `dba`, fixed address range), `status` (read-only), `admin` (setup only);
+  see the index's gotchas). Use LXC guests first: unprivileged, with
+  `nesting=1`; node access logs in as root and creates the user `dba`
+  first. Local containers (colima) stay the quick loop for the engine's
+  own tests (`run_tests.py --containers`).
+
 ## Next steps
 
 1. The engine on containers (phase 3): single node, then async
@@ -452,7 +470,7 @@ files, commits or PRs.
    Open: a node container replaced for new ports loses the namespace its
    components joined; the TLS stdin path and Windows named pipes; the
    preflight memory figures.
-1b. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
+1. (b) `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
 2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
