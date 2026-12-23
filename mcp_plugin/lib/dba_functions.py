@@ -152,13 +152,15 @@ def register_dba_tools(server, function_groups=()) -> None:
 
         Args:
             feature_set: Only vendors implementing this feature set:
-                ManagedService (managed MariaDB services) or CoreCompute
-                (VMs and infrastructure to run MariaDB Server or Galera on).
+                ManagedService (managed MariaDB services), CoreCompute
+                (VMs and infrastructure to run MariaDB Server or Galera on)
+                or Containers (the user's own container engine).
 
         Returns:
             One object per vendor: name, display_name, feature_sets,
-            object_types and api_key_projects (projects an API key is
-            stored for; a vendor without one cannot be used yet).
+            object_types, api_key_projects (projects an API key is stored
+            for) and api_key_required (a vendor that needs a key and has
+            none cannot be used yet; the container engine needs none).
         """
         return _run(lambda: operations.list_vendors(feature_set, context))
 

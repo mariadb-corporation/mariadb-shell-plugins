@@ -75,7 +75,8 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
     Returns:
         list: One dict per vendor: ``name``, ``display_name``,
         ``feature_sets``, ``object_types``, ``api_key_projects``, the
-        projects an API key is stored for, ``supports_organization``,
+        projects an API key is stored for, ``api_key_required``, whether the
+        vendor needs a key at all, ``supports_organization``,
         whether an organization can be stored with a key, and
         ``needs_endpoint``, whether a key needs the API's URL stored with
         it; for such vendors also ``api_key_organizations`` /
@@ -96,6 +97,7 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
             "feature_sets": list(vendor_cls.feature_sets),
             "object_types": vendor_cls.object_types(),
             "api_key_projects": [key["project"] for key in own],
+            "api_key_required": vendor_cls.api_key_required,
             "supports_organization": vendor_cls.supports_organization,
             "needs_endpoint": vendor_cls.needs_endpoint,
         }
@@ -284,6 +286,8 @@ def _credentials(vendor_cls, project, context) -> tuple:
     Raises:
         DbaError: No key is stored, or a vendor that needs an endpoint has none.
     """
+    if not vendor_cls.api_key_required:
+        return api_keys.Credentials(None)
     credentials = api_keys.read_credentials(
         vendor_cls.name,
         project,
@@ -315,15 +319,19 @@ def _credentials(vendor_cls, project, context) -> tuple:
     return credentials
 
 
-def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
+def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI, options=None):
     """A new vendor instance holding the API key of the project; the caller closes it.
+
+    ``options`` are what else the vendor is opened with, by the names its
+    constructor takes: a target's container engine ``endpoint``.
 
     Raises:
         DbaError: There is no such vendor, or no key for it.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
     key, organization, endpoint = _credentials(vendor_cls, project, context)
-    return vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
+    return vendor_cls(api_key=key, project=project, organization=organization,
+                      **{"endpoint": endpoint, **(options or {})})
 
 
 # The vendors the reading operations share, one per vendor, project, key
@@ -334,21 +342,24 @@ _shared = {}
 _shared_lock = threading.Lock()
 
 
-def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI):
-    """The open vendor for the project's current API key and organization.
+def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI, options=None):
+    """The open vendor for the project's current API key and organization,
+    and the ``options`` it is opened with (see :func:`open_vendor`).
 
     A key or organization stored anew gets a vendor of its own, and the one
     it replaced is closed.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
     key, organization, endpoint = _credentials(vendor_cls, project, context)
-    wanted = (vendor_cls.name, project, context, key, organization, json.dumps(endpoint, sort_keys=True))
+    given = json.dumps(options or {}, sort_keys=True)
+    wanted = (vendor_cls.name, project, context, given, key, organization, json.dumps(endpoint, sort_keys=True))
+    options = {"endpoint": endpoint, **(options or {})}
     with _shared_lock:
         vendor = _shared.get(wanted)
         if vendor is None:
-            for stale in [k for k in _shared if k[:3] == wanted[:3]]:
+            for stale in [k for k in _shared if k[:4] == wanted[:4]]:
                 _shared.pop(stale).close()
-            vendor = vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
+            vendor = vendor_cls(api_key=key, project=project, organization=organization, **options)
             # made here, under the lock: threads sharing the vendor share one client
             vendor.client  # noqa: B018 - creates it
             _shared[wanted] = vendor

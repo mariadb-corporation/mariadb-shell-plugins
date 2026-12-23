@@ -534,6 +534,11 @@ class Vendor:
       labels what it creates for a project with :data:`PROJECT_LABEL`,
       filters by that label, and lets one key serve every project.
     * ``api_key_help`` - where the user gets an API key, for messages.
+    * ``api_key_required`` - whether the vendor's API needs a key; False
+      for one on the user's own machine, such as the container engine.
+    * ``node_provider`` - the provisioner of a topology's target on the
+      vendor, where it is not :class:`provider.NodeProvider` over the VMs
+      this contract creates: a class taking the vendor and a deployment id.
     * ``supports_organization`` - whether a key can reach several
       organizations of the vendor, so an organization may be stored with it
       (``self.organization``, which ``create_client`` sends). None stored,
@@ -584,6 +589,8 @@ class Vendor:
     feature_sets = ()
     native_projects = False
     api_key_help = ""
+    api_key_required = True
+    node_provider = None
     supports_organization = False
     needs_endpoint = False
     endpoint_help = {}
@@ -648,9 +655,10 @@ class Vendor:
 
     @property
     def client(self):
-        """The API client, created on first use and requiring the API key."""
+        """The API client, created on first use and requiring the API key
+        where the vendor needs one."""
         if self._client is None:
-            if not self.api_key:
+            if not self.api_key and self.api_key_required:
                 raise DbaError(f"No API key for {self.display_name}.")
             self._client = self.create_client()
         return self._client
