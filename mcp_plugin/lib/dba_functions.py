@@ -393,11 +393,16 @@ def register_dba_tools(server, function_groups=()) -> None:
         key: str,
         project: Optional[str] = None,
         organization: Optional[str] = None,
+        endpoint: Optional[str] = None,
+        tls_ca_certificate: Optional[str] = None,
+        tls_fingerprint: Optional[str] = None,
+        address_range: Optional[str] = None,
     ) -> dict:
         """Stores a vendor's REST API key in the shell's secret store.
 
         Replaces the key stored before for that vendor and project, and the
-        organization stored with it.
+        organization and endpoint stored with it. A vendor that checks keys
+        (Proxmox VE) refuses one its API rejects, and nothing is stored.
 
         Args:
             vendor_name: The vendor.
@@ -407,13 +412,30 @@ def register_dba_tools(server, function_groups=()) -> None:
                 in, for a vendor whose keys reach several (see
                 supports_organization in dba.list_vendors). Omitted, the key
                 works in its default organization.
+            endpoint: For a vendor on the user's own machines (needs_endpoint
+                in dba.list_vendors), the API's URL, such as
+                https://192.0.2.10:8006 for Proxmox VE.
+            tls_ca_certificate: With endpoint: the PEM certificate of the CA
+                the API's certificate is signed by (a Proxmox cluster's
+                /etc/pve/pve-root-ca.pem).
+            tls_fingerprint: With endpoint, instead: the SHA-256 fingerprint
+                of the API's own certificate, which is pinned. Without either,
+                the system's CAs are trusted.
+            address_range: With endpoint: the fixed IPv4 addresses the
+                servers it creates may get, such as 192.0.2.230-239, reserved
+                for them on the user's network. Without one, they get their
+                addresses by DHCP.
 
         Returns:
-            The vendor, project and secret store key, and the organization if
-            one was stored. Never the API key.
+            The vendor, project and secret store key, the organization and
+            endpoint if one was stored, and what the vendor's API said of
+            the key where it checks keys. Never the API key.
         """
         return _run(
-            lambda: operations.set_api_key(vendor_name, key, project, context, organization)
+            lambda: operations.set_api_key(
+                vendor_name, key, project, context, organization, endpoint, tls_ca_certificate, tls_fingerprint,
+                address_range,
+            )
         )
 
     @tool(name="dba.update_vendor_object", starts_tasks=True)

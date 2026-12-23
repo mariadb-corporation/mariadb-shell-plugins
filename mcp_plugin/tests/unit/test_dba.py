@@ -100,8 +100,8 @@ class StubVendor(vendor_lib.Vendor):
     credentials = {"user": "app@admin", "password": "s3cret-pw"}
     settings_fields = {"vms": {"labels": {"is_updatable": True}}}
 
-    def __init__(self, api_key=None, project=None, organization=None):
-        super().__init__(api_key, project, organization)
+    def __init__(self, api_key=None, project=None, organization=None, endpoint=None):
+        super().__init__(api_key, project, organization, endpoint)
         StubVendor.opened_with.append(api_key)
 
     def create_client(self):
@@ -240,6 +240,7 @@ def test_the_extension_uses_its_own_keys(stub_vendor, gui_mode):
         "project": "staging",
         "secret": "GUI:DBA_API_KEY:stubcloud:staging",
     }
+    stub_vendor.opened_with.clear()  # the vendor storing the key made to check it
 
     started = tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}, "staging")
     ended = _ended(started)
@@ -495,7 +496,7 @@ def test_setup_stores_an_organization_with_the_key(stub_vendor, monkeypatch, cap
 
     out = capsys.readouterr().out
     assert "Stored the API key of stubcloud for project 'default', in organization 'org-1'" in out
-    assert api_keys.read_credentials("stubcloud", None, api_keys.CONTEXT_MCP) == ("env-key", "org-1")
+    assert api_keys.read_credentials("stubcloud", None, api_keys.CONTEXT_MCP)[:2] == ("env-key", "org-1")
     assert setup_cli.configuration()["dba_api_keys"] == [
         {"vendor": "stubcloud", "project": "default", "organization": "org-1"}
     ]
@@ -508,14 +509,208 @@ def test_setup_stores_an_organization_with_the_key(stub_vendor, monkeypatch, cap
     assert [v.organization for v in operations._shared.values()] == ["org-1"]
 
     setup_cli.apply({"delete_dba_api_key": "stubcloud"})
-    assert api_keys.read_credentials("stubcloud", None, api_keys.CONTEXT_MCP) == (None, None)
+    assert api_keys.read_credentials("stubcloud", None, api_keys.CONTEXT_MCP)[:2] == (None, None)
+
+
+class EndpointStub(StubVendor):
+    """A vendor on the user's own machines that checks keys, as Proxmox VE."""
+
+    name = "endpointstub"
+    display_name = "Endpoint Stub"
+    needs_endpoint = True
+
+    def __init__(self, api_key=None, project=None, organization=None, endpoint=None):
+        super().__init__(api_key, project, organization)
+        self.endpoint = endpoint
+
+    api_key_fields = (
+        {"name": "user", "caption": "the user", "secret": False, "default": None},
+        {"name": "realm", "caption": "the realm", "secret": False, "default": "pam"},
+        {"name": "secret", "caption": "the secret", "secret": True, "default": None},
+    )
+
+    @classmethod
+    def join_api_key(cls, values):
+        if values["secret"] == "short":
+            from dba_plugin.dba_core.lib.general import DbaError
+
+            raise DbaError("That is no token.")
+        return f"{values['user']}@{values['realm']}={values['secret']}"
+
+    def check_api_key(self):
+        if self.api_key == "bad":
+            from dba_plugin.dba_core.lib.general import DbaError
+
+            raise DbaError("Endpoint Stub rejected the API token t1.")
+        return {"token": "t1", "version": "9.3.1",
+                "privileges": {"/": ["Sys.Audit"], "/pool/dba": ["VM.Allocate", "VM.Audit"]}}
+
+
+@pytest.fixture
+def endpoint_stub(stub_vendor, monkeypatch):
+    monkeypatch.setitem(vendors._vendors, EndpointStub.name, EndpointStub)
+    return EndpointStub
+
+
+def test_setup_stores_an_endpoint_and_prints_what_the_api_said(endpoint_stub, monkeypatch, tmp_path, capsys):
+    from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
+
+    ca_file = tmp_path / "pve-root-ca.pem"
+    ca_file.write_text(TEST_CA_PEM, encoding="utf-8")
+    monkeypatch.setenv("STUB_TOKEN", "env-key")
+    setup_cli.apply({"set_dba_api_key": "endpointstub", "dba_project": "full", "dba_api_key_env": "STUB_TOKEN",
+                     "dba_endpoint": "https://192.0.2.10:8006/", "dba_tls_ca_file": str(ca_file)})
+    out = capsys.readouterr().out
+    assert ("Stored the API key of endpointstub for project 'full', at https://192.0.2.10:8006, trusted by its "
+            "CA certificate.") in out
+    assert "The API took the key t1 (version 9.3.1)." in out
+    assert "  /pool/dba: VM.Allocate, VM.Audit" in out
+    credentials = api_keys.read_credentials("endpointstub", "full", api_keys.CONTEXT_MCP, with_endpoint=True)
+    assert credentials.endpoint == {"url": "https://192.0.2.10:8006", "ca_certificate": TEST_CA_PEM.strip() + "\n"}
+
+    setup_cli.apply({"show": True})
+    assert "endpointstub, project full, at https://192.0.2.10:8006" in capsys.readouterr().out
+
+
+def test_setup_stores_the_fixed_addresses_with_the_endpoint(endpoint_stub, monkeypatch, capsys):
+    monkeypatch.setenv("STUB_TOKEN", "env-key")
+    setup_cli.apply({"set_dba_api_key": "endpointstub", "dba_api_key_env": "STUB_TOKEN",
+                     "dba_endpoint": "https://192.0.2.10:8006", "dba_address_range": "192.0.2.230-239"})
+    assert "fixed addresses 192.0.2.230 to 192.0.2.239" in capsys.readouterr().out
+    credentials = api_keys.read_credentials("endpointstub", None, api_keys.CONTEXT_MCP, with_endpoint=True)
+    assert credentials.endpoint["addresses"] == {"first": "192.0.2.230", "last": "192.0.2.239"}
+
+
+def test_setup_stores_nothing_the_api_rejects(endpoint_stub, monkeypatch):
+    monkeypatch.setenv("STUB_TOKEN", "bad")
+    with pytest.raises(mysqlsh.Error, match="rejected the API token t1. Nothing was stored."):
+        setup_cli.apply({"set_dba_api_key": "endpointstub", "dba_api_key_env": "STUB_TOKEN",
+                         "dba_endpoint": "https://192.0.2.10:8006"})
+    assert api_keys.list_api_keys(api_keys.CONTEXT_MCP) == []
+
+
+@pytest.mark.parametrize(
+    "options, refusal",
+    [
+        ({"set_dba_api_key": "endpointstub"}, "runs on your own machines"),
+        ({"set_dba_api_key": "endpointstub", "dba_endpoint": "http://192.0.2.10:8006"}, "must start with https"),
+        ({"set_dba_api_key": "stubcloud", "dba_endpoint": "https://192.0.2.10:8006"}, "has a fixed API URL"),
+        ({"set_dba_api_key": "endpointstub", "dba_tls_fingerprint": "ab" * 32}, "goes with --dbaEndpoint"),
+        ({"set_dba_api_key": "endpointstub", "dba_address_range": "192.0.2.230-239"}, "goes with --dbaEndpoint"),
+        ({"set_dba_api_key": "endpointstub", "dba_endpoint": "https://192.0.2.10:8006",
+          "dba_address_range": "192.0.2.239-230"}, "ends before it starts"),
+        ({"set_dba_api_key": "endpointstub", "dba_endpoint": "https://192.0.2.10:8006",
+          "dba_tls_ca_file": "ca.pem", "dba_tls_fingerprint": "ab" * 32}, "not both"),
+        ({"delete_dba_api_key": "endpointstub", "dba_endpoint": "https://192.0.2.10:8006"},
+         "--dbaEndpoint only applies"),
+        ({"set_dba_api_key": "endpointstub", "dba_endpoint": "https://192.0.2.10:8006",
+          "dba_tls_ca_file": "/no/such/ca.pem"}, "Could not read the CA certificate file"),
+    ],
+)
+def test_setup_refuses_an_endpoint_before_it_asks_for_the_key(endpoint_stub, monkeypatch, options, refusal):
+    def read_key(options):
+        raise AssertionError("the API key was asked for")
+
+    monkeypatch.setattr(setup_cli, "_resolve_dba_api_key", read_key)
+    with pytest.raises(mysqlsh.Error, match=refusal):
+        setup_cli.apply(options)
+    assert api_keys.list_api_keys(api_keys.CONTEXT_MCP) == []
+
+
+class _Prompts:
+    """Scripted answers to the setup's prompts, each recorded with whether it was hidden."""
+
+    def __init__(self, monkeypatch, *answers, choose=None, trust=True):
+        from mcp_plugin.lib import setup_dba
+
+        self.answers, self.asked = list(answers), []
+        monkeypatch.setattr(setup_dba.prompts, "ask", lambda message, options=None: self._next(message, False))
+        monkeypatch.setattr(setup_dba.prompts, "password", lambda message: self._next(message, True))
+        monkeypatch.setattr(setup_dba.prompts, "yes_no", lambda message, default=True: trust)
+        monkeypatch.setattr(setup_dba.prompts, "select_or_cancel",
+                            lambda message, choices: choices.index(choose))
+
+    def _next(self, message, hidden):
+        self.asked.append((message, hidden))
+        return self.answers.pop(0)
+
+
+def test_the_menu_asks_for_a_project_and_each_part_of_a_key(endpoint_stub, monkeypatch, tmp_path, capsys):
+    from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
+    from mcp_plugin.lib import setup_dba
+
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text(TEST_CA_PEM, encoding="utf-8")
+    prompts = _Prompts(monkeypatch, "admin", "https://192.0.2.10:8006", str(ca_file), "192.0.2.239-230",
+                       "192.0.2.230-239", "claude", "", "s3cret", choose="endpointstub")
+    setup_dba.add_api_key()
+    assert [hidden for _, hidden in prompts.asked] == [False, False, False, False, False, False, False, True]
+    assert "project" in prompts.asked[0][0], "a second key needs a project of its own"
+    assert "fixed IPv4 addresses" in prompts.asked[3][0] and prompts.asked[4][0] == prompts.asked[3][0]
+    assert "the realm (default: pam)" in prompts.asked[6][0]
+    assert api_keys.read_api_key("endpointstub", "admin", api_keys.CONTEXT_MCP) == "claude@pam=s3cret"
+    out = capsys.readouterr().out
+    assert "ends before it starts" in out  # and was asked again
+    assert "Stored the API key of endpointstub for project 'admin'" in out
+    credentials = api_keys.read_credentials("endpointstub", "admin", api_keys.CONTEXT_MCP, with_endpoint=True)
+    assert credentials.endpoint["addresses"] == {"first": "192.0.2.230", "last": "192.0.2.239"}
+
+    setup_dba.print_vendors()
+    assert "Deployment vendors:\n  1. endpointstub, project admin, at https://192.0.2.10:8006" in (
+        capsys.readouterr().out)
+
+
+def test_the_menu_stores_nothing_for_parts_that_make_no_key(endpoint_stub, monkeypatch, tmp_path, capsys):
+    from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
+    from mcp_plugin.lib import setup_dba
+
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text(TEST_CA_PEM, encoding="utf-8")
+    _Prompts(monkeypatch, "", "https://192.0.2.10:8006", str(ca_file), "", "claude", "pve", "short",
+             choose="endpointstub")
+    setup_dba.add_api_key()
+    assert "That is no token. Nothing was stored." in capsys.readouterr().out
+    # a part left empty that has no default ends it too
+    _Prompts(monkeypatch, "", "https://192.0.2.10:8006", str(ca_file), "", "", choose="endpointstub")
+    setup_dba.add_api_key()
+    assert "No API key entered. Nothing was stored." in capsys.readouterr().out
+    assert api_keys.list_api_keys(api_keys.CONTEXT_MCP) == []
+    setup_dba.print_vendors()
+    assert "No deployment vendors set up yet." in capsys.readouterr().out
+
+
+def test_the_menu_asks_every_vendor_for_a_project(stub_vendor, monkeypatch):
+    from mcp_plugin.lib import setup_dba
+
+    prompts = _Prompts(monkeypatch, "prod", "one-key", choose="stubcloud")
+    setup_dba.add_api_key()
+    assert "project" in prompts.asked[0][0] and prompts.asked[1][1] is True
+    assert api_keys.read_api_key("stubcloud", "prod", api_keys.CONTEXT_MCP) == "one-key"
+
+
+def test_the_command_line_prompt_asks_for_the_parts_too(endpoint_stub, monkeypatch):
+    prompts = _Prompts(monkeypatch, "claude", "pve", "s3cret")
+    monkeypatch.setattr(setup_cli.prompts, "shell", lambda: SimpleNamespace(options=SimpleNamespace(useWizards=True)))
+    assert setup_cli._resolve_dba_api_key({"set_dba_api_key": "endpointstub"}) == "claude@pve=s3cret"
+    assert [hidden for _, hidden in prompts.asked] == [False, False, True]
+
+
+def test_the_extension_stores_an_endpoint_with_its_key(endpoint_stub, gui_mode):
+    from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
+
+    stored = _tools()["dba.set_api_key"]("endpointstub", "gui-key", None, None, "https://192.0.2.10:8006",
+                                         TEST_CA_PEM)
+    assert stored["endpoint"] == "https://192.0.2.10:8006, trusted by its CA certificate"
+    assert stored["checked"]["token"] == "t1"
+    listed = next(v for v in _tools()["dba.list_vendors"]() if v["name"] == "endpointstub")
+    assert listed["api_key_endpoints"] == {"default": "https://192.0.2.10:8006"}
 
 
 def test_the_extension_stores_an_organization_with_its_key(stub_vendor, gui_mode, monkeypatch):
     monkeypatch.setattr(stub_vendor, "supports_organization", True)
     stored = _tools()["dba.set_api_key"]("stubcloud", "gui-key", None, "org-1")
     assert stored["organization"] == "org-1"
-    assert api_keys.read_credentials("stubcloud") == ("gui-key", "org-1")
+    assert api_keys.read_credentials("stubcloud")[:2] == ("gui-key", "org-1")
 
 
 @pytest.mark.parametrize(

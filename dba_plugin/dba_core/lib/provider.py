@@ -22,12 +22,14 @@ only through :class:`Vendor` methods, and reads what a vendor can do from
 the object types and settings it offers - never from its name. A deployment
 on a cloud vendor is:
 
-* a private network over the target's ``network`` range;
+* a private network over the target's ``network`` range, where the vendor
+  has private networks;
 * a firewall letting SSH and HTTPS in from the target's ``ssh_sources`` and
   everything from the private range - a firewall object applied to every
   VM, or each VM's own rules where the vendor has no firewall objects;
 * a placement group spreading the nodes of the database set and of the
-  monitoring across hosts;
+  monitoring across hosts - or, where each location is a host, those nodes
+  given different locations;
 * the design's SSH keys, stored at a vendor that keeps keys (a key the
   project holds already is used, never stored twice);
 * per node a VM, and a data volume where the group has one.
@@ -182,6 +184,8 @@ class _Offer:
     capabilities: frozenset
     vm_fields: dict
     firewall_objects: bool
+    networks: bool               # VMs go on a private network of the deployment
+    spread_by_location: bool     # hosts are spread by location, without placement groups
 
 
 def node_index(name) -> Optional[int]:
@@ -324,13 +328,16 @@ class NodeProvider:
         found = set()
         if firewall_objects or "firewall_rules" in vm_fields:
             found.add(CAP_FIREWALLS)
-        if types.PLACEMENT_GROUPS in creatable and "placement_group" in vm_fields:
+        placement_groups = types.PLACEMENT_GROUPS in creatable and "placement_group" in vm_fields
+        spread_by_location = not placement_groups and bool(self.vendor.locations_are_hosts)
+        if placement_groups or spread_by_location:
             found.add(CAP_HOST_SPREADING)
         if types.VOLUMES in creatable and "volumes" in vm_fields:
             found.add(CAP_VOLUMES)
         if types.SSH_KEYS in creatable:
             found.add(CAP_SSH_KEY_STORE)
-        return _Offer(frozenset(found), vm_fields, firewall_objects)
+        networks = types.NETWORKING in creatable and "networks" in vm_fields
+        return _Offer(frozenset(found), vm_fields, firewall_objects, networks, spread_by_location)
 
     def capabilities(self) -> frozenset:
         """What the vendor offers a deployment: ``firewalls``,
@@ -399,6 +406,15 @@ class NodeProvider:
             labels=labels,
         )
 
+    def login_user(self) -> str:
+        """The user node access first logs in as: the admin user
+        (:data:`ADMIN_USER`), which cloud-init creates - or, on a vendor whose
+        VMs take no user data, the vendor's ``login_user``, as which node
+        access creates the admin user."""
+        if "user_data" in self.vendor.fields(types.VMS):
+            return ADMIN_USER
+        return self.vendor.login_user or ADMIN_USER
+
     def access(self, node: Node) -> NodeAccess:
         """Node access to a node, as the admin user (:data:`ADMIN_USER`).
         Comes with ``SshAccess`` (contract section 11, item 2), once the
@@ -461,14 +477,23 @@ class NodeProvider:
             labels[LABEL_PROJECT] = spec["project"]
         vendor = self.vendor.display_name
 
-        wanted = [Change(OP_CREATE, types.NETWORKING, prefix, {"name": prefix, "ip_range": spec["network"],
-                                                               "location": spec["location"], "labels": labels},
-                         "The deployment's private network.")]
+        wanted = []
         public_keys = as_dict(design.get("ssh_keys"))
-        vm_common = {"location": spec["location"], "image": cat.VENDORS[self.vendor.name]["image"],
-                     "networks": [prefix], "user_data": cloud_config(public_keys.values())}
+        vm_common = {"image": cat.VENDORS[self.vendor.name]["image"]}
+        if spec.get("location"):
+            vm_common["location"] = spec["location"]
+        if offer.networks:
+            wanted.append(Change(OP_CREATE, types.NETWORKING, prefix,
+                                 {"name": prefix, "ip_range": spec["network"], "location": spec["location"],
+                                  "labels": labels}, "The deployment's private network."))
+            vm_common["networks"] = [prefix]
+        else:
+            not_applied.append(_not_applied("network", prefix, f"{vendor} has no private network for the nodes: "
+                                            "they are on the network of its hosts, and so is their traffic."))
+        if "user_data" in offer.vm_fields:
+            vm_common["user_data"] = cloud_config(public_keys.values())
 
-        rules = firewall_rules(spec)
+        rules = firewall_rules(spec) if CAP_FIREWALLS in capabilities else None
         if offer.firewall_objects:
             wanted.append(Change(OP_CREATE, types.FIREWALLS, prefix, {"name": prefix, "rules": rules, "labels": labels},
                                  f"Lets SSH and HTTPS in from {', '.join(spec['ssh_sources'])}, and the private "
@@ -481,12 +506,17 @@ class NodeProvider:
                                             "every port they listen on is reachable."))
 
         spreading = CAP_HOST_SPREADING in capabilities
-        if spreading:
+        hosts = self._hosts(spec) if offer.spread_by_location else []
+        if spreading and not offer.spread_by_location:
             wanted.append(Change(OP_CREATE, types.PLACEMENT_GROUPS, prefix, {"name": prefix, "labels": labels},
                                  "Runs the database nodes on different hosts."))
-        else:
+        elif not spreading:
             not_applied.append(_not_applied("placement_group", prefix, f"{vendor} cannot spread the nodes across "
                                             "hosts: one host failing may stop several."))
+        elif not hosts:
+            spreading = False
+            not_applied.append(_not_applied("placement_group", prefix, f"{vendor} offers no host to spread the "
+                                            "nodes across: one host failing may stop several."))
 
         if CAP_SSH_KEY_STORE in capabilities:
             vm_common["ssh_keys"], stored = self._ssh_keys(public_keys, keys, prefix, labels)
@@ -500,13 +530,36 @@ class NodeProvider:
             raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
 
         counts = doc_lib.group_counts(document, target)
+        # the VM settings a group's settings name, such as a vendor's own disk size
+        passed = [key for key in cat.VENDORS[self.vendor.name]["group_settings"] if key in offer.vm_fields]
+
+        def spread_group(details) -> bool:
+            # the database set's nodes and the monitoring's are spread
+            return bool(spreading and (details.get("set") or cat.MONITORING in (details.get("components") or [])))
+
+        # each group's node indexes: those it has, and those it has once the plan is applied
+        indexes = {}
+        for group in design["groups"]:
+            have = sorted(index for index in (node_index(vm["name"]) for vm in existing_vms
+                                              if vm["labels"].get(LABEL_GROUP) == group) if index is not None)
+            indexes[group] = have, self._indexes(group, f"{prefix}-{group}", counts[group], have, remove_nodes)
+        # the spread nodes per host, so that a new node goes where there are fewest; a node keeps its host,
+        # so every one kept is counted before the first new one is placed
+        on_host = dict.fromkeys(hosts, 0)
+        located = {vm["name"]: vm.get("location") for vm in existing_vms}
+        for group, details in design["groups"].items():
+            if spread_group(details):
+                for index in set(indexes[group][0]) & set(indexes[group][1]):
+                    host = located.get(f"{prefix}-{group}-{index}")
+                    if host in on_host:
+                        on_host[host] += 1
+        spread_nodes = 0
         for group, details in design["groups"].items():
             target_group = as_dict(as_dict(spec.get("groups")).get(group))
             count = counts[group]
-            have = sorted(index for index in (node_index(vm["name"]) for vm in existing_vms
-                                              if vm["labels"].get(LABEL_GROUP) == group) if index is not None)
+            have, kept = indexes[group]
             components = list(details.get("components") or [])
-            spread = spreading and (details.get("set") or cat.MONITORING in components)
+            spread = spread_group(details)
             volume = target_group.get("volume")
             if volume and CAP_VOLUMES not in capabilities:
                 not_applied.append(_not_applied("volume", f"{prefix}-{group}", (
@@ -516,14 +569,23 @@ class NodeProvider:
             reason = (f"A node of the group `{group}`." if not have else
                       f"The group `{group}` has {len(have)} nodes and the file asks for {count}.")
 
-            for index in self._indexes(group, f"{prefix}-{group}", count, have, remove_nodes):
+            for index in kept:
                 node = f"{prefix}-{group}-{index}"
                 node_labels = {**labels, LABEL_GROUP: group, LABEL_NODE: node,
                                LABEL_COMPONENTS: ".".join(components)}
                 if details.get("set"):
                     node_labels[LABEL_SET] = details["set"]
                 settings = {**vm_common, "name": node, "size": target_group["size"], "labels": node_labels}
-                if spread:
+                settings.update((key, target_group[key]) for key in passed
+                                if key != "size" and target_group.get(key) is not None)
+                if spread and hosts:
+                    host = located.get(node)
+                    if not host:
+                        host = min(hosts, key=lambda name: on_host[name])
+                        on_host[host] += 1
+                    settings["location"] = host
+                    spread_nodes += 1
+                elif spread:
                     settings["placement_group"] = prefix
                 if volume:
                     data = node + DATA_VOLUME_SUFFIX
@@ -533,7 +595,18 @@ class NodeProvider:
                                           "labels": node_labels},
                                          f"The data volume of {node}.", group, node))
                 wanted.append(Change(OP_CREATE, types.VMS, node, settings, reason, group, node))
+        if spread_nodes > len(hosts) > 0:
+            not_applied.append(_not_applied("placement_group", prefix, (
+                f"The {spread_nodes} nodes to spread share {len(hosts)} hosts: one host failing may stop several.")))
         return wanted
+
+    def _hosts(self, spec: dict) -> list:
+        """The locations - each a host - the target spreads its nodes over:
+        its ``locations``, or every one the vendor offers."""
+        if spec.get("locations"):
+            return list(spec["locations"])
+        return sorted(location["name"] for location in self.vendor.object_info(types.VMS).get("locations") or []
+                      if location.get("name"))
 
     def _ssh_keys(self, public_keys: dict, held_keys: list, prefix: str, labels: dict) -> tuple:
         """What a VM names as its SSH keys, and the keys to store for it.

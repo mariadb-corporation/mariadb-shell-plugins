@@ -101,6 +101,10 @@ MODIFIER_OPTIONS = (
     "scopes",
     "dba_project",
     "dba_organization",
+    "dba_endpoint",
+    "dba_tls_ca_file",
+    "dba_tls_fingerprint",
+    "dba_address_range",
 )
 
 KNOWN_OPTIONS = ACTION_OPTIONS + PASSWORD_OPTIONS + DBA_API_KEY_OPTIONS + MODIFIER_OPTIONS
@@ -411,10 +415,18 @@ def _check_dba_combination(options: dict) -> None:
     ]
     if "allow_dba_billed_objects" in options:
         _as_bool(options["allow_dba_billed_objects"])
-    if options.get("dba_organization") and not options.get("set_dba_api_key"):
+    for name in ("dba_organization", "dba_endpoint", "dba_tls_ca_file", "dba_tls_fingerprint", "dba_address_range"):
+        if options.get(name) and not options.get("set_dba_api_key"):
+            raise mysqlsh.Error(
+                f"{_cli_name(name)} only applies to {_cli_name('set_dba_api_key')}."
+            )
+    if options.get("dba_tls_ca_file") and options.get("dba_tls_fingerprint"):
         raise mysqlsh.Error(
-            f"--dbaOrganization only applies to {_cli_name('set_dba_api_key')}."
+            f"Give {_cli_name('dba_tls_ca_file')} or {_cli_name('dba_tls_fingerprint')}, not both."
         )
+    for name in ("dba_tls_ca_file", "dba_tls_fingerprint", "dba_address_range"):
+        if options.get(name) and not options.get("dba_endpoint"):
+            raise mysqlsh.Error(f"{_cli_name(name)} goes with {_cli_name('dba_endpoint')}.")
     if options.get("dba_project") and not dba_actions:
         raise mysqlsh.Error(
             f"--dbaProject only applies to {_cli_name('set_dba_api_key')} and "
@@ -429,7 +441,9 @@ def _check_dba_combination(options: dict) -> None:
     if options.get("set_dba_api_key"):
         # Before the key is read (a prompt, stdin) and before any action runs
         setup_dba.check_api_key(
-            options["set_dba_api_key"], options.get("dba_organization"), options.get("dba_project")
+            options["set_dba_api_key"], options.get("dba_organization"), options.get("dba_project"),
+            options.get("dba_endpoint"), bool(options.get("dba_tls_ca_file")), options.get("dba_tls_fingerprint"),
+            options.get("dba_address_range"),
         )
 
 
@@ -445,7 +459,7 @@ def _resolve_dba_api_key(options: dict) -> str:
             "No API key given and this session cannot prompt for one. Use "
             "--dbaApiKeyStdin or --dbaApiKeyEnv."
         )
-    return prompts.password(f"Enter the API key of {options['set_dba_api_key']}: ")
+    return setup_dba.ask_api_key(options["set_dba_api_key"])
 
 
 def _password_from_stdin(option="--passwordStdin", what="the password") -> str:
@@ -1037,7 +1051,7 @@ def _show(options: dict) -> None:
         print("  (none)")
 
     if current["dba_api_keys"] is not None:
-        print("\nCloud vendor API keys (dba):")
+        print("\nDeployment vendors (dba):")
         for key in current["dba_api_keys"]:
             print(f"  {setup_dba.describe_api_key(key)}")
         if not current["dba_api_keys"]:
@@ -1202,12 +1216,19 @@ def apply(options: dict) -> None:
     if "allow_dba_billed_objects" in options:
         print(setup_dba.set_allow_billed_objects(_as_bool(options["allow_dba_billed_objects"])))
     if options.get("set_dba_api_key"):
+        # the CA file before the key: a wrong path fails before the key is typed
+        ca_certificate = (setup_dba.read_certificate_file(str(options["dba_tls_ca_file"]))
+                          if options.get("dba_tls_ca_file") else None)
         print(
             setup_dba.store_api_key(
                 options["set_dba_api_key"],
                 _resolve_dba_api_key(options),
                 options.get("dba_project"),
                 options.get("dba_organization"),
+                options.get("dba_endpoint"),
+                ca_certificate,
+                options.get("dba_tls_fingerprint"),
+                options.get("dba_address_range"),
             )
         )
     if options.get("remove_migrator"):

@@ -16,6 +16,7 @@ same for every vendor:
 | --- | --- | --- |
 | [`vendor_hetzner`](../vendor_hetzner/README.md) | `hetzner` | CoreCompute |
 | [`vendor_upcloud`](../vendor_upcloud/README.md) | `upcloud` | CoreCompute |
+| [`vendor_proxmox`](../vendor_proxmox/README.md) | `proxmox` | CoreCompute (a cluster of your own; no object types yet) |
 | [`vendor_mariadb_cloud`](../vendor_mariadb_cloud/README.md) | `mariadb_cloud` | ManagedService |
 
 The functions are also offered as MCP tools by the [MCP plugin](../../mcp_plugin/README.md)'s
@@ -224,6 +225,16 @@ Cloud) can have the organization stored with the key, as
 `<context>:DBA_ORGANIZATION:<vendor>:<project>` (`dba.set.apiKey`'s `organization`,
 `mcp setup --dbaOrganization`). It is stored and deleted with the key of the same project,
 and a project using the `default` key uses the `default` key's organization.
+
+A vendor whose API runs on the user's own machines (`needs_endpoint`: Proxmox VE) has its key
+stored with an endpoint, `<context>:DBA_ENDPOINT:<vendor>:<project>` (JSON, see
+[`lib/endpoints.py`](lib/endpoints.py)): the API's URL and the certificate it is trusted by -
+a CA's certificate (`--dbaTlsCaFile`, `dba.set.apiKey`'s `tls_ca_certificate`), or the
+server's own, pinned by its SHA-256 fingerprint (`--dbaTlsFingerprint`, `tls_fingerprint`),
+or else the system's CAs. The trust is part of the TLS handshake, so the key never reaches a
+server that fails it. The endpoint is stored, deleted and read with the key, like an
+organization. A vendor that implements `Vendor.check_api_key` (Proxmox VE) has a key checked
+against its API before it is stored, and a key it rejects is not stored.
 
 The project is `default` when none is named. A vendor whose API has projects of its own
 (a Hetzner Cloud token belongs to one project) needs a key per project. For the others the

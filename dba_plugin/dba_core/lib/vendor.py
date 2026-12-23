@@ -538,6 +538,19 @@ class Vendor:
       organizations of the vendor, so an organization may be stored with it
       (``self.organization``, which ``create_client`` sends). None stored,
       the vendor works in the key's default organization.
+    * ``needs_endpoint`` - whether its API runs on the user's own machines,
+      so a key is stored with the API's URL and the certificate it is
+      trusted by (``self.endpoint``, :mod:`.endpoints`), which
+      ``create_client`` connects to.
+    * ``endpoint_help`` - for a vendor that ``needs_endpoint``: where the
+      user finds what an interactive setup asks for, as
+      ``{"ca_certificate": ..., "fingerprint": ...}``: the CA certificate
+      file, and where the server shows its certificate's fingerprint.
+    * ``api_key_fields`` - the parts a key is made of, where it has
+      several that a person reads off the vendor's console one by one:
+      ``({"name", "caption", "secret", "default"}, ...)``. An interactive
+      setup asks for each and makes the key with :meth:`join_api_key`.
+      Empty (the default): the key is one value.
     * ``create_settings`` - the settings each type requires and supports,
       checked by :meth:`check_create_settings` with what ``_check_<type>``
       adds, before a create task starts.
@@ -551,12 +564,19 @@ class Vendor:
       order, where the vendor's own console orders them differently.
     * ``settings_groups`` - the dialog sections the vendor words
       differently: ``{group: {"caption", "description"}}``.
+    * ``login_user`` - for a vendor whose VMs take no cloud-init user data:
+      the user their ``ssh_keys`` are installed for, whom node access logs
+      in as to create the admin user.
+    * ``locations_are_hosts`` - whether each location is one host, so that
+      VMs created in different locations run on different hosts.
 
     Args:
         api_key (str): The API key; None for what needs none.
         project (str): The project, None for the default one.
         organization (str): The organization stored with the key, for a
             vendor that ``supports_organization``; None for the default one.
+        endpoint (dict): The endpoint stored with the key, for a vendor that
+            ``needs_endpoint``.
     """
 
     name = ""
@@ -565,6 +585,9 @@ class Vendor:
     native_projects = False
     api_key_help = ""
     supports_organization = False
+    needs_endpoint = False
+    endpoint_help = {}
+    api_key_fields = ()
     # The settings creating each type requires and supports, beyond the
     # common ones, as {object_type: {"required": (...), "supported": (...)}};
     # a type not named requires a name and takes every standardized setting.
@@ -572,16 +595,20 @@ class Vendor:
     settings_fields = {}
     settings_order = {}
     settings_groups = {}
+    login_user = None
+    locations_are_hosts = False
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         project: Optional[str] = None,
         organization: Optional[str] = None,
+        endpoint: Optional[dict] = None,
     ):
         self.api_key = api_key
         self.project = project
         self.organization = organization
+        self.endpoint = endpoint
         self._client = None
 
     # --- What a vendor implements beyond the per-type methods -------------
@@ -591,6 +618,31 @@ class Vendor:
         with ``self.api_key`` (and working in ``self.organization`` where the
         vendor ``supports_organization``). Implemented by every vendor."""
         raise NotImplementedError
+
+    @classmethod
+    def join_api_key(cls, values: dict) -> str:
+        """Makes a key of the values of its ``api_key_fields``, by name.
+
+        Raises:
+            DbaError: A value is missing or not valid.
+        """
+        raise NotImplementedError
+
+    def check_api_key(self):
+        """Asks the vendor's API whether it takes the key, before it is
+        stored. None where the vendor does not check keys (the default): a
+        key it rejects shows at its first use.
+
+        Returns:
+            dict: What the API said of the key, for the user; never the key:
+            ``token`` (the key's id), ``version`` (the API's) and
+            ``privileges`` (``{path: [privilege, ...]}``), each where the
+            API tells it.
+
+        Raises:
+            DbaError: The API rejected the key, or could not be reached.
+        """
+        return None
 
     # --- Shared machinery -------------------------------------------------
 

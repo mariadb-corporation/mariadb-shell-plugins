@@ -55,45 +55,70 @@ def _dba():
     return api_keys, operations, DbaError
 
 
-def check_api_key(vendor_name: str, organization=None, project=None) -> None:
-    """Refuses a vendor, project or organization store_api_key() would
-    refuse, before the key is asked for.
+def check_api_key(
+    vendor_name: str, organization=None, project=None, endpoint=None,
+    tls_ca_certificate=None, tls_fingerprint=None, address_range=None,
+) -> None:
+    """Refuses a vendor, project, organization, endpoint or endpoint option
+    store_api_key() would refuse, before the key is asked for.
 
     Raises:
-        mysqlsh.Error: The dba plugin is missing, the vendor unknown, the
-            project name invalid, or an organization given to a vendor
-            without organizations.
+        mysqlsh.Error: The dba plugin is missing, or one of them is refused
+            (see the dba plugin's ``operations.check_api_key_options``).
     """
     _, operations, DbaError = _dba()
     try:
-        operations.check_api_key_options(vendor_name, organization, project)
-    except DbaError as e:
-        raise mysqlsh.Error(str(e)) from e
-
-
-def store_api_key(vendor_name: str, key: str, project=None, organization=None) -> str:
-    """Stores a vendor's API key for the MCP server, with its organization.
-
-    Returns:
-        str: What was stored, for the user.
-
-    Raises:
-        mysqlsh.Error: The vendor is unknown, the key empty, or an
-            organization given to a vendor without organizations.
-    """
-    api_keys, operations, DbaError = _dba()
-    try:
-        stored = operations.set_api_key(
-            vendor_name, key, project, api_keys.CONTEXT_MCP, organization
+        operations.check_api_key_options(
+            vendor_name, organization, project, endpoint, tls_ca_certificate, tls_fingerprint, address_range
         )
     except DbaError as e:
         raise mysqlsh.Error(str(e)) from e
 
-    return (
+
+def store_api_key(
+    vendor_name: str, key: str, project=None, organization=None, endpoint=None,
+    tls_ca_certificate=None, tls_fingerprint=None, address_range=None,
+) -> str:
+    """Stores a vendor's API key for the MCP server, with its organization
+    or its endpoint. A vendor that checks keys refuses one its API rejects.
+
+    Returns:
+        str: What was stored and what the vendor's API said of the key, for
+        the user.
+
+    Raises:
+        mysqlsh.Error: The vendor is unknown, the key empty or rejected, or
+            an organization or endpoint given where it does not belong.
+    """
+    api_keys, operations, DbaError = _dba()
+    try:
+        stored = operations.set_api_key(
+            vendor_name, key, project, api_keys.CONTEXT_MCP, organization, endpoint,
+            tls_ca_certificate, tls_fingerprint, address_range,
+        )
+    except DbaError as e:
+        raise mysqlsh.Error(f"{e} Nothing was stored.") from e
+
+    text = (
         f"Stored the API key of {stored['vendor']} for project '{stored['project']}'"
         + (f", in organization '{stored['organization']}'" if stored.get("organization") else "")
+        + (f", at {stored['endpoint']}" if stored.get("endpoint") else "")
         + ". A running server uses it from its next call."
     )
+    return text + describe_check(stored.get("checked"))
+
+
+def describe_check(checked) -> str:
+    """What a vendor's API said of a key, as lines for the user."""
+    if not checked:
+        return ""
+    lines = [f"\nThe API took the key {checked.get('token') or ''}".rstrip()
+             + (f" (version {checked['version']})" if checked.get("version") else "") + "."]
+    privileges = checked.get("privileges")
+    if privileges is not None:
+        lines.append("Its privileges:" if privileges else "It has no privileges yet.")
+        lines += [f"  {path}: {', '.join(names) or '-'}" for path, names in privileges.items()]
+    return "\n".join(lines)
 
 
 def delete_api_key(vendor_name: str, project=None) -> str:
@@ -117,8 +142,10 @@ def delete_api_key(vendor_name: str, project=None) -> str:
 
 def describe_api_key(key: dict) -> str:
     """One stored API key, as the menu and --show list it."""
-    return f"{key['vendor']}, project {key['project']}" + (
-        f", organization {key['organization']}" if key.get("organization") else ""
+    return (
+        f"{key['vendor']}, project {key['project']}"
+        + (f", organization {key['organization']}" if key.get("organization") else "")
+        + (f", at {key['endpoint']}" if key.get("endpoint") else "")
     )
 
 
@@ -172,13 +199,21 @@ def allows_billed_objects():
 
 
 def menu_entries() -> list:
-    """The management menu's entries for the API keys, if the plugin is there."""
+    """The management menu's entries for the API keys, if the plugin is there.
+    Deleting one is in the menu's delete step (:func:`delete_entries`), what
+    agents may create in its advanced settings (:func:`advanced_entries`)."""
+    if not is_available():
+        return []
+    return [("Add a deployment vendor", add_api_key)]
+
+
+def advanced_entries() -> list:
+    """The advanced settings' entries, if the plugin is there: what agents
+    may create and delete."""
     if not is_available():
         return []
     allowed = config.get_dba_allow_billed_objects()
     return [
-        ("Add a cloud vendor API key", add_api_key),
-        ("Delete a cloud vendor API key", delete_api_key_prompt),
         (
             "Let agents create and delete only pay-per-use cloud objects at their smallest" if allowed
             else "Let agents create and delete cloud objects with fixed or larger costs too",
@@ -187,8 +222,28 @@ def menu_entries() -> list:
     ]
 
 
+def print_vendors() -> None:
+    """Prints the deployment vendors set up for the MCP server, for the
+    management menu; nothing without the dba plugin."""
+    keys = list_api_keys()
+    if keys is None:
+        return
+    if keys:
+        print("\nDeployment vendors:")
+        for index, key in enumerate(keys, start=1):
+            print(f"  {index}. {describe_api_key(key)}")
+    else:
+        print("\nNo deployment vendors set up yet.")
+
+
+def delete_entries() -> list:
+    """The delete step's entries for the API keys, if the plugin is there."""
+    return [("A deployment vendor", delete_api_key_prompt)] if is_available() else []
+
+
 def add_api_key() -> None:
-    """Prompts for a vendor, a project and the key, and stores it."""
+    """Sets up a deployment vendor - a cloud, an on-premises cluster: prompts
+    for it, where its API is and its key, and stores them."""
     api_keys, operations, _ = _dba()
     listed = operations.list_vendors(context=api_keys.CONTEXT_MCP)
     vendors = [vendor["name"] for vendor in listed]
@@ -196,17 +251,28 @@ def add_api_key() -> None:
         print("\nNo dba vendor plugin is installed.")
         return
 
-    index = prompts.select_or_cancel("Select the cloud vendor", vendors)
+    index = prompts.select_or_cancel("Select the deployment vendor", vendors)
     if index < 0:
         return
 
-    project = prompts.ask("Enter the project the key is for (default: default): ")
+    # Always asked: a second key of the same vendor - another cluster, a
+    # token with other privileges - needs a project of its own, or it
+    # replaces the first.
+    project = prompts.ask(
+        "Enter the project the key is for; keys of one vendor under different projects are kept side by "
+        "side (default: default): "
+    )
+    trust = {}
+    if listed[index]["needs_endpoint"]:
+        trust = _ask_endpoint(vendors[index])
+        if trust is None:
+            return
     try:
-        check_api_key(vendors[index], project=project or None)
+        check_api_key(vendors[index], project=project or None, **trust)
+        key = ask_api_key(vendors[index])
     except mysqlsh.Error as e:
         print(f"{e} Nothing was stored.")
         return
-    key = prompts.password(f"Enter the API key of {vendors[index]}: ")
     if not key:
         print("No API key entered. Nothing was stored.")
         return
@@ -218,18 +284,121 @@ def add_api_key() -> None:
             "(default: the key's default organization): "
         )
 
-    print(store_api_key(vendors[index], key, project or None, organization or None))
+    try:
+        print(store_api_key(vendors[index], key, project or None, organization or None, **trust))
+    except mysqlsh.Error as e:
+        print(e)
+
+
+def vendors_lib():
+    """The dba plugin's vendor registry."""
+    _dba()
+    from dba_plugin.dba_core.lib import vendors
+
+    return vendors
+
+
+def ask_api_key(vendor_name: str) -> str:
+    """Asks for a vendor's API key: as one value, hidden, or part by part
+    where the vendor's key is made of several (``api_key_fields``, such as a
+    Proxmox VE token's user, realm, name and secret), the secret ones hidden.
+
+    Returns:
+        str: The key; empty where none was entered.
+
+    Raises:
+        mysqlsh.Error: The parts do not make a key.
+    """
+    _, _, DbaError = _dba()
+    vendor_cls = vendors_lib().get_vendor(vendor_name)
+    if not vendor_cls.api_key_fields:
+        return prompts.password(f"Enter the API key of {vendor_name}: ")
+    values = {}
+    for field in vendor_cls.api_key_fields:
+        default = field.get("default")
+        message = f"Enter {field['caption']}" + (f" (default: {default})" if default else "") + ": "
+        value = (prompts.password(message) if field.get("secret") else prompts.ask(message)).strip()
+        if not value and not default:
+            return ""
+        values[field["name"]] = value or default
+    try:
+        return vendor_cls.join_api_key(values)
+    except DbaError as e:
+        raise mysqlsh.Error(str(e)) from e
+
+
+def _ask_endpoint(vendor_name: str):
+    """Asks where a vendor's API is, which certificate it is trusted by - a
+    CA certificate file, or the server's own certificate, whose fingerprint
+    is shown to be confirmed - and the fixed addresses its servers may get.
+    None where the user gives up."""
+    _, _, DbaError = _dba()
+    from dba_plugin.dba_core.lib import endpoints
+
+    hints = vendors_lib().get_vendor(vendor_name).endpoint_help
+    url = prompts.ask("Enter the API's URL, such as https://192.0.2.10:8006: ").strip()
+    if not url:
+        print("No URL entered. Nothing was stored.")
+        return None
+    ca_hint = f", such as {hints['ca_certificate']}" if hints.get("ca_certificate") else ""
+    ca_file = prompts.ask(
+        f"Enter the path of the CA certificate the API's certificate is signed by{ca_hint} "
+        "(empty: trust the server's own certificate): "
+    ).strip()
+    try:
+        if ca_file:
+            trust = {"endpoint": url, "tls_ca_certificate": read_certificate_file(ca_file)}
+        else:
+            fingerprint = endpoints.fingerprint_of(endpoints.server_certificate(endpoints.normalize_url(url)))
+            where = f" ({hints['fingerprint']})" if hints.get("fingerprint") else ""
+            print(f"The server's certificate has the SHA-256 fingerprint\n  {fingerprint}\n"
+                  f"Compare it with the one the server shows{where}.")
+            if not prompts.yes_no("Trust this certificate?", default=False):
+                print("Nothing was stored.")
+                return None
+            trust = {"endpoint": url, "tls_fingerprint": fingerprint}
+    except (DbaError, mysqlsh.Error) as e:
+        print(f"{e} Nothing was stored.")
+        return None
+    while True:
+        address_range = prompts.ask(
+            "Enter the fixed IPv4 addresses the servers may get, such as 192.0.2.230-239: a range on your "
+            "network that nothing else uses, outside its DHCP range (empty: servers get theirs by DHCP): "
+        ).strip()
+        if not address_range:
+            return trust
+        try:
+            endpoints.parse_address_range(address_range)
+        except DbaError as e:
+            print(e)
+            continue
+        return {**trust, "address_range": address_range}
+
+
+def read_certificate_file(path: str) -> str:
+    """The text of a PEM certificate file.
+
+    Raises:
+        mysqlsh.Error: It cannot be read.
+    """
+    import os
+
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise mysqlsh.Error(f"Could not read the CA certificate file {path}: {e}.") from e
 
 
 def delete_api_key_prompt() -> None:
     """Prompts for one of the stored API keys and deletes it."""
     keys = list_api_keys() or []
     if not keys:
-        print("\nNo cloud vendor API key is stored.")
+        print("\nNo deployment vendor is set up.")
         return
 
     index = prompts.select_or_cancel(
-        "Select the API key to delete",
+        "Select the deployment vendor to delete",
         [describe_api_key(key) for key in keys],
     )
     if index < 0:

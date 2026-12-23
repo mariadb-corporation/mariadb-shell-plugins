@@ -39,16 +39,20 @@ def list_vendors(feature_set: str = None) -> list:
     Returns:
         One dict per vendor with its name, display_name, feature_sets,
         object_types, api_key_projects (the projects an API key is
-        stored for) and supports_organization; a vendor that supports
-        organizations also has api_key_organizations, the organization
-        stored with each project's key that has one.
+        stored for), supports_organization and needs_endpoint; a vendor
+        that supports organizations also has api_key_organizations, the
+        organization stored with each project's key that has one, and a
+        vendor that needs an endpoint api_key_endpoints, the API URL stored
+        with each project's key.
     """
     return shell_call(lambda: operations.list_vendors(feature_set))
 
 
 @plugin_function("dba.set.apiKey", shell=True, cli=False, web=True)
 def set_api_key(
-    vendor_name: str, key: str, project: str = None, organization: str = None
+    vendor_name: str, key: str, project: str = None, organization: str = None,
+    endpoint: str = None, tls_ca_certificate: str = None, tls_fingerprint: str = None,
+    address_range: str = None,
 ) -> dict:
     """Stores the REST API key of a vendor in the shell's secret store.
 
@@ -65,14 +69,31 @@ def set_api_key(
             works in, for a key that reaches several (MariaDB Cloud's
             X-MDB-Org). Omitted, the key works in its default organization
             and an organization stored before is deleted.
+        endpoint (str): The URL of the API of a vendor on your own machines
+            (needs_endpoint in dba.list.vendors), such as
+            https://192.0.2.10:8006 for Proxmox VE. Stored with the key as
+            GUI:DBA_ENDPOINT:<vendor>:<project>.
+        tls_ca_certificate (str): With endpoint: the PEM certificate of the
+            CA the API's certificate is signed by, such as a Proxmox
+            cluster's /etc/pve/pve-root-ca.pem.
+        tls_fingerprint (str): With endpoint, instead: the SHA-256
+            fingerprint of the API's own certificate, which is pinned.
+            Without either, the system's CAs are trusted.
+        address_range (str): With endpoint: the fixed IPv4 addresses the
+            servers it creates may get, such as 192.0.2.230-239, reserved
+            for them on your network (outside its DHCP range). Without one,
+            servers get their addresses by DHCP.
 
     Returns:
-        The vendor, project and secret store key, and the organization if
-        one was stored. Never the API key.
+        The vendor, project and secret store key, the organization and
+        endpoint if one was stored, and what the vendor's API said of the
+        key where it checks keys. Never the API key.
     """
     return shell_call(
         lambda: operations.set_api_key(
-            vendor_name, key, project, organization=organization
+            vendor_name, key, project, organization=organization, endpoint=endpoint,
+            tls_ca_certificate=tls_ca_certificate, tls_fingerprint=tls_fingerprint,
+            address_range=address_range,
         )
     )
 

@@ -436,16 +436,52 @@ def _menu_entries() -> list:
     """
     entries = [
         ("Add a connection", _add_connection),
-        ("Delete a connection", _delete_connection),
         ("Add an allowed path", _add_path),
-        ("Delete an allowed path", _delete_path),
-        *_extension_groups_menu_entries(),
         *setup_dba.menu_entries(),
     ]
+    if _advanced_entries():
+        entries.append((ADVANCED_LABEL, _advanced_settings))
     if setup_migrator.is_supported():
         entries.append((setup_migrator.menu_label(), setup_migrator.manage))
+    # last before Finish: the step that asks what kind of entry to delete
+    entries.append((DELETE_LABEL, _delete_something))
 
     return entries
+
+
+ADVANCED_LABEL = "Advanced settings"
+DELETE_LABEL = "Delete an entry"
+
+
+def _advanced_entries() -> list:
+    """The advanced settings, as (label, action) pairs: what few setups change."""
+    return [*_extension_groups_menu_entries(), *setup_dba.advanced_entries()]
+
+
+def _submenu(question: str, entries: list) -> None:
+    """A step that picks one of its entries and runs it, then goes back to the menu."""
+    action = prompts.select_action(question, entries, "Back")
+    if action is not None:
+        action()
+
+
+def _advanced_settings() -> None:
+    """The advanced settings step: one setting, then back to the menu."""
+    _submenu("\nWhich setting would you like to change?", _advanced_entries())
+
+
+def _delete_entries() -> list:
+    """What the menu's delete step offers to delete, as (label, action) pairs."""
+    return [
+        ("A connection", _delete_connection),
+        ("An allowed path", _delete_path),
+        *setup_dba.delete_entries(),
+    ]
+
+
+def _delete_something() -> None:
+    """The delete step: what kind of thing to delete, then which one."""
+    _submenu("\nWhat would you like to delete?", _delete_entries())
 
 
 def _menu() -> None:
@@ -458,6 +494,7 @@ def _menu() -> None:
     while True:
         _print_connections()
         _print_paths()
+        setup_dba.print_vendors()
         if setup_migrator.is_supported():
             setup_migrator.print_status()
 

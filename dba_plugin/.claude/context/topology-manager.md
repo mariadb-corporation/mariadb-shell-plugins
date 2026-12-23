@@ -177,7 +177,25 @@ files, commits or PRs.
     reported, never deleted by a plan.
   - SSH keys: a key the project holds (same material) is named, never
     stored twice or deleted; one key listed twice in the design is stored
-    once. Every node gets cloud-init user `dba` (`cloud_config`).
+    once. Every node gets cloud-init user `dba` (`cloud_config`) where the
+    vendor's VMs take `user_data`; otherwise the keys go to the vendor's
+    `login_user` (Proxmox: root), which `NodeProvider.login_user` names, and
+    node access must create `dba` as that user first.
+  - Offer-driven, never by vendor name: a private network only where the
+    vendor creates `networking` and VMs take `networks`, else a `network`
+    entry in `not_applied`; spreading by placement group, or - where
+    `Vendor.locations_are_hosts` (Proxmox) - by giving each new spread node
+    the host (target `locations`, else the vendor's, sorted) with the fewest
+    of them, an existing node keeping its own (every node the plan keeps is
+    counted before the first new one is placed; with no host at all,
+    spreading is a `placement_group` entry in `not_applied`, never a
+    `placement_group` setting); a catalogue group setting
+    that is also a VM field of the vendor (Proxmox `disk_gb`) is passed to
+    each VM.
+  - Proxmox targets are the LAN layout of analysis 7.1: containers on the
+    user's network bridge, no network or firewall objects. The private
+    layout (SDN VXLAN VNet, management node as NAT gateway and jump host)
+    comes with the management node.
   - `apply` re-lists, skips what exists or is gone (safe to repeat), runs a
     step's objects side by side but the changes of one object in turn
     (vendors lock an object while an action runs), then
@@ -257,9 +275,26 @@ files, commits or PRs.
 3. With the engine: install a set's server from `fetch_package` (the
    node's architecture follows from its size), and move the REST Daemon's
    download next to it in phase 6.
+   From a manual Galera install in Proxmox containers (13.2.1 CI package):
+   the package's `mariadbd` sends no systemd notification, so our unit needs
+   `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
+   start, or a node restarted after a crash takes a full state transfer
+   instead of an incremental one; Debian's container template has no `sudo`
+   (use `runuser`).
 4. With the engine: its readers fill `status.build`'s `readings` (members
    with role, state and view, the failover candidates, component states),
    and `ENGINE_SET_SUMMARY` goes.
 5. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.
+6. Planned: an optional performance run (sysbench OLTP) offered after a
+   successful deployment, results kept in the operation history
+   (analysis section 11, phase 5).
+7. Proxmox VE private layout (analysis 7.1), with the management node
+   (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
+   Workbench LXC template, the management node as NAT gateway and jump
+   host; first a live check that an unprivileged container can forward and
+   masquerade (risk 36). Open for review: an opt-in letting that node hold
+   the limited token (risk 38).
+8. Run engine work live on the Proxmox VE cluster first (see the index's
+   gotchas): it costs nothing, unlike Hetzner and UpCloud.

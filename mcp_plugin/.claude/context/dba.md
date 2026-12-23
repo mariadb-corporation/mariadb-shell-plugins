@@ -85,18 +85,40 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`, `--dbaOrganization=<id>` (only
   with `--setDbaApiKey`; MariaDB Cloud's `X-MDB-Org`, stored next to the key,
-  see dba_plugin's context "Organizations"; the menu asks for it after the key
-  when the vendor `list_vendors` lists has `supports_organization`; `--show` and the delete menu
-  print it via `setup_dba.describe_api_key`); the `--gui` tool
-  `dba.set_api_key` takes `organization` too; menu entries "Add/Delete a cloud
-  vendor API key" (after the paths, before the migrator). The key sources reuse
-  `_password_from_stdin` / `_password_from_env` with the option name passed.
-  `--allowDbaBilledObjects=true|false` (a presence action, `_as_bool`;
-  refused in multi-tenant mode and without the dba plugin;
-  `setup_dba.set_allow_billed_objects`) and a menu entry toggling it;
-  `configuration()["dba_allow_billed_objects"]` (None without the plugin).
-  Refused in multi-tenant mode. `configuration()["dba_api_keys"]` lists
-  vendor/project, never keys (None without the plugin).
+  see dba_plugin's context "Organizations"). For a vendor with
+  `needs_endpoint` (Proxmox VE): `--dbaEndpoint=<url>` (required),
+  `--dbaTlsCaFile=<pem>` or `--dbaTlsFingerprint=<sha256>`, and
+  `--dbaAddressRange=<range>` (fixed addresses), each only with
+  `--setDbaApiKey`, the last three only with `--dbaEndpoint`; dba_plugin's
+  `lib/endpoints.py` holds the rules and `operations.check_api_key_options`
+  applies them. `_check_dba_combination` calls
+  `setup_dba.check_api_key` (vendor, project, organization, endpoint and
+  its options) before `_resolve_dba_api_key` reads the key, and the CA file is
+  read before it too, so a wrong value never costs a typed key.
+  `store_api_key` prints what the vendor's API said of the key
+  (`describe_check`: user, version, privileges by path); a rejected key
+  stores nothing. `--show` and the menu list the keys with project,
+  organization and endpoint (`describe_api_key`, `print_vendors`).
+  - The menu (`setup_dba.menu_entries`): "Add a deployment vendor" picks the
+    vendor, always asks the project (a second key of one vendor needs its
+    own), then for an endpoint vendor the URL, the CA file or - left empty -
+    the server's fingerprint to confirm (hints from the vendor's
+    `endpoint_help`), and the address range (`_ask_endpoint`,
+    re-asked until valid, empty = DHCP); then the key, in parts where the
+    vendor has `api_key_fields` (`ask_api_key`, the secret hidden), then the
+    organization where the vendor `supports_organization`. Deleting a key is
+    in the menu's "Delete an entry" step (`delete_entries`), the billed
+    switch in "Advanced settings" (`advanced_entries`).
+  - The `--gui` tool `dba.set_api_key` takes `organization`, `endpoint`,
+    `tls_ca_certificate`, `tls_fingerprint` and `address_range`.
+  - The key sources reuse `_password_from_stdin` / `_password_from_env`
+    with the option name passed.
+  - `--allowDbaBilledObjects=true|false` (a presence action, `_as_bool`;
+    refused in multi-tenant mode and without the dba plugin;
+    `setup_dba.set_allow_billed_objects`);
+    `configuration()["dba_allow_billed_objects"]` (None without the plugin).
+    `configuration()["dba_api_keys"]` lists vendor/project, never keys (None
+    without the plugin).
 - **Task tools** (`lib/task_functions.py`): `task.get(task_id, since, wait_ms)`,
   `task.list(task_type)`, `task.cancel(task_id)`, registered in
   `build_mcp_server` once, when a registered tool starts tasks: each such

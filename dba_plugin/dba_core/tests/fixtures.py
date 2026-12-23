@@ -115,6 +115,20 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(skip)
 
 
+# A CA certificate made for the tests; its key was thrown away.
+TEST_CA_PEM = """-----BEGIN CERTIFICATE-----
+MIIBcjCCARigAwIBAgIUN9dfmmoJ6TcdbLCFDo/+P5V+kqgwCgYIKoZIzj0EAwIw
+FjEUMBIGA1UEAwwLZGJhIHRlc3QgQ0EwIBcNMjYxMjIzMTYzODIwWhgPMjEyNjEx
+MjkxNjM4MjBaMBYxFDASBgNVBAMMC2RiYSB0ZXN0IENBMFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEhMedd6ZTMyQfglRvRG+qny/FRUarIA2Id25c4pCvBam/xH5e
+BUfz6d8heBaJy/sitPyLg5CVGTN/5P4+a2rqq6NCMEAwHQYDVR0OBBYEFCNTT6xw
+iRnTgoGq45z/04zJ4+4EMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIE
+MAoGCCqGSM49BAMCA0gAMEUCIDSym9HooXWU1uoX9859g3stqrKrtUnPo0L809+d
+k1U1AiEAtA64h+2vIrmnVnNTV2F9zsXQXiK4UO14VOq70wrYlvg=
+-----END CERTIFICATE-----
+"""
+
+
 class MockApi:
     """A vendor API in the test process.
 

@@ -563,6 +563,74 @@ Consequences for this work:
   both vendors, matching the container base; availability at UpCloud is to
   be verified.
 
+### 7.1 Proxmox VE
+
+A Proxmox VE cluster is the user's own hardware, reached through its API
+with a token whose rights are limited to one resource pool (the vendor's
+README lists the grants). Its nodes are unprivileged LXC system containers
+from Proxmox's Debian 13 template: whole Debian systems with systemd,
+reached over SSH, so the install of 7 applies unchanged. VMs follow as a
+second kind of the same object type. Why containers first, and the tests
+behind it (Galera in unprivileged containers, a benchmark against a VM), are
+in the vendor's README. A cluster offers two layouts, a setting of the
+target, like the strict variant above.
+
+**LAN layout (built first).** Every node is on the bridge of the user's
+network (`vmbr0`) and has an address there: by DHCP, or a fixed one from
+the range stored with the API key (`--dbaAddressRange`), with the bridge's
+prefix and gateway. The user's machine reaches every node directly. Nodes
+fetch OS packages through the LAN's router. Cluster traffic crosses the LAN;
+nothing but the LAN's own firewall restricts it. This suits a homelab, and
+it is what the provisioner supports first.
+
+**Private layout (with the management node, 16).** Closer to how a
+cluster is run for real: only the management node is on the user's
+network, and everything it drives sits on a network inside the cluster.
+
+- **The network.** A Proxmox SDN zone of type VXLAN spanning the cluster's
+  nodes, with one VNet and one IPv4 subnet, such as `10.240.0.0/24`. A
+  zone of type Simple is not enough: it connects guests on the same node
+  only, and a Galera cluster spreads its nodes over hosts. A VXLAN zone has
+  no DHCP and no route out, so the plugin gives every node a fixed address
+  from the subnet (the same code as the LAN range), and the guests' MTU is
+  set to the zone's (VXLAN adds 50 bytes: 1450 on a 1500 network). One
+  VNet serves every deployment on the cluster; a VNet per deployment, for
+  isolation between them, is a later option.
+- **Created once, by an administrator.** Creating a zone, a VNet and a
+  subnet and applying them (`PUT /cluster/sdn`) needs `SDN.Allocate` and
+  `Sys.Modify`, beyond the limited token. As with the pool and the
+  templates, a setup step with the administrator's token creates them, and
+  the limited token gets `SDN.Use` on `/sdn/zones/<zone>/<vnet>`.
+- **The management node is the gateway.** Its container has two network
+  devices: one on the LAN bridge, with an address from the LAN range, and
+  one on the VNet holding the subnet's gateway address. It forwards and
+  masquerades the database nodes' traffic out (nftables), so they can
+  fetch OS packages, and nothing on the LAN can route in. It is the jump
+  host for SSH (the tunnel code already forwards connections), and SQL
+  clients on the user's machine reach the servers through a tunnel over
+  it. Whether forwarding and nftables work in an unprivileged container is
+  to be checked in a live run; a privileged gateway container, or a small
+  VM, is the fallback.
+- **The Workbench template.** The management node starts from an LXC
+  template we publish: Debian 13 with the Workbench and the management
+  services of 16 installed, ready to be configured. An administrator
+  downloads it into each node's template storage through the API
+  (`download-url`, which needs `Datastore.AllocateTemplate`), next to
+  Proxmox's Debian template. The plugin on the user's machine creates the
+  management node from it like any other node, then gives it the project
+  file and its own SSH key (16.4).
+- **Who holds the API key (open, for review).** 16.4 keeps every vendor
+  API key on the user's machine, so the Workbench cannot create or delete
+  nodes. On Proxmox the API is inside the user's network and the token is
+  limited to one pool, so the target may allow the management node to hold
+  the limited token as well, and the Workbench then runs everything,
+  including scaling. Proposal: an opt-in target setting, off by default,
+  so the rule of 16.4 stays the default everywhere.
+- **Fault domains.** The management node runs on one host. Losing it
+  loses the gateway and the jump host, not the database: replication and
+  Galera traffic stay on the VNet. With three hosts and three database
+  nodes, `garbd` has no host of its own and is not placed (16.2).
+
 ## 8. REST Daemon and nginx
 
 Facts from the daemon's code:
@@ -720,6 +788,19 @@ of the community sandbox packages of 6.5.
   (`s3BucketName`, `s3EndpointOverride`, and so on), run from a replica.
   S3 support is documented in the shell but listed there as unverified, so
   it needs a test against an S3-compatible endpoint.
+- **Performance runs (planned).** After a successful deployment, the user
+  may start an optional benchmark of a database set, so a new topology
+  comes with numbers for its own hardware, vendor and sizes. A run uses
+  `sysbench` (Debian's package; the server packages do not ship it) with its
+  OLTP workloads (read-only, read-write, write-only), sized from the set's
+  nodes: tables that fit the buffer pool, and client threads about twice
+  the node's cores so a node is fully loaded. It runs in its own schema
+  through a temporary account, both dropped afterwards, and is refused on a
+  set that holds data unless the user confirms. The results (transactions
+  per second and 95th-percentile latency per workload, with the sizes and
+  settings used) are kept in the topology's operation history, so runs on
+  different targets or sizes can be compared. It is offered as an action
+  of the deployment, not run by the deploy itself.
 
 ## 12. Prerequisites in other repositories
 
@@ -773,6 +854,9 @@ of the community sandbox packages of 6.5.
 | 33 | Enterprise Server packages may not exist for Debian 13 or for every version and architecture | Verify before phase 6b; the per-source description allows another OS image for `enterprise` sets if needed (9.4) |
 | 34 | Rules about who may do what get written into the tools, and a central host with stricter rules then needs a fork | One policy check on every tool call, with a permissive default here (17.2) |
 | 35 | Deployment records and history are tied to files next to the project file, which a central host for several users cannot share | A small storage interface, file-backed here (17.3) |
+| 36 | In the Proxmox private layout the database nodes reach OS packages only through the management node, and forwarding with nftables in an unprivileged container is untested (7.1) | Live run before building it; a privileged gateway container or a small VM as the fallback |
+| 37 | The Proxmox management node is a single gateway and jump host (7.1) | Accepted: losing it stops administration and package access, not the database; it is rebuilt from its template |
+| 38 | Letting the Proxmox management node hold the limited API token (7.1) breaks the rule that no vendor key leaves the user's machine (16.4) | An opt-in target setting, off by default; the token is limited to one pool |
 
 ## 14. Phases
 
@@ -796,11 +880,15 @@ of the community sandbox packages of 6.5.
    on the surviving nodes without a full recovery.
    With `garbd` shipped (12), the management node with `garbd` only, and
    two-node Galera sets.
-5. Both topologies on VMs through the same engine; rolling upgrade; S3 backup.
+5. Both topologies on VMs through the same engine, and on Proxmox VE in the
+   LAN layout (7.1); rolling upgrade; S3 backup; the optional performance
+   run after a deployment (11).
 6. REST Daemon and nginx on both targets.
 6c. Management node (16) on both targets: the monitoring agent on every
    node, the collector, Prometheus and Grafana on the management node, then
-   the Workbench as its management UI. Can run alongside phase 6.
+   the Workbench as its management UI. On Proxmox VE, the private layout
+   (7.1) with it: the SDN setup step, the Workbench template and the
+   management node as gateway. Can run alongside phase 6.
 6b. Commercial components: the download key, Enterprise Server packages
    (9.4) and MaxScale on both targets,
    then the Raft-based Galera cluster after its own analysis. MaxScale is
@@ -1033,7 +1121,7 @@ charts, and the shell, all next to the deployment, in the browser.
   agent's collectors and rate). The management node gets its own SSH key,
   added to the nodes by the engine, and the project file. It runs every
   action except those that create or delete VMs, which stay with the user's
-  machine; `dba.change_deployment` refuses them there with a message saying
+  machine (on Proxmox VE a target may opt out of this, 7.1); `dba.change_deployment` refuses them there with a message saying
   so. No vendor API key and no download key leaves the user's machine. The
   rule is a policy of that node (17.2), not code in the tools.
 - **Open: upgrades from the management node.** An upgrade needs the new

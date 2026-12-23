@@ -146,14 +146,16 @@ A target holds only what differs per place.
 
 | Key | Value | Vendors |
 |---|---|---|
-| `vendor` | A vendor name from `dba.list_vendors`: `container`, `hetzner`, `upcloud`, `mariadb_cloud` | all |
-| `project` | The vendor project whose API key is used | cloud, `mariadb_cloud` |
+| `vendor` | A vendor name from `dba.list_vendors`: `container`, `hetzner`, `upcloud`, `proxmox`, `mariadb_cloud` | all |
+| `project` | The vendor project whose API key is used | cloud, `proxmox`, `mariadb_cloud` |
 | `location` | The vendor's location | cloud |
 | `network` | The private range, as a CIDR | cloud |
 | `ssh_sources` | Addresses or ranges allowed to reach SSH and 443 | cloud |
-| `groups.<group>.size` | The vendor's VM size | cloud |
+| `locations` | The cluster's hosts the set's nodes and the management node are spread over: each new node goes to the one with the fewest, the first listed on a tie; every online host without it (A 7.1) | `proxmox` |
+| `groups.<group>.size` | The vendor's VM size; on `proxmox` cores and memory, such as `2c-4g` | cloud, `proxmox` |
 | `groups.<group>.volume` | Data volume size; without it the data lives on the VM's disk | cloud |
-| `groups.<group>.count` | Overrides the design's count for this target, for example fewer nodes on a laptop | container, cloud |
+| `groups.<group>.disk_gb` | Each node's disk in GB, its data included | `proxmox` |
+| `groups.<group>.count` | Overrides the design's count for this target, for example fewer nodes on a laptop | container, cloud, `proxmox` |
 | `publish.<component>` | A host port to publish, for example `{"nginx": 8443, "mariadb": 13306}` | container |
 | `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
 | `service` | The name of an existing managed service | `mariadb_cloud` |
@@ -652,6 +654,7 @@ class NodeProvider:
     def nodes(self) -> list[Node]: ...
     def resources(self) -> dict[str, list[dict]]: ...
     def destroy(self, task, *, keep_volumes: bool = True) -> None: ...
+    def login_user(self) -> str: ...                # "dba", or the vendor's login_user without cloud-init
     def access(self, node: Node) -> NodeAccess: ...
 ```
 
@@ -664,8 +667,18 @@ class NodeProvider:
   `firewall_rules` taking a firewall's rules; volumes that outlive a VM
   need a VM setting `volumes`. `placement_group`, `firewall_rules` and
   `volumes` are standardized VM settings (`settings_fields`); a vendor
-  offers one by listing it in `create_settings`. What a vendor lacks is
-  reported in the plan's `not_applied`.
+  offers one by listing it in `create_settings`. A vendor whose locations
+  are hosts (`Vendor.locations_are_hosts`, as on Proxmox VE) spreads
+  without placement groups: each new node of those groups gets the location
+  among the target's `locations` (or the vendor's) holding the fewest of
+  them, and a node keeps the one it has. A private network needs the type `networking` and
+  a VM setting `networks`; cloud-init needs a VM setting `user_data`, and
+  without it the design's keys are installed for the vendor's
+  `login_user`, as whom node access creates the admin user
+  (`NodeProvider.login_user`). A group setting of the catalogue that is
+  also a VM setting of the vendor, such as Proxmox's `disk_gb`, is passed
+  to each VM. What a vendor lacks is reported in the plan's
+  `not_applied`.
 - A deployment on a cloud vendor is a private network `<topology>-<target>`
   over the target's `network`; a firewall of that name letting TCP 22 and
   443 in from `ssh_sources` and everything from the private range; a

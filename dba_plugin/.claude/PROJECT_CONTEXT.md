@@ -6,7 +6,7 @@
 and Galera Cluster deployments on cloud vendors. It is a shell **plugin group**
 (a folder without `init.py`; the shell loads its subfolders as plugins):
 `dba_core/` creates `dba` / `dba.vendor` and holds the library, and each vendor
-is its own member plugin `vendor_<name>/` (`hetzner`, `upcloud`,
+is its own member plugin `vendor_<name>/` (`hetzner`, `upcloud`, `proxmox`,
 `mariadb_cloud`), adding `dba.vendor.<name>` and implementing the interface in
 `dba_core/lib/vendor.py`. Paths below are relative to `dba_core/` unless they
 name a vendor folder. The MCP plugin serves the functions as the `dba` group
@@ -20,7 +20,7 @@ both the GUI and agents (see the context file below).
 
 | File | Covers |
 |---|---|
-| [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys and organizations, the plugin group, the vendor tasks, MariaDB Cloud specifics; what is built and verified live, and how the tests run |
+| [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys, organizations and endpoints, the plugin group, the vendor tasks, Proxmox VE and MariaDB Cloud specifics; what is built and verified live, and how the tests run |
 | [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's); what is built and what comes next |
 
 ## Files that matter
@@ -36,6 +36,8 @@ both the GUI and agents (see the context file below).
 - `lib/server_packages.py`: the published MariaDB server packages, for the
   sandbox (this machine) and the topology's Linux nodes; the index
   `lib/sandbox_server_versions.json` beside it.
+- `lib/endpoints.py`: a self-hosted API's URL, TLS trust and fixed
+  address range, stored with its key.
 - `lib/api_keys.py`, `lib/vendors.py` (discovery of the group's `vendor_*`),
   `lib/rest_client.py`, `functions.py`, `init.py`.
 - `run_tests.py`, `tests/fixtures.py` (`MockApi`, `mock_api`, `--live`,
@@ -60,11 +62,33 @@ both the GUI and agents (see the context file below).
    create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
    on an account with a payment method); how Galera is sized on a tier that
    offers it.
-6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
+6. A Proxmox VE `--live` / `--deploy-free` suite in `run_tests.py` that
+   reads the stored MCP keys, as MariaDB Cloud's does (see the gotcha
+   below); until then live runs are scripts.
+7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
 
 ## Gotchas / things not to repeat
+
+- **Live runs go to the user's Proxmox VE cluster first** (user decision):
+  it is the user's own hardware, so runs cost nothing, unlike Hetzner and
+  UpCloud. Use it whenever a change needs a live check (vendor, provisioner,
+  later the engine). Its tokens are stored with `mcp setup` under vendor
+  `proxmox`: project `default` (the limited token, pool `dba`, with the
+  fixed address range), `status` (read-only) and `admin` (setup tasks only:
+  pools, roles, grants, templates, SDN). On a machine where
+  `api_keys.list_api_keys(api_keys.CONTEXT_MCP)` lists no `proxmox` keys,
+  ask the user to store them there (`mariadb-shell -- mcp setup`, "Add a
+  deployment vendor", or `--setDbaApiKey=proxmox --dbaProject=<project>
+  --dbaEndpoint=<url> --dbaTlsFingerprint=<sha256> [--dbaAddressRange=<range>]
+  --dbaApiKeyStdin`); never ask for the secret itself. The tests' shell has
+  its own secret store, so a live run is a script run with
+  `mariadb-shell --py -f` that opens the vendor from
+  `api_keys.read_credentials("proxmox", <project>, api_keys.CONTEXT_MCP,
+  with_endpoint=True)` and goes through `operations` or `NodeProvider`.
+  Create guests only in the pool, delete them afterwards, and ask before
+  changing the cluster itself (roles, grants, storage, SDN, templates).
 
 - Live and deploy runs against MariaDB Cloud: ASK THE USER FIRST, so they can
   set the organizations. The user stores key + org with `mcp setup
