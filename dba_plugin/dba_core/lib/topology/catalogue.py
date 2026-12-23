@@ -149,6 +149,22 @@ _CLOUD_GROUP_SETTINGS = {
                     minimum=1),
 }
 
+# A target on Proxmox VE (topology-manager-analysis.md, section 7.1, the LAN
+# layout): its nodes are system containers on the cluster's hosts, on the
+# user's network, with no private network and no firewall of their own.
+_PROXMOX_SETTINGS = {
+    "project": _PROJECT,
+    "locations": field("Hosts", "The cluster's nodes (hosts) the database and management nodes are spread "
+                       "over - a new node goes to the one with the fewest; every online host without "
+                       "them.", sf.LIST, min_length=1),
+}
+_PROXMOX_GROUP_SETTINGS = {
+    "count": _COUNT,
+    "size": field("Size", "Cores and memory, such as 2c-4g.", min_length=1, required=True),
+    "disk_gb": field("Disk", "The size of each node's disk in GB, its data included.", sf.INTEGER,
+                     minimum=2),
+}
+
 # The vendors a target can name. Each has the fields of the target's own
 # settings and of its groups.<group> entries - a field with ``required`` is
 # one the target cannot be deployed without - whether its nodes need a
@@ -171,6 +187,8 @@ VENDORS = {
                 "managed": False, "image": "debian-13"},
     "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "Debian GNU/Linux 13 (Trixie)"},
+    "proxmox": {"settings": _PROXMOX_SETTINGS, "group_settings": _PROXMOX_GROUP_SETTINGS, "ssh_key": True,
+                "managed": False, "image": "debian-13-standard"},
     VENDOR_MARIADB_CLOUD: {
         "settings": {
             "project": _PROJECT,

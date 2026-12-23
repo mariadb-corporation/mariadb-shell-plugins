@@ -257,9 +257,28 @@ files, commits or PRs.
 3. With the engine: install a set's server from `fetch_package` (the
    node's architecture follows from its size), and move the REST Daemon's
    download next to it in phase 6.
+   Found in a live Galera run on Proxmox LXC (2026-12-23, 13.2.1 CI package):
+   the package's `mariadbd` sends no systemd notification, so our unit needs
+   `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
+   start, or a node restarted after a crash takes a full state transfer
+   instead of an incremental one; Debian's container template has no `sudo`
+   (use `runuser`).
 4. With the engine: its readers fill `status.build`'s `readings` (members
    with role, state and view, the failover candidates, component states),
    and `ENGINE_SET_SUMMARY` goes.
 5. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.
+6. Planned: an optional performance run (sysbench OLTP) offered after a
+   successful deployment, results kept in the operation history
+   (analysis section 11, phase 5).
+7. Proxmox VE (analysis 7.1): the LAN layout is wired into the
+   provisioner (catalogue entry `proxmox`; no network, firewall or
+   cloud-init; `Vendor.login_user` "root" and `NodeProvider.login_user` for
+   node access, which must create the admin user `dba` first; spreading by
+   location through `Vendor.locations_are_hosts`; live-run 2026-12-23: three
+   nodes on pve1-3, a second plan empty, destroy clean). The private layout comes with the management node (phase
+   6c): an SDN VXLAN VNet set up once by an administrator, the Workbench
+   LXC template, the management node as NAT gateway and jump host; first a
+   live check that an unprivileged container can forward and masquerade.
+   Open for review: an opt-in letting that node hold the limited token.
