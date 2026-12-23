@@ -21,6 +21,7 @@ memory (:mod:`..fake_cloud`)."""
 import pytest
 
 from dba_plugin.dba_core.lib import provider as provider_lib
+from dba_plugin.dba_core.lib.access.ssh import SshAccess
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.provider import NodeProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -532,10 +533,18 @@ def test_the_resources_are_grouped_by_type_with_their_node():
     assert resources["networking"][0]["node"] is None
 
 
-def test_node_access_comes_later():
+def test_node_access_is_ssh_as_the_admin_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "id_test").write_text("private")
+    (tmp_path / ".ssh" / "id_test.pub").write_text(ssh_key() + " anna@laptop\n")
     provider = deployed(fake_vendor())
-    with pytest.raises(NotOffered, match="needs commands and file copy over SSH"):
-        provider.access(provider.nodes()[0])
+    node = provider.nodes()[0]
+    access = provider.access(node, public_keys=[ssh_key()], host_key="SHA256:kept")
+    assert isinstance(access, SshAccess)
+    assert (access.user, access.address, access.host_key) == ("dba", node["public_address"], "SHA256:kept")
+    assert access.key_file == str(tmp_path / ".ssh" / "id_test")
+    assert access.bootstrap_user is None, "cloud-init creates the admin user"
 
 
 def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():

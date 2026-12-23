@@ -61,6 +61,7 @@ from typing import Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeAccess
+from dba_plugin.dba_core.lib.access.ssh import SshAccess, find_key_file
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -420,16 +421,32 @@ class NodeProvider:
             return ADMIN_USER
         return self.vendor.login_user or ADMIN_USER
 
-    def access(self, node: Node) -> NodeAccess:
-        """Node access to a node, as the admin user (:data:`ADMIN_USER`).
-        Comes with ``SshAccess`` (contract section 11, item 2), once the
-        shell runs commands and copies files over SSH.
+    def access(self, node: Node, *, public_keys=(), host_key: Optional[str] = None,
+               jump: Optional[dict] = None) -> NodeAccess:
+        """Node access to a node over SSH, as the admin user
+        (:data:`ADMIN_USER`). The session opens at the first call.
+
+        Args:
+            node (Node): The node.
+            public_keys (list): The design's public keys: the private key of
+                one of them in ``~/.ssh`` logs in, else the SSH agent's keys;
+                on a vendor whose VMs take no cloud-init user data they are
+                the admin user's when node access creates it, logged in as
+                the vendor's ``login_user``.
+            host_key (str): The node's host key as the deployment record
+                keeps it; accepted on first contact without one, and then
+                answered by the access's ``host_key`` (``host_key_is_new``)
+                for the record.
+            jump (dict): A jump host to connect through: ``host``, and
+                optionally ``port``, ``user``, ``key_file`` and ``host_key``.
 
         Raises:
-            NotOffered: Always, in this version.
+            NodeUnreachable: The node has no address yet.
         """
-        raise NotOffered(f"Reaching the node `{node['name']}` is not available in this version yet: it "
-                         "needs commands and file copy over SSH in the shell.")
+        login_user = self.login_user()
+        return SshAccess(node, user=ADMIN_USER, host_key=host_key, key_file=find_key_file(public_keys),
+                         jump=jump, bootstrap_user=None if login_user == ADMIN_USER else login_user,
+                         public_keys=public_keys)
 
     # --- The plan -----------------------------------------------------------------------
 

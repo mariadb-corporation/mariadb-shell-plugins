@@ -1005,7 +1005,7 @@ def newest_series(platforms=LINUX_PLATFORMS) -> Optional[str]:
     return ".".join(releases[-1].split(".")[:2]) if releases else None
 
 
-def _file_sha256(path: str) -> str:
+def file_sha256(path: str) -> str:
     """The SHA-256 of a file, read in blocks."""
     digest = hashlib.sha256()
     with open(path, "rb") as package_file:
@@ -1047,7 +1047,7 @@ def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:
                           or f"mariadb-{version}.tar.gz")
 
     if os.path.isfile(target):
-        if _file_sha256(target) == expected:
+        if file_sha256(target) == expected:
             return target
         log(f"the kept MariaDB {version} package for {for_platform} no longer matches its checksum; "
             "fetching it again")
