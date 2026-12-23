@@ -41,7 +41,9 @@ both the GUI and agents (see the context file below).
 - `lib/api_keys.py`, `lib/vendors.py` (discovery of the group's `vendor_*`),
   `lib/rest_client.py`, `functions.py`, `init.py`.
 - `run_tests.py`, `tests/fixtures.py` (`MockApi`, `mock_api`, `--live`,
-  `--deploy-free`, `--deploy`, `env_api_key` for `DBA_TEST_<VENDOR>_API_KEY`,
+  `--deploy-free`, `--deploy`, `--ssh` (node access against sshd
+  containers on the local docker), `--proxmox` (on an LXC of the stored
+  proxmox key), `env_api_key` for `DBA_TEST_<VENDOR>_API_KEY`,
   `env_credentials(vendor, kind)` for a kind's key + org),
   `tests/unit/test_core.py`.
 - `../vendor_<name>/vendor.py`, `plugin.json` + `tests/unit/test_<name>.py`.
@@ -131,6 +133,11 @@ both the GUI and agents (see the context file below).
   check from a node at another vendor before suspecting the firewall. UpCloud
   templates refuse root logins: log in as the cloud-init user `dba`. An
   UpCloud firewall rule change takes 10-30 s to apply.
+- Live SSH tests: never commit keys (the tests make a throwaway key per
+  run); clean up docker objects only by the run's `dba_test_ssh=<run>`
+  label. A sshd container needs `--cgroupns=host -v
+  /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock` for
+  systemd on colima, and has no D-Bus: `systemctl show` only as root.
 - Docstrings are parsed: a line ending in `:` is a section header (also inside
   Args), and every parameter must be documented.
 - Through the shell global a `mysqlsh.Error` arrives as itself (older shells: as

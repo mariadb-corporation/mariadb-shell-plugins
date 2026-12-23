@@ -596,7 +596,16 @@ class NodeAccess:
     def get_file(self, path: str, *, component: str | None = None) -> bytes: ...
     def service(self, component: str, action: str) -> str: ...   # start, stop, restart, kill, status
     def logs(self, component: str, *, lines: int = 200) -> str: ...
+    def start(self, argv: list[str], *, stdin: bytes | None = None,
+              env: dict | None = None, component: str | None = None,
+              as_root: bool = False, on_output=None) -> RunningCommand: ...
+    def put_local_file(self, local_path: str, path: str, *, mode: int = 0o600,
+                       owner: str | None = None, component: str | None = None,
+                       exclusive: bool = False, on_progress=None) -> Transfer: ...
     def close(self) -> None: ...
+
+class RunningCommand:   # write, close_stdin, read_new, poll, wait(timeout), cancel
+class Transfer:         # poll, wait(timeout), cancel
 ```
 
 - `argv` is a list and is never passed through a shell. Secrets go in
@@ -618,6 +627,22 @@ class NodeAccess:
   answers, and a call that was not expected fails the test. Standing
   answers (`stub`) serve what the engine polls; a test probing several
   nodes gives each its own `FakeAccess`.
+- Long work shows its progress and can be cancelled: `start` answers a
+  running command whose output reaches `on_output` (or `read_new`) as it
+  comes, and whose `poll` tells whether it runs, how it ended and the
+  seconds since its last output (`last_output_at`); `put_local_file`
+  copies a local file - a server package - with `on_progress(done,
+  total)`, whole or not at all. Both are cancelled with `cancel`, which a
+  task's canceller calls.
+- `SshAccess` (VMs) logs in as the admin user `dba` with the private key of
+  one of the design's keys, or the SSH agent's, and runs `as_root` commands
+  through `sudo -n`. A node's host key is kept in the deployment record and
+  required; the first contact accepts it and hands it back to be kept.
+  Where a vendor's VMs take no cloud-init user data (Proxmox VE), a login
+  refused to `dba` logs in as the vendor's login user and creates `dba`
+  with the design's keys and sudo. A file the admin user may not write is
+  staged in its work folder and moved into place by root with its mode and
+  owner. Components are systemd units `dba-<component>.service`.
 
 ### 9.2 Provisioner
 
@@ -865,15 +890,21 @@ Proposal: a lock file on one node of the deployment, with an expiry.
   answers, in this order of groups: the group hosting `monitoring`, then
   the groups of the first set. On containers it is a file in the store,
   since a container deployment belongs to one machine.
-- **How.** Created with `put_file(..., exclusive=True)`, so two callers
-  cannot both succeed; released by its holder with `run(["rm", ...])`. An
-  expired lock is not removed to be taken over, since a second caller's
-  `rm` would remove the first one's new lock: it is renamed aside with
-  `run(["mv", "-T", ...])` to a name of the caller's own, which only one
-  caller can do, and the caller that did checks that what it moved is the
-  expired lock it read before it creates its own. A renewal reads the lock
-  first and writes it only while it still names this task. It holds
-  `{"holder", "kind", "action", "task_id", "started", "expires"}`;
+- **How** (`lib/lock_file.py`, the store's lock follows the same code).
+  Over SFTP, as the admin user, in its folder `/var/lib/mariadb-dba`. The
+  holder writes the lock whole under a name of its own,
+  `lock.<token>`, and hard links it to `lock`, which fails where a lock is
+  there, so two callers cannot both succeed. An expired lock is not
+  removed to be taken over, since a second caller's removal would remove
+  the first one's new lock: it is renamed aside to a name of the caller's
+  own, which only one caller can do, and the caller checks that what it
+  moved is the expired lock it read, links it back where it is not, and
+  removes the former holder's name. A renewal writes in place under the
+  holder's own name (no truncation, padded to the old length): after a
+  takeover that is the file moved aside, so it never writes over the new
+  lock. A release marks the lock released in place and leaves it; the next
+  lock replaces it. It holds
+  `{"token", "holder", "kind", "action", "task_id", "started", "expires"}`;
   `holder` is the user and machine name.
 - **Expiry.** 15 minutes, renewed by the task at every stage. An expired
   lock is taken over and the takeover is written to the history. This is
@@ -954,9 +985,8 @@ the tests:
 8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
    can use them (A 2).
 
-Built so far: items 1, 3, 4, 5 and 8; of item 2 `NodeAccess` and
-`FakeAccess`; and items 6 and 7 on a target whose nodes the provisioner creates
-(Hetzner and UpCloud):
+Built so far: items 1, 2, 3, 4, 5 and 8; and items 6 and 7 on a target
+whose nodes the provisioner creates (Hetzner and UpCloud):
 
 - `NodeProvider` with the vendor additions it needs (Hetzner placement
   groups and firewall rule updates, UpCloud server groups, a VM's own
@@ -974,14 +1004,24 @@ Built so far: items 1, 3, 4, 5 and 8; of item 2 `NodeAccess` and
   then removes the file's entry and the record. A first deploy takes the id
   of objects the target's labels carry already, so kept volumes are reused.
 - The lock is the store's (section 9.4), so it locks out this machine's
-  operations; the lock on a node of section 10.2 comes with node access.
+  operations. The lock on a node of section 10.2 is built (`NodeLock`,
+  the same protocol over SFTP, tested with two shell processes racing on
+  a real node); the engine will choose it in place of the store's.
 - `NodeAccess` (`access/base.py`) checks what every implementation is given
   (a command is a list of strings, paths are absolute, a status is a
   component state) and refuses what an implementation does not list in its
   `capabilities` with `NotOffered`. `FakeAccess` (`access/fake.py`) answers
   the calls a test scripted, in order; a call not scripted fails the test,
-  also where the code under test caught the error. `NodeProvider.access`
-  refuses until `SshAccess` exists.
+  also where the code under test caught the error. Long work streams:
+  `start` and `put_local_file` report progress and can be cancelled.
+  `NodeProvider.access` answers `SshAccess` (section 9.1), tested against
+  sshd containers and a jump host (`run_tests.py --ssh`).
+- The VM install step's stages (`lib/vm_install.py`): the server package
+  copied to a node with progress and checked, unpacked to a versioned
+  folder, the state transfer tools installed from Debian, the service user
+  and the `mariadbd` systemd unit; each stage skips what is done. The
+  engine calls them; tested with a real package whose unit starts the
+  server.
 - The server downloader and its index moved from `mcp_plugin` to
   `dba_core/lib/server_packages.py`; the sandbox tools call it there. It
   answers for any platform key, not only this machine's: `create` writes the

@@ -148,37 +148,92 @@ files, commits or PRs.
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
   `options.offered_actions(kind, vendor)`, the same `change_deployment`
   refuses with. `not_deployed` shares the answer skeleton `_answer`.
-- **Lock** (`Store.get/take/update/release_lock`, contract 10.2): the file
-  store keeps `locks/<id>.lock` next to its records, `token`-owned, 15
-  minutes, `break_lock` takes it over. It locks this machine only, also
-  between shell processes: `_create_exclusively` writes the lock aside and
-  hard-links it into place (never seen half written), and an expired or
-  broken lock is moved aside by `_remove_if_unchanged` (rename, compare
-  with what was read, link back if not) before it is replaced. Renewal
-  (`update_lock`) and release rewrite the lock in place in the file read
-  (`_rewrite_lock`, padded with spaces to the old length): a takeover moves
-  that file aside first, so a renewal never writes over a new lock. A
-  release marks the lock `"released": true` (expired) and leaves the file:
-  `lock_released` is the one test, so `get_lock` reads it as no lock and
-  `take_lock` replaces it without reporting a takeover, whatever its expiry
-  says (a clock moved back); removing it would open a moment without the file in which a
-  takeover's lock is lost. `LOCK_HELD_HINT` is the one "wait or
-  `break_lock`" text. `FileStore` writes are serialised in-process
-  (`_guard`). The node lock (10.2: `put_file(exclusive=True)`, takeover by
-  renaming aside with `mv -T`) comes with `SshAccess`; it needs the same
-  in-place renewal and release over SSH (or a version check).
+- **Lock** (`Store.get/take/update/release_lock`, contract 10.2): one
+  protocol in `lib/lock_file.py` (`LockFile` over `Files`: create, read,
+  link, rename, overwrite, remove; `LocalFiles` here, `SftpFiles` on a
+  node), so the store's lock and the node lock are the same code. The
+  holder keeps a name of its own, `<path>.<token>` (tokens checked: letters,
+  digits, `-`, `_`): the lock is written whole under it and hard-linked to
+  the lock's path (fails where one is there); an expired, released or
+  broken lock is moved aside to a random name, compared with what was read
+  and linked back if it changed, and the former holder's name is removed.
+  Renewal and release write in place under the holder's name (from offset
+  0, no truncate, padded with spaces to the old length): after a takeover
+  that is the file moved aside, so a renewal never writes over a new lock
+  (SFTP keeps no file handle, which the first version relied on). A
+  release marks `"released": true`, removes the holder's name and leaves
+  the lock: `lock_released` is the one test, `get_lock` reads it as no
+  lock, `take_lock` replaces it without reporting a takeover. The file
+  store keeps `locks/<id>.lock`, 15 minutes, `token`-owned, writes
+  serialised in-process (`_guard`); `store.py` re-exports the lock terms
+  (`LockHeld`, `LOCK_HELD_HINT`, `lock_expired`, `timestamp`, ...).
+  The node lock (`access/node_lock.py`): `NodeLock(access)` has the
+  store's four lock methods over `/var/lib/mariadb-dba/lock` via SFTP
+  (`ensure_work_dir` first); `lock_node(nodes, sets, monitoring_groups)`
+  picks the node (monitoring's group, then the first set, lowest index).
+  Not wired into `_run_locked` yet: that is the engine's choice.
 - **Node access** (`lib/access/`, contract 9.1): `base.NodeAccess`'s public
   methods check their arguments for every implementation (argv a list of
   strings, absolute paths, owner `user[:group]` by name or number, bytes,
-  positive timeouts, a status in `COMPONENT_STATES`) and call `_run`,
-  `_put_file`, ...; what is not in `capabilities` raises `NotOffered`.
-  `Result` (a failed command is a result), `NodeUnreachable`, `NodeTimeout`,
-  `FileExists`. `fake.FakeAccess`: `expect(...)` scripts calls in order
+  positive timeouts, env names, a status in `COMPONENT_STATES`) and call
+  `_run`, `_put_file`, ...; what is not in `capabilities` raises
+  `NotOffered`. `Result` (a failed command is a result), `NodeUnreachable`,
+  `NodeTimeout`, `FileExists`, `FileMissing`. Streaming (decided: long work
+  shows progress and can be cancelled): `start(argv, stdin=, env=,
+  component=, as_root=, on_output=)` -> `RunningCommand` (`write`,
+  `close_stdin`, `read_new`, `poll` with `COMMAND_STATE_KEYS` incl.
+  `last_output_at`, `wait(timeout)`, `cancel`), and `put_local_file(local,
+  path, mode=, owner=, exclusive=, on_progress=)` -> `Transfer` (`poll` with
+  `TRANSFER_STATE_KEYS`, `wait`, `cancel`); capabilities `start`,
+  `put_local_file`. `fake.FakeAccess`: `expect(...)` scripts calls in order
   (only the named arguments compared, values or predicates; answers as
-  `Result`, exit code, stdout, or a callable), `stub(...)` standing answers
+  `Result`, exit code, stdout, `FakeCommand` (chunks, exit, `hang` until
+  cancelled), `FakeTransfer`, or a callable), `stub(...)` standing answers
   for polling, `assert_done()` also reports unexpected calls the code under
-  test swallowed; one `FakeAccess` per node. `NodeProvider.access` refuses
-  until `SshAccess`.
+  test swallowed; one `FakeAccess` per node.
+- **SshAccess** (`access/ssh.py`, over `mysqlsh.open_ssh_session`): one
+  session per node, lazily opened, reopened after 54604/54606. Host key:
+  the record's is required (`HostKeyChanged`), else accept-new on first
+  contact and `host_key` / `host_key_is_new` tell the caller to keep it;
+  later sessions of the access are strict; a jump host (`jump`: host,
+  port, user, key_file, host_key) the same way. Login: `find_key_file`
+  (the private key next to a `~/.ssh/*.pub` holding one of the design's
+  keys) or the agent; no passphrase or password passes through the plugin.
+  User `dba`; `as_root` = `sudo -n -- [env -- K=V ...] argv`. Bootstrap:
+  where a vendor's VMs take no cloud-init user data, a login refused to
+  `dba` logs in as `bootstrap_user` (the vendor's `login_user`, root) and
+  runs `_ADMIN_USER` (sudo installed if missing, user, the design's keys on
+  stdin as authorized_keys, sudoers checked with visudo). Files: SFTP
+  `write_file`/`start_upload` (atomic, exclusive, mode) where the login
+  user owns the file and may write; else staged in
+  `/var/lib/mariadb-dba/staging` (dba, 0700) and placed by the root script
+  `_PLACE` (temp file in the target folder, chmod, chown by name on the
+  node, `mv -T` or `ln -T` for exclusive -> exit 17 = FileExists).
+  `get_file` falls back to `sudo cat`. Services: units
+  `dba-<component>.service`; status via `systemctl show` as root (without
+  D-Bus only root reaches systemd); logs via `journalctl`; `run_offline`
+  refuses while the component runs. Shell errors -> `NodeUnreachable`
+  (54600, 54601, 54604, 54606), `NodeTimeout` (54605),
+  `AuthenticationFailed`, `HostKeyChanged`, `FileExists`, `FileMissing`,
+  `PermissionDenied`, `DbaError`. `NodeProvider.access(node, public_keys=,
+  host_key=, jump=)` answers it (bootstrap user from the vendor's
+  `login_user` where `user_data` is not a VM field; after the rebase onto
+  main use `NodeProvider.login_user()`).
+- **VM install step** (`lib/vm_install.py`, A 6.5 and 7; stages the engine
+  calls, each skipped where done): `upload_package` (package from
+  `fetch_package` to `/var/lib/mariadb-dba/packages/`, skipped when the
+  node's sha256 matches, progress to the task, cancel through
+  `task.set_canceller`, checked after), `unpack_server`
+  (`/opt/mariadb-dba/server/<version>`, top folder stripped, root-owned, no
+  setuid, marker `.dba-package-sha256`), `select_server` (`current`
+  symlink, one rename), `install_os_packages` (socat, iproute2, rsync,
+  openssl; dpkg-query first, apt via `start` with the task's cancel),
+  `ensure_service_user` (`mysql`), `install_unit` (`mariadbd_unit()`:
+  `current/bin/mariadbd --defaults-file=/etc/mariadb-dba/my.cnf`, User
+  mysql, RuntimeDirectory `mariadb-dba`, 900 s start/stop, SendSIGKILL=no,
+  Restart=on-abnormal; written only when changed, then daemon-reload);
+  `install_server` runs them all. The config and the data folder are the
+  engine's.
 - **Provisioner** (`lib/provider.py`, contract 9.2): one `NodeProvider`
   over the vendor contract; capabilities (`firewalls`, `host_spreading`,
   `volumes`, `ssh_key_store`) are read from the types a vendor creates and
@@ -216,7 +271,7 @@ files, commits or PRs.
     step's objects side by side but the changes of one object in turn
     (vendors lock an object while an action runs), then
     `operations.wait_ready` for created VMs. `destroy` keeps volumes unless
-    asked; `access` raises `NotOffered` until node access exists.
+    asked; `access` answers `SshAccess` (see below).
   - A VM's own `firewall_rules` (UpCloud, no firewall objects):
     `_read_vm_rules` reads the status of the VMs the plan keeps with rules
     (side by side), puts the rules into their `properties`, and `_diff`
@@ -279,7 +334,8 @@ files, commits or PRs.
   `options.py`, `status.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
-  `lib/provider.py`; `lib/access/base.py`, `fake.py`.
+  `lib/provider.py`; `lib/access/base.py`, `fake.py`, `ssh.py`,
+  `node_lock.py`; `lib/lock_file.py`; `lib/vm_install.py`.
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_status.py` (set and deployment states, the builder),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
@@ -289,7 +345,21 @@ files, commits or PRs.
   `shared_vendor` to the fake). `tests/fake_cloud.py`: `fake_vendor(...)`, a
   real `Vendor` keeping objects in memory, supporting what each test asks;
   `FakeTask`, `shop()`, `ssh_key()`. `tests/fixtures.py` `task_ended`.
-  `tests/unit/test_access.py` (the base's checks, `FakeAccess`).
+  `tests/unit/test_access.py` (the base's checks, `FakeAccess`, streaming).
+  `tests/fake_ssh.py` (`FakeShell`: the shell's SSH session over a test
+  folder standing in for the node, with its error codes) and
+  `tests/unit/test_ssh_access.py` (SshAccess, the node lock incl. a
+  two-thread race, `vm_install` on `FakeAccess`).
+  `tests/unit/test_ssh_live.py`: `run_tests.py --ssh` builds a Debian 13
+  image with systemd and sshd and runs a node and a jump host container on
+  the local docker (labelled `dba_test_ssh=<run>`, removed with the image
+  and network; a throwaway key per run); checks access as bootstrapped
+  `dba`, the node lock raced by two shell processes, the jump host, and the
+  install step with a real 11.8 package, its unit starting the server.
+  `--proxmox` runs the same checks on one LXC the `proxmox` vendor creates
+  with the stored `default` key (`run_tests.py` passes
+  `DBA_TEST_PROXMOX_API_KEY` / `_ENDPOINT` from the user's store), deleted
+  after; skipped without `vendor_proxmox`.
   `tests/unit/test_server_packages.py` (index, install, resolve, the Linux
   functions; stub index and download, no network). The real download is
   `mcp_plugin`'s e2e `test_a_sandbox_really_runs_a_downloaded_server`
@@ -298,22 +368,26 @@ files, commits or PRs.
 
 ## Next steps
 
-1. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
-   are in `mariadb-shell`; then the node lock of contract 10.2. A helper
-   mapping node names to `FakeAccess` comes with the first engine test.
+1. Run `--proxmox` once this branch is on main's `vendor_proxmox` (never
+   touch CTs 9101-9103 or templates 210/1212). A helper mapping node names
+   to `FakeAccess` comes with the first engine test; the engine chooses
+   between the store's lock and `NodeLock` in `_run_locked`, and keeps the
+   host keys `SshAccess` accepted in the deployment record.
 2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
    `_require_provisioned`.
-3. With the engine: install a set's server from `fetch_package` (the
-   node's architecture follows from its size), and move the REST Daemon's
-   download next to it in phase 6.
+3. With the engine: run `vm_install.install_server` with the package
+   `fetch_package` keeps (the node's architecture from `uname -m` or its
+   size), write the config and data folder, and move the REST Daemon's
+   download next to it in phase 6. `ContainerAccess` (container-backend
+   branch) needs `_start` and `_put_local_file` at the merge.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs
    `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
    start, or a node restarted after a crash takes a full state transfer
    instead of an incremental one; Debian's container template has no `sudo`
-   (use `runuser`).
+   (the SSH bootstrap installs it).
 4. With the engine: its readers fill `status.build`'s `readings` (members
    with role, state and view, the failover candidates, component states),
    and `ENGINE_SET_SUMMARY` goes.
