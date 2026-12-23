@@ -38,6 +38,8 @@ without them the default policy and this machine's file store are used.
 
 import contextlib
 import getpass
+import hashlib
+import json
 import os
 import secrets
 import socket
@@ -393,6 +395,53 @@ def _deployment_id(deployment: _Deployment, vendor) -> str:
             or f"dp-{secrets.token_hex(4)}")
 
 
+def _first_deploy_key(deployment: _Deployment) -> str:
+    """What the lock of a target's first deploy is kept under, before its
+    deployment has an id: the vendor project and the names its objects are
+    labelled and named with, which two deployments of one target share
+    wherever their project files are."""
+    named = json.dumps([deployment.vendor, deployment.project, deployment.topology, deployment.target])
+    return f"first-{hashlib.sha256(named.encode('utf-8')).hexdigest()[:16]}"
+
+
+@contextlib.contextmanager
+def _first_deploy(store, deployment: _Deployment, caller, break_lock: bool):
+    """Holds the lock of a target's first deploy (contract section 10.2,
+    "The first deploy") until the deploy holds its deployment's own lock,
+    or failed: a second first deploy of the target is refused while it is
+    held, and one after it finds the record and the deployment's lock of
+    the first.
+
+    Yields:
+        dict: The target's record, read again under the lock - None where
+        it still has none.
+
+    Raises:
+        DbaError: Another first deploy of the target holds the lock.
+    """
+    key = _first_deploy_key(deployment)
+    try:
+        lock, _ = _lock(store, key, caller, "deploy", break_lock)
+    except store_lib.LockHeld as e:
+        raise DbaError(f"`{deployment.name}` is being deployed for the first time by someone else: "
+                       f"{store_lib.lock_text(e.lock)}. Wait for it to end, or deploy with `break_lock` if it "
+                       "was left behind.") from e
+    try:
+        yield _records(store, deployment.topology_path).get(deployment.target) if deployment.topology_path else None
+    finally:
+        store.release_lock(key, lock["token"])
+
+
+def _refuse_another_deployment(vendor, deployment: _Deployment, deployment_id: str) -> None:
+    """Refuses a first deploy whose target's objects another deployment
+    made at the vendor meanwhile - from another machine, whose store this
+    one does not see."""
+    found = provider_lib.labelled_deployment(vendor, deployment.topology, deployment.target)
+    if found not in (None, deployment_id):
+        raise DbaError(f"`{deployment.name}` is being deployed by someone else: the deployment {found} created "
+                       f"objects at {vendor.display_name} meanwhile. Nothing was created for this deploy.")
+
+
 def _lock_caller(lock: dict) -> dict:
     return {"user": lock.get("holder"), "kind": lock.get("kind")}
 
@@ -729,6 +778,22 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                                      or not all(isinstance(n, str) for n in remove_nodes)):
         raise DbaError("`remove_nodes` is a list of node names.")
     break_lock = options.get("break_lock") is True
+    if deployment.record is not None:
+        return _deploy_known(deployment, options, caller, policy, ask, store, context, owner)
+    with _first_deploy(store, deployment, caller, break_lock) as record:
+        if record is not None:
+            # deployed meanwhile, from this machine
+            deployment = _Deployment(deployment.document, deployment.target, record, deployment.path)
+        return _deploy_known(deployment, options, caller, policy, ask, store, context, owner,
+                             first=record is None)
+
+
+def _deploy_known(deployment: _Deployment, options: dict, caller, policy, ask, store, context, owner,
+                  first: bool = False) -> dict:
+    """Deploys a target whose deployment has a record, or whose first deploy
+    holds the target's lock (``first``)."""
+    remove_nodes = options.get("remove_nodes")
+    break_lock = options.get("break_lock") is True
     vendor = operations.open_vendor(deployment.vendor, deployment.project, context)
     try:
         deployment_id = _deployment_id(deployment, vendor)
@@ -752,6 +817,8 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     def work(task):
         # planned again under the lock: what exists may have changed while
         # the user was asked or another operation held the lock
+        if first:
+            _refuse_another_deployment(vendor, deployment, deployment_id)
         current = provider.plan(deployment.document, deployment.target, remove_nodes)
         if [c.as_dict() for c in current.changes] != [c.as_dict() for c in plan.changes]:
             raise DbaError(f"What exists of `{deployment.name}` changed since the deploy was planned. "
