@@ -1,0 +1,4 @@
+repository: https://github.com/mariadb-operator/mariadb-operator
+commit: 42cd98935cae2445b6fd4d1069472bcaa07518c2
+describe: mariadb-cluster-26.10.2-9-g42cd9893
+date: 2026-11-25

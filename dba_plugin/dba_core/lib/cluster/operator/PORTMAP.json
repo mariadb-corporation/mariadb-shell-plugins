@@ -1,0 +1,26 @@
+{
+  "about": "Which file of dba_core (key) is translated from which upstream Go files and functions; every function listed carries the marker `# operator: <Go file> <function>` above its translation. `not_ported` names what of a mapped file is left out, and why. `watch` are the upstream folders tools/operator_port/check.py reports new and removed files of.",
+  "not_ported": {
+    "pkg/replication/gtid.go": {
+      "functions": ["Gtid.MarshalText", "Gtid.UnmarshalText", "Gtid.MarshalJSON", "Gtid.UnmarshalJSON", "Gtid.Equal"],
+      "why": "Kubernetes status serialisation; str() and parse() do it, and the dataclass compares itself."
+    }
+  },
+  "ports": {
+    "lib/cluster/gtid.py": {
+      "pkg/replication/gtid.go": ["Gtid.String", "Gtid.LessThan", "Gtid.GreaterThan", "Gtid.Diff", "ParseGtid",
+                                  "ParseGtidWithDomainId", "ParseRawGtidInMetaFile", "ParseAllGtids", "FilterByDomain",
+                                  "GtidsToString", "MergeByDomain"]
+    },
+    "tests/unit/test_cluster_gtid.py": {
+      "pkg/replication/gtid_test.go": ["TestParseGtid", "TestParseRawGtidInMetaFile", "TestMergeByDomain"]
+    }
+  },
+  "watch": [
+    "pkg/controller/galera",
+    "pkg/controller/replication",
+    "pkg/galera/config",
+    "pkg/galera/recovery",
+    "pkg/replication"
+  ]
+}
