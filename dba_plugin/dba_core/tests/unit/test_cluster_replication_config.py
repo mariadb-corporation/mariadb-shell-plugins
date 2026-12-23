@@ -129,3 +129,32 @@ def test_server_id(name, start, want):
             rc.server_id(rc.node_index(name), start)
     else:
         assert rc.server_id(rc.node_index(name), start) == want
+
+
+def test_server_ids_number_a_new_set_from_start():
+    assert rc.server_ids(["a-db-1", "a-db-2", "b-db-1"]) == {"a-db-1": 10, "a-db-2": 11, "b-db-1": 12}
+    assert rc.server_ids(["a-db-1", "b-db-1"], start=100) == {"a-db-1": 100, "b-db-1": 101}
+
+
+def test_server_ids_keep_what_members_hold():
+    held = {"a-db-1": 10, "a-db-2": 11, "b-db-1": 12}
+    # a node added to the first group does not move the second group's ids
+    assert rc.server_ids(["a-db-1", "a-db-2", "a-db-3", "b-db-1"], held) == {
+        "a-db-1": 10, "a-db-2": 11, "a-db-3": 13, "b-db-1": 12}
+    # a removed member's id is free again; nobody else's changes
+    assert rc.server_ids(["a-db-1", "b-db-1", "b-db-2"], {"a-db-1": 10, "b-db-1": 12}) == {
+        "a-db-1": 10, "b-db-1": 12, "b-db-2": 11}
+
+
+def test_server_ids_number_a_repeated_or_invalid_id_anew():
+    assert rc.server_ids(["x-1", "x-2", "x-3"], {"x-1": 10, "x-2": 10, "x-3": None}) == {
+        "x-1": 10, "x-2": 11, "x-3": 12}
+    assert rc.server_ids(["x-1", "x-2"], {"x-1": 0, "x-2": "11"}) == {"x-1": 10, "x-2": 11}
+    assert rc.server_ids(["x-1"], {"x-1": True}) == {"x-1": 10}
+
+
+def test_server_ids_refuse_repeated_members_and_running_out():
+    with pytest.raises(DbaError, match="named once"):
+        rc.server_ids(["x-1", "x-1"])
+    with pytest.raises(DbaError, match="no server id"):
+        rc.server_ids(["x-1", "x-2"], {"x-1": 2**32 - 1}, start=2**32 - 1)

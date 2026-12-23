@@ -78,6 +78,48 @@ def server_id(index: int, start: int = SERVER_ID_START) -> int:
     return start + index
 
 
+def server_ids(members: list, existing: Optional[dict] = None, start: int = SERVER_ID_START) -> dict:
+    """The engine numbers a set's members: each member's ``server_id``.
+
+    Node indexes repeat where a set spans groups, so they cannot give the
+    ids. A member keeps the id it has, so adding or removing a node never
+    changes another member's id; a new member gets the lowest id from
+    ``start`` that no member holds. Where two members hold the same id, the
+    first in ``members`` keeps it and the other is numbered anew.
+
+    ``existing`` must hold every id a member may still have - read from the
+    nodes, and for a node that did not answer the id remembered for it - or
+    a new member could be given the id of one that comes back.
+
+    Args:
+        members (list): The set's node names, in the design's order.
+        existing (dict): The ids members hold, by node name; a node without
+            one, or with ``None``, is numbered.
+        start (int): The lowest id to give.
+
+    Raises:
+        DbaError: A node name is repeated, or no id is left.
+    """
+    if len(set(members)) != len(members):
+        raise DbaError("A set's members are each named once.")
+    existing = existing or {}
+    ids, taken = {}, set()
+    for member in members:
+        held = existing.get(member)
+        if is_int(held) and 1 <= held <= _MAX_32 and held not in taken:
+            ids[member] = held
+            taken.add(held)
+    candidate = server_id(0, start)
+    for member in members:
+        if member in ids:
+            continue
+        while candidate in taken:
+            candidate += 1
+        ids[member] = server_id(candidate - start, start)
+        taken.add(candidate)
+    return {member: ids[member] for member in members}
+
+
 def _whole(value, what: str, highest: int = _MAX_32) -> Optional[int]:
     if value is not None and (not is_int(value) or not 0 <= value <= highest):
         raise DbaError(f"{what} is a whole number from 0 to {highest}.")
