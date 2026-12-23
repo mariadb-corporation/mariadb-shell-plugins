@@ -217,7 +217,9 @@ files, commits or PRs.
     (`update_lock`) reads, checks its token and writes, so a takeover
     between the two is overwritten.
 - **Server packages** (`lib/server_packages.py`, contract section 11 item
-  8): the downloader and its index (`lib/sandbox_server_versions.json`,
+  8). The published Linux packages (26.12.2: 11.8.10, 12.3.4, 13.2.1)
+  already carry Galera, `wsrep_info`, the state transfer scripts and
+  `mariadb-backup` (checked live 2026-12-23; analysis 6.5). The downloader and its index (`lib/sandbox_server_versions.json`,
   written by `tools/update_version`) live here; `mcp_plugin`'s sandbox tools
   reach them through the thin `mcp_plugin/lib/sandbox_servers.py` (ToolError,
   `log_event`, refusal without the dba plugin). Functions take platform keys
@@ -284,9 +286,10 @@ files, commits or PRs.
 4. With the engine: its readers fill `status.build`'s `readings` (members
    with role, state and view, the failover candidates, component states),
    and `ENGINE_SET_SUMMARY` goes.
-5. Open points: contract section 12; the three proposals of section 10
-   (engine SQL through the node's client with `--xml`, the lock, TLS) await
-   review.
+5. Open points: contract section 12. The three decisions of section 10
+   (engine SQL through the node's client with `--xml`, the node lock, TLS
+   with a deployment-internal authority whose key stays on the nodes) were
+   agreed on 2026-12-23; build against them.
 6. Planned: an optional performance run (sysbench OLTP) offered after a
    successful deployment, results kept in the operation history
    (analysis section 11, phase 5).
