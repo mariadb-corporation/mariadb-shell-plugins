@@ -116,8 +116,13 @@ files, commits or PRs.
     the changes differ), applies, writes `design_revision` to the record and
     the file's `deployments` entry (only after success: the entry needs a
     revision). A first deploy takes its id from `provider.labelled_deployment`
-    (objects carrying the target's labels, e.g. kept volumes), else a new
-    `dp-<hex>`.
+    (objects carrying the target's labels, e.g. kept volumes), else
+    `new_deployment_id(vendor, project, topology, target)`: `dp-` + 8 hex
+    of a hash of them, so two first deploys of one target (file copies,
+    two machines) share the id, meet on its lock and the plan-again check.
+    A deploy that never started deletes the record it made only if the
+    failure is not `LockHeld` (the winner, same id, uses that record) and
+    the record is unchanged.
   - `delete_deployment`: confirmations, policy (an agent is asked), then a
     task: `destroy` (returns the kept volumes), and `finish` removes the
     file entry (only if it names this id) and the record after the history.
@@ -147,10 +152,19 @@ files, commits or PRs.
   minutes, `break_lock` takes it over. It locks this machine only, also
   between shell processes: `_create_exclusively` writes the lock aside and
   hard-links it into place (never seen half written), and an expired or
-  broken lock is `os.rename`d aside and replaced only if the moved file is
-  the one that was read. `FileStore` writes are serialised in-process
+  broken lock is moved aside by `_remove_if_unchanged` (rename, compare
+  with what was read, link back if not) before it is replaced. Renewal
+  (`update_lock`) and release rewrite the lock in place in the file read
+  (`_rewrite_lock`, padded with spaces to the old length): a takeover moves
+  that file aside first, so a renewal never writes over a new lock. A
+  release marks the lock `"released": true` (expired) and leaves the file:
+  `get_lock` reads it as no lock, `take_lock` replaces it without reporting
+  a takeover; removing it would open a moment without the file in which a
+  takeover's lock is lost. `LOCK_HELD_HINT` is the one "wait or
+  `break_lock`" text. `FileStore` writes are serialised in-process
   (`_guard`). The node lock (10.2: `put_file(exclusive=True)`, takeover by
-  renaming aside with `mv -T`) comes with `SshAccess`.
+  renaming aside with `mv -T`) comes with `SshAccess`; it needs the same
+  in-place renewal and release over SSH (or a version check).
 - **Node access** (`lib/access/`, contract 9.1): `base.NodeAccess`'s public
   methods check their arguments for every implementation (argv a list of
   strings, absolute paths, owner `user[:group]` by name or number, bytes,
@@ -171,8 +185,8 @@ files, commits or PRs.
     `<topology>-<target>[-<group>-<i>[-data]]`. Names must end in a letter
     or digit (validation's `_NAME`), since they become label values.
   - `plan` diffs wanted against labelled objects: new size = `replace`
-    (data volume kept), volume grows only, firewall rules `update`, new
-    design revision = `relabel` (not billed), lowest free indexes for new
+    (data volume kept), volume grows only, firewall rules `update` (not
+    billed), new design revision = `relabel` (not billed), lowest free indexes for new
     nodes, highest (or `remove_nodes`) removed; orphan volumes are kept and
     reported, never deleted by a plan.
   - SSH keys: a key the project holds (same material) is named, never
@@ -201,21 +215,38 @@ files, commits or PRs.
     (vendors lock an object while an action runs), then
     `operations.wait_ready` for created VMs. `destroy` keeps volumes unless
     asked; `access` raises `NotOffered` until node access exists.
-  - Known gaps: a VM's own `firewall_rules` (UpCloud) are set at create and
-    never compared or updated, so new `ssh_sources` do not reach UpCloud
-    nodes (a server that cannot get its rules at create is deleted again, so
-    none runs without them); Hetzner allows at most 10 servers
-    in a spread placement group and the provider puts all spread nodes into
-    one.
+  - A VM's own `firewall_rules` (UpCloud, no firewall objects):
+    `_read_vm_rules` reads the status of the VMs the plan keeps with rules
+    (side by side), puts the rules into their `properties`, and `_diff`
+    compares them like a firewall's -> `update` of the VM. UpCloud:
+    `firewall_rules` updatable, `PUT /server/{uuid}/firewall_rule` replaces
+    the chain then turns the firewall on; an empty list turns it off (no
+    PUT); `_status_vms` reports the rules (`rules_from_api`; `[]` when off,
+    None for rules a firewall cannot express) once out of maintenance. A
+    vendor whose VM rules cannot change gets a `not_applied` note.
+  - Placement groups: the VM field `placement_group` may carry
+    `max_members` (Hetzner 10, `PLACEMENT_GROUP_SIZE`); `_placement_groups`
+    spreads over `<prefix>`, `<prefix>-spread-2`, ...: a node stays in its
+    group (from the groups' `servers`: VM listings do not tell the group), a
+    new node takes the first group with room, counting nodes being removed
+    (apply creates VMs before deleting them), a group left empty is deleted
+    except the first; with several groups the plan says nodes of different
+    groups may share a host.
   - A data volume reaches the node raw (unformatted) and its device name
     is not stable: on Hetzner a volume taken again came back as `/dev/sda`,
     the boot disk as `/dev/sdb`. The engine finds it by id (Hetzner
     `/dev/disk/by-id/scsi-0HC_Volume_<volume id>`, UpCloud the storage's
     serial under `/dev/disk/by-id/`), never by name.
-  - Lock gaps: two first deploys of one target racing before either has a
-    record get different ids and different locks; a renewal
-    (`update_lock`) reads, checks its token and writes, so a takeover
-    between the two is overwritten.
+  - Needs a live check: UpCloud - changing `firewall` on a started server,
+    the real `GET /server/{uuid}/firewall_rule` reading back through
+    `rules_from_api`, deploy -> new `ssh_sources` -> deploy shows `update`s
+    and SSH works from the new source after 10-30 s. Hetzner - the group's
+    `servers` match the VM ids, an 11th spread node goes to
+    `<prefix>-spread-2` (costs 11+ servers), an empty `-spread-N` is
+    deleted after its VMs.
+  - Open: UpCloud with firewall on and no rules is undocumented (we turn it
+    off for an empty list); `labelled_deployment` raises where two
+    deployments carry a target's labels.
 - **Server packages** (`lib/server_packages.py`, contract section 11 item
   8): the downloader and its index (`lib/sandbox_server_versions.json`,
   written by `tools/update_version`) live here; `mcp_plugin`'s sandbox tools
@@ -268,7 +299,7 @@ files, commits or PRs.
 1. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
-2. The provider's and the lock's known gaps above. When the engine lands,
+2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
    `_require_provisioned`.
