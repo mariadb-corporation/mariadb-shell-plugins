@@ -39,6 +39,7 @@ with a database. :class:`FileStore` is the one this plugin uses:
 import functools
 import json
 import os
+import secrets
 import threading
 from datetime import datetime, timezone
 
@@ -200,6 +201,30 @@ def _history_number(record_id) -> int:
         return 0
 
 
+def _parse_lock(text: str) -> dict:
+    try:
+        return as_dict(json.loads(text))
+    except json.JSONDecodeError:
+        return {}  # cut short by a crash: expired
+
+
+def _create_exclusively(path: str, text: str) -> bool:
+    """Creates a file with its whole content, only where there is none:
+    written aside first and linked into place, so that no one reads it
+    half written. False where the file is there."""
+    new = f"{path}.{secrets.token_hex(8)}.new"
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.link(new, path)
+        return True
+    except FileExistsError:
+        return False
+    finally:
+        os.remove(new)
+
+
 class FileStore(Store):
     """The store of this machine, in files; see the module's docstring.
 
@@ -315,33 +340,44 @@ class FileStore(Store):
 
     def get_lock(self, deployment_id: str) -> dict | None:
         text = _read_text(self._lock_path(deployment_id))
-        if text is None:
-            return None
-        try:
-            return as_dict(json.loads(text))
-        except json.JSONDecodeError:
-            return {}  # cut short by a crash: expired
+        return None if text is None else _parse_lock(text)
 
     @_guarded
     def take_lock(self, deployment_id: str, lock: dict, *, break_lock: bool = False) -> dict | None:
+        # Another process of this machine may take the same lock: the lock
+        # appears whole or not at all, and a lock that ran out is moved aside
+        # before it is replaced, which only one process can do.
         path = self._lock_path(deployment_id)
         text = dumps(lock)
+        replaced = None
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            current = self.get_lock(deployment_id)
-            if current is not None:
+            while True:
+                if _create_exclusively(path, text):
+                    return replaced
+                seen = _read_text(path)
+                if seen is None:
+                    continue  # released meanwhile
+                current = _parse_lock(seen)
                 if not break_lock and not lock_expired(current):
-                    raise LockHeld(deployment_id, current) from None
-                _write_text(path, text)
-                return current
-            return self.take_lock(deployment_id, lock, break_lock=break_lock)  # released meanwhile
+                    raise LockHeld(deployment_id, current)
+                aside = f"{path}.{secrets.token_hex(8)}.old"
+                try:
+                    os.rename(path, aside)
+                except FileNotFoundError:
+                    continue  # released or moved aside by another process meanwhile
+                try:
+                    if _read_text(aside) == seen:
+                        replaced = current
+                    else:  # replaced meanwhile by a lock that was not read: put it back
+                        try:
+                            os.link(aside, path)
+                        except FileExistsError:
+                            pass
+                finally:
+                    os.remove(aside)
         except OSError as e:
             raise StoreError(f"The lock {path} cannot be created: {e}") from e
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        return None
 
     @_guarded
     def update_lock(self, deployment_id: str, token: str, changes: dict) -> None:

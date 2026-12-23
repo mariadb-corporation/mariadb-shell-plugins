@@ -394,7 +394,7 @@ def test_the_resources_are_grouped_by_type_with_their_node():
 
 def test_node_access_comes_later():
     provider = deployed(fake_vendor())
-    with pytest.raises(NotOffered, match="node access comes with the topology engine"):
+    with pytest.raises(NotOffered, match="needs commands and file copy over SSH"):
         provider.access(provider.nodes()[0])
 
 
