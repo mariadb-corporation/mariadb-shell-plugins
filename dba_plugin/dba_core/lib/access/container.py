@@ -136,13 +136,15 @@ class ContainerAccess(NodeAccess):
         no network."""
         container = self.container(component)
         details = self._details(container)
-        if details is None:
-            container, details = self.container(), self._details(self.container())
-        if details is None:
-            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
         if component_state(details) == "running":
             raise DbaError(f"`{component}` runs on `{self.node['name']}`: stop it before a command runs on its "
                            "data.")
+        if details is None:
+            # no container of the component yet: the node container's
+            # volumes, which nothing of the component uses while it runs
+            container, details = self.container(), self._details(self.container())
+        if details is None:
+            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
         body = {
             "Image": (details.get("Config") or {}).get("Image") or details.get("Image"),
             "Cmd": list(argv),
@@ -194,7 +196,10 @@ class ContainerAccess(NodeAccess):
             else:
                 self._checked(container, ["mv", "-f", "-T", temporary, path], f"{path} cannot be written")
         finally:
-            self._exec(container, ["rm", "-f", temporary], as_root=True)
+            try:
+                self._exec(container, ["rm", "-f", temporary], as_root=True)
+            except DbaError:
+                pass  # the error that ended the copy is the one to report
 
     def _checked(self, container: str, argv: list, what: str) -> None:
         result = self._exec(container, argv, as_root=True)
@@ -238,15 +243,15 @@ class ContainerAccess(NodeAccess):
             return component_state(self._details(container))
         if self._details(container) is None:
             raise DbaError(f"`{component}` has no container on `{self.node['name']}`; deploy creates it.")
-        calls = {"start": lambda: self.engine.start(container),
-                 "stop": lambda: self.engine.stop(container, STOP_SECONDS),
-                 "restart": lambda: self.engine.restart(container, STOP_SECONDS),
-                 "kill": lambda: self.engine.kill(container)}
+        call, done = {"start": (lambda: self.engine.start(container), "started"),
+                      "stop": (lambda: self.engine.stop(container, STOP_SECONDS), "stopped"),
+                      "restart": (lambda: self.engine.restart(container, STOP_SECONDS), "restarted"),
+                      "kill": (lambda: self.engine.kill(container), "killed")}[action]
         try:
-            calls[action]()
+            call()
         except engine_lib.EngineError as e:
             raise self._failed(e, container) from e
-        return {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed"}[action]
+        return done
 
     def _logs(self, component, *, lines) -> str:
         container = self.container(component)

@@ -23,6 +23,7 @@ import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib.container import provider as container_provider
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -107,6 +108,17 @@ def test_what_the_engine_cannot_host_blocks_the_plan(engine, project, files):
     assert files.list_records() == [] and engine.builds == []
 
 
+def test_mariadb_is_published_from_3310_without_a_publish_setting(project):
+    document = doc_lib.load(project)
+    del document["targets"]["local"]["publish"]
+    nodes = [(f"shop-local-db-{i}", ["mariadb"]) for i in (1, 2, 3)] + [("shop-local-web-1", ["nginx"])]
+    ports, _, _ = container_provider._host_ports(document, "local", nodes)
+    assert ports == {"shop-local-db-1": {"3306": 3310}, "shop-local-db-2": {"3306": 3311},
+                     "shop-local-db-3": {"3306": 3312}}
+    document["targets"]["local"]["publish"] = {}
+    assert container_provider._host_ports(document, "local", nodes)[0] == {}
+
+
 def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project, files):
     document = doc_lib.load(project)
     document["design"]["groups"]["proxy"] = {"components": ["rest_daemon"], "count": 1}
@@ -139,9 +151,9 @@ def test_deploy_runs_the_node_containers_and_records_the_deployment(engine, proj
     assert first["State"]["Status"] == "running"
     assert first["Config"]["Labels"]["dba_deployment"] == deployment_id
     assert first["Config"]["Labels"]["dba_managed"] == "true"
-    assert first["HostConfig"]["PortBindings"] == {"3306/tcp": [{"HostPort": "13306"}]}
+    assert first["HostConfig"]["PortBindings"] == {"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13306"}]}
     assert node_containers(engine)["shop-local-db-3"]["HostConfig"]["PortBindings"] == {
-        "3306/tcp": [{"HostPort": "13308"}]}
+        "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13308"}]}
     assert sorted(v["Name"] for v in engine.volumes.values()) == [f"{n}-data" for n in NODES]
     assert [n["Name"] for n in engine.networks.values()] == ["shop-local"]
 
@@ -195,7 +207,7 @@ def test_a_changed_port_creates_the_node_container_again(engine, project, files)
     assert [(c["op"], c["name"]) for c in plan["changes"]] == [("replace", n) for n in NODES]
     deploy(project, files)
     assert node_containers(engine)["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
-        "3306/tcp": [{"HostPort": "23307"}]}
+        "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "23307"}]}
 
 
 def test_the_endpoint_of_the_target_opens_the_vendor_and_is_remembered(engine, project, files, monkeypatch):

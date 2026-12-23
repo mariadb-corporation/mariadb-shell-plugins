@@ -177,12 +177,20 @@ _PROXMOX_GROUP_SETTINGS = {
 # is opened with, such as the container engine's endpoint. A ``local``
 # vendor's deployments belong to one machine: the project file does not name
 # them (topology-manager-analysis.md, section 5).
+# What a container target publishes where it names no ``publish``: MariaDB,
+# from host port 3310 on - one port per node hosting it, in order - so that
+# it keeps clear of a server of this machine on 3306.
+DEFAULT_PUBLISH = {"mariadb": 3310}
+
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
             "endpoint": field("Endpoint", "The container engine's endpoint; found automatically without one.",
                               min_length=1, fixed_while_deployed=True),
-            "publish": field("Published ports", "Host ports to publish, by component.", sf.DICT),
+            "publish": field("Published ports", "The first host port to publish each component on, by "
+                             "component; the nodes hosting it get that port and the next ones, on this machine "
+                             "only. Without it MariaDB is published from 3310 on; `{}` publishes nothing.",
+                             sf.DICT, default=DEFAULT_PUBLISH),
         },
         "group_settings": {"count": _COUNT},
         "ssh_key": False,

@@ -301,7 +301,7 @@ class FakeDocker:
             if not self._matches(details["Config"]["Labels"], params):
                 continue
             ports = [{"PrivatePort": int(inner.split("/")[0]), "PublicPort": int(binding["HostPort"]),
-                      "Type": inner.split("/")[1], "IP": "0.0.0.0"}
+                      "Type": inner.split("/")[1], "IP": binding.get("HostIp") or "0.0.0.0"}
                      for inner, bindings in (details["HostConfig"].get("PortBindings") or {}).items()
                      for binding in bindings]
             state = details["State"]

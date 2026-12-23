@@ -75,14 +75,15 @@ def _host_ports(document: dict, target: str, nodes: list) -> tuple:
     it asks for that cannot be published yet.
 
     The nodes hosting a component get its port one after the other: the
-    first ``publish.<component>``, the next one more, and so on.
+    first ``publish.<component>``, the next one more, and so on; a target
+    naming no ``publish`` gets :data:`catalogue.DEFAULT_PUBLISH`.
 
     Returns:
         tuple: ``{node: {container port: host port}}``, ``{host port: what}``
         and the ``not_applied`` entries.
     """
     by_node, used, not_applied = {}, {}, []
-    publish = as_dict(document["targets"][target].get("publish"))
+    publish = as_dict(document["targets"][target].get("publish", cat.DEFAULT_PUBLISH))
     for component, port in sorted(publish.items()):
         inner = layout.COMPONENT_PORTS.get(component)
         hosting = [node for node, components in nodes if component in components]

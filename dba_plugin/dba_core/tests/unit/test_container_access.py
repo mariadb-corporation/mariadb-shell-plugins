@@ -184,7 +184,7 @@ def test_an_offline_command_needs_the_component_stopped(docker, node):
 
 
 def test_without_a_components_container_the_offline_command_takes_the_node_containers_volumes(docker, node):
-    docker.by_name("shop-local-db-1")["State"]["Status"] = "exited"
+    # the node container runs - it always does - and holds no server
     seen = []
     docker.commands = lambda container, argv, stdin, user: seen.append(container["HostConfig"]) or (0, b"", b"")
     node.run_offline("mariadb", ["true"])

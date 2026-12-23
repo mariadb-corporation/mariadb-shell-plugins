@@ -101,7 +101,7 @@ def test_a_node_container_is_created_on_its_network_with_its_volume_and_ports(do
         "Name": "unless-stopped"}
     assert details["HostConfig"]["Mounts"] == [
         {"Type": "volume", "Source": "shop-local-db-1-data", "Target": "/var/lib/mysql"}]
-    assert details["HostConfig"]["PortBindings"] == {"3306/tcp": [{"HostPort": "13306"}]}
+    assert details["HostConfig"]["PortBindings"] == {"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13306"}]}
     [request] = [r for r in docker.requests if r["path"].endswith("/containers/create")]
     assert request["json"]["NetworkingConfig"] == {"EndpointsConfig": {"shop-local": {"Aliases": ["shop-local-db-1"]}}}
     assert created["state"] == "ready" and created["status"] == "running"
@@ -176,3 +176,28 @@ def test_deleting_removes_what_the_plugin_made(docker, engine):
 def test_nothing_is_billed(engine):
     assert all(engine.is_free_to_create(t, {}) and engine.is_free(t, {})
                for t in (types.CONTAINERS, types.VOLUMES, types.NETWORKING))
+
+
+def test_a_container_mounts_only_volumes_the_plugin_made(docker, engine):
+    docker.add_image("node:1")
+    docker.volumes["theirs"] = {"Name": "theirs", "Driver": "local", "Labels": {}}
+    for volume in ("theirs", "missing"):
+        with pytest.raises(SettingError, match=f"The volume `{volume}` is not one the dba plugin made"):
+            engine.create_object(types.CONTAINERS, {"name": "c1", "image": "node:1", "volumes": [f"{volume}:/d"]})
+    assert docker.by_name("c1") is None and "missing" not in docker.volumes
+
+
+def test_a_volume_whose_name_is_taken_is_refused(docker, engine):
+    docker.volumes["theirs"] = {"Name": "theirs", "Driver": "local", "Labels": {}}
+    with pytest.raises(DbaError, match="has a volume `theirs` already"):
+        engine.create_object(types.VOLUMES, {"name": "theirs"})
+    assert docker.volumes["theirs"]["Labels"] == {}
+
+
+def test_vendor_settings_cannot_reach_the_host_side(docker, engine):
+    docker.add_image("node:1")
+    for key in ("HostConfig", "Labels", "NetworkingConfig"):
+        with pytest.raises(SettingError, match=f"vendor_settings may not set {key}"):
+            engine.create_object(types.CONTAINERS, {"name": "c1", "image": "node:1",
+                                                    "vendor_settings": {key: {"Privileged": True}}})
+    assert docker.by_name("c1") is None
