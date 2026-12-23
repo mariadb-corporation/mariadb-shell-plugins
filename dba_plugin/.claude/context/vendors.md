@@ -104,6 +104,52 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   `list_vendors` adds `supports_organization` and, for such a vendor,
   `api_key_organizations` ({project: org}); `list_api_keys` entries carry
   `organization`. The VS Code extension's key dialog follows separately.
+- **Endpoints** (`lib/endpoints.py`), for a vendor with `needs_endpoint`
+  (its API runs on the user's machines: Proxmox VE): the key is stored with
+  an endpoint `{url, ca_certificate | certificate + fingerprint,
+  addresses}` (`make_endpoint`, `check_endpoint`, `describe`). Trust is a CA
+  certificate (host name checked) or one server certificate pinned by its
+  SHA-256 fingerprint (read from the server at store time, names not
+  checked); `ssl_context` is the only TLS context the REST client gets, so
+  the trust is checked before the token is sent. `addresses` is an optional
+  range of fixed IPv4 addresses (`parse_address_range`: `a.b.c.230-239`, a
+  full range or one address, at most 4096) the vendor may give servers,
+  stored per project with the key. Set with `dba.set.apiKey` (endpoint,
+  tls_ca_certificate, tls_fingerprint, address_range), the MCP tool
+  `dba.set_api_key`, `mcp setup --dbaEndpoint --dbaTlsCaFile
+  --dbaTlsFingerprint --dbaAddressRange` (each refused before the key is
+  read) or the setup menu. `api_key_fields` lets a key be asked for in
+  parts (Proxmox: user, realm, token name, secret); a vendor that checks a
+  key on store reports what its API said, and nothing is stored on a
+  rejection.
+- **Proxmox VE** (`vendor_proxmox/vendor.py`; README has the grants, the
+  settings and the container-versus-VM tests):
+  - Key `<user>@<realm>!<token>=<secret>` with an endpoint; a cluster has no
+    projects, so the `dba_project` label applies.
+  - `vms` are unprivileged LXC system containers (`kind` lxc; qemu VMs
+    later) from Proxmox's Debian template, with `nesting=1` (Debian 13's
+    systemd needs it), no swap, size presets `<c>c-<m>g`, `disk_gb`, in a
+    resource pool (required), SSH keys for root. Location = the cluster
+    node, else the online node with most free memory that fits.
+  - Guests are the plugin's by pool membership plus a `dba-labels: {json}`
+    line in their notes - NOT tags: a token whose rights come from its pool
+    gets 403 setting tags at create (checked on `/vms/<id>` before the guest
+    is in the pool).
+  - `/cluster/resources` lags a few seconds (a new guest has no name and an
+    old status), so listing reads each guest's `status/current`. After a
+    delete the guest has left the pool and the token gets 403 on it: that
+    403 means gone (`_gone`).
+  - Status: `creating` while the create task runs (`create_failed: ...`),
+    then Proxmox's; a running container is `starting` until it has an IPv4
+    address (from the API, no guest agent); its one LAN address is both
+    public and private.
+  - `address`: dhcp, a given IPv4, or the next free one of the endpoint's
+    range, with prefix and gateway from `/nodes/<n>/network/<bridge>`;
+    taken = any pooled guest's `net0 ip=` plus in-process claims under a
+    lock (parallel creates).
+  - Free (`_free_to_create_vms`/`_free_vms` True): the user's own machines,
+    so agents may create and delete without `--allowDbaBilledObjects`.
+  - `login_user = "root"`, `locations_are_hosts = True` for the provisioner.
 - **Plugin group and load order** (Rennox's review of #74; shell design
   "Plugin Dependencies", mariadb-shell #118):
   - Each vendor folder has `plugin.json` `{"requires": ["dba.vendor"]}`; a
@@ -217,7 +263,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
 
 ## Current state
 
-- Core and three vendors built, with mock-API unit tests per vendor and
+- Core and four vendors built, with mock-API unit tests per vendor and
   read-only live tests (`--live`). Run: `cd dba_plugin/dba_core &&
   mariadb-shell --py -f run_tests.py [--vendors=a,b] [--live] [-k ...]` with a
   shell build that has `mysqlsh.task_manager` first on PATH. The runner builds
@@ -258,6 +304,11 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
     with `delete_data` leaving nothing.
     UpCloud's server firewall is stateful: with inbound rules ending in a
     drop, the node's outbound traffic and its replies pass.
+  - Proxmox VE, with the limited token only: create (also with a fixed
+    address from the range, reachable by SSH), list, resize, restart, stop
+    and delete of containers; the provisioner's plan, apply and destroy of a
+    three-node group spread over three hosts, a second plan empty. Galera
+    in unprivileged containers (SST, IST, crash rejoin) installed by hand.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
     created from its topology alone and deleted, by the deploy suite (ready
     in about 1 s, gone in about 2-3 min). The API takes the default
