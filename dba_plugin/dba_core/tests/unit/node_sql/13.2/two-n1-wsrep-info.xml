@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+
+<resultset statement="SELECT * FROM information_schema.WSREP_MEMBERSHIP" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="INDEX">0</field>
+	<field name="UUID">f97dbc2e-ff15-11f1-bbff-3b13cf63a7d5</field>
+	<field name="NAME">node1</field>
+	<field name="ADDRESS">AUTO</field>
+  </row>
+
+  <row>
+	<field name="INDEX">1</field>
+	<field name="UUID">f9cdab02-ff15-11f1-9712-b7ef69bbc3ef</field>
+	<field name="NAME">node2</field>
+	<field name="ADDRESS">AUTO</field>
+  </row>
+</resultset>
+<?xml version="1.0"?>
+
+<resultset statement="SELECT * FROM information_schema.WSREP_STATUS" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="NODE_INDEX">0</field>
+	<field name="NODE_STATUS">synced</field>
+	<field name="CLUSTER_STATUS">primary</field>
+	<field name="CLUSTER_SIZE">2</field>
+	<field name="CLUSTER_STATE_UUID">f97decc0-ff15-11f1-a3eb-b20d587f2335</field>
+	<field name="CLUSTER_STATE_SEQNO">4</field>
+	<field name="CLUSTER_CONF_ID">4</field>
+	<field name="PROTOCOL_VERSION">5</field>
+  </row>
+</resultset>

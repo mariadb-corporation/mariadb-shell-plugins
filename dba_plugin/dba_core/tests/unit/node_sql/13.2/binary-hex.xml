@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+
+<resultset statement="SELECT 'a' AS t, X'00FF' AS bin, CONCAT('x', CHAR(1 USING utf8mb4), 'y') AS ctl, CAST('b' AS BINARY) AS b2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="t">a</field>
+	<field name="bin">0x00FF</field>
+	<field name="ctl">xy</field>
+	<field name="b2">0x62</field>
+  </row>
+</resultset>

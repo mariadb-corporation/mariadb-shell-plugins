@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+
+<resultset statement="SELECT MASTER_GTID_WAIT('0-1-100', 1) AS waited
+" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="waited">-1</field>
+  </row>
+</resultset>
