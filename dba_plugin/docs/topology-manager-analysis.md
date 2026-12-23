@@ -261,7 +261,8 @@ class NodeAccess:
 - **Engine SQL goes through node access too**: the local client on the node,
   as the local root account authenticated by the Unix socket. The engine then
   needs no stored database password, and SQL reaches private-only nodes the
-  same way commands do. This is a proposal for review; see risk 4 in section 13.
+  same way commands do. Decided in the contract, section 10.1; see risk 4 in
+  section 13.
 
 ### 4.3 Engine
 
@@ -416,9 +417,9 @@ Consequences:
   because it always starts from what exists.
 - **Review is the plan.** The difference between the file's revision and the
   `dba_design` label is the "proposed changes" view.
-- **Concurrent deploys need a lock on the deployment**, not in git. Proposal:
-  a lock file created atomically on the cluster's first node; for the very
-  first deploy the uniquely named network is the gate. Open for review.
+- **Concurrent deploys need a lock on the deployment**, not in git. Decided
+  (contract 10.2): a lock file created atomically on the cluster's first node;
+  for the very first deploy the uniquely named network is the gate.
 
 ## 6. Container backend
 
@@ -822,9 +823,9 @@ of the community sandbox packages of 6.5.
 | 1 | SQL clients have no routing layer; after a failover they must be told the new primary | Accepted for a test tool; status reports the writer; topologies with MaxScale (9.2) have routing |
 | 2 | Windows named pipes with the bundled HTTP client are unproven | First task of phase 3; fallback is a `tcp://` endpoint |
 | 3 | ~~The packages need a Galera library build~~ Resolved by `mariadb-shell` PR #252 (6.5). Remaining: encrypted state transfer and the x86 package on a real host are untested; no `garbd` yet | Test both in phase 4; `garbd` is a prerequisite (12, 16.2) |
-| 4 | Engine SQL through the node's local client (4.2) means parsing client output | Decide in phase 2; the alternative is a shell session through an SSH tunnel with a stored account |
+| 4 | Engine SQL through the node's local client (4.2) means parsing client output | Decided: the node's client with `--xml` (contract 10.1); the shell session through an SSH tunnel was rejected |
 | 5 | Team access: a colleague has the file but not generated passwords | SSH access is the root of trust; with 4.2 the engine needs no database password |
-| 6 | Deployment lock design (5) | Review; settle in phase 2 |
+| 6 | Deployment lock design (5) | Decided: contract 10.2 |
 | 7 | Public addresses on nodes in the first VM version (7) | Review; strict variant as a later target setting |
 | 8 | Podman and Rancher Desktop differ from Docker in API details | Test matrix in CI for Docker and Podman on Linux; others manually |
 | 9 | Translation drift from upstream | The port map, markers and check script (3.3) |
@@ -839,7 +840,7 @@ of the community sandbox packages of 6.5.
 | 18 | No history of finished operations for an event log (15.2, item 3) | Engine writes a history to the git-ignored sidecar file; format settled in phase 2 |
 | 19 | Status has no named cluster states, and quorum loss is handled only by full recovery (15.2, item 4) | States defined in phase 2; re-forming quorum on surviving nodes checked in phase 4 |
 | 20 | No commands for a single node, and a specific node cannot be removed (15.2, item 5) | Node-level commands in phase 2 |
-| 21 | No TLS setting for SQL clients or for replication and Galera traffic (15.2, item 6) | Decide in phase 2; reuse the cluster-internal authority of 8 |
+| 21 | No TLS setting for SQL clients or for replication and Galera traffic (15.2, item 6) | Decided: a `tls` setting per database set with the cluster-internal authority of 8 (contract 10.3) |
 | 22 | Multi-writer Galera is not supported (15.2, item 7) | Accepted; a later design option |
 | 23 | A topology is one database set in one location; sets linked by async replication, as in MySQL InnoDB ClusterSet, are not supported (15.2, item 8) | Out of scope for now. The file format, labels and tools carry the database set and reserve links (4.5, 5), so it can be added without a new interface |
 | 24 | Clients are not modelled (15.2, item 9) | A visual figure in the editor only, phase 7 |

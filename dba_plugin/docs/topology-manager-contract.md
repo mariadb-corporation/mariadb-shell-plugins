@@ -9,8 +9,8 @@ the Python interfaces between the layers. The extension, the Workbench and
 agents build on the tools; the engine of phases 3 to 6 builds on the
 interfaces. Section numbers of the analysis are cited as "A 4.5".
 
-Three decisions the analysis left open are proposed in section 10 and need
-review: how the engine runs SQL, the deployment lock, and TLS.
+Three decisions the analysis left open are settled in section 10 (agreed
+2026-12-23): how the engine runs SQL, the deployment lock, and TLS.
 
 ## 1. Conventions
 
@@ -824,11 +824,11 @@ class Store:
   everyone's (A 17.3).
 - History is capped at 500 records per deployment; the oldest are dropped.
 
-## 10. Proposals for the open decisions
+## 10. Decisions on the open points
 
 ### 10.1 Engine SQL (A 13, risk 4)
 
-Proposal: the engine runs SQL through the `mariadb` client on the node, as
+Decided: the engine runs SQL through the `mariadb` client on the node, as
 the analysis suggests, with XML output.
 
 - **How.** `NodeAccess.run(["mariadb", "--batch", "--xml", ...],
@@ -853,7 +853,7 @@ the analysis suggests, with XML output.
 
 ### 10.2 Deployment lock (A 13, risk 6)
 
-Proposal: a lock file on one node of the deployment, with an expiry.
+Decided: a lock file on one node of the deployment, with an expiry.
 
 - **Where.** `/var/lib/mariadb-dba/lock` on the lowest-index node that
   answers, in this order of groups: the group hosting `monitoring`, then
@@ -893,7 +893,7 @@ Proposal: a lock file on one node of the deployment, with an expiry.
 
 ### 10.3 TLS (A 15.2, item 6)
 
-Proposal: a setting per database set, `tls`, with a deployment-internal
+Decided: a setting per database set, `tls`, with a deployment-internal
 certificate authority.
 
 | Value | Server | Replication, Galera and state transfer | SQL clients |
@@ -1003,6 +1003,6 @@ it as coming and an agent does not plan with it.
 | 1 | `dba.get_deployment` with `detail` serves five different answers from one tool | Kept, to hold the tool count at five (A 4.5). The answers share the top-level keys `deployment_id` and `name` |
 | 2 | Whether the per-target `count` override (section 3.4) is wanted | Kept; a laptop target with fewer nodes is the common case |
 | 3 | The lock's known limit (section 10.2) | Accepted here |
-| 4 | Where the authority's key lives (section 10.3) | On the nodes; review |
+| 4 | Where the authority's key lives (section 10.3) | On the nodes (decided with 10.3) |
 | 5 | Whether an agent's `destroy` should be asked for containers too, which cost nothing | Ask always; a deleted local deployment still loses data |
 | 6 | History per machine in this plan (section 9.4) | Accepted here; shared on a host |
