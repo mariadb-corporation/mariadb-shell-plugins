@@ -239,6 +239,58 @@ files, commits or PRs.
     the daemon's install script on the user's machine, not what a node needs.
 - `api_keys.download_key_registered()` is False until the commercial key
   exists; the key will live in the secret store beside the vendors' keys.
+- **Engine SQL** (`lib/cluster/node_sql.py`, contract 10.1, decided): the
+  only place that builds the client command and reads its answer.
+  - Transport: `Client(program, socket, defaults_file).argv()` runs
+    `mariadb [--defaults-file] --batch --xml --skip-print-query-on-error
+    --binary-as-hex --default-character-set=utf8mb4 [--socket]` through
+    `access.run(..., stdin=<statements>, component="mariadb",
+    as_root=True)`; root logs in over the Unix socket, no password.
+    `execute` (list of `ResultSet(statement, columns, rows)`, NULL is None),
+    `query`, `script`, `parse`, `error`. `SqlError(code, state, message,
+    line, node, exit_code, result_sets)`; `.server_down` for client errors
+    2002/2003/2006/2013.
+  - Quoting: `identifier`, `literal`, `account`; variable names, privileges
+    and GTID lists are checked. Literals use backslash escapes; a call whose
+    statements hold a backslash first takes `NO_BACKSLASH_ESCAPES` out of
+    the session's `sql_mode` (an error's `line` still counts the caller's
+    statements). Secrets go only on stdin; `secrets=` masks them in errors
+    as given and as a literal writes them, and replaces a syntax error's
+    `near '...'` fragment (the server cuts it at 80 characters).
+  - Typed functions ported from the operator's `pkg/sql/sql.go` (each with
+    an `# operator:` marker): variables and status, `read_only`, semi-sync,
+    GTID positions (one call), CHANGE MASTER (also demote and TLS),
+    start/stop/reset replica, accounts (`ensure_account`: CREATE IF NOT
+    EXISTS + ALTER + GRANT in one call; `ensure_replication_account`,
+    `ensure_sst_account` with `SST_PRIVILEGES`; `alter_user`'s
+    `require_ssl` False is `REQUIRE NONE`, None leaves it), `wsrep_status`
+    (status, `wsrep_on`, the `wsrep_info` tables in one call; without the
+    plugin, error 1109, it keeps what came before).
+  - Status readers (contract 6.1): `read_member(access, kind)` is one round
+    trip and never raises for a node or server that does not answer
+    (`unreachable` / `offline` / `unknown`); `async_member`,
+    `galera_member`, `arbiter_members` (garbd by name in the primary
+    component's `WSREP_MEMBERSHIP`), `set_reading` (lowest version, members,
+    `failover_candidates` from the caller). Mapping choices to review: a
+    replica 60 s or more behind (`CATCHING_UP_SECONDS`) is `joining`; I/O
+    thread `Connecting` with an error number is `error`, without one
+    `joining`; the writer is the member with `read_only` off (analysis 4.3);
+    an unreachable member is reported as `reader`.
+  - Live checks (local debian:13 containers, published arm64 packages):
+    the `--xml` output is complete on 11.8.10, 12.3.4 and 13.2.1 (captured
+    under `tests/unit/node_sql/<series>/`). Findings: one XML document per
+    result set; the client echoes a failing statement (with its secrets)
+    unless `--skip-print-query-on-error`; binary values are raw without
+    `--binary-as-hex`; control characters come raw (the parser carries them
+    as private-use characters U+F700-F71F and back, so real characters in
+    that range would come back as control characters); `SHOW REPLICA
+    STATUS` has 54 columns on 11.8, 56 on 12.3/13.2, names still
+    `Slave_*`/`Master_*`; a Galera node outside the primary component
+    answers `SHOW`/`information_schema` but refuses tables (1047).
+  - The published 26.12.2 Linux sandbox packages already carry Galera
+    (`libgalera_smm.so` 26.4.27, `wsrep_info`, `wsrep_sst_*`,
+    `mariadb-backup`): a three-node cluster ran on them, so analysis 6.5's
+    "published packages were built before the PR" is out of date.
 
 ## Files that matter
 
@@ -246,7 +298,8 @@ files, commits or PRs.
   `options.py`, `status.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
-  `lib/provider.py`; `lib/access/base.py`, `fake.py`.
+  `lib/provider.py`; `lib/access/base.py`, `fake.py`;
+  `lib/cluster/node_sql.py`.
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_status.py` (set and deployment states, the builder),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
@@ -257,6 +310,8 @@ files, commits or PRs.
   real `Vendor` keeping objects in memory, supporting what each test asks;
   `FakeTask`, `shop()`, `ssh_key()`. `tests/fixtures.py` `task_ended`.
   `tests/unit/test_access.py` (the base's checks, `FakeAccess`).
+  `tests/unit/test_node_sql.py` (`FakeAccess` answering with the captured
+  client output of each series under `tests/unit/node_sql/`).
   `tests/unit/test_server_packages.py` (index, install, resolve, the Linux
   functions; stub index and download, no network). The real download is
   `mcp_plugin`'s e2e `test_a_sandbox_really_runs_a_downloaded_server`
@@ -281,20 +336,36 @@ files, commits or PRs.
    start, or a node restarted after a crash takes a full state transfer
    instead of an incremental one; Debian's container template has no `sudo`
    (use `runuser`).
-4. With the engine: its readers fill `status.build`'s `readings` (members
-   with role, state and view, the failover candidates, component states),
-   and `ENGINE_SET_SUMMARY` goes.
-5. Open points: contract section 12; the three proposals of section 10
-   (engine SQL through the node's client with `--xml`, the lock, TLS) await
-   review.
-6. Planned: an optional performance run (sysbench OLTP) offered after a
+4. With the engine: `node_sql.read_member` / `set_reading` fill
+   `status.build`'s `readings`, the failover candidate count comes from
+   `cluster/async_failover.py` (branch `dba/engine-port-a`, using
+   `ReplicaStatus.gtid_io_pos`, `gtid_current_pos` and
+   `gtid_positions()["domain_id"]`), and `ENGINE_SET_SUMMARY` goes.
+5. Merging with `dba/engine-port-a`: both add the same
+   `lib/cluster/__init__.py`; `node_sql.py` needs its entry in that
+   branch's `operator/PORTMAP.json` (written with `json.dumps(indent=2,
+   sort_keys=True)`; `test_cluster_port_map.py` checks the markers):
+   `pkg/sql/sql.go`, `pkg/sql/error.go` and `reconcileReplUserSql` of
+   `pkg/controller/replication/user_sql.go`; left out on purpose: the
+   DSN/TLS/connect code, database create/drop, the MaxScale config, FLUSH
+   TABLES WITH READ LOCK (released when the one-shot client exits),
+   `IsReplicationPrimaryReplica` (multi-cluster). `as_bool` (the operator's
+   `parseBool`) now comes from `settings_fields`.
+6. To verify in phase 4: `SST_PRIVILEGES` in a full state transfer under
+   that account (only checked with `mariadb-backup --galera-info`); the
+   SST account is `'user'@'localhost'` and `wsrep_sst_auth` reads back as
+   `********`.
+7. Open points: contract section 12. The three proposals of section 10
+   (engine SQL through the node's client with `--xml`, the lock, TLS) were
+   agreed on 2026-12-23 (branch `dba/contract-decisions` records it).
+8. Planned: an optional performance run (sysbench OLTP) offered after a
    successful deployment, results kept in the operation history
    (analysis section 11, phase 5).
-7. Proxmox VE private layout (analysis 7.1), with the management node
+9. Proxmox VE private layout (analysis 7.1), with the management node
    (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
    Workbench LXC template, the management node as NAT gateway and jump
    host; first a live check that an unprivileged container can forward and
    masquerade (risk 36). Open for review: an opt-in letting that node hold
    the limited token (risk 38).
-8. Run engine work live on the Proxmox VE cluster first (see the index's
+10. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
