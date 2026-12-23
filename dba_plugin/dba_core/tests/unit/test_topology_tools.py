@@ -235,17 +235,17 @@ def test_history_is_newest_first_and_capped(files, project, monkeypatch):
 _LOCK_WORKER = """
 import sys, time
 sys.path.insert(0, sys.argv[1])
-from dba_plugin.dba_core.lib import store
+from dba_plugin.dba_core.lib import lock_file, store
 files = store.FileStore(sys.argv[2])
 if sys.argv[3] == "renew":
-    dumps = store.dumps
-    store.dumps = lambda value: (time.sleep(0.002), dumps(value))[1]
+    dumps = lock_file.dumps
+    lock_file.dumps = lambda value: (time.sleep(0.002), dumps(value))[1]
     for n in range(int(sys.argv[4])):
         files.update_lock("dp-1", "a", {"expires": "2000-01-01T00:00:00Z", "n": n})
 elif sys.argv[3] == "release":
     time.sleep(float(sys.argv[4]))
-    dumps = store.dumps
-    store.dumps = lambda value: (time.sleep(0.3), dumps(value))[1]
+    dumps = lock_file.dumps
+    lock_file.dumps = lambda value: (time.sleep(0.3), dumps(value))[1]
     files.release_lock("dp-1", "a")
 else:
     time.sleep(float(sys.argv[4]))
