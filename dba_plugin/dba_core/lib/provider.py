@@ -62,7 +62,7 @@ from typing import Optional, TypedDict
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeAccess
 from dba_plugin.dba_core.lib.access.ssh import SshAccess, find_key_file
-from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, quoted
+from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, key_material, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.lib.topology import validation
@@ -229,11 +229,6 @@ def _rule_key(rule: dict) -> tuple:
 
 def _same_rules(current, wanted) -> bool:
     return sorted(map(_rule_key, current or ())) == sorted(map(_rule_key, wanted or ()))
-
-
-def _key_material(public_key) -> str:
-    """A public key without its comment: its type and its base64 blob."""
-    return " ".join(str(public_key or "").split()[:2])
 
 
 def cloud_config(public_keys) -> str:
@@ -741,13 +736,13 @@ class NodeProvider:
         """
         held = {}
         for obj in held_keys:
-            material = _key_material((obj.get("properties") or {}).get("public_key"))
+            material = key_material((obj.get("properties") or {}).get("public_key"))
             # a key of this deployment's wins over another's with the same material
             if material and (material not in held or obj["labels"].get(LABEL_DEPLOYMENT) == self.deployment_id):
                 held[material] = obj
         names, stored, storing = [], [], {}
         for key_name, public_key in public_keys.items():
-            material = _key_material(public_key)
+            material = key_material(public_key)
             obj = held.get(material)
             if obj is not None and obj["labels"].get(LABEL_DEPLOYMENT) != self.deployment_id:
                 names.append(obj["name"])

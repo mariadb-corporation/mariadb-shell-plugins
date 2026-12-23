@@ -230,8 +230,8 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
     """
     packages = list(packages)
     query = access.run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\\n", "--", *packages])
-    if query.ok and all(line.startswith(b"ii") for line in query.stdout.splitlines()) and \
-            len(query.stdout.splitlines()) == len(packages):
+    statuses = query.stdout.splitlines()
+    if query.ok and len(statuses) == len(packages) and all(status.startswith(b"ii") for status in statuses):
         return False
     stage = "Installing " + ", ".join(packages)
     _stage(task, stage, True)

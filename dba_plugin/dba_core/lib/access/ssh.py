@@ -55,7 +55,7 @@ from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.access.base import (CAPABILITIES, FileExists, FileMissing, NodeAccess, NodeTimeout,
                                                  NodeUnreachable, Result, RunningCommand, Transfer)
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.general import DbaError, key_material
 
 # The shell's SSH error codes (mysqlsh.Error.code).
 SSH_UNREACHABLE = 54600
@@ -102,21 +102,17 @@ def unit_name(component: str) -> str:
     return f"dba-{component}.service"
 
 
-def _key_material(public_key) -> str:
-    return " ".join(str(public_key or "").split()[:2])
-
-
 def find_key_file(public_keys, folder: Optional[str] = None) -> Optional[str]:
     """The private key file of this machine that belongs to one of the
     design's public keys: ``<name>`` next to a ``<name>.pub`` in ``~/.ssh``
     holding the same key. None where there is none: the SSH agent's keys are
     used then."""
-    wanted = {_key_material(key) for key in public_keys or ()} - {""}
+    wanted = {key_material(key) for key in public_keys or ()} - {""}
     folder = folder or os.path.expanduser("~/.ssh")
     for public in sorted(glob.glob(os.path.join(folder, "*.pub"))):
         try:
             with open(public, encoding="utf-8") as f:
-                material = _key_material(f.read())
+                material = key_material(f.read())
         except (OSError, UnicodeDecodeError):
             continue
         if material in wanted and os.path.isfile(public[:-4]):
@@ -388,7 +384,7 @@ class SshAccess(NodeAccess):
     def _root(self, argv: list, what: str, *, stdin: Optional[bytes] = None, timeout: Optional[float] = None,
               ok=(0,)) -> Result:
         """A root command that must succeed."""
-        result = self._run(argv, stdin=stdin, env=None, timeout=timeout, component=None, as_root=True)
+        result = self.run(argv, stdin=stdin, timeout=timeout, as_root=True)
         if result.exit_code not in ok:
             raise DbaError(f"{what} failed on `{self.name}`: {_text(result.stderr or result.stdout)}")
         return result
@@ -449,16 +445,14 @@ class SshAccess(NodeAccess):
             return self._call(f"Reading {path}", "read_file", path)
         except PermissionDenied:
             pass
-        result = self._run(["cat", "--", path], stdin=None, env=None, timeout=None, component=None, as_root=True)
+        result = self.run(["cat", "--", path], as_root=True)
         if result.exit_code != 0:
             error = _text(result.stderr)
             raise (FileMissing if "No such file" in error else DbaError)(f"Reading {path} on `{self.name}`: {error}")
         return result.stdout
 
     def _put_local_file(self, local_path, path, *, mode, owner, component, exclusive, on_progress) -> Transfer:
-        direct = self._owned_by_login(owner) and self._run(
-            ["test", "-w", os.path.dirname(path) or "/"], stdin=None, env=None, timeout=None, component=None,
-            as_root=False).ok
+        direct = self._owned_by_login(owner) and self.run(["test", "-w", os.path.dirname(path) or "/"]).ok
         target = path if direct else self._staging_path()
         options = {"mode": mode if direct else 0o600, "atomic": True, "exclusive": exclusive or not direct}
         if on_progress is not None:
@@ -477,8 +471,7 @@ class SshAccess(NodeAccess):
         unit = unit_name(component)
         if action == "status":
             # as root: without D-Bus only root reaches systemd
-            answer = self._run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], stdin=None,
-                               env=None, timeout=None, component=None, as_root=True)
+            answer = self.run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], as_root=True)
             return service_state(_text(answer.stdout)) if answer.ok else "unknown"
         argv = ["systemctl", "kill", "--signal=SIGKILL", "--", unit] if action == "kill" else \
             ["systemctl", action, "--", unit]
