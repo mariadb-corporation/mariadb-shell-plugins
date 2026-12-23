@@ -59,8 +59,11 @@ def shop(vendor="hetzner") -> dict:
 
 
 def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=True, volumes=True,
-                pending_polls=0, name="hetzner"):
-    """A vendor keeping its objects in memory, supporting what it is told to."""
+                pending_polls=0, name="hetzner", rules_updatable=True):
+    """A vendor keeping its objects in memory, supporting what it is told to.
+
+    A VM's own ``firewall_rules`` are reported by its status, and changed
+    where ``rules_updatable``."""
     supported = [types.NETWORKING, types.VMS]
     supported += [types.FIREWALLS] if firewalls else []
     supported += [types.PLACEMENT_GROUPS] if spread else []
@@ -86,6 +89,8 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
                 status = "starting" if pending_polls else "running"
                 properties = {"size": settings["size"], "ipv4": f"198.51.100.{self.ids}",
                               "private_ips": [f"10.20.0.{self.ids}"], "settings": settings}
+                if firewall_rules:
+                    properties["firewall_rules"] = copy.deepcopy(settings.get("firewall_rules") or [])
             elif object_type == types.VOLUMES:
                 properties = {"size_gb": settings["size_gb"], "server": settings.get("vm")}
             elif object_type == types.FIREWALLS:
@@ -104,7 +109,7 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
             stored = self.objects[object_type][obj["id"]]
             if "labels" in settings:
                 stored["labels"] = dict(settings["labels"])
-            for key in ("size_gb", "rules"):
+            for key in ("size_gb", "rules", "firewall_rules"):
                 if key in settings:
                     stored["properties"][key] = settings[key]
             return copy.deepcopy(stored)
@@ -137,7 +142,8 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
         "native_projects": True,
         "settings_fields": {
             **{object_type: {"labels": {"is_updatable": True}} for object_type in supported},
-            types.VMS: {"labels": {"is_updatable": True}},
+            types.VMS: {"labels": {"is_updatable": True},
+                        **({"firewall_rules": {"is_updatable": True}} if rules_updatable else {})},
             types.VOLUMES: {"labels": {"is_updatable": True},
                             "size_gb": {"is_updatable": True, "grows_only": True}},
             types.FIREWALLS: {"labels": {"is_updatable": True}, "rules": {"is_updatable": True}},

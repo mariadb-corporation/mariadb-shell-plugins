@@ -20,6 +20,7 @@ memory (:mod:`..fake_cloud`)."""
 
 import pytest
 
+from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.provider import NodeProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -306,6 +307,50 @@ def test_new_ssh_sources_update_the_firewall_rules():
     assert [(t, name) for t, name, _ in vendor.updated if t == "firewalls"] == [
         ("firewalls", "shop-test"), ("firewalls", "shop-test")]
     assert provider.plan(document, "test").changes == []
+
+
+def test_new_ssh_sources_update_the_rules_each_vm_holds():
+    vendor = fake_vendor(firewalls=False, firewall_rules=True)
+    provider = deployed(vendor)
+    document = shop()
+    document["targets"]["test"]["ssh_sources"] = ["203.0.113.0/28"]
+    plan = provider.plan(document, "test")
+    updates = [c for c in plan.changes if c.op == "update"]
+    assert [c.name for c in updates] == ["shop-test-db-1", "shop-test-db-2", "shop-test-mgmt-1", "shop-test-proxy-1"]
+    assert updates[0].settings == {"firewall_rules": provider_lib.firewall_rules(document["targets"]["test"])}
+    assert updates[0].as_dict() == {
+        "op": "update", "what": "vm", "name": "shop-test-db-1", "billed": False, "group": "db",
+        "node": "shop-test-db-1", "reason": "The firewall rules of shop-test-db-1 follow the target's ssh_sources "
+                                            "and network."}
+    assert not plan.billed, "new rules cost nothing"
+    provider.apply(plan.changes, FakeTask())
+    rules = {obj["name"]: obj["properties"]["firewall_rules"] for obj in vendor.objects["vms"].values()}
+    assert {r[0]["source_ips"][0] for r in rules.values()} == {"203.0.113.0/28"}
+    assert provider.plan(document, "test").changes == []
+
+
+def test_rules_the_vendor_cannot_read_as_a_firewalls_are_replaced():
+    vendor = fake_vendor(firewalls=False, firewall_rules=True)
+    provider = deployed(vendor)
+    db1 = next(obj for obj in vendor.objects["vms"].values() if obj["name"] == "shop-test-db-1")
+    db1["properties"]["firewall_rules"] = None
+    assert [(c.op, c.name) for c in provider.plan(shop(), "test").changes] == [("update", "shop-test-db-1")]
+    # the same rules, spelled otherwise, are the same
+    db1["properties"]["firewall_rules"] = [
+        {**rule, "source_ips": [ip.replace("/32", "") for ip in rule["source_ips"]]}
+        for rule in reversed(provider_lib.firewall_rules(shop()["targets"]["test"]))]
+    assert provider.plan(shop(), "test").changes == []
+
+
+def test_a_vendor_that_cannot_change_a_vms_rules_says_so_in_the_plan():
+    vendor = fake_vendor(firewalls=False, firewall_rules=True, rules_updatable=False)
+    provider = deployed(vendor)
+    document = shop()
+    document["targets"]["test"]["ssh_sources"] = ["203.0.113.0/28"]
+    plan = provider.plan(document, "test")
+    assert "update" not in {c.op for c in plan.changes}
+    assert [entry["what"] for entry in plan.not_applied] == ["firewall"]
+    assert "reach only the nodes created from now on" in plan.not_applied[0]["message"]
 
 
 def test_a_design_change_relabels_what_exists():

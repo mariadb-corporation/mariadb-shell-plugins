@@ -42,6 +42,8 @@ volumes and networking. What the API made awkward, and how it is handled:
   one server each at UpCloud, with no named rule set to list or apply, so
   firewalls are not supported either: a VM takes its rules in its own
   ``firewall_rules`` setting instead, in the shape of a firewall's rules.
+  An update replaces them, and a VM's status reports them in that shape
+  (:func:`rules_from_api`).
 * Placement groups are UpCloud's server groups, with anti-affinity: UpCloud
   puts their servers on different hosts where it can. A VM joins one when it
   is created (``placement_group``).
@@ -236,6 +238,64 @@ def firewall_rules(rules) -> list:
     return [{**item, "position": str(position)} for position, item in enumerate(converted, 1)]
 
 
+def _position(rule: dict) -> int:
+    return _int(rule.get("position")) or 0
+
+
+def _drops_the_rest(rule: dict) -> bool:
+    """Whether an UpCloud rule is the one :func:`firewall_rules` ends a direction with."""
+    return rule.get("action") == "drop" and not any(
+        rule.get(key) for key in ("protocol", "icmp_type", "source_address_start", "destination_address_start",
+                                  "source_port_start", "destination_port_start"))
+
+
+def rules_from_api(api_rules) -> Optional[list]:
+    """A server's UpCloud firewall rules in the shape of a firewall's: what
+    :func:`firewall_rules` made them of, the addresses of one rule gathered
+    again.
+
+    Returns:
+        list: The rules; None where they are not such rules - a rule
+        dropping one kind of traffic, a direction that does not end with a
+        rule dropping the rest, a rule for any address - since a firewall's
+        rules cannot say what they do.
+    """
+    rules, ended = {}, set()
+    for item in sorted(api_rules or [], key=_position):
+        direction = item.get("direction")
+        if direction not in ("in", "out") or direction in ended:
+            return None
+        if _drops_the_rest(item):
+            ended.add(direction)
+            continue
+        if item.get("action") != "accept" or item.get("source_port_start") or item.get("icmp_type"):
+            return None
+        side = "source" if direction == "in" else "destination"
+        start, end = item.get(f"{side}_address_start"), item.get(f"{side}_address_end")
+        if not start:
+            return None
+        try:
+            networks = list(ipaddress.summarize_address_range(ipaddress.ip_address(start),
+                                                              ipaddress.ip_address(end or start)))
+        except (TypeError, ValueError):
+            return None
+        first, last = item.get("destination_port_start"), item.get("destination_port_end")
+        port = (first if last in (None, "", first) else f"{first}-{last}") if first else None
+        protocol, comment = item.get("protocol") or "", item.get("comment") or ""
+        rule = rules.get((direction, protocol, port, comment))
+        if rule is None:
+            rule = {"direction": direction, "protocol": protocol, f"{side}_ips": []}
+            if port is not None:
+                rule["port"] = port
+            if comment:
+                rule["description"] = comment
+            rules[(direction, protocol, port, comment)] = rule
+        rule[f"{side}_ips"] += [str(network) for network in networks]
+    if {rule["direction"] for rule in rules.values()} != ended:
+        return None
+    return list(rules.values())
+
+
 def _system_disk(server: dict):
     """The storage device a server was created with, the one it boots from.
 
@@ -290,6 +350,8 @@ class UpCloud(v.Vendor):
             "volumes": {"description": "The names or uuids of storages to attach, in the server's zone."},
             "placement_group": {"description": "The name or uuid of the server group to put the server in: "
                                 "UpCloud runs a group's servers on different hosts where it can."},
+            # a change replaces the server's rules; none turn its firewall off
+            "firewall_rules": {"is_updatable": True},
         },
         types.VOLUMES: {
             **_RENAMED,
@@ -342,6 +404,13 @@ class UpCloud(v.Vendor):
                 "OpenSSH format, e.g. 'ssh-ed25519 AAAA... user@host'.",
                 "ssh_keys",
             )
+        try:
+            firewall_rules(settings.get("firewall_rules"))
+        except DbaError as e:
+            raise SettingError(str(e), "firewall_rules") from e
+
+    @staticmethod
+    def _check_update_vms(settings) -> None:
         try:
             firewall_rules(settings.get("firewall_rules"))
         except DbaError as e:
@@ -492,7 +561,17 @@ class UpCloud(v.Vendor):
         return self._server_object(server, addresses, storages)
 
     def _status_vms(self, obj: dict) -> dict:
-        return self._server_details_object(self._server_details(obj["id"]))
+        server = self._server_details(obj["id"])
+        status = self._server_details_object(server)
+        # the rules are the server's own, asked for once it is set up: none
+        # while its firewall is off, None where they are not a firewall's
+        if server.get("firewall") == "off":
+            status["properties"]["firewall_rules"] = []
+        elif server.get("firewall") == "on" and server.get("state") != "maintenance":
+            listed = _wrapped(self.client.get(f"/server/{obj['id']}/firewall_rule"), "firewall_rules",
+                              "firewall_rule")
+            status["properties"]["firewall_rules"] = rules_from_api(listed)
+        return status
 
     def _info_vms(self) -> dict:
         # independent requests, asked for side by side
@@ -708,6 +787,15 @@ class UpCloud(v.Vendor):
             server["title"] = settings["name"]
         if "labels" in settings:
             server["labels"] = {"label": labels_to_api(settings["labels"])}
+        if "firewall_rules" in settings:
+            # the batch replaces every rule the server had; they apply some
+            # 10-30 seconds later. Without rules the firewall goes off: what
+            # UpCloud does with it on and no rules is not said
+            rules = firewall_rules(settings["firewall_rules"])
+            if rules:
+                self.client.put(f"/server/{obj['id']}/firewall_rule",
+                                json={"firewall_rules": {"firewall_rule": rules}})
+            server["firewall"] = "on" if rules else "off"
         updated = (self.client.put(f"/server/{obj['id']}", json={"server": server}) or {}).get("server")
         return self._server_details_object(updated) if updated else obj
 

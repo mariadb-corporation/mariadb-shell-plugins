@@ -26,7 +26,8 @@ on a cloud vendor is:
   has private networks;
 * a firewall letting SSH and HTTPS in from the target's ``ssh_sources`` and
   everything from the private range - a firewall object applied to every
-  VM, or each VM's own rules where the vendor has no firewall objects;
+  VM, or each VM's own rules where the vendor has no firewall objects,
+  read from the VM's status and changed in place like a firewall's;
 * a placement group spreading the nodes of the database set and of the
   monitoring across hosts - or, where each location is a host, those nodes
   given different locations;
@@ -90,7 +91,7 @@ OP_CREATE = "create"
 OP_DELETE = "delete"
 OP_REPLACE = "replace"    # delete and create, for what cannot change in place
 OP_RESIZE = "resize"      # a volume grows
-OP_UPDATE = "update"      # a firewall's rules change
+OP_UPDATE = "update"      # a firewall's rules change, or a VM's own
 OP_RELABEL = "relabel"    # the labels change: the design revision, the components of a node
 _CHANGES_IN_PLACE = (OP_RESIZE, OP_UPDATE, OP_RELABEL)
 
@@ -150,8 +151,9 @@ class Change:
 
     @property
     def billed(self) -> bool:
-        """Whether the change creates, deletes or grows an object that costs money."""
-        return self.object_type in BILLED and self.op != OP_RELABEL
+        """Whether the change creates, deletes or grows an object that costs money:
+        new rules or labels cost nothing."""
+        return self.object_type in BILLED and self.op not in (OP_UPDATE, OP_RELABEL)
 
     def as_dict(self) -> dict:
         """The change as a plan reports it, without the settings."""
@@ -448,7 +450,29 @@ class NodeProvider:
         existing, keys = self._listing(all_keys=CAP_SSH_KEY_STORE in offer.capabilities)
         not_applied = []
         wanted = self._wanted(document, target, offer, existing, keys, remove_nodes or [], not_applied)
-        return Plan(self._diff(wanted, existing, not_applied), not_applied)
+        rules = self._vm_rules(offer, existing, not_applied)
+        return Plan(self._diff(wanted, existing, not_applied, rules), not_applied)
+
+    def _vm_rules(self, offer: _Offer, existing: dict, not_applied: list) -> dict:
+        """The firewall rules the existing VMs have, by name, where each VM
+        holds its own (no firewall objects): read from their status, side by
+        side, since a listing does not tell them. A VM whose vendor reports
+        none is left out; None where they are not a firewall's rules.
+
+        Where the vendor cannot change a VM's rules, none are read: the plan
+        says that new rules reach new nodes only.
+        """
+        vms = existing.get(types.VMS, [])
+        if offer.firewall_objects or CAP_FIREWALLS not in offer.capabilities or not vms:
+            return {}
+        if not offer.vm_fields["firewall_rules"]["is_updatable"]:
+            not_applied.append(_not_applied("firewall", "firewall_rules", (
+                f"{self.vendor.display_name} cannot change the firewall rules of a VM: new ssh_sources or a new "
+                "network reach only the nodes created from now on.")))
+            return {}
+        statuses = vendor_lib.parallel(*[functools.partial(self._details, vm) for vm in vms])
+        return {vm["name"]: (status.get("properties") or {})["firewall_rules"]
+                for vm, status in zip(vms, statuses) if "firewall_rules" in (status.get("properties") or {})}
 
     def _check_target(self, document: dict, target: str) -> None:
         if target not in as_dict(document.get("targets")):
@@ -658,8 +682,11 @@ class NodeProvider:
         return sorted(keep)
 
     @staticmethod
-    def _diff(wanted: list, existing: dict, not_applied: list) -> list:
-        """The changes that make what exists what the file asks for."""
+    def _diff(wanted: list, existing: dict, not_applied: list, vm_rules: Optional[dict] = None) -> list:
+        """The changes that make what exists what the file asks for;
+        ``vm_rules`` are the firewall rules of the VMs that hold their own,
+        by name, as :meth:`_vm_rules` read them."""
+        vm_rules = vm_rules or {}
         found = {(object_type, obj["name"]): obj for object_type, objects in existing.items() for obj in objects}
         changes, replaced = [], set()
 
@@ -699,6 +726,11 @@ class NodeProvider:
                     (obj.get("properties") or {}).get("rules"), item.settings["rules"]):
                 change(item, OP_UPDATE, {"rules": item.settings["rules"]},
                        f"The rules of {item.name} follow the target's ssh_sources and network.", obj)
+            if (item.object_type == types.VMS and item.name in vm_rules
+                    and (vm_rules[item.name] is None
+                         or not _same_rules(vm_rules[item.name], item.settings["firewall_rules"]))):
+                change(item, OP_UPDATE, {"firewall_rules": item.settings["firewall_rules"]},
+                       f"The firewall rules of {item.name} follow the target's ssh_sources and network.", obj)
             labels = item.settings["labels"]
             if {key: obj["labels"].get(key) for key in LABELS} != {key: labels.get(key) for key in LABELS}:
                 kept = {key: value for key, value in obj["labels"].items() if key not in LABELS}
