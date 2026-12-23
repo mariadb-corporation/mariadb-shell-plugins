@@ -1015,6 +1015,24 @@ def _file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def package_info(version: str, for_platform: str) -> dict:
+    """What the index says of one release's package for a platform, without
+    fetching it: ``version``, ``url`` and ``sha256``.
+
+    What an image built from the package is named by, before it is fetched.
+
+    Args:
+        version (str): The full ``major.minor.patch`` version.
+        for_platform (str): The platform key, such as ``linux-x64``.
+
+    Raises:
+        DbaError: ``version`` is not a full version, or no package of it is
+            published for the platform.
+    """
+    version, package = _release_package(version, for_platform, "fetch")
+    return {"version": version, "url": package.get("url") or "", "sha256": (package.get("sha256sum") or "").lower()}
+
+
 def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:
     """Fetches the package of one release for another machine, and keeps it.
 
