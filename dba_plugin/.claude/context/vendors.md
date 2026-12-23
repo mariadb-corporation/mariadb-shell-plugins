@@ -73,6 +73,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
 - **Reading operations share an open vendor** per vendor, project, key
   context and API key (`operations.shared_vendor`), so its connections stay
   open between calls; a new key gets a new vendor. Tasks open their own.
+  `open_vendor`/`shared_vendor` take `options` (constructor arguments such
+  as the container engine's `endpoint`), which are part of the shared key.
+- **A vendor without API key or VMs** (`vendor_container`): `api_key_required
+  = False` (no key read, `list_vendors` reports it, the MCP instructions ask
+  for a key only where it is required); `node_provider` names the
+  provisioner class of a topology target where it is not `NodeProvider`.
 - **Functions** (shell names; MCP: `dba.<verb>_<rest>`): `dba.list.vendors
   ([featureSet])`, `dba.set.apiKey`, `dba.list.vendor.objectSupport`,
   `dba.get.vendor.objectInfo`, `dba.list.vendor.objects([tags, project])`,

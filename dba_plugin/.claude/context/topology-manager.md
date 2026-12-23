@@ -237,6 +237,58 @@ files, commits or PRs.
   - The options list the releases under `package_sources.<source>.versions`.
   - The REST Daemon installer stays in `mcp_plugin` until phase 6: it runs
     the daemon's install script on the user's machine, not what a node needs.
+- **Container backend** (phase 3 start, no engine yet; analysis 6,
+  `lib/container/`, `lib/access/container.py`, `../vendor_container/`):
+  - `engine.EngineClient`: Docker Engine API over httpx2 on Unix sockets and
+    `tcp://` (TLS), API negotiated (1.44, down to 1.41). `discover`: explicit
+    `endpoint`, `DOCKER_HOST`, the active Docker context, platform defaults.
+    `npipe://` is a `NotOffered` seam. Exec/attach take the connection over
+    and half-close for EOF; over TLS (no half-close) stdin goes through a
+    0600 file in `/tmp` (`_reading_file`), unit-tested only.
+  - `preflight.check`: `/_ping` + `/info`: Linux mode, architecture, memory
+    (512 MiB per server node, 128 MiB other, 256 MiB reserve: estimates),
+    host-port conflicts; problems go into `Plan.blocked`.
+  - `images`: node image built with `POST /build` from debian:13-slim, the
+    checksum-checked server package (`server_packages.fetch_package`,
+    `package_info`) and socat/iproute2/rsync/openssl; tag
+    `mariadb-dba-node:<version>-<sha12>`.
+  - `layout`: every object carries `dba_managed=true` plus the VM labels;
+    a node is an idle node container (`sleep infinity`, Init, restart
+    unless-stopped) holding the network namespace on network
+    `<topology>-<target>` under its name, data volume `<node>-data` at
+    `/var/lib/mysql` where it hosts MariaDB; component containers
+    `<node>-<component>` join with `NetworkMode container:<node>` (the
+    engine creates them; MariaDB is not started yet).
+  - `ContainerAccess` (NodeAccess): run = exec; put_file = copy aside then
+    `ln` (exclusive) or `mv -T`, a stopped container gets the archive in
+    place (owner by number); run_offline = one-off container with
+    VolumesFrom, no network, refused only while the component's own
+    container runs.
+  - Containers are a vendor (`vendor_container`, `api_key_required =
+    False`, types containers/volumes/networking in feature set
+    `Containers`) plus `ContainerProvider(NodeProvider)` named by the
+    vendor's `node_provider` (`deployments._provider`), so labelled
+    finding, resources, apply and destroy are NodeProvider's; it overrides
+    plan, apply (image first), nodes, capabilities and access. Catalogue
+    `container`: `image` (so `can_provision`), `opened_with: ("endpoint",)`
+    (`open_vendor`/`shared_vendor` take `options`; the record keeps them),
+    `local: True` (decided 2026-12-23: container deployments stay this
+    machine's, never written into the file's `deployments`). Changes are
+    never billed (`change` class: an agent may deploy). Labels cannot change,
+    so nothing is relabelled: the record holds the revision. Different
+    ports/volumes = replace (data volume kept); another image is
+    `not_applied` (upgrade action); volumes left by a scale-down are kept.
+  - The vendor lists, finds and deletes only `dba_managed` objects; it
+    refuses `vendor_settings` setting HostConfig/Labels/NetworkingConfig,
+    mounts only volumes it made, refuses a volume name the engine has.
+  - `publish`: decided 2026-12-23: sequential host ports per hosting node,
+    MariaDB from 3310 by default (`cat.DEFAULT_PUBLISH`; `{}` publishes
+    nothing), bound to 127.0.0.1. Only `mariadb` and `nginx` have ports yet.
+  - Tests: `tests/fake_docker.py` (mocked engine, `docker`/`packages`
+    fixtures), `test_container_engine/images/access/deployments.py`,
+    `../vendor_container/tests/unit/test_container.py`; live:
+    `run_tests.py --containers -k test_container_live` (labels `dba_test`,
+    removed afterwards).
 - `api_keys.download_key_registered()` is False until the commercial key
   exists; the key will live in the secret store beside the vendors' keys.
 
@@ -265,7 +317,13 @@ files, commits or PRs.
 
 ## Next steps
 
-1. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
+1. The engine on containers (phase 3): single node, then async
+   replication, on `ContainerAccess` and the cluster modules; the
+   component containers it creates join the node container's namespace.
+   Open: a node container replaced for new ports loses the namespace its
+   components joined; the TLS stdin path and Windows named pipes; the
+   preflight memory figures.
+1b. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
 2. The provider's and the lock's known gaps above. When the engine lands,

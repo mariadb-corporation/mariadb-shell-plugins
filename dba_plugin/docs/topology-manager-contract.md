@@ -983,8 +983,12 @@ Built so far: items 1, 3, 4, 5 and 8; of item 2 `NodeAccess` and
   installs on the user's machine with the daemon's install script, which is
   not what a node needs.
 
+Container targets are provisioned too (phase 3 start): the container
+vendor, a `ContainerProvider`, `ContainerAccess`, the node image and the
+preflight; their deployments stay on the machine that made them.
+
 Not yet: the other actions, the logs and the set states (the engine);
-finding or listing deployments at a vendor by label; container targets. No
+finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.
 
