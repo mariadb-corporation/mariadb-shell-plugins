@@ -144,6 +144,17 @@ def test_members_by_address_and_the_provider_of_a_package():
         gc.provider_path("opt/mariadb")
 
 
+@pytest.mark.parametrize("members", [[167772162], ["10.0.0.2", None]])
+def test_a_member_address_is_text(members):
+    with pytest.raises(DbaError):
+        gc.cluster_address(members)
+
+
+def test_the_node_address_is_text():
+    with pytest.raises(DbaError):
+        config(node_address=167772162)
+
+
 _IPV4_CONFIG = expected(threads=2, options="gmcast.listen_addr=tcp://0.0.0.0:4567;ist.recv_addr=10.244.0.32:4568")
 _IPV6_CONFIG = expected(address="2001:db8::a1", receive="[2001:db8::a1]:4444",
                         options="gcache.size=1G;gcs.fc_limit=128;gmcast.listen_addr=tcp://[::]:4567;"

@@ -94,7 +94,10 @@ def provider_path(package_root: str) -> str:
 
 
 def _ip(address):
+    # ip_address() takes a number as well (5 is 0.0.0.5); an address here is text.
     try:
+        if not isinstance(address, str):
+            raise ValueError
         return ipaddress.ip_address(address)
     except ValueError:
         raise DbaError(f"{address!r} is no IP address.") from None
