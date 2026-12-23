@@ -252,7 +252,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   - The topology deploy and delete on Hetzner and UpCloud (one async node
     each, no volume): Debian 13 from both catalogue images, the private
     network, cloud-init user `dba` with sudo, Hetzner placement groups and
-    firewalls, UpCloud server groups (`anti_affinity`) and VM firewall rules.
+    firewalls, UpCloud server groups (`anti_affinity`) and VM firewall rules;
+    a 10 GB data volume each, kept by a delete and attached again (same
+    data) by the next deploy, which reuses the deployment id; then a delete
+    with `delete_data` leaving nothing.
     UpCloud's server firewall is stateful: with inbound rules ending in a
     drop, the node's outbound traffic and its replies pass.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
