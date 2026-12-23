@@ -21,6 +21,9 @@ the policy and the functions in deployments.py."""
 import copy
 import json
 import os
+import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -225,6 +228,96 @@ def test_history_is_newest_first_and_capped(files, project, monkeypatch):
         files.update_history("dp-1", "op-000001", {})
     with pytest.raises(store_lib.StoreError, match="no deployment dp-9 on this machine"):
         files.append_history("dp-9", {})
+
+
+# A process of its own working on a store's lock: renewing it many times,
+# each renewal slowed down between reading the lock and writing it, or
+# taking it over after a pause.
+_LOCK_WORKER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from dba_plugin.dba_core.lib import store
+files = store.FileStore(sys.argv[2])
+if sys.argv[3] == "renew":
+    dumps = store.dumps
+    store.dumps = lambda value: (time.sleep(0.002), dumps(value))[1]
+    for n in range(int(sys.argv[4])):
+        files.update_lock("dp-1", "a", {"expires": "2000-01-01T00:00:00Z", "n": n})
+elif sys.argv[3] == "release":
+    time.sleep(float(sys.argv[4]))
+    dumps = store.dumps
+    store.dumps = lambda value: (time.sleep(0.3), dumps(value))[1]
+    files.release_lock("dp-1", "a")
+else:
+    time.sleep(float(sys.argv[4]))
+    files.take_lock("dp-1", {"token": "b", "expires": "2999-01-01T00:00:00Z"})
+"""
+
+
+def _lock_workers(files, *jobs):
+    """Runs the lock workers side by side, each a process of its own, until they end."""
+    python = shutil.which("python3")
+    if python is None:
+        pytest.skip("no python3 to run a second process with")
+    import dba_plugin
+    root = os.path.dirname(os.path.dirname(os.path.abspath(dba_plugin.__file__)))
+    workers = [subprocess.Popen([python, "-I", "-c", _LOCK_WORKER, root, files.records_path, *job],
+                                stderr=subprocess.PIPE, text=True) for job in jobs]
+    for worker in workers:
+        _, errors = worker.communicate(timeout=60)
+        assert worker.returncode == 0, errors
+
+
+def _fresh_lock(files, token="a", expires="2000-01-01T00:00:00Z"):
+    try:
+        os.remove(files._lock_path("dp-1"))
+    except FileNotFoundError:
+        pass
+    files.take_lock("dp-1", {"token": token, "expires": expires})
+
+
+def test_a_renewal_in_another_process_never_writes_over_a_takeover(files):
+    for _ in range(5):
+        _fresh_lock(files)
+        _lock_workers(files, ("renew", "100"), ("take", "0.1"))
+        assert files.get_lock("dp-1")["token"] == "b", "the renewal of the lock taken over was written"
+
+
+def test_a_release_in_another_process_never_removes_a_takeover(files):
+    for _ in range(3):
+        _fresh_lock(files)
+        # the release reads the lock, then the takeover moves it, then the release writes
+        _lock_workers(files, ("release", "0"), ("take", "0.15"))
+        assert files.get_lock("dp-1")["token"] == "b", "the lock taken over was removed"
+
+
+def test_a_lock_is_renewed_and_released_by_its_holder_only(files):
+    _fresh_lock(files, expires="2999-01-01T00:00:00Z")
+    files.update_lock("dp-1", "other", {"expires": "2000-01-01T00:00:00Z"})
+    files.release_lock("dp-1", "other")
+    assert files.get_lock("dp-1") == {"token": "a", "expires": "2999-01-01T00:00:00Z"}
+    files.update_lock("dp-1", "a", {"task_id": "a-longer-task-id"})
+    files.update_lock("dp-1", "a", {"task_id": None})
+    assert files.get_lock("dp-1") == {"token": "a", "expires": "2999-01-01T00:00:00Z", "task_id": None}, \
+        "a shorter lock is padded, not cut"
+    files.release_lock("dp-1", "a")
+    assert files.get_lock("dp-1") is None and os.listdir(os.path.dirname(files._lock_path("dp-1"))) == []
+    files.update_lock("dp-1", "a", {"task_id": "t"})
+    files.release_lock("dp-1", "a")
+    assert files.get_lock("dp-1") is None
+
+
+def test_a_lock_released_but_not_removed_is_no_lock(files):
+    _fresh_lock(files, expires="2999-01-01T00:00:00Z")
+    path = files._lock_path("dp-1")
+    with open(path, "r+", encoding="utf-8") as f:
+        lock = json.load(f)
+        f.seek(0)
+        f.write(json.dumps({**lock, "released": True, "expires": "2000-01-01T00:00:00Z"}))
+    assert files.get_lock("dp-1") is None
+    assert files.take_lock("dp-1", {"token": "b", "expires": "2999-01-01T00:00:00Z"}) is None, \
+        "nothing was taken over"
+    assert files.get_lock("dp-1")["token"] == "b"
 
 
 def test_the_store_files_are_ignored_in_git_once(tmp_path):
