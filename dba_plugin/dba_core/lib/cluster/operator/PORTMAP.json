@@ -1,6 +1,12 @@
 {
   "about": "Which file of dba_core (key) is translated from which upstream Go files and functions; every function listed carries the marker `# operator: <Go file> <function>` above its translation. `not_ported` names what of a mapped file is left out, and why. `watch` are the upstream folders tools/operator_port/check.py reports new and removed files of.",
   "not_ported": {
+    "pkg/controller/galera/recovery_status.go": {
+      "functions": [
+        "getPodNames"
+      ],
+      "why": "The caller passes the set's database nodes in index order."
+    },
     "pkg/controller/replication/config.go": {
       "functions": [
         "formatAccountName",
@@ -90,6 +96,27 @@
         "providerOptions.unmarshal"
       ]
     },
+    "lib/cluster/galera_recovery_state.py": {
+      "pkg/controller/galera/recovery_status.go": [
+        "bootstrapSource.String",
+        "validSeqno",
+        "shouldSkipRecoverer",
+        "newRecoveryStatus",
+        "recoveryStatus.galeraRecoveryStatus",
+        "recoveryStatus.setState",
+        "recoveryStatus.state",
+        "recoveryStatus.setRecovered",
+        "recoveryStatus.recovered",
+        "recoveryStatus.resetBootstrap",
+        "recoveryStatus.setBootstrapping",
+        "recoveryStatus.isBootstrapping",
+        "recoveryStatus.bootstrapTimeout",
+        "recoveryStatus.setPodsRestarted",
+        "recoveryStatus.podsRestarted",
+        "recoveryStatus.isComplete",
+        "recoveryStatus.bootstrapSource"
+      ]
+    },
     "lib/cluster/galera_state.py": {
       "pkg/galera/recovery/recovery.go": [
         "GaleraState.Compare",
@@ -141,6 +168,14 @@
       "pkg/galera/config/provider_options_test.go": [
         "TestProviderOptsMarshal",
         "TestProviderOptsUnmarshal"
+      ]
+    },
+    "tests/unit/test_cluster_galera_recovery_state.py": {
+      "pkg/controller/galera/recovery_status_test.go": [
+        "TestRecoveryStatusGetSet",
+        "TestRecoveryStatusIsComplete",
+        "TestRecoveryStatusBootstrapSource",
+        "TestRecoveryStatusPodsRestarted"
       ]
     },
     "tests/unit/test_cluster_galera_state.py": {
