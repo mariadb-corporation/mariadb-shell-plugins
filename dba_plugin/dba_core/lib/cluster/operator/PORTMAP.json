@@ -8,6 +8,12 @@
       ],
       "why": "formatAccountName serves the replication account's SQL (node_sql.py); the template is an f-string."
     },
+    "pkg/controller/replication/failover.go": {
+      "functions": [
+        "NewFailoverHandler"
+      ],
+      "why": "The Kubernetes client and the SQL connections: the engine reads the replicas through node access and hands the readings in."
+    },
     "pkg/galera/config/config.go": {
       "functions": [
         "NewConfigFile",
@@ -51,6 +57,17 @@
     }
   },
   "ports": {
+    "lib/cluster/async_failover.py": {
+      "pkg/controller/replication/failover.go": [
+        "FailoverHandler.findCandidates",
+        "FailoverHandler.furthestAdvancedCandidate",
+        "FailoverHandler.FurthestAdvancedReplica",
+        "getCandidateNames"
+      ],
+      "pkg/controller/replication/relay_log.go": [
+        "HasRelayLogEvents"
+      ]
+    },
     "lib/cluster/galera_config.py": {
       "pkg/galera/config/config.go": [
         "wrapIPAddress",
