@@ -302,7 +302,8 @@ def execute(access, statements, *, client: Client = LOCAL, timeout: Optional[flo
         NodeUnreachable: The node could not be reached.
         NodeTimeout: The call did not end in time.
     """
-    result = access.run(client.argv(), stdin=script(statements), timeout=timeout or DEFAULT_TIMEOUT,
+    stdin = script(statements)
+    result = access.run(client.argv(), stdin=stdin, timeout=timeout or DEFAULT_TIMEOUT,
                         component=cat.MARIADB, as_root=True)
     node = access.node.get("name")
     try:
@@ -312,8 +313,11 @@ def execute(access, statements, *, client: Client = LOCAL, timeout: Optional[flo
             raise
         result_sets = []
     if not result.ok:
-        raise error(result.stderr, exit_code=result.exit_code, node=node, secrets=secrets,
-                    result_sets=result_sets)
+        failure = error(result.stderr, exit_code=result.exit_code, node=node, secrets=secrets,
+                        result_sets=result_sets)
+        if failure.line is not None and stdin.startswith(_DEFAULT_ESCAPES.encode()):
+            failure.line = max(failure.line - 1, 1)  # counted in the caller's statements
+        raise failure
     return result_sets
 
 
@@ -332,10 +336,20 @@ def query(access, statement: str, **kwargs) -> list:
     return result_sets[0].rows if result_sets else []
 
 
+# The part of a syntax error that quotes the statement; the server cuts it at 80 characters, so a
+# secret in it may be only partly there.
+_NEAR = re.compile(r"near '.*' at line (\d+)", re.DOTALL)
+
+
 def _mask(text: str, secrets) -> str:
-    for secret in secrets or ():
-        if secret:
-            text = text.replace(secret, "****")
+    secrets = [s for s in secrets or () if s]
+    if not secrets:
+        return text
+    text = _NEAR.sub(r"near '****' at line \1", text)
+    for secret in secrets:
+        # as given, and as a literal writes it (quotes doubled, backslashes escaped)
+        for form in (secret, literal(secret)[1:-1]):
+            text = text.replace(form, "****")
     return text
 
 
@@ -706,7 +720,7 @@ def wait_for_gtid(access, gtid: str, seconds: float, **kwargs) -> bool:
         True once reached, False where the server gave up waiting.
     """
     gtid = _gtid(gtid, "`gtid`")
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0:
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds < float("inf"):
         raise DbaError("`seconds` is a positive number.")
     kwargs.setdefault("timeout", seconds + DEFAULT_TIMEOUT)
     rows = query(access, f"SELECT MASTER_GTID_WAIT({literal(gtid)}, {float(seconds)!r}) AS waited", **kwargs)
@@ -1041,7 +1055,7 @@ def create_user_statement(user: str, host: str = "%", *, password: Optional[str]
 
 # operator: pkg/sql/sql.go AlterUser
 def alter_user_statement(user: str, host: str = "%", *, password: Optional[str] = None,
-                         unix_socket: bool = False, require_ssl: bool = False,
+                         unix_socket: bool = False, require_ssl: Optional[bool] = None,
                          max_connections: Optional[int] = None) -> str:
     """``ALTER USER`` with what is given; the arguments are those of
     :func:`create_user_statement`.
@@ -1051,11 +1065,13 @@ def alter_user_statement(user: str, host: str = "%", *, password: Optional[str] 
         host (str): Where it may connect from.
         password (str): Its password.
         unix_socket (bool): Socket login.
-        require_ssl (bool): Only over TLS.
+        require_ssl (bool): Only over TLS (``REQUIRE SSL``), or also without it
+            (``REQUIRE NONE``); left as it is without a value.
         max_connections (int): Its most connections at once.
     """
+    require = "" if require_ssl is None else " REQUIRE SSL" if require_ssl else " REQUIRE NONE"
     return (f"ALTER USER {account(user, host)}{_authentication(password, unix_socket)}"
-            f"{' REQUIRE SSL' if require_ssl else ''}{_max_connections(max_connections)}")
+            f"{require}{_max_connections(max_connections)}")
 
 
 def _privileges(privileges) -> str:
@@ -1125,7 +1141,7 @@ def create_user(access, user: str, host: str = "%", *, password: Optional[str] =
 
 
 def alter_user(access, user: str, host: str = "%", *, password: Optional[str] = None, unix_socket: bool = False,
-               require_ssl: bool = False, max_connections: Optional[int] = None, **kwargs) -> None:
+               require_ssl: Optional[bool] = None, max_connections: Optional[int] = None, **kwargs) -> None:
     """Changes an account; see :func:`alter_user_statement`.
 
     Args:
@@ -1134,7 +1150,7 @@ def alter_user(access, user: str, host: str = "%", *, password: Optional[str] = 
         host (str): Its host.
         password (str): Its new password; on stdin, masked in errors.
         unix_socket (bool): Socket login.
-        require_ssl (bool): Only over TLS.
+        require_ssl (bool): Only over TLS, or also without; left as it is without a value.
         max_connections (int): Its most connections at once.
         **kwargs: ``client``, ``timeout`` as for :func:`execute`.
     """

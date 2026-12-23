@@ -174,6 +174,26 @@ def test_secrets_are_masked_in_errors():
     assert "s3cret" not in str(raised.value) and "****" in raised.value.message
 
 
+def test_secrets_are_masked_as_literals_write_them_and_where_the_server_cut_them():
+    secret = "pa'ss\\word-" + "x" * 90
+    cut = "MASTER_PASSWORD = 'pa''ss\\\\word-" + "x" * 50
+    stderr = f"ERROR 1064 (42000) at line 1: You have an error ... near '{cut}' at line 1\n".encode()
+    access = node("db-1", Result(1, b"", stderr))
+    with pytest.raises(ns.SqlError) as raised:
+        ns.change_master(access, "10.0.0.1", "repl", secret)
+    assert "pa''ss" not in str(raised.value) and "xxxxx" not in str(raised.value)
+    assert "near '****' at line 1" in raised.value.message
+    assert ns._mask("pa''ss\\\\word and pa'ss\\word", ["pa'ss\\word"]) == "**** and ****"
+
+
+def test_error_lines_count_the_callers_statements_only():
+    stderr = b"ERROR 1064 (42000) at line 3: You have an error\n"
+    access = node("db-1", Result(1, b"", stderr))
+    with pytest.raises(ns.SqlError) as raised:
+        ns.execute(access, ["SELECT 'a\\\\b'", "SELEC oops"])
+    assert raised.value.line == 2
+
+
 def test_node_failures_pass_through():
     access = FakeAccess().expect("run", raises=NodeUnreachable("gone")).expect("run", raises=NodeTimeout("slow"))
     with pytest.raises(NodeUnreachable):
@@ -297,8 +317,9 @@ def test_waiting_for_a_position():
     assert ns.wait_for_gtid(access, "0-1-100", 1) is False
     with pytest.raises(DbaError, match="answered None"):
         ns.wait_for_gtid(access, "0-1-100", 1)
-    with pytest.raises(DbaError, match="positive"):
-        ns.wait_for_gtid(access, "0-1-100", 0)
+    for seconds in (0, float("inf"), float("nan")):
+        with pytest.raises(DbaError, match="positive"):
+            ns.wait_for_gtid(access, "0-1-100", seconds)
 
 
 # --- Replication ------------------------------------------------------------------------
@@ -404,6 +425,8 @@ def test_account_statements():
         "USING PASSWORD('pw') REQUIRE SSL")
     assert ns.create_user_statement("app") == "CREATE USER IF NOT EXISTS 'app'@'%' ACCOUNT LOCK PASSWORD EXPIRE"
     assert ns.alter_user_statement("app", "%", unix_socket=True) == "ALTER USER 'app'@'%' IDENTIFIED VIA unix_socket"
+    assert ns.alter_user_statement("app", require_ssl=True) == "ALTER USER 'app'@'%' REQUIRE SSL"
+    assert ns.alter_user_statement("app", require_ssl=False) == "ALTER USER 'app'@'%' REQUIRE NONE"
     assert ns.grant_statement(["replication slave"], "repl", "%") == "GRANT REPLICATION SLAVE ON *.* TO 'repl'@'%'"
     assert ns.grant_statement("SELECT", "app", database="sh`op", table="*", grant_option=True) == (
         "GRANT SELECT ON `sh``op`.* TO 'app'@'%' WITH GRANT OPTION")
@@ -421,7 +444,7 @@ def test_ensure_account_creates_or_updates_and_grants_in_one_call():
     ns.ensure_replication_account(access, "repl", "10.0.0.%", "pw")
     assert sent(access).splitlines() == [
         "CREATE USER IF NOT EXISTS 'repl'@'10.0.0.%' IDENTIFIED VIA mysql_native_password USING PASSWORD('pw');",
-        "ALTER USER 'repl'@'10.0.0.%' IDENTIFIED VIA mysql_native_password USING PASSWORD('pw');",
+        "ALTER USER 'repl'@'10.0.0.%' IDENTIFIED VIA mysql_native_password USING PASSWORD('pw') REQUIRE NONE;",
         "GRANT REPLICATION SLAVE ON *.* TO 'repl'@'10.0.0.%';"]
     ns.ensure_sst_account(access, "sst", unix_socket=True)
     assert sent(access, 1).splitlines()[-1] == (
