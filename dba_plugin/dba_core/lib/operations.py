@@ -147,9 +147,13 @@ def object_support(vendor_name=None) -> list:
     ]
 
 
-def check_api_key_options(vendor_name: str, organization=None, project=None, endpoint=None) -> tuple:
-    """Checks what set_api_key() is given besides the key, so a caller that
-    has to ask for the key (mcp setup) can refuse before it does.
+def check_api_key_options(
+    vendor_name: str, organization=None, project=None, endpoint=None,
+    tls_ca_certificate=None, tls_fingerprint=None, address_range=None,
+) -> tuple:
+    """Checks what set_api_key() is given besides the key, without a
+    request, so a caller that has to ask for the key (mcp setup) can refuse
+    before it does.
 
     Args:
         vendor_name (str): The vendor.
@@ -157,6 +161,12 @@ def check_api_key_options(vendor_name: str, organization=None, project=None, end
         project (str): The project; None for the default one.
         endpoint (str): The API's URL; required by a vendor that
             ``needs_endpoint``, refused by others.
+        tls_ca_certificate (str): With endpoint: a CA certificate; only
+            whether one is given is checked here.
+        tls_fingerprint (str): With endpoint, instead of a CA certificate:
+            the fingerprint of the server's certificate.
+        address_range (str): With endpoint: the fixed addresses servers
+            may get.
 
     Returns:
         tuple: The vendor's class and the organization, stripped (None for
@@ -164,8 +174,10 @@ def check_api_key_options(vendor_name: str, organization=None, project=None, end
 
     Raises:
         DbaError: The vendor is unknown, the project name invalid, an
-            organization is given to a vendor without organizations, or an
-            endpoint is missing or given where it does not belong.
+            organization is given to a vendor without organizations, an
+            endpoint is missing or given where it does not belong, TLS
+            options or an address range come without an endpoint, both
+            trusts are given, or the fingerprint or range is none.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
     # The key's secret name is not used: making it refuses an invalid project
@@ -182,8 +194,16 @@ def check_api_key_options(vendor_name: str, organization=None, project=None, end
         )
     if endpoint and not vendor_cls.needs_endpoint:
         raise DbaError(f"{vendor_cls.display_name} has a fixed API URL: store its API key without one.")
+    if (tls_ca_certificate or tls_fingerprint or address_range) and not endpoint:
+        raise DbaError("A TLS certificate, fingerprint or address range goes with an endpoint only.")
     if endpoint:
         endpoints.normalize_url(endpoint)
+    if tls_ca_certificate and tls_fingerprint:
+        raise DbaError("Trust the server by its CA certificate or by its certificate's fingerprint, not both.")
+    if tls_fingerprint:
+        endpoints.normalize_fingerprint(tls_fingerprint)
+    if address_range:
+        endpoints.parse_address_range(address_range)
     return vendor_cls, organization
 
 
@@ -225,21 +245,19 @@ def set_api_key(
         DbaError: The vendor is unknown, the key empty or rejected, or an
             organization or endpoint given where it does not belong.
     """
-    vendor_cls, organization = check_api_key_options(vendor_name, organization, project, endpoint)
-    if (tls_ca_certificate or tls_fingerprint or address_range) and not endpoint:
-        raise DbaError("A TLS certificate, fingerprint or address range goes with an endpoint only.")
+    vendor_cls, organization = check_api_key_options(
+        vendor_name, organization, project, endpoint, tls_ca_certificate, tls_fingerprint, address_range
+    )
     if endpoint:
-        endpoint = endpoints.make_endpoint(endpoint, tls_ca_certificate or None, tls_fingerprint or None,
-                                           address_range or None)
+        endpoint = endpoints.make_endpoint(endpoint, tls_ca_certificate, tls_fingerprint, address_range)
     if not isinstance(key, str) or not key.strip():
         raise DbaError("The API key is empty.")
-    checked = None
-    if vendor_cls.check_api_key is not vendor_lib.Vendor.check_api_key:
-        vendor = _new_vendor(vendor_cls, key.strip(), project, organization, endpoint)
-        try:
-            checked = vendor.check_api_key()
-        finally:
-            vendor.close()
+    key = key.strip()
+    vendor = vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
+    try:
+        checked = vendor.check_api_key()  # None where the vendor does not check keys
+    finally:
+        vendor.close()
     name = api_keys.store_api_key(vendor_cls.name, key, project, context, organization, endpoint)
     result = {
         "vendor": vendor_cls.name,
@@ -274,9 +292,8 @@ def _credentials(vendor_cls, project, context) -> tuple:
         with_organization=vendor_cls.supports_organization,
         with_endpoint=vendor_cls.needs_endpoint,
     )
-    if credentials.key and vendor_cls.needs_endpoint and not credentials.endpoint:
-        raise DbaError(f"The {vendor_cls.display_name} API key has no endpoint stored with it. Store it again "
-                       "with the API's URL.")
+    if credentials.key and vendor_cls.needs_endpoint:
+        endpoints.check_endpoint(credentials.endpoint)
     if not credentials.key:
         where = (
             f"dba.set.apiKey('{vendor_cls.name}', <key>"
@@ -298,13 +315,6 @@ def _credentials(vendor_cls, project, context) -> tuple:
     return credentials
 
 
-def _new_vendor(vendor_cls, key, project, organization, endpoint):
-    """A vendor instance; the endpoint only goes to one that ``needs_endpoint``,
-    so a vendor written before endpoints existed is made as it was."""
-    extra = {"endpoint": endpoint} if vendor_cls.needs_endpoint else {}
-    return vendor_cls(api_key=key, project=project, organization=organization, **extra)
-
-
 def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
     """A new vendor instance holding the API key of the project; the caller closes it.
 
@@ -313,7 +323,7 @@ def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
     """
     vendor_cls = vendors.get_vendor(vendor_name)
     key, organization, endpoint = _credentials(vendor_cls, project, context)
-    return _new_vendor(vendor_cls, key, project, organization, endpoint)
+    return vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
 
 
 # The vendors the reading operations share, one per vendor, project, key
@@ -338,7 +348,7 @@ def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI):
         if vendor is None:
             for stale in [k for k in _shared if k[:3] == wanted[:3]]:
                 _shared.pop(stale).close()
-            vendor = _new_vendor(vendor_cls, key, project, organization, endpoint)
+            vendor = vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
             # made here, under the lock: threads sharing the vendor share one client
             vendor.client  # noqa: B018 - creates it
             _shared[wanted] = vendor

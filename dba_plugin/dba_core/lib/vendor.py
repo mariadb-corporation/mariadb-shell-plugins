@@ -542,6 +542,10 @@ class Vendor:
       so a key is stored with the API's URL and the certificate it is
       trusted by (``self.endpoint``, :mod:`.endpoints`), which
       ``create_client`` connects to.
+    * ``endpoint_help`` - for a vendor that ``needs_endpoint``: where the
+      user finds what an interactive setup asks for, as
+      ``{"ca_certificate": ..., "fingerprint": ...}``: the CA certificate
+      file, and where the server shows its certificate's fingerprint.
     * ``api_key_fields`` - the parts a key is made of, where it has
       several that a person reads off the vendor's console one by one:
       ``({"name", "caption", "secret", "default"}, ...)``. An interactive
@@ -582,6 +586,7 @@ class Vendor:
     api_key_help = ""
     supports_organization = False
     needs_endpoint = False
+    endpoint_help = {}
     api_key_fields = ()
     # The settings creating each type requires and supports, beyond the
     # common ones, as {object_type: {"required": (...), "supported": (...)}};
@@ -629,7 +634,10 @@ class Vendor:
         key it rejects shows at its first use.
 
         Returns:
-            dict: What the API said of the key, for the user; never the key.
+            dict: What the API said of the key, for the user; never the key:
+            ``token`` (the key's id), ``version`` (the API's) and
+            ``privileges`` (``{path: [privilege, ...]}``), each where the
+            API tells it.
 
         Raises:
             DbaError: The API rejected the key, or could not be reached.

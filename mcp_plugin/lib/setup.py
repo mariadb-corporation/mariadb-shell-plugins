@@ -458,11 +458,16 @@ def _advanced_entries() -> list:
     return [*_extension_groups_menu_entries(), *setup_dba.advanced_entries()]
 
 
-def _advanced_settings() -> None:
-    """The advanced settings step: one setting, then back to the menu."""
-    action = prompts.select_action("\nWhich setting would you like to change?", _advanced_entries(), "Back")
+def _submenu(question: str, entries: list) -> None:
+    """A step that picks one of its entries and runs it, then goes back to the menu."""
+    action = prompts.select_action(question, entries, "Back")
     if action is not None:
         action()
+
+
+def _advanced_settings() -> None:
+    """The advanced settings step: one setting, then back to the menu."""
+    _submenu("\nWhich setting would you like to change?", _advanced_entries())
 
 
 def _delete_entries() -> list:
@@ -476,9 +481,7 @@ def _delete_entries() -> list:
 
 def _delete_something() -> None:
     """The delete step: what kind of thing to delete, then which one."""
-    action = prompts.select_action("\nWhat would you like to delete?", _delete_entries(), "Back")
-    if action is not None:
-        action()
+    _submenu("\nWhat would you like to delete?", _delete_entries())
 
 
 def _menu() -> None:

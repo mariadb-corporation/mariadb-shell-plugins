@@ -141,9 +141,9 @@ def size_of(cores, memory_gb):
 
 def parse_size(size: str) -> tuple:
     """The cores and memory (GB) of a preset."""
-    match = _SIZE.fullmatch(str(size or ""))
-    if not match or size not in SIZES:
+    if size not in SIZES:
         raise SettingError(f"Proxmox VE sizes are presets of cores and memory: {', '.join(SIZES)}.", "size")
+    match = _SIZE.fullmatch(size)
     return int(match["cores"]), int(match["memory"])
 
 
@@ -212,6 +212,26 @@ def _configured_addresses(config: dict) -> list:
     return found
 
 
+def _unwrap(body):
+    """The ``data`` of an answer: Proxmox wraps every answer in one."""
+    return body.get("data") if isinstance(body, dict) else None
+
+
+def _holding(storages: list, content: str) -> list:
+    """The storages that hold a kind of content (``vztmpl``, ``rootdir``, ...)."""
+    return [item for item in storages if content in str(item.get("content") or "").split(",")]
+
+
+def _fits(node: dict, cores: int, memory_gb: int) -> bool:
+    """Whether a node has the cores and memory of a size."""
+    return (node.get("maxcpu") or 0) >= cores and _gb(node.get("maxmem")) >= memory_gb
+
+
+def _node_of(obj: dict) -> str:
+    """The node a guest object is on."""
+    return (obj.get("properties") or {}).get("node") or obj.get("location")
+
+
 def _gone(error, vmid) -> bool:
     """Whether an API error says the guest is gone: a token whose rights come from its pool may no
     longer see a deleted guest, and answers 403."""
@@ -269,6 +289,11 @@ class Proxmox(v.Vendor):
         "(https://<node>:8006) and the cluster's CA certificate (/etc/pve/pve-root-ca.pem)."
     )
 
+    endpoint_help = {
+        "ca_certificate": "a copy of the cluster's /etc/pve/pve-root-ca.pem",
+        "fingerprint": "the node's System > Certificates in the web interface",
+    }
+
     settings_fields = {
         types.VMS: {
             "name": {"pattern": sf.HOSTNAME_PATTERN, "max_length": 63,
@@ -322,7 +347,7 @@ class Proxmox(v.Vendor):
                     "pool", "ssh_keys"),
     }
     create_settings = {
-        types.VMS: {"required": ("name", "size", "image"),
+        types.VMS: {"required": ("name", "size", "image", "ssh_keys"),
                     "supported": ("size", "location", "image", "ssh_keys")},
     }
 
@@ -334,6 +359,11 @@ class Proxmox(v.Vendor):
     login_user = "root"
     # a location is one of the cluster's nodes
     locations_are_hosts = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # the create tasks seen ending well
+        self._tasks_done = set()
 
     @classmethod
     def join_api_key(cls, values: dict) -> str:
@@ -355,11 +385,8 @@ class Proxmox(v.Vendor):
     def create_client(self):
         """The API client at the stored endpoint, trusting what it says,
         sending the token in Proxmox's own header."""
-        if not self.endpoint:
-            raise DbaError("The Proxmox VE API key has no endpoint stored with it. Store it again with the "
-                           "API's URL.")
-        token_id, secret = parse_token(self.api_key)
         endpoint = endpoints.check_endpoint(self.endpoint)
+        token_id, secret = parse_token(self.api_key)
         return rest_client.RestClient(
             self.display_name,
             endpoint["url"] + API_PATH,
@@ -368,9 +395,7 @@ class Proxmox(v.Vendor):
         )
 
     def _data(self, path: str, params=None):
-        """The ``data`` of an answer: Proxmox wraps every answer in one."""
-        body = self.client.get(path, params)
-        return body.get("data") if isinstance(body, dict) else None
+        return _unwrap(self.client.get(path, params))
 
     def check_api_key(self) -> dict:
         """Reads the version and the token's privileges: a token the cluster
@@ -393,8 +418,10 @@ class Proxmox(v.Vendor):
     # --- Proxmox's API ------------------------------------------------------------
 
     def _post(self, path: str, body=None):
-        body = self.client.post(path, json=body or {})
-        return body.get("data") if isinstance(body, dict) else None
+        return _unwrap(self.client.post(path, json=body or {}))
+
+    def _delete(self, path: str, params=None):
+        return _unwrap(self.client.delete(path, params=params))
 
     def _wait_task(self, node: str, upid: str, what: str) -> dict:
         """Waits until a Proxmox task ended, and returns its status.
@@ -416,22 +443,19 @@ class Proxmox(v.Vendor):
     def _task(self, node: str, upid: str) -> dict:
         return self._data(f"/nodes/{node}/tasks/{upid}/status") or {}
 
-    def _guest_path(self, obj: dict) -> str:
-        properties = obj.get("properties") or {}
-        node = properties.get("node") or obj.get("location")
-        return f"/nodes/{node}/{properties.get('kind') or KIND_LXC}/{obj['id']}"
+    @staticmethod
+    def _guest_path(node: str, kind: str, vmid) -> str:
+        return f"/nodes/{node}/{kind or KIND_LXC}/{vmid}"
+
+    def _path_of(self, obj: dict) -> str:
+        """The API path of a guest object."""
+        return self._guest_path(_node_of(obj), (obj.get("properties") or {}).get("kind"), obj["id"])
 
     # --- What the settings to create a guest with must be, before any request -----
 
     @staticmethod
     def _check_vms(settings) -> None:
-        if not settings.get("ssh_keys"):
-            raise SettingError("A Proxmox VE guest needs ssh_keys: the public keys installed for root, which "
-                               "is how it is reached.", "ssh_keys")
-        kind = settings["vendor_settings"].get("kind") or KIND_LXC
-        if kind not in CREATABLE_KINDS:
-            raise SettingError(f"Proxmox VE guests of the kind '{kind}' cannot be created in this version: "
-                               f"choose {', '.join(CREATABLE_KINDS)}.", "kind")
+        # ssh_keys are required and the kind is one of its strict choices: the fields check both
         parse_size(settings["size"])
 
     @staticmethod
@@ -444,16 +468,23 @@ class Proxmox(v.Vendor):
 
     # --- vms ---------------------------------------------------------------------
 
-    def _pooled(self) -> list:
-        """The guests in a pool, each with its configuration: ``[(resource, config)]``."""
-        resources = [resource for resource in self._data("/cluster/resources", {"type": "vm"}) or []
-                     if resource.get("type") in (KIND_LXC, KIND_QEMU) and not resource.get("template")
-                     and resource.get("pool")]
+    def _pooled(self, resources=None) -> list:
+        """The guests in a pool, each with its configuration: ``[(resource, config)]``.
+
+        Args:
+            resources (list): The cluster's resources, as read already; read
+                (its guests only) without them.
+        """
+        if resources is None:
+            resources = self._data("/cluster/resources", {"type": "vm"}) or []
+        pooled = [resource for resource in resources
+                  if resource.get("type") in (KIND_LXC, KIND_QEMU) and not resource.get("template")
+                  and resource.get("pool")]
         configs = v.parallel(*[
-            (lambda r=resource: self._data(f"/nodes/{r['node']}/{r['type']}/{r['vmid']}/config") or {})
-            for resource in resources
+            (lambda r=resource: self._data(self._guest_path(r["node"], r["type"], r["vmid"]) + "/config") or {})
+            for resource in pooled
         ])
-        return list(zip(resources, configs))
+        return list(zip(pooled, configs))
 
     def _list_vms(self) -> list:
         # the plugin's guests are in a pool: only those guests' notes are read
@@ -470,14 +501,16 @@ class Proxmox(v.Vendor):
     def _live(self, resource: dict):
         """A guest's current status, or None once it is gone."""
         try:
-            return self._data(f"/nodes/{resource['node']}/{resource['type']}/{resource['vmid']}/status/current") or {}
+            return self._data(self._guest_path(resource["node"], resource["type"], resource["vmid"])
+                              + "/status/current") or {}
         except rest_client.VendorApiError as e:
             if _gone(e, resource["vmid"]):
                 return None
             raise
 
-    def _resources(self) -> list:
-        return self._data("/cluster/resources") or []
+    def _resources_and_pools(self) -> tuple:
+        """The cluster's resources and the pools the token sees, read together."""
+        return v.parallel(lambda: self._data("/cluster/resources") or [], lambda: self._data("/pools") or [])
 
     def _templates(self, node: str, storages: list) -> list:
         """The container templates on a node's storages."""
@@ -499,31 +532,36 @@ class Proxmox(v.Vendor):
                                "a fixed address needs one. Use dhcp.", "address") from None
         return subnet, config.get("gateway")
 
-    def _address(self, wanted, node: str, bridge: str) -> str:
+    def _address(self, wanted, node: str, bridge: str, pooled: list) -> str:
         """The ``ip=`` part of a guest's network: ``dhcp``, the given address, or the next free one of the
-        endpoint's range, with the bridge's prefix and gateway. Holds :data:`_ADDRESS_LOCK`."""
+        endpoint's range, with the bridge's prefix and gateway. ``pooled`` (:meth:`_pooled`) holds the
+        addresses taken. The address is chosen and claimed under :data:`_ADDRESS_LOCK`, so parallel
+        creates take different ones; no request is made under it."""
         wanted = str(wanted or "").strip().lower()
         pool = endpoints.addresses(self.endpoint)
         if wanted == "dhcp" or (not wanted and not pool):
             return "ip=dhcp"
-        subnet, gateway = self._subnet(node, bridge)
-        used = {address for _, config in self._pooled() for address in _configured_addresses(config)}
-        used |= _claimed(self.endpoint)
         if wanted:
             try:
-                address = str(ipaddress.IPv4Address(wanted))
+                wanted = str(ipaddress.IPv4Address(wanted))
             except ValueError:
                 raise SettingError(f"'{wanted}' is no IPv4 address: give one, or dhcp.", "address") from None
-            if address in used:
-                raise SettingError(f"A guest in a pool has the address {address} already.", "address")
-        else:
-            address = next((item for item in pool if item not in used), None)
-            if not address:
-                raise SettingError(f"All {len(pool)} addresses of the range stored with the API key are taken. "
-                                   "Delete a guest, store a larger range, or use dhcp.", "address")
-        if ipaddress.IPv4Address(address) not in subnet:
-            raise SettingError(f"The address {address} is not on the bridge's subnet {subnet}.", "address")
-        _claim(self.endpoint, address)
+        subnet, gateway = self._subnet(node, bridge)
+        configured = {address for _, config in pooled for address in _configured_addresses(config)}
+        with _ADDRESS_LOCK:
+            used = configured | _claimed(self.endpoint)
+            if wanted:
+                if wanted in used:
+                    raise SettingError(f"A guest in a pool has the address {wanted} already.", "address")
+                address = wanted
+            else:
+                address = next((item for item in pool if item not in used), None)
+                if not address:
+                    raise SettingError(f"All {len(pool)} addresses of the range stored with the API key are "
+                                       "taken. Delete a guest, store a larger range, or use dhcp.", "address")
+            if ipaddress.IPv4Address(address) not in subnet:
+                raise SettingError(f"The address {address} is not on the bridge's subnet {subnet}.", "address")
+            _claim(self.endpoint, address)
         return f"ip={address}/{subnet.prefixlen}" + (f",gw={gateway}" if gateway else "")
 
     def _bridges(self, node: str) -> list:
@@ -531,18 +569,17 @@ class Proxmox(v.Vendor):
                 if item.get("iface")]
 
     def _info_vms(self) -> dict:
-        resources, pools = v.parallel(self._resources, lambda: self._data("/pools") or [])
+        resources, pools = self._resources_and_pools()
         nodes = [item for item in resources if item.get("type") == "node" and item.get("status") == "online"]
         storages = [item for item in resources if item.get("type") == "storage"
                     and item.get("status") == "available"]
 
-        def on(node, content):
-            return [item["storage"] for item in storages
-                    if item.get("node") == node and content in str(item.get("content") or "").split(",")]
+        def template_storages(node):
+            return [item["storage"] for item in _holding(storages, "vztmpl") if item.get("node") == node]
 
         names = [node["node"] for node in nodes]
         per_node = v.parallel(*[
-            (lambda n=name: (self._templates(n, on(n, "vztmpl")), self._bridges(n))) for name in names
+            (lambda n=name: (self._templates(n, template_storages(n)), self._bridges(n))) for name in names
         ])
         templates = {}
         for name, (found, _) in zip(names, per_node):
@@ -556,8 +593,7 @@ class Proxmox(v.Vendor):
         for size in SIZES:
             cores, memory = parse_size(size)
             sizes.append({"name": size, "cores": cores, "memory_gb": memory,
-                          "locations": [node["node"] for node in nodes
-                                        if (node.get("maxcpu") or 0) >= cores and _gb(node.get("maxmem")) >= memory]})
+                          "locations": [node["node"] for node in nodes if _fits(node, cores, memory)]})
         return {
             "sizes": sizes,
             "locations": [{"name": node["node"], "cores": node.get("maxcpu"), "memory_gb": _gb(node.get("maxmem")),
@@ -573,11 +609,11 @@ class Proxmox(v.Vendor):
             "kinds": list(CREATABLE_KINDS),
         }
 
-    def _placement(self, settings: dict) -> dict:
-        """Where a container goes: its node, template, storage, bridge and pool, each as given or found."""
+    def _placement(self, settings: dict, resources: list, pools: list) -> dict:
+        """Where a container goes: its node, template, storage, bridge and pool, each as given or found
+        among the cluster's resources and the pools (:meth:`_resources_and_pools`)."""
         own = settings["vendor_settings"]
         cores, memory = parse_size(settings["size"])
-        resources, pools = v.parallel(self._resources, lambda: self._data("/pools") or [])
         nodes = {item["node"]: item for item in resources if item.get("type") == "node"}
         node = settings.get("location")
         if node:
@@ -585,22 +621,18 @@ class Proxmox(v.Vendor):
                 raise SettingError(f"Proxmox VE has no node '{node}' this token can see: "
                                    f"{', '.join(sorted(nodes)) or 'none'}.", "location")
         else:
-            fitting = [item for item in nodes.values() if item.get("status") == "online"
-                       and (item.get("maxcpu") or 0) >= cores and _gb(item.get("maxmem")) >= memory]
+            fitting = [item for item in nodes.values() if item.get("status") == "online" and _fits(item, cores, memory)]
             if not fitting:
                 raise SettingError(f"No online node this token can see has {cores} cores and {memory} GB.",
                                    ("size", "location"))
             node = max(fitting, key=lambda item: (item.get("maxmem") or 0) - (item.get("mem") or 0))["node"]
         storages = [item for item in resources if item.get("type") == "storage" and item.get("node") == node
                     and item.get("status") == "available"]
-
-        def holding(content):
-            return [item for item in storages if content in str(item.get("content") or "").split(",")]
-
-        template = self._template(node, settings["image"], [item["storage"] for item in holding("vztmpl")])
+        template = self._template(node, settings["image"], [item["storage"] for item in _holding(storages, "vztmpl")])
         storage = own.get("storage")
         if not storage:
-            disks = sorted(holding("rootdir"), key=lambda item: (item.get("maxdisk") or 0) - (item.get("disk") or 0))
+            disks = sorted(_holding(storages, "rootdir"),
+                           key=lambda item: (item.get("maxdisk") or 0) - (item.get("disk") or 0))
             if not disks:
                 raise SettingError(f"The node '{node}' has no storage for containers this token can use.", "storage")
             storage = disks[-1]["storage"]
@@ -641,12 +673,16 @@ class Proxmox(v.Vendor):
     def _create_vms(self, settings) -> dict:
         settings = self.check_create_settings(types.VMS, settings)
         name = settings["name"]
-        if any(obj["name"] == name for obj in self._list_vms()):
+        # one listing for the name check, the placement and the addresses taken
+        resources, pools = self._resources_and_pools()
+        pooled = self._pooled(resources)
+        if any((config.get("hostname") or resource.get("name")) == name
+               and labels_of(config.get("description")) is not None for resource, config in pooled):
             raise SettingError(f"There is a Proxmox VE guest named '{name}' already.", "name")
-        place = self._placement(settings)
+        place = self._placement(settings, resources, pools)
         own = settings["vendor_settings"]
-        passed = {key: value for key, value in settings["vendor_settings"].items() if key not in self._OWN_SETTINGS}
-        disk_gb = settings["vendor_settings"].get("disk_gb") or DEFAULT_DISK_GB
+        passed = {key: value for key, value in own.items() if key not in self._OWN_SETTINGS}
+        disk_gb = own.get("disk_gb") or DEFAULT_DISK_GB
         body = {
             "hostname": name,
             "ostemplate": place["template"],
@@ -657,7 +693,6 @@ class Proxmox(v.Vendor):
             "memory": place["memory_gb"] * 1024,
             "swap": 0,
             "rootfs": f"{place['storage']}:{disk_gb}",
-            "net0": "",
             "ssh-public-keys": "\n".join(str(key).strip() for key in v.as_list(settings["ssh_keys"])),
             "start": 1,
             "onboot": 1,
@@ -665,10 +700,8 @@ class Proxmox(v.Vendor):
             "pool": place["pool"],
             **passed,
         }
-        with _ADDRESS_LOCK:
-            # chosen and claimed together, so parallel creates take different addresses
-            body["net0"] = f"name=eth0,bridge={place['bridge']}," + self._address(own.get("address"),
-                                                                                    place["node"], place["bridge"])
+        body["net0"] = f"name=eth0,bridge={place['bridge']}," + self._address(own.get("address"), place["node"],
+                                                                                place["bridge"], pooled)
         for attempt in range(_ID_ATTEMPTS):
             body["vmid"] = int(self._data("/cluster/nextid"))
             try:
@@ -686,24 +719,23 @@ class Proxmox(v.Vendor):
 
     def _status_vms(self, obj: dict) -> dict:
         properties = obj.get("properties") or {}
-        path = self._guest_path(obj)
+        path = self._path_of(obj)
         upid = properties.get("task")
         known = {key: properties[key] for key in ("task", "template", "storage", "bridge") if key in properties}
-        if upid:
+        # a poll passes the create's answer each time: a task seen ending well is not asked again
+        if upid and upid not in self._tasks_done:
             task = self._task(properties["node"], upid)
             if task.get("status") != "stopped":
                 return {**obj, "status": "creating", "state": v.state_of("creating")}
             if task.get("exitstatus") != "OK":
                 failed = f"create_failed: {task.get('exitstatus') or 'unknown'}"
                 return {**obj, "status": failed, "state": v.state_of(failed)}
-        try:
-            current = self._data(f"{path}/status/current") or {}
-        except rest_client.VendorApiError as e:
-            if _gone(e, obj["id"]):
-                raise v.ObjectNotFound(f"There is no Proxmox VE guest {obj['id']}.") from e
-            raise
-        resource = {**current, "type": properties.get("kind") or KIND_LXC, "vmid": obj["id"],
-                    "node": properties.get("node") or obj.get("location")}
+            self._tasks_done.add(upid)
+        resource = {"type": properties.get("kind") or KIND_LXC, "vmid": obj["id"], "node": _node_of(obj)}
+        current = self._live(resource)
+        if current is None:
+            raise v.ObjectNotFound(f"There is no Proxmox VE guest {obj['id']}.")
+        resource = {**current, **resource}
         if current.get("status") != "running" or resource["type"] != KIND_LXC:
             return guest(resource, obj.get("labels"), **known)
         addresses = ipv4_of(self._data(f"{path}/interfaces"))
@@ -721,14 +753,12 @@ class Proxmox(v.Vendor):
         return {"public": properties.get("ipv4"), "private": next(iter(properties.get("private_ips") or []), None)}
 
     def _delete_vms(self, obj: dict) -> dict:
-        properties = obj.get("properties") or {}
-        node = properties.get("node") or obj.get("location")
-        path = self._guest_path(obj)
+        node = _node_of(obj)
+        path = self._path_of(obj)
         current = self._data(f"{path}/status/current") or {}
         if current.get("status") == "running":
             self._wait_task(node, self._post(f"{path}/status/stop"), f"stop the guest {obj['id']}")
-        answer = self.client.delete(path, params={"purge": 1, "destroy-unreferenced-disks": 1})
-        upid = answer.get("data") if isinstance(answer, dict) else None
+        upid = self._delete(path, {"purge": 1, "destroy-unreferenced-disks": 1})
         if upid:
             self._wait_task(node, upid, f"delete the guest {obj['id']}")
         return {"task": upid, "status": "deleted"}

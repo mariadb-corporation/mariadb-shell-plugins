@@ -186,12 +186,12 @@ def make_endpoint(url, ca_certificate=None, fingerprint=None, address_range=None
             given, or the server's certificate does not have the fingerprint.
     """
     url = normalize_url(url)
-    if ca_certificate is not None and fingerprint is not None:
+    if ca_certificate and fingerprint:
         raise DbaError("Trust the server by its CA certificate or by its certificate's fingerprint, not both.")
     extra = {"addresses": parse_address_range(address_range)} if address_range else {}
-    if ca_certificate is not None:
+    if ca_certificate:
         return {"url": url, "ca_certificate": _check_ca(ca_certificate), **extra}
-    if fingerprint is not None:
+    if fingerprint:
         wanted = normalize_fingerprint(fingerprint)
         der = server_certificate(url)
         found = fingerprint_of(der)
@@ -206,8 +206,10 @@ def check_endpoint(endpoint) -> dict:
     """An endpoint as read back from the secret store, checked.
 
     Raises:
-        DbaError: It is not one :func:`make_endpoint` makes.
+        DbaError: There is none, or it is not one :func:`make_endpoint` makes.
     """
+    if endpoint is None:
+        raise DbaError("The API key has no endpoint stored with it. Store it again with the API's URL.")
     if not isinstance(endpoint, dict) or not isinstance(endpoint.get("url"), str):
         raise DbaError("The endpoint stored with the API key is damaged. Store the key again.")
     return endpoint

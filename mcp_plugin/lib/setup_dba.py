@@ -55,23 +55,22 @@ def _dba():
     return api_keys, operations, DbaError
 
 
-def check_api_key(vendor_name: str, organization=None, project=None, endpoint=None, address_range=None) -> None:
-    """Refuses a vendor, project, organization or endpoint store_api_key()
-    would refuse, before the key is asked for.
+def check_api_key(
+    vendor_name: str, organization=None, project=None, endpoint=None,
+    tls_ca_certificate=None, tls_fingerprint=None, address_range=None,
+) -> None:
+    """Refuses a vendor, project, organization, endpoint or endpoint option
+    store_api_key() would refuse, before the key is asked for.
 
     Raises:
-        mysqlsh.Error: The dba plugin is missing, the vendor unknown, the
-            project name invalid, an organization given to a vendor without
-            organizations, an endpoint missing or given where it does not
-            belong, or an address range that is none.
+        mysqlsh.Error: The dba plugin is missing, or one of them is refused
+            (see the dba plugin's ``operations.check_api_key_options``).
     """
     _, operations, DbaError = _dba()
     try:
-        operations.check_api_key_options(vendor_name, organization, project, endpoint)
-        if address_range:
-            from dba_plugin.dba_core.lib import endpoints
-
-            endpoints.parse_address_range(address_range)
+        operations.check_api_key_options(
+            vendor_name, organization, project, endpoint, tls_ca_certificate, tls_fingerprint, address_range
+        )
     except DbaError as e:
         raise mysqlsh.Error(str(e)) from e
 
@@ -265,15 +264,11 @@ def add_api_key() -> None:
     )
     trust = {}
     if listed[index]["needs_endpoint"]:
-        trust = _ask_endpoint()
+        trust = _ask_endpoint(vendors[index])
         if trust is None:
             return
     try:
-        check_api_key(vendors[index], project=project or None, endpoint=trust.get("endpoint"))
-    except mysqlsh.Error as e:
-        print(f"{e} Nothing was stored.")
-        return
-    try:
+        check_api_key(vendors[index], project=project or None, **trust)
         key = ask_api_key(vendors[index])
     except mysqlsh.Error as e:
         print(f"{e} Nothing was stored.")
@@ -332,7 +327,7 @@ def ask_api_key(vendor_name: str) -> str:
         raise mysqlsh.Error(str(e)) from e
 
 
-def _ask_endpoint():
+def _ask_endpoint(vendor_name: str):
     """Asks where a vendor's API is, which certificate it is trusted by - a
     CA certificate file, or the server's own certificate, whose fingerprint
     is shown to be confirmed - and the fixed addresses its servers may get.
@@ -340,29 +335,31 @@ def _ask_endpoint():
     _, _, DbaError = _dba()
     from dba_plugin.dba_core.lib import endpoints
 
+    hints = vendors_lib().get_vendor(vendor_name).endpoint_help
     url = prompts.ask("Enter the API's URL, such as https://192.0.2.10:8006: ").strip()
     if not url:
         print("No URL entered. Nothing was stored.")
         return None
+    ca_hint = f", such as {hints['ca_certificate']}" if hints.get("ca_certificate") else ""
     ca_file = prompts.ask(
-        "Enter the path of the CA certificate the API's certificate is signed by, such as a copy of a "
-        "Proxmox cluster's /etc/pve/pve-root-ca.pem (empty: trust the server's own certificate): "
+        f"Enter the path of the CA certificate the API's certificate is signed by{ca_hint} "
+        "(empty: trust the server's own certificate): "
     ).strip()
     try:
         if ca_file:
             trust = {"endpoint": url, "tls_ca_certificate": read_certificate_file(ca_file)}
         else:
             fingerprint = endpoints.fingerprint_of(endpoints.server_certificate(endpoints.normalize_url(url)))
+            where = f" ({hints['fingerprint']})" if hints.get("fingerprint") else ""
+            print(f"The server's certificate has the SHA-256 fingerprint\n  {fingerprint}\n"
+                  f"Compare it with the one the server shows{where}.")
+            if not prompts.yes_no("Trust this certificate?", default=False):
+                print("Nothing was stored.")
+                return None
+            trust = {"endpoint": url, "tls_fingerprint": fingerprint}
     except (DbaError, mysqlsh.Error) as e:
         print(f"{e} Nothing was stored.")
         return None
-    if not ca_file:
-        print(f"The server's certificate has the SHA-256 fingerprint\n  {fingerprint}\n"
-              "Compare it with the one the server shows (Proxmox: the node's System > Certificates).")
-        if not prompts.yes_no("Trust this certificate?", default=False):
-            print("Nothing was stored.")
-            return None
-        trust = {"endpoint": url, "tls_fingerprint": fingerprint}
     while True:
         address_range = prompts.ask(
             "Enter the fixed IPv4 addresses the servers may get, such as 192.0.2.230-239: a range on your "

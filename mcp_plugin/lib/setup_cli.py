@@ -442,7 +442,8 @@ def _check_dba_combination(options: dict) -> None:
         # Before the key is read (a prompt, stdin) and before any action runs
         setup_dba.check_api_key(
             options["set_dba_api_key"], options.get("dba_organization"), options.get("dba_project"),
-            options.get("dba_endpoint"), options.get("dba_address_range"),
+            options.get("dba_endpoint"), bool(options.get("dba_tls_ca_file")), options.get("dba_tls_fingerprint"),
+            options.get("dba_address_range"),
         )
 
 

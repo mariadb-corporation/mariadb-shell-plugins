@@ -160,7 +160,7 @@ def _cluster(mock_api, guests=(), nodes=None):
     def resources(request):
         if request["params"].get("type") == "vm":
             return 200, {"data": list(guests)}
-        return 200, {"data": nodes + storages}
+        return 200, {"data": nodes + storages + list(guests)}
 
     mock_api.add("GET", r"/api2/json/cluster/resources", resources)
     mock_api.add("GET", r"/api2/json/pools", {"data": [{"poolid": "dba"}]})
@@ -356,7 +356,7 @@ def test_an_id_another_create_took_meanwhile_is_tried_again(mock_api):
 
 
 @pytest.mark.parametrize("settings, message", [
-    (_settings(ssh_keys=[]), "needs ssh_keys"),
+    (_settings(ssh_keys=[]), "Missing settings for vms: ssh_keys"),
     (_settings(kind="qemu"), "kind"),
     (_settings(size="3c-5g"), "presets of cores and memory"),
     (_settings(user_data="#cloud-config"), "user_data"),
@@ -409,6 +409,8 @@ def test_a_container_is_creating_until_its_task_ended_then_starting_until_it_has
     assert (ready["status"], ready["state"], ready["labels"]) == ("running", "ready", LABELS)
     assert vendor.addresses("vms", ready) == {"public": "192.0.2.44", "private": "192.0.2.44"}
     assert ready["properties"]["task"] == created["properties"]["task"]
+    # the task was seen ending well: later polls do not ask for it again
+    assert len(mock_api.requests_to("GET", r"/api2/json/nodes/pve2/tasks/.+/status")) == 2
 
 
 def test_a_failed_creation_task_fails_the_guest(mock_api):

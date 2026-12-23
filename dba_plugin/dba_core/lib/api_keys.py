@@ -45,6 +45,7 @@ JSON, in the same way: stored, deleted and read with the key.
 import json
 from typing import NamedTuple
 
+from dba_plugin.dba_core.lib import endpoints
 from dba_plugin.dba_core.lib.general import DbaError
 
 CONTEXT_GUI = "GUI"
@@ -313,13 +314,15 @@ def read_credentials(
 
 
 def _read_endpoint(name: str):
+    """The endpoint stored under a name, checked; None where none is."""
     text = _read_secret(name)
     if not text:
         return None
     try:
-        return json.loads(text)
-    except ValueError as e:
-        raise DbaError("The endpoint stored with the API key is damaged. Store the key again.") from e
+        endpoint = json.loads(text)
+    except ValueError:
+        endpoint = False  # damaged: refused as such below
+    return endpoints.check_endpoint(endpoint)
 
 
 def list_api_keys(context=CONTEXT_GUI) -> list:
@@ -355,8 +358,8 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
             try:
                 endpoint = _read_endpoint(endpoint_prefix + rest)
             except DbaError:
-                endpoint = None
-            if isinstance(endpoint, dict) and endpoint.get("url"):
+                endpoint = None  # damaged: listed without it
+            if endpoint:
                 entry["endpoint"] = endpoint["url"]
         found.append(entry)
 

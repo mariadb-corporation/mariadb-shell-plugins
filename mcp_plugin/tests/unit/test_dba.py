@@ -100,8 +100,8 @@ class StubVendor(vendor_lib.Vendor):
     credentials = {"user": "app@admin", "password": "s3cret-pw"}
     settings_fields = {"vms": {"labels": {"is_updatable": True}}}
 
-    def __init__(self, api_key=None, project=None, organization=None):
-        super().__init__(api_key, project, organization)
+    def __init__(self, api_key=None, project=None, organization=None, endpoint=None):
+        super().__init__(api_key, project, organization, endpoint)
         StubVendor.opened_with.append(api_key)
 
     def create_client(self):
@@ -240,6 +240,7 @@ def test_the_extension_uses_its_own_keys(stub_vendor, gui_mode):
         "project": "staging",
         "secret": "GUI:DBA_API_KEY:stubcloud:staging",
     }
+    stub_vendor.opened_with.clear()  # the vendor storing the key made to check it
 
     started = tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}, "staging")
     ended = _ended(started)

@@ -60,8 +60,8 @@ class StubVendor(vendor_lib.Vendor):
         "vms": {key: {"is_updatable": True} for key in ("name", "labels", "size")},
     }
 
-    def __init__(self, api_key=None, project=None, organization=None):
-        super().__init__(api_key, project, organization)
+    def __init__(self, api_key=None, project=None, organization=None, endpoint=None):
+        super().__init__(api_key, project, organization, endpoint)
         StubVendor.keys.append(api_key)
 
     def create_client(self):
@@ -395,6 +395,16 @@ def test_a_vendor_on_own_machines_needs_an_endpoint(endpoint_vendor):
         operations.check_api_key_options("endpointcloud", endpoint="http://192.0.2.10:8006")
     with pytest.raises(DbaError, match="goes with an endpoint only"):
         operations.set_api_key("stubcloud", "k1", tls_fingerprint="00" * 32)
+
+
+@pytest.mark.parametrize("options, message", [
+    ({"tls_ca_certificate": True, "tls_fingerprint": "00" * 32}, "not both"),
+    ({"tls_fingerprint": "00"}, "not a SHA-256 certificate fingerprint"),
+    ({"address_range": "192.0.2.239-230"}, "ends before it starts"),
+])
+def test_the_endpoint_options_are_checked_before_the_key_is_asked_for(endpoint_vendor, options, message):
+    with pytest.raises(DbaError, match=message):
+        operations.check_api_key_options("endpointcloud", endpoint="https://192.0.2.10:8006", **options)
 
 
 def test_a_key_is_checked_before_it_is_stored(endpoint_vendor):
@@ -883,22 +893,28 @@ def test_independent_requests_run_side_by_side():
     assert vendor_lib.parallel(*(lambda n=n: request(n) for n in range(3))) == [0, 1, 2]
 
 
+def _set_api_key(*args, **kwargs):
+    """Stores a key, forgetting the vendor storing it makes to check it: the tests count the shared ones."""
+    operations.set_api_key(*args, **kwargs)
+    StubVendor.keys.pop()
+
+
 def test_reading_calls_share_one_vendor_per_api_key(stub):
-    operations.set_api_key("stubcloud", "k1")
+    _set_api_key("stubcloud", "k1")
     operations.list_objects("stubcloud", "vms")
     operations.object_status("stubcloud", "vms", "db1")
     assert StubVendor.keys == ["k1"]
     # a key stored anew gets a vendor of its own
-    operations.set_api_key("stubcloud", "k2")
+    _set_api_key("stubcloud", "k2")
     operations.list_objects("stubcloud", "vms")
     assert StubVendor.keys == ["k1", "k2"]
 
 
 def test_an_organization_stored_anew_gets_a_vendor_of_its_own(stub, monkeypatch):
     monkeypatch.setattr(StubVendor, "supports_organization", True)
-    operations.set_api_key("stubcloud", "k1", organization="org-1")
+    _set_api_key("stubcloud", "k1", organization="org-1")
     operations.list_objects("stubcloud", "vms")
-    operations.set_api_key("stubcloud", "k1", organization="org-2")
+    _set_api_key("stubcloud", "k1", organization="org-2")
     operations.list_objects("stubcloud", "vms")
     operations.list_objects("stubcloud", "vms")
     assert StubVendor.keys == ["k1", "k1"]
