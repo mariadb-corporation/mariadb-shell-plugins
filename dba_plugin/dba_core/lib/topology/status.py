@@ -24,7 +24,8 @@ Nothing here reaches a vendor or a node.
 
 What the engine read is ``readings``::
 
-    {"sets": {"main": {"version": "11.8.10",
+    {"sets": {"main": {"kind": "galera",            # where the design lacks the set
+                       "version": "11.8.10",
                        "members": [{"id", "node", "role", "state", "detail",
                                     "position", "view"}, ...],
                        "failover_candidates": 1}},   # async sets only
@@ -34,8 +35,8 @@ What the engine read is ``readings``::
 
 A set that was read and is not among the design's - the file is not at hand -
 is reported too, of the ``kind`` its reading names; without one its state is
-``unknown``. A set or component without a reading is ``unknown``. The readers map what
-they read to the contract's words; the builder trusts them.
+``unknown``. A set or component without a reading is ``unknown``. The readers
+map what they read to the contract's words; the builder trusts them.
 """
 
 # cSpell:ignore mysqlsh MariaDB garbd
@@ -185,7 +186,7 @@ def build(*, deployment_id, name: str, vendor, vendor_name: str, deployed_revisi
     read_sets = as_dict(readings.get("sets"))
     designed = as_dict(sets)
     set_entries = {set_name: _set(as_dict(designed.get(set_name)), as_dict(read_sets.get(set_name)), vendor)
-                   for set_name in [*designed, *(name for name in read_sets if name not in designed)]}
+                   for set_name in dict.fromkeys([*designed, *read_sets])}
     components = as_dict(readings.get("components"))
     node_entries = [_node(node, components) for node in nodes]
     return _answer(deployment_id, name, vendor, deployment_state(operation, set_entries, node_entries, findings),
