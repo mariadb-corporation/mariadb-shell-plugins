@@ -1,8 +1,8 @@
 # Topology manager in dba_plugin: phase 1 analysis
 
-Status: for review. No code has changed. This report covers what can be reused,
-what has to be built, the proposed interfaces, and the risks. Work stops here
-until the review is done.
+Status: reviewed; phase 2 is built, see the contract's section 11. This
+report covers what can be reused, what has to be built, the proposed
+interfaces, and the risks.
 
 Sources read: `dba_plugin` (this repo), `mariadb-operator` at commit `42cd9893`
 (2026-11-25, tag `mariadb-cluster-26.10.2`, MIT), `mariadb-shell` (sandbox
@@ -937,7 +937,7 @@ top.
 | 3 | An event log with one entry per operation and its output | No stored step log (1); shell tasks end with the shell (risk 10) | A history of finished operations, written by the engine through the storage interface (17.3); live output through task following (12) |
 | 4 | A state diagram with named states, and re-forming quorum | Status has no named states; quorum loss is handled only by stopping and recovering all nodes | Define the states in the status contract in phase 2 (for example OK, NO_TOLERANCE, PARTIAL, NO_QUORUM, UNAVAILABLE). Check in phase 4 whether re-forming quorum on the surviving nodes (`pc.bootstrap`) is safe to offer next to full recovery |
 | 5 | A menu on each node | The file holds a count per group, so a specific node cannot be removed; no command stops, starts, restarts or kills one node | Node-level commands in phase 2: stop, start, restart, kill (to simulate a failure), rebuild, and remove by node name |
-| 6 | A TLS setting on the database set | No TLS setting for SQL clients or for replication and Galera traffic | A design option that reuses the cluster-internal authority of 8; decide in phase 2 |
+| 6 | A TLS setting on the database set | No TLS setting for SQL clients or for replication and Galera traffic | A `tls` setting per database set with the cluster-internal authority of 8; decided in the contract, 10.3 |
 | 7 | A choice between one writer and several | The engine keeps one writer (4.3) | Single writer only for now; multi-writer Galera as a later design option |
 | 8 | A frame per location around all components | A target has one location; multi-cluster replication is not ported (3.2) | One frame per target. More than one location and linked database sets are out of scope for now; the interface is prepared for them (4.5, 5) |
 | 9 | A Clients figure | Clients are not modelled | A visual figure in the editor only, with no entry in the design |

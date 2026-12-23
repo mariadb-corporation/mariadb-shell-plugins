@@ -1,6 +1,7 @@
 # Topology manager in dba_plugin: phase 2 contract
 
-Status: draft for review. Section 11 says what of it is built.
+Status: draft; the decisions of section 10 are agreed. Section 11 says what
+of it is built.
 
 This document fixes what phase 2 of
 [topology-manager-analysis.md](topology-manager-analysis.md) builds against:
