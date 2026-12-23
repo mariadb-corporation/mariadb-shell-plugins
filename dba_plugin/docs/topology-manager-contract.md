@@ -855,8 +855,13 @@ the analysis suggests, with XML output.
 - **Rejected:** a shell session through an SSH tunnel with a stored account.
   It needs a database password per deployment in every colleague's secret
   store (A 13, risk 5), and a tunnel per node.
-- **To verify in phase 3:** that `--xml` output of `SHOW REPLICA STATUS` and
-  of the `wsrep_info` tables is complete on 11.8, 12.3 and 13.x.
+- **Verified** (2026-12-23, 11.8.10, 12.3.4 and 13.2.1 in containers):
+  the `--xml` output of `SHOW REPLICA STATUS`, `SHOW GLOBAL STATUS` and
+  `VARIABLES`, the `wsrep%` status and the `wsrep_info` tables is complete.
+  Each result set is its own XML document; the client needs
+  `--skip-print-query-on-error` (it would echo a failing statement, with any
+  password in it) and `--binary-as-hex` (binary values are otherwise not
+  valid XML).
 
 ### 10.2 Deployment lock (A 13, risk 6)
 
