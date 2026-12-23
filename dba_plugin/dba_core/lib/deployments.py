@@ -341,6 +341,16 @@ class _Deployment:
         return self.record.get("deployment_id") if self.record else None
 
     @property
+    def vendor_endpoint(self):
+        """Where the target's vendor is, for a vendor the target names it
+        for - a container target's ``endpoint`` - from the file, else from
+        the record; None where the vendor finds it (or stores it with its key)."""
+        if self.document is None:
+            return (self.record or {}).get("endpoint")
+        url = self.spec.get("endpoint") if cat.target_endpoint(self.vendor) else None
+        return {"url": url} if url else None
+
+    @property
     def topology_path(self):
         return self.path or (self.record or {}).get("topology_path")
 
@@ -375,6 +385,20 @@ def _find(store, topology_path=None, target=None, deployment_id=None, vendor=Non
                          "yet. Name its project file with `topology_path` and `target`.")
     raise DbaError(f"There is no deployment `{deployment_id}` on this machine. Name its project file with "
                    "`topology_path` and `target`.")
+
+
+def _open_vendor(deployment: _Deployment, context, shared: bool = False):
+    """The vendor of a deployment's target, opened with its project and the
+    target settings it takes; with ``shared`` the one the reads share."""
+    opened = operations.shared_vendor if shared else operations.open_vendor
+    endpoint = deployment.vendor_endpoint
+    return opened(deployment.vendor, deployment.project, context, **({"endpoint": endpoint} if endpoint else {}))
+
+
+def _provider(vendor, deployment_id: str):
+    """The provisioner of a deployment: the vendor's own where it names
+    one (containers), else the one over the VMs of the vendor contract."""
+    return (getattr(vendor, "node_provider", None) or provider_lib.NodeProvider)(vendor, deployment_id)
 
 
 def _not_offered(what: str) -> NotOffered:
@@ -464,6 +488,8 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     if _operation(lock):
         blocked.append({"what": "lock", "message": f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}"})
     plan = None if blocked else provider.plan(document, target, remove_nodes)
+    if plan is not None:
+        blocked += plan.blocked
     deployed = (deployment.record or {}).get("design_revision")
     answer = {
         "deployment_id": deployment.deployment_id,
@@ -542,9 +568,9 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
             raise DbaError("The plan compares the project file with what exists; name the file with "
                            "`topology_path` and `target`.")
         _require_provisioned(deployment, "The plan of a deployment")
-        vendor = operations.shared_vendor(deployment.vendor, deployment.project, context)
+        vendor = _open_vendor(deployment, context, shared=True)
         # a target not deployed is planned against what its kept volumes left
-        return _plan(deployment, provider_lib.NodeProvider(vendor, _deployment_id(deployment, vendor)), store)[0]
+        return _plan(deployment, _provider(vendor, _deployment_id(deployment, vendor)), store)[0]
     if not deployed:
         if detail == "resources":
             return {**base, "resources": {}}
@@ -552,8 +578,8 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
                                        doc_lib.design_revision(deployment.document, deployment.target),
                                        store_lib.timestamp())
     _require_provisioned(deployment, f"The {detail} of a deployment")
-    vendor = operations.shared_vendor(deployment.vendor, deployment.project, context)
-    provider = provider_lib.NodeProvider(vendor, deployment.deployment_id)
+    vendor = _open_vendor(deployment, context, shared=True)
+    provider = _provider(vendor, deployment.deployment_id)
     if detail == "resources":
         return {**base, "resources": provider.resources()}
     return _status(deployment, deployment.deployment_id, provider, store.get_lock(deployment.deployment_id),
@@ -706,13 +732,13 @@ def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
     """Puts the deployment's record in this machine's store - from the file
     where a colleague made it, or new at its first deploy - so that its
     history has a place."""
-    if store.get_record(deployment_id) is not None:
-        return
-    record = {"topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
-              "project": deployment.project, "topology_path": deployment.topology_path,
-              "design_revision": (deployment.record or {}).get("design_revision"),
-              "created": store_lib.timestamp()}
-    store.put_record(deployment_id, record)
+    if store.get_record(deployment_id) is None:
+        endpoint = deployment.vendor_endpoint
+        store.put_record(deployment_id, {
+            "topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
+            "project": deployment.project, "topology_path": deployment.topology_path,
+            "design_revision": (deployment.record or {}).get("design_revision"),
+            "created": store_lib.timestamp(), **({"endpoint": endpoint} if endpoint else {})})
 
 
 def _write_file_entry(path: str, target: str, entry, only_if_id=None) -> None:
@@ -754,10 +780,10 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                                      or not all(isinstance(n, str) for n in remove_nodes)):
         raise DbaError("`remove_nodes` is a list of node names.")
     break_lock = options.get("break_lock") is True
-    vendor = operations.open_vendor(deployment.vendor, deployment.project, context)
+    vendor = _open_vendor(deployment, context)
     try:
         deployment_id = _deployment_id(deployment, vendor)
-        provider = provider_lib.NodeProvider(vendor, deployment_id)
+        provider = _provider(vendor, deployment_id)
         answer, plan = _plan(deployment, provider, store, remove_nodes, ignore_lock=True)
         if answer["blocked"]:
             raise DbaError(f"`{deployment.name}` cannot be deployed: "
@@ -784,8 +810,10 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         provider.apply(plan.changes, task)
         store.put_record(deployment_id, {**store.get_record(deployment_id), "design_revision": revision})
         # the file names the deployment once one is made: until then this
-        # machine's record, and the labels at the vendor, find it
-        _write_file_entry(deployment.topology_path, deployment.target, {**entry, "design_revision": revision})
+        # machine's record, and the labels at the vendor, find it. A local
+        # deployment - containers - is this machine's alone.
+        if not cat.is_local(deployment.vendor):
+            _write_file_entry(deployment.topology_path, deployment.target, {**entry, "design_revision": revision})
         status = _status(deployment, deployment_id, provider, None, revision)
         nodes = len(status["nodes"])
         summary = (f"`{deployment.name}` has {nodes} node{'s' if nodes != 1 else ''} at {vendor.display_name}. "
@@ -916,13 +944,13 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
                           labels=deployment.labels(), ask=ask)
     _require_provisioned(deployment, "Deleting a deployment")
     deployment_id = deployment.deployment_id
-    vendor = operations.open_vendor(deployment.vendor, project, context)
+    vendor = _open_vendor(deployment, context)
     try:
         _remember(store, deployment, deployment_id)
     except BaseException:
         vendor.close()
         raise
-    provider = provider_lib.NodeProvider(vendor, deployment_id)
+    provider = _provider(vendor, deployment_id)
 
     def work(task):
         kept = provider.destroy(task, keep_volumes=not delete_data)

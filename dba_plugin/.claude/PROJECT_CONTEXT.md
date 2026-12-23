@@ -7,7 +7,8 @@ and Galera Cluster deployments on cloud vendors. It is a shell **plugin group**
 (a folder without `init.py`; the shell loads its subfolders as plugins):
 `dba_core/` creates `dba` / `dba.vendor` and holds the library, and each vendor
 is its own member plugin `vendor_<name>/` (`hetzner`, `upcloud`, `proxmox`,
-`mariadb_cloud`), adding `dba.vendor.<name>` and implementing the interface in
+`mariadb_cloud`, and `container`: the user's own container engine, needing
+no API key), adding `dba.vendor.<name>` and implementing the interface in
 `dba_core/lib/vendor.py`. Paths below are relative to `dba_core/` unless they
 name a vendor folder. The MCP plugin serves the functions as the `dba` group
 (see [`mcp_plugin/.claude/context/dba.md`](../../mcp_plugin/.claude/context/dba.md)).
@@ -45,6 +46,9 @@ both the GUI and agents (see the context file below).
   `env_credentials(vendor, kind)` for a kind's key + org),
   `tests/unit/test_core.py`.
 - `../vendor_<name>/vendor.py`, `plugin.json` + `tests/unit/test_<name>.py`.
+- `lib/container/` (engine client, preflight, node image, layout, the
+  container target's provisioner) and `lib/access/container.py`, used by
+  `../vendor_container/`; see the topology manager context.
 - `../__init__.py`: the group package. `tools/update_version/update_version.py`
   (repo root) lists the group's `general.py` and `package.json` paths.
 

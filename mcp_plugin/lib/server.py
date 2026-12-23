@@ -244,8 +244,8 @@ def server_instructions(
         rules.append(
             "- Never ask the user for a cloud vendor's API key, and never put "
             "one in a command, a file or a reply. A vendor that "
-            f"{name('dba', 'list_vendors')} reports with no api_key_projects "
-            "has no key yet: ask the user to store one themselves with "
+            f"{name('dba', 'list_vendors')} reports with api_key_required and "
+            "no api_key_projects has no key yet: ask the user to store one themselves with "
             "`mariadb-shell -- mcp setup --setDbaApiKey=<vendor> "
             "--dbaApiKeyStdin`."
         )

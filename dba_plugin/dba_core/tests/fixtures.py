@@ -82,6 +82,12 @@ def pytest_addoption(parser):
         help="Also run every test deploying objects at the vendors, billed ones too "
         "('deploy' and 'deploy_free').",
     )
+    parser.addoption(
+        "--containers",
+        action="store_true",
+        default=False,
+        help="Also run the tests marked 'containers', against this machine's container engine.",
+    )
 
 
 def pytest_configure(config):
@@ -98,6 +104,11 @@ def pytest_configure(config):
         "markers",
         "deploy: test creating billed objects at a vendor. Skipped unless --deploy is given.",
     )
+    config.addinivalue_line(
+        "markers",
+        "containers: test creating containers on this machine's container engine. "
+        "Skipped unless --containers is given.",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
@@ -106,6 +117,8 @@ def pytest_collection_modifyitems(config, items):
         ("deploy_free", ("--deploy-free", "--deploy"),
          "a test deploying objects the vendor does not bill: pass --deploy-free to run it"),
         ("deploy", ("--deploy",), "a test deploying billed objects: pass --deploy to run it"),
+        ("containers", ("--containers",),
+         "a test on this machine's container engine: pass --containers to run it"),
     ):
         if any(config.getoption(option) for option in options):
             continue

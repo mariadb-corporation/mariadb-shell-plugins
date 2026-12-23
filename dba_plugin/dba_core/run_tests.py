@@ -25,6 +25,11 @@
 # --live also runs the tests against the vendors' real APIs, for each vendor
 # whose DBA_TEST_<VENDOR>_API_KEY environment variable is set.
 #
+# --containers also runs the tests against this machine's container engine,
+# found as the Docker CLI finds it. They create containers, volumes, a network
+# and the node image - fetching a server package - all labelled dba_test,
+# and remove them again; the base image a build pulls is left.
+#
 # MariaDB Cloud's live and deploy tests can take their keys from the user's
 # own secret store instead, as `mcp setup` stores them: the key and
 # organization of the dba project dba-test-serverless for the serverless
@@ -251,6 +256,10 @@ def main() -> int:
         help="Also run every test that deploys objects at the vendors, billed ones too, "
         "and deletes them again.",
     )
+    parser.add_argument(
+        "--containers", action="store_true", default=False,
+        help="Also run the tests against this machine's container engine, and remove what they create.",
+    )
     args = parser.parse_args()
 
     assert args.shell, "Could not find the MariaDB Shell binary. Set MARIADB_SHELL or pass --shell."
@@ -310,7 +319,8 @@ def main() -> int:
     pattern = f"-k {shlex.quote(args.only)}" if args.only else ""
     opt_in = " ".join(
         flag
-        for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy))
+        for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy),
+                            ("--containers", args.containers))
         if given
     )
     command = (

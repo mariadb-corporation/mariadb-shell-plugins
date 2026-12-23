@@ -1351,3 +1351,14 @@ def test_fetch_package_refuses_a_series_and_an_unpublished_platform(monkeypatch,
         server_packages.fetch_package("11.8", "linux-x64")
     with pytest.raises(DbaError, match="not published for linux-arm64"):
         server_packages.fetch_package("11.8.4", "linux-arm64")
+
+
+def test_package_info_names_a_package_without_fetching_it(monkeypatch, server_root):
+    _stub_platforms(monkeypatch, {"11.8.4": {"linux-arm64": b"a linux package"}})
+    requested = _stub_download(monkeypatch, {})
+    info = server_packages.package_info("v11.8.4", "linux-arm64")
+    assert info == {"version": "11.8.4", "url": "https://example.invalid/linux-arm64/mariadb-11.8.4-linux-arm64.tar.gz",
+                    "sha256": hashlib.sha256(b"a linux package").hexdigest()}
+    assert requested == []
+    with pytest.raises(DbaError, match="not published for linux-x64"):
+        server_packages.package_info("11.8.4", "linux-x64")
