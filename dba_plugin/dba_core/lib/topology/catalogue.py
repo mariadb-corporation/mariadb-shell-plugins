@@ -169,9 +169,14 @@ _PROXMOX_GROUP_SETTINGS = {
 # settings and of its groups.<group> entries - a field with ``required`` is
 # one the target cannot be deployed without - whether its nodes need a
 # public SSH key, and whether it is ``managed``: a service the vendor runs,
-# on which the topology manager runs no actions. A cloud vendor names the
-# ``image`` its VMs are created from: Debian 13 on every vendor, the one OS
-# the engine supports (topology-manager-analysis.md, section 7).
+# on which the topology manager runs no actions. A vendor whose nodes the
+# provisioner creates names the ``image`` they are made from: Debian 13 on
+# every vendor, the one OS the engine supports (topology-manager-analysis.md,
+# sections 6.4 and 7) - on containers the base of the node image built from
+# the server package. ``opened_with`` names the target settings the vendor
+# is opened with, such as the container engine's endpoint. A ``local``
+# vendor's deployments belong to one machine: the project file does not name
+# them (topology-manager-analysis.md, section 5).
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
@@ -182,6 +187,9 @@ VENDORS = {
         "group_settings": {"count": _COUNT},
         "ssh_key": False,
         "managed": False,
+        "image": "debian:13-slim",
+        "opened_with": ("endpoint",),
+        "local": True,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "debian-13"},
@@ -240,9 +248,20 @@ def is_managed(vendor) -> bool:
 
 
 def can_provision(vendor) -> bool:
-    """Whether the provisioner creates a target's nodes at the vendor: VMs
-    from the image the catalogue names for it."""
+    """Whether the provisioner creates a target's nodes at the vendor - VMs
+    or containers - from the image the catalogue names for it."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
+
+
+def opened_with(vendor) -> tuple:
+    """The target settings a target's vendor is opened with."""
+    return tuple(VENDORS.get(vendor, {}).get("opened_with", ())) if isinstance(vendor, str) else ()
+
+
+def is_local(vendor) -> bool:
+    """Whether a target's deployments belong to the machine that made them,
+    so that the project file does not name them for colleagues."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("local"))
 
 
 def has_projects(vendor) -> bool:

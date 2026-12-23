@@ -26,6 +26,10 @@ It lists only what the dba plugin made - objects carrying the
 volume or network of another program is ever listed, changed or deleted
 through it. Docker objects keep the labels they were created with, so none
 of the types is updated.
+
+A topology's container target is provisioned by
+:class:`~dba_plugin.dba_core.lib.container.provider.ContainerProvider`, its
+``node_provider``.
 """
 
 # cSpell:ignore mysqlsh MariaDB colima podman
@@ -35,6 +39,7 @@ from datetime import datetime, timezone
 
 from dba_plugin.dba_core.lib import object_types as types, vendor as vendor_lib, vendors
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
+from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
 
 # What a container's status is called, by the engine's state: the words
@@ -97,8 +102,8 @@ def container_object(found: dict) -> dict:
     volumes = sorted(f"{mount['Name']}:{mount['Destination']}" for mount in found.get("Mounts") or ()
                      if mount.get("Type") == "volume" and mount.get("Name"))
     return vendor_lib.make_object(
-        types.CONTAINERS, found.get("Id"), name, _status(state, exit_code), None, labels, _created(found.get("Created")),
-        "container", image=image, ipv4=next(iter(addresses.values()), None), networks=addresses or None,
+        types.CONTAINERS, found.get("Id"), name, _status(state, exit_code), None, labels,
+        _created(found.get("Created")), "container", image=image, ipv4=next(iter(addresses.values()), None), networks=addresses or None,
         ports=ports or None, volumes=volumes or None)
 
 
@@ -135,6 +140,7 @@ class ContainerEngine(vendor_lib.Vendor):
     feature_sets = (types.CONTAINERS_SET,)
     native_projects = True
     api_key_required = False
+    node_provider = ContainerProvider
     create_settings = {
         types.CONTAINERS: {"required": ("name", "image")},
         types.VOLUMES: {"supported": ()},

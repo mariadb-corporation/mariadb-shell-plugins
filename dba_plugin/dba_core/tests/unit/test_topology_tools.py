@@ -393,8 +393,14 @@ def test_a_target_not_deployed(project, files):
     assert deployments.get_deployment(project, "local", detail="history", store=files) == {
         "deployment_id": None, "name": "shop/local", "records": [], "more": False}
     assert deployments.get_deployment(project, "local", detail="resources", store=files)["resources"] == {}
-    with pytest.raises(NotOffered, match="The plan of a deployment on `container` is not available in this version"):
-        deployments.get_deployment(project, "local", detail="plan", store=files)
+
+
+def test_a_managed_target_has_no_plan(project, files):
+    document = doc_lib.load(project)
+    document["targets"]["cloud"] = {"vendor": "mariadb_cloud", "service": "shop"}
+    doc_lib.save(project, document)
+    with pytest.raises(NotOffered, match="The plan of a deployment on `mariadb_cloud` is not available"):
+        deployments.get_deployment(project, "cloud", detail="plan", store=files)
 
 
 def test_listing_and_finding_by_id(project, files):
@@ -455,8 +461,6 @@ def test_an_action_on_a_deployment_is_not_offered_yet(deployed, files):
         deployments.change_deployment("switchover", deployed, "test", store=files)
     with pytest.raises(DbaError, match="`shop/local` is not deployed. Deploy it first"):
         deployments.change_deployment("restart", deployed, "local", store=files)
-    with pytest.raises(NotOffered, match="`deploy` is not offered for `shop/local`"):
-        deployments.change_deployment("deploy", deployed, "local", store=files)
     with pytest.raises(DbaError, match="`deploy` works from the project file"):
         deployments.change_deployment("deploy", deployment_id="dp-00000001", store=files)
 

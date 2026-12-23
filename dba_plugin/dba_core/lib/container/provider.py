@@ -1,0 +1,313 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""The provisioner of a container target (dba_plugin/docs/topology-manager-contract.md,
+section 9.2; topology-manager-analysis.md, section 6).
+
+:class:`ContainerProvider` is the :class:`provider.NodeProvider` of the
+``container`` vendor, which the vendor names as its ``node_provider``. It
+works through the vendor contract as the cloud provisioner does - the
+vendor's object types are ``networking``, ``volumes`` and ``containers`` -
+so finding a deployment's objects by label, applying a plan, listing its
+resources and destroying it are the cloud provisioner's own code. What
+differs is what a target asks for, and so the plan:
+
+* one network ``<topology>-<target>``;
+* per node a node container (:mod:`.layout`), from the node image of the
+  set's release (:mod:`.images`), attached to the network under its name,
+  publishing the target's ``publish`` ports, and with a data volume
+  ``<node>-data`` where it hosts a database server;
+* the node image, built where the engine lacks it, as a change of its own
+  that ``apply`` makes first.
+
+Nothing on the user's own engine is billed, so no change is. Labels on a
+Docker object cannot change, so a new design revision relabels nothing: the
+store's record holds the revision deployed, as it does for every target. A
+node container whose ports or volumes differ from what the file asks for
+is created again - it holds no data - and one running another release's
+image is left to the upgrade action.
+
+Preflight (:mod:`.preflight`) runs with every plan; what it finds goes into
+the plan's ``blocked``. The deployment lock stays in the store
+(contract section 10.2): a container deployment belongs to one machine.
+"""
+
+# cSpell:ignore mysqlsh MariaDB
+
+from dba_plugin.dba_core.lib import object_types as types, provider as provider_lib
+from dba_plugin.dba_core.lib.access.container import ContainerAccess
+from dba_plugin.dba_core.lib.container import images, layout, preflight
+from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
+from dba_plugin.dba_core.lib.topology import catalogue as cat
+from dba_plugin.dba_core.lib.topology import document as doc_lib
+
+# A change that is no vendor object: the node image, built before the rest.
+IMAGE = "image"
+
+
+class ContainerChange(provider_lib.Change):
+    """A change on the user's container engine: never billed."""
+
+    @property
+    def billed(self) -> bool:
+        return False
+
+    def as_dict(self) -> dict:
+        answer = super().as_dict()
+        answer.pop("price_hint", None)
+        return answer
+
+
+def _host_ports(document: dict, target: str, nodes: list) -> tuple:
+    """The host ports the target's ``publish`` maps to the nodes, and what
+    it asks for that cannot be published yet.
+
+    The nodes hosting a component get its port one after the other: the
+    first ``publish.<component>``, the next one more, and so on.
+
+    Returns:
+        tuple: ``{node: {container port: host port}}``, ``{host port: what}``
+        and the ``not_applied`` entries.
+    """
+    by_node, used, not_applied = {}, {}, []
+    publish = as_dict(document["targets"][target].get("publish"))
+    for component, port in sorted(publish.items()):
+        inner = layout.COMPONENT_PORTS.get(component)
+        hosting = [node for node, components in nodes if component in components]
+        if inner is None:
+            not_applied.append({"what": "publish", "name": component, "message": (
+                f"`{component}` is not published: its port comes with the component.")})
+            continue
+        for offset, node in enumerate(hosting):
+            by_node.setdefault(node, {})[str(inner)] = port + offset
+            used[port + offset] = f"`{component}` of {node}"
+    return by_node, used, not_applied
+
+
+class ContainerProvider(provider_lib.NodeProvider):
+    """A container deployment's objects and nodes, over the container vendor.
+
+    Args:
+        vendor (Vendor): The container vendor, whose ``engine`` is the
+            engine's client; closed by its owner, not here.
+        deployment_id (str): The deployment's id, its ``dba_deployment`` label.
+    """
+
+    @property
+    def engine(self):
+        """The container engine's client, the vendor's."""
+        return self.vendor.engine
+
+    def capabilities(self) -> frozenset:
+        """Data volumes that outlive a node's containers; no firewall, no
+        spreading across hosts and no SSH keys on one machine's engine."""
+        return frozenset({provider_lib.CAP_VOLUMES})
+
+    # --- The plan -----------------------------------------------------------------------
+
+    def plan(self, document: dict, target: str, remove_nodes=None) -> provider_lib.Plan:
+        """What creates and deletes the containers, volumes and network of a
+        file's target, compared with those carrying the deployment's label,
+        and what keeps the engine from hosting them.
+
+        Args:
+            document (dict): The topology document.
+            target (str): The target, on the container vendor.
+            remove_nodes (list): Node names to remove where a group's count
+                went down; the highest indexes without them.
+
+        Raises:
+            DbaError: The document cannot be deployed to the target, or
+                ``remove_nodes`` does not match the counts.
+            EngineUnreachable: The engine does not answer.
+        """
+        self._check_target(document, target)
+        remove_nodes = remove_nodes or []
+        existing = self.resources()
+        containers = existing.get(types.CONTAINERS, [])
+        node_containers = [obj for obj in containers if not obj["labels"].get(layout.LABEL_COMPONENT)]
+        unknown = sorted(set(remove_nodes) - {obj["name"] for obj in node_containers})
+        prefix = f"{document['name']}-{target}"
+        if unknown:
+            raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
+
+        nodes = self._wanted_nodes(document, target, node_containers, remove_nodes)
+        ports, used, not_applied = _host_ports(document, target, [(n["node"], n["components"]) for n in nodes])
+        engine = preflight.check(
+            self.engine, server_nodes=sum(1 for n in nodes if cat.MARIADB in n["components"]),
+            other_nodes=sum(1 for n in nodes if cat.MARIADB not in n["components"]), ports=used,
+            own={obj["id"] for obj in containers})
+        blocked = list(engine.problems)
+        image = None
+        if engine.platform is not None:
+            try:
+                image = images.node_image(self._version(document), engine.platform)
+            except DbaError as e:
+                blocked.append({"what": "server_package", "message": str(e)})
+
+        changes = []
+        if image is not None and self.engine.image(image.tag) is None:
+            changes.append(ContainerChange(
+                provider_lib.OP_CREATE, IMAGE, image.tag, {"version": image.version, "platform": image.platform},
+                f"The node image: {images.BASE_IMAGE} with the MariaDB {image.version} server package for "
+                f"{image.platform}, built on the engine."))
+        wanted = self._wanted(document, target, prefix, nodes, ports, image)
+        changes += self._diff_containers(wanted, existing, {n["node"] for n in nodes}, not_applied)
+        return provider_lib.Plan(changes, not_applied, blocked)
+
+    @staticmethod
+    def _version(document: dict) -> str:
+        """The server release of the set the nodes serve; one set in version 1."""
+        sets = as_dict(document["design"].get("sets"))
+        return str(as_dict(next(iter(sets.values()), {})).get("version"))
+
+    def _wanted_nodes(self, document: dict, target: str, node_containers: list, remove_nodes: list) -> list:
+        """The nodes the file asks for, by group and index: each ``{node,
+        group, index, set, components}``."""
+        counts = doc_lib.group_counts(document, target)
+        prefix = f"{document['name']}-{target}"
+        nodes = []
+        for group, details in document["design"]["groups"].items():
+            have = sorted(index for index in (provider_lib.node_index(obj["name"]) for obj in node_containers
+                                              if obj["labels"].get(provider_lib.LABEL_GROUP) == group)
+                          if index is not None)
+            for index in self._indexes(group, f"{prefix}-{group}", counts[group], have, remove_nodes):
+                nodes.append({"node": f"{prefix}-{group}-{index}", "group": group, "index": index,
+                              "set": details.get("set"), "components": list(details.get("components") or []),
+                              "existing": index in have})
+        return nodes
+
+    def _wanted(self, document: dict, target: str, prefix: str, nodes: list, ports: dict, image) -> list:
+        """The vendor objects the file asks for, as the changes creating them."""
+        labels = {provider_lib.LABEL_DEPLOYMENT: self.deployment_id, provider_lib.LABEL_TOPOLOGY: document["name"],
+                  provider_lib.LABEL_TARGET: target,
+                  provider_lib.LABEL_DESIGN: doc_lib.design_revision(document, target)}
+        wanted = [ContainerChange(provider_lib.OP_CREATE, types.NETWORKING, prefix,
+                                  {"name": prefix, "labels": labels}, "The deployment's network.")]
+        for node in nodes:
+            name = node["node"]
+            node_labels = {**labels, provider_lib.LABEL_GROUP: node["group"], provider_lib.LABEL_NODE: name,
+                           provider_lib.LABEL_COMPONENTS: ".".join(node["components"])}
+            if node["set"]:
+                node_labels[provider_lib.LABEL_SET] = node["set"]
+            settings = {"name": name, "image": image.tag if image is not None else None, "network": prefix,
+                        "labels": node_labels}
+            if cat.MARIADB in node["components"]:
+                volume = layout.data_volume(name)
+                settings["volumes"] = [f"{volume}:{layout.DATA_DIR}"]
+                wanted.append(ContainerChange(provider_lib.OP_CREATE, types.VOLUMES, volume,
+                                              {"name": volume, "labels": node_labels},
+                                              f"The data volume of {name}.", node["group"], name))
+            if ports.get(name):
+                settings["ports"] = ports[name]
+            reason = (f"A node of the group `{node['group']}`." if not node["existing"] else
+                      f"The node {name} of the group `{node['group']}`.")
+            wanted.append(ContainerChange(provider_lib.OP_CREATE, types.CONTAINERS, name, settings, reason,
+                                          node["group"], name))
+        return wanted
+
+    @staticmethod
+    def _diff_containers(wanted: list, existing: dict, nodes: set, not_applied: list) -> list:
+        """The changes that make what exists what the file asks for."""
+        found = {(object_type, obj["name"]): obj for object_type, objects in existing.items() for obj in objects}
+        changes = []
+        for item in wanted:
+            obj = found.get((item.object_type, item.name))
+            if obj is None:
+                changes.append(item)
+                continue
+            if item.object_type != types.CONTAINERS:
+                continue
+            properties = obj.get("properties") or {}
+            differs = [what for what, have, want in (
+                ("published ports", properties.get("ports") or {}, item.settings.get("ports") or {}),
+                ("volumes", sorted(properties.get("volumes") or []), sorted(item.settings.get("volumes") or [])),
+            ) if have != want]
+            if differs:
+                changes.append(ContainerChange(
+                    provider_lib.OP_REPLACE, item.object_type, item.name, item.settings,
+                    f"The {' and '.join(differs)} of {item.name} differ from the file's: its node container is "
+                    "created again, its data volume kept.", item.group, item.node, obj["id"]))
+            elif item.settings.get("image") and properties.get("image") != item.settings["image"]:
+                not_applied.append({"what": "image", "name": item.name, "message": (
+                    f"{item.name} runs {properties.get('image')}, and the file asks for {item.settings['image']}. "
+                    "Apply it with the upgrade action.")})
+
+        names = {(item.object_type, item.name) for item in wanted}
+        for object_type in reversed(provider_lib.ORDER):
+            for obj in existing.get(object_type, []):
+                if (object_type, obj["name"]) in names:
+                    continue
+                node = obj["labels"].get(provider_lib.LABEL_NODE)
+                if object_type == types.VOLUMES:
+                    not_applied.append({"what": "volume", "name": obj["name"], "message": (
+                        f"{obj['name']} is kept with its data: a node it belonged to is gone. "
+                        "dba.delete_deployment with delete_data deletes it.")})
+                    continue
+                if object_type == types.CONTAINERS and obj["labels"].get(layout.LABEL_COMPONENT) and node in nodes:
+                    continue  # a component's container, which the engine looks after
+                changes.append(ContainerChange(provider_lib.OP_DELETE, object_type, obj["name"], {},
+                                               f"The file no longer asks for {obj['name']}.",
+                                               obj["labels"].get(provider_lib.LABEL_GROUP), node, obj["id"]))
+        return changes
+
+    # --- Applying a plan ----------------------------------------------------------------
+
+    def apply(self, changes: list, task) -> None:
+        """Builds the node image where the plan asks for it, then makes the
+        other changes as the cloud provisioner does. Safe to repeat.
+
+        Args:
+            changes (list): The plan's changes.
+            task: The task the work runs in: its messages report each change.
+
+        Raises:
+            DbaError: The image cannot be built, or the engine refused a
+                change; what was done stays done, and applying the plan
+                again completes it.
+        """
+        for change in changes:
+            if change.object_type == IMAGE:
+                task.message(f"Preparing the node image {change.name}.")
+                images.ensure(self.engine, images.NodeImage(change.settings["version"], change.settings["platform"],
+                                                            "", change.name), log=task.message)
+        super().apply([change for change in changes if change.object_type != IMAGE], task)
+
+    # --- What exists ------------------------------------------------------------------
+
+    def nodes(self) -> list:
+        """The deployment's nodes, by group and index: its node containers,
+        as :class:`provider.Node`."""
+        containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.deployment_id})
+        nodes = [self._container_node(obj) for obj in containers if not obj["labels"].get(layout.LABEL_COMPONENT)]
+        return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
+
+    def _container_node(self, obj: dict) -> provider_lib.Node:
+        labels = obj["labels"]
+        name = labels.get(provider_lib.LABEL_NODE) or obj["name"]
+        addresses = self.vendor.addresses(types.CONTAINERS, obj)
+        return provider_lib.Node(
+            name=name, id=obj["id"], group=labels.get(provider_lib.LABEL_GROUP),
+            index=provider_lib.node_index(name), set=labels.get(provider_lib.LABEL_SET) or None,
+            components=[c for c in str(labels.get(provider_lib.LABEL_COMPONENTS) or "").split(".") if c],
+            private_address=addresses["private"], public_address=addresses["public"], state=obj["state"],
+            labels=labels)
+
+    def access(self, node) -> ContainerAccess:
+        """Node access to a container node, over the engine's API."""
+        labels = {key: value for key, value in node["labels"].items()
+                  if key in provider_lib.LABELS or key == layout.LABEL_MANAGED}
+        labels[layout.LABEL_MANAGED] = layout.MANAGED
+        return ContainerAccess(node, self.engine, labels)
