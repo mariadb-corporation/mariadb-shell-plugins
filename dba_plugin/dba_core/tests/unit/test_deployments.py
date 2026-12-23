@@ -143,6 +143,7 @@ def test_a_node_gone_missing_degrades_the_status(cloud, project, files):
     assert [f["message"] for f in status["findings"]] == [
         "The group `db` has 1 of 2 nodes. Deploy to create the others."]
     assert status["sets"]["main"]["state"] == "unknown"
+    assert status["sets"]["main"]["summary"] == deployments.ENGINE_SET_SUMMARY
 
 
 def test_an_agent_may_not_create_billed_objects_unless_allowed(cloud, project, files):
