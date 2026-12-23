@@ -1,6 +1,13 @@
 {
   "about": "Which file of dba_core (key) is translated from which upstream Go files and functions; every function listed carries the marker `# operator: <Go file> <function>` above its translation. `not_ported` names what of a mapped file is left out, and why. `watch` are the upstream folders tools/operator_port/check.py reports new and removed files of.",
   "not_ported": {
+    "pkg/controller/replication/config.go": {
+      "functions": [
+        "formatAccountName",
+        "createTpl"
+      ],
+      "why": "formatAccountName serves the replication account's SQL (node_sql.py); the template is an f-string."
+    },
     "pkg/galera/config/config.go": {
       "functions": [
         "NewConfigFile",
@@ -93,6 +100,18 @@
         "MergeByDomain"
       ]
     },
+    "lib/cluster/replication_config.py": {
+      "pkg/controller/replication/config.go": [
+        "serverId",
+        "onOff",
+        "NewReplicationConfig",
+        "gtidDomainID",
+        "serverIDStartIndex"
+      ],
+      "pkg/statefulset/statefulset.go": [
+        "PodIndex"
+      ]
+    },
     "tests/unit/test_cluster_galera_config.py": {
       "pkg/galera/config/config_test.go": [
         "TestGaleraConfigMarshal",
@@ -121,6 +140,14 @@
         "TestParseRawGtidInMetaFile",
         "TestMergeByDomain"
       ]
+    },
+    "tests/unit/test_cluster_replication_config.py": {
+      "pkg/controller/replication/config_test.go": [
+        "TestNewReplicationConfig",
+        "TestGtidDomainID",
+        "TestServerIDStartIndex",
+        "TestServerID"
+      ]
     }
   },
   "watch": [
@@ -128,6 +155,7 @@
     "pkg/controller/replication",
     "pkg/galera/config",
     "pkg/galera/recovery",
-    "pkg/replication"
+    "pkg/replication",
+    "pkg/statefulset"
   ]
 }
