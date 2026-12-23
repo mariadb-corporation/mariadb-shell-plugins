@@ -28,10 +28,11 @@ with a database. :class:`FileStore` is the one this plugin uses:
   keeps it out of git;
 * each deployment's lock, while an operation runs, in ``locks/<id>.lock``
   next to the records file, created exclusively so that two operations
-  cannot both take it. It locks out the operations of this machine; the
-  lock on a node of the deployment (contract section 10.2), which locks out
-  a colleague's too, comes with node access, and a host with a shared store
-  locks there.
+  cannot both take it, and renewed and released in place, so that neither
+  writes over a lock another process took over. It locks out the
+  operations of this machine; the lock on a node of the deployment
+  (contract section 10.2), which locks out a colleague's too, comes with
+  node access, and a host with a shared store locks there.
 """
 
 # cSpell:ignore mysqlsh MariaDB jsonl
@@ -72,13 +73,16 @@ class StoreError(DbaError):
     """The store cannot be read or written."""
 
 
+LOCK_HELD_HINT = "Wait for it to end, or pass `break_lock` if it was left behind."
+
+
 class LockHeld(DbaError):
     """Another operation holds a deployment's lock; ``lock`` is that lock."""
 
     def __init__(self, deployment_id: str, lock: dict):
         self.lock = lock
         super().__init__(f"{lock_text(lock)} on the deployment {deployment_id}, so no other operation can start. "
-                         "Wait for it to end, or pass `break_lock` if it was left behind.")
+                         f"{LOCK_HELD_HINT}")
 
 
 def timestamp(moment: datetime | None = None) -> str:
@@ -93,6 +97,12 @@ def lock_expired(lock, now: datetime | None = None) -> bool:
     except ValueError:
         return True
     return expires <= (now or datetime.now(timezone.utc))
+
+
+def lock_released(lock) -> bool:
+    """Whether a lock was released: marked so in place, it is no lock, even
+    where the clock moved back behind its ``expires``."""
+    return bool(as_dict(lock).get("released"))
 
 
 def lock_text(lock: dict) -> str:
@@ -149,11 +159,12 @@ class Store:
         raise NotImplementedError
 
     def update_lock(self, deployment_id: str, token: str, changes: dict) -> None:  # pragma: no cover
-        """Changes the lock holding ``token`` - its expiry, its task; another one is left alone."""
+        """Changes the lock holding ``token`` - its expiry, its task; another one is left alone,
+        also one that took the lock over while the change was made."""
         raise NotImplementedError
 
     def release_lock(self, deployment_id: str, token: str) -> None:  # pragma: no cover
-        """Removes the lock holding ``token``; another one is left alone."""
+        """Releases the lock holding ``token``; another one is left alone."""
         raise NotImplementedError
 
 
@@ -223,6 +234,62 @@ def _create_exclusively(path: str, text: str) -> bool:
         return False
     finally:
         os.remove(new)
+
+
+def _remove_if_unchanged(path: str, expected: str) -> bool | None:
+    """Removes the file at ``path`` only while it holds ``expected``: moved
+    aside first, which only one process can do, and put back where what was
+    moved is not what was read.
+
+    Returns:
+        None where the file is gone, else whether it held ``expected`` and
+        was removed.
+    """
+    aside = f"{path}.{secrets.token_hex(8)}.old"
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        return None
+    try:
+        if _read_text(aside) == expected:
+            return True
+        try:
+            os.link(aside, path)
+        except FileExistsError:
+            pass
+        return False
+    finally:
+        os.remove(aside)
+
+
+def _rewrite_lock(path: str, token: str, change) -> str | None:
+    """Changes the lock at ``path`` while it holds ``token``: ``change(lock)``
+    is the new lock. Returns its text as written, or None where the lock is
+    gone or another one's.
+
+    The lock is rewritten in place, in the file that was read, never
+    replaced by a new one: a takeover by another process moves that file
+    aside before it checks what it moved, so a change written before the
+    check makes the takeover put the lock back and read it again, and one
+    written after it goes into the file moved away - never over the new
+    lock. The new text is padded with spaces (JSON allows them) to the old
+    length at least, so no one reads the old text's tail after it.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "r+b") as f:
+        seen = f.read()
+        current = _parse_lock(seen.decode("utf-8", "replace"))
+        if current.get("token") != token:
+            return None
+        text = dumps(change(current))
+        data = text.encode("utf-8")
+        data += b" " * (len(seen) - len(data))
+        f.seek(0)
+        f.write(data)
+        return data.decode("utf-8")
 
 
 class FileStore(Store):
@@ -340,7 +407,8 @@ class FileStore(Store):
 
     def get_lock(self, deployment_id: str) -> dict | None:
         text = _read_text(self._lock_path(deployment_id))
-        return None if text is None else _parse_lock(text)
+        lock = None if text is None else _parse_lock(text)
+        return None if lock_released(lock) else lock
 
     @_guarded
     def take_lock(self, deployment_id: str, lock: dict, *, break_lock: bool = False) -> dict | None:
@@ -359,42 +427,34 @@ class FileStore(Store):
                 if seen is None:
                     continue  # released meanwhile
                 current = _parse_lock(seen)
-                if not break_lock and not lock_expired(current):
+                if not break_lock and not lock_released(current) and not lock_expired(current):
                     raise LockHeld(deployment_id, current)
-                aside = f"{path}.{secrets.token_hex(8)}.old"
-                try:
-                    os.rename(path, aside)
-                except FileNotFoundError:
-                    continue  # released or moved aside by another process meanwhile
-                try:
-                    if _read_text(aside) == seen:
-                        replaced = current
-                    else:  # replaced meanwhile by a lock that was not read: put it back
-                        try:
-                            os.link(aside, path)
-                        except FileExistsError:
-                            pass
-                finally:
-                    os.remove(aside)
+                # None: released or moved aside by another process meanwhile;
+                # False: replaced meanwhile by a lock that was not read, put back
+                if _remove_if_unchanged(path, seen):
+                    # a lock released, but not removed yet, is no lock
+                    replaced = None if lock_released(current) else current
         except OSError as e:
             raise StoreError(f"The lock {path} cannot be created: {e}") from e
 
     @_guarded
     def update_lock(self, deployment_id: str, token: str, changes: dict) -> None:
-        current = self.get_lock(deployment_id)
-        if current and current.get("token") == token:
-            _write_text(self._lock_path(deployment_id), dumps({**current, **changes}))
+        try:
+            _rewrite_lock(self._lock_path(deployment_id), token, lambda current: {**current, **changes})
+        except OSError as e:
+            raise StoreError(f"The lock of the deployment {deployment_id} cannot be renewed: {e}") from e
 
     @_guarded
     def release_lock(self, deployment_id: str, token: str) -> None:
-        current = self.get_lock(deployment_id)
-        if current is not None and current.get("token") == token:
-            try:
-                os.remove(self._lock_path(deployment_id))
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                raise StoreError(f"The lock of the deployment {deployment_id} cannot be removed: {e}") from e
+        # Marked released in place, which a takeover meanwhile cannot lose
+        # (see _rewrite_lock), and left there: a released lock is no lock,
+        # and the next one replaces it. Removing it would leave a moment
+        # without the file, in which a lock taken over meanwhile is lost.
+        try:
+            _rewrite_lock(self._lock_path(deployment_id), token,
+                          lambda current: {**current, "released": True, "expires": timestamp()})
+        except OSError as e:
+            raise StoreError(f"The lock of the deployment {deployment_id} cannot be released: {e}") from e
 
 
 def ignore_in_git(folder: str) -> str | None:
