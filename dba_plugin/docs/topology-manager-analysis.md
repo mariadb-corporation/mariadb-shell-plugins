@@ -508,9 +508,10 @@ recovered position, a killed node with the other two keeping quorum, and a
 
 Consequences for this work:
 
-- **Availability.** The published 26.12.2 packages were built before the PR.
-  Container and VM work can start on CI packages; users need the next
-  release.
+- **Availability.** The published 26.12.2 Linux packages carry it: checked
+  on 2026-12-23 on arm64 for 11.8.10, 12.3.4 and 13.2.1 (`libgalera_smm.so`
+  26.4.27, `wsrep_info`, the `wsrep_sst_*` scripts, `mariadb-backup`), with
+  a three-node Galera set in containers.
 - **State transfer method: `mariabackup`.** An `rsync` transfer to a node
   running as root fails on 11.8.10, 12.3.3 and 13.1.1 (server bug
   MDEV-40688, fixed on the branches, not yet released). The engine sets
@@ -808,7 +809,7 @@ of the community sandbox packages of 6.5.
 | Repository | Work | Needed by |
 |---|---|---|
 | `mariadb-shell` | Remote command and SFTP file copy on the existing libssh code, exposed to Python | Phase 2 (VM node access) |
-| `mariadb-shell` | ~~Cluster tools in the Linux sandbox tarballs (amd64, arm64): Galera, the Galera library, `mariadb-backup`, the client~~ Done in PR #252 (6.5); in users' hands with the next release | Phase 3 |
+| `mariadb-shell` | ~~Cluster tools in the Linux sandbox tarballs (amd64, arm64): Galera, the Galera library, `mariadb-backup`, the client~~ Done in PR #252 (6.5); published with 26.12.2 | Phase 3 |
 | `mariadb-shell` | Build `garbd` next to `libgalera_smm.so` in the Linux builder and ship it in the package (16.2) | Phase 4 |
 | `mariadb-shell-workbench` | A deployment for a management node without public DNS; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
 | Monitoring agent | The agent package: open-source exporters and a local OpenTelemetry Collector, configured with the collector address directly, collectors switched on and off and the collection interval changed at runtime (16.3) | Phase 6c |
