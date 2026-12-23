@@ -63,8 +63,10 @@ from dba_plugin.dba_core.lib.general import DbaError, SettingError
 
 BASE_URL = "https://api.upcloud.com/1.3"
 
-# How long deleting a server waits for it to stop, and how often it looks.
+# How long deleting a server waits for it to stop, how long creating one
+# waits for the maintenance it is created in to end, and how often each looks.
 STOP_TIMEOUT = 120
+SETUP_TIMEOUT = 900
 POLL_INTERVAL = 5
 
 # UpCloud bills by the hour up to this many hours a month.
@@ -642,12 +644,47 @@ class UpCloud(v.Vendor):
 
         created = (self.client.post("/server", json={"server": server}) or {}).get("server") or {}
         if rules:
-            # the rules of a server are set in one batch once it exists
-            self.client.put(
-                f"/server/{created.get('uuid')}/firewall_rule",
-                json={"firewall_rules": {"firewall_rule": rules}},
-            )
+            try:
+                self._set_new_server_rules(created, rules)
+            except Exception as error:  # noqa: BLE001 - whatever failed, the server goes
+                # a server is not left running without the rules it was asked for
+                try:
+                    self._delete_vms({"id": created.get("uuid"), "name": settings["name"]})
+                except Exception:  # noqa: BLE001
+                    raise DbaError(
+                        f"The UpCloud server '{settings['name']}' got no firewall rules ({error}), and it "
+                        "could not be deleted again: delete it by hand."
+                    ) from error
+                raise DbaError(
+                    f"The UpCloud server '{settings['name']}' got no firewall rules ({error}); "
+                    "it was deleted again."
+                ) from error
         return self._server_details_object(created)
+
+    def _set_new_server_rules(self, server: dict, rules: list) -> None:
+        """Sets a new server's firewall rules in one batch, which UpCloud
+        refuses while the server is still in the maintenance it is created in."""
+        server = self._poll_server(server.get("uuid"), lambda found: found.get("state") != "maintenance",
+                                   SETUP_TIMEOUT, server)
+        if server.get("state") == "maintenance":
+            raise DbaError(f"it was still being set up after {SETUP_TIMEOUT} seconds")
+        self.client.put(
+            f"/server/{server.get('uuid')}/firewall_rule",
+            json={"firewall_rules": {"firewall_rule": rules}},
+        )
+
+    def _poll_server(self, uuid: str, done, timeout: int, server: Optional[dict] = None) -> dict:
+        """The server, read every POLL_INTERVAL seconds until ``done(server)``
+        or for at most ``timeout`` seconds: the last one read. With
+        ``server``, that is its first state, not read again."""
+        for attempt in range(timeout // POLL_INTERVAL + 1):
+            if attempt:
+                _sleep(POLL_INTERVAL)
+            if attempt or server is None:
+                server = self._server_details(uuid)
+            if done(server):
+                break
+        return server
 
     def _storages(self, labels=None) -> list:
         return _wrapped(self.client.get("/storage/normal", params=_label_filter(labels)), "storages", "storage")
@@ -677,23 +714,22 @@ class UpCloud(v.Vendor):
     def _delete_vms(self, obj: dict) -> dict:
         uuid = obj["id"]
         stop_sent = False
-        state = None
-        for _ in range(STOP_TIMEOUT // POLL_INTERVAL + 1):
-            server = self._server_details(uuid)
-            state = server.get("state")
-            if state == "stopped":
-                break
-            if state == "started" and not stop_sent:
+
+        def stopped(server):
+            nonlocal stop_sent
+            if server.get("state") == "started" and not stop_sent:
                 self.client.post(
                     f"/server/{uuid}/stop",
                     json={"stop_server": {"stop_type": "soft", "timeout": "60"}},
                 )
                 stop_sent = True
-            _sleep(POLL_INTERVAL)
-        else:
+            return server.get("state") == "stopped"
+
+        server = self._poll_server(uuid, stopped, STOP_TIMEOUT)
+        if server.get("state") != "stopped":
             raise DbaError(
                 f"The UpCloud server '{obj['name']}' did not stop within {STOP_TIMEOUT} seconds "
-                f"(it is {state}); it was not deleted."
+                f"(it is {server.get('state')}); it was not deleted."
             )
 
         # storages=1 deletes every storage still attached, so the disks that
@@ -1069,7 +1105,7 @@ class UpCloud(v.Vendor):
             labels_from_api(group.get("labels")),
             None,
             "server-group",
-            policy=group.get("anti_affinity_policy"),
+            policy=group.get("anti_affinity"),
             servers=_wrapped(group, "servers", "server") if isinstance(servers, dict) else servers,
         )
 
@@ -1080,7 +1116,7 @@ class UpCloud(v.Vendor):
         settings = self.check_create_settings(types.PLACEMENT_GROUPS, settings)
         group = {
             "title": settings["name"],
-            "anti_affinity_policy": ANTI_AFFINITY,
+            "anti_affinity": ANTI_AFFINITY,
             "labels": {"label": labels_to_api(settings["labels"])},
         }
         group.update(settings["vendor_settings"])

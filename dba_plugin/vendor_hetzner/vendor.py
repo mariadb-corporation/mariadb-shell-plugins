@@ -860,12 +860,17 @@ class Hetzner(v.Vendor):
 
     def _delete_volumes(self, obj: dict) -> dict:
         result = {}
-        if obj["properties"].get("server") is not None:
+        # Whether it is attached now: a server deleted since the volume was
+        # listed has taken it off, and Hetzner refuses to detach it again.
+        if obj["properties"].get("server") is not None and self._volume_now(obj).get("server") is not None:
             # An attached volume cannot be deleted: detach it first.
             answer = self.client.post(f"/volumes/{obj['id']}/actions/detach") or {}
             result["detach"] = self._wait(answer.get("action"))
         result.update(self._deleted(self.client.delete(f"/volumes/{obj['id']}")))
         return result
+
+    def _volume_now(self, obj: dict) -> dict:
+        return _volume((self.client.get(f"/volumes/{obj['id']}") or {}).get("volume") or {})["properties"]
 
     # --- networking -------------------------------------------------------
 
@@ -971,12 +976,18 @@ class Hetzner(v.Vendor):
 
     def _delete_firewalls(self, obj: dict) -> dict:
         result = {}
+        # What the firewall is applied to now: a listing taken earlier may
+        # name a server deleted since, which Hetzner has taken off it and
+        # refuses to remove it from. A listing naming nothing is right.
+        current = obj
+        if obj["properties"].get("servers") or obj["properties"].get("label_selectors"):
+            current = _firewall((self.client.get(f"/firewalls/{obj['id']}") or {}).get("firewall") or {})
         remove_from = [
             {"type": "server", "server": {"id": int(server_id)}}
-            for server_id in obj["properties"].get("servers") or []
+            for server_id in current["properties"].get("servers") or []
         ] + [
             {"type": "label_selector", "label_selector": {"selector": selector}}
-            for selector in obj["properties"].get("label_selectors") or []
+            for selector in current["properties"].get("label_selectors") or []
         ]
         if remove_from:
             # A firewall still applied to something cannot be deleted.

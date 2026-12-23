@@ -65,6 +65,11 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   - `vendor.firewall_rule(rule, protocols)` checks one standardized rule for
     every vendor (Hetzner takes CIDR only, so it turns addresses into /32 or
     /128); Hetzner updates a firewall's rules in place (`set_rules`).
+  - a `_delete_<type>` reads again what the object is attached to before
+    detaching it (`delete_found` gets objects listed before other deletes:
+    Hetzner refuses to detach a firewall or volume from a deleted server);
+  - UpCloud sets a new server's rules only once it has left `maintenance`
+    (`_poll_server`, `SETUP_TIMEOUT`), and deletes the server if that fails.
 - **Reading operations share an open vendor** per vendor, project, key
   context and API key (`operations.shared_vendor`), so its connections stay
   open between calls; a new key gets a new vendor. Tasks open their own.
@@ -244,6 +249,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
     volume (the detach and firewall-removal paths), also as tasks.
   - UpCloud: every read; network, VM, volume, load balancer, object storage;
     the VM delete that keeps its volumes.
+  - The topology deploy and delete on Hetzner and UpCloud (one async node
+    each, no volume): Debian 13 from both catalogue images, the private
+    network, cloud-init user `dba` with sudo, Hetzner placement groups and
+    firewalls, UpCloud server groups (`anti_affinity`) and VM firewall rules.
+    UpCloud's server firewall is stateful: with inbound rules ending in a
+    drop, the node's outbound traffic and its replies pass.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
     created from its topology alone and deleted, by the deploy suite (ready
     in about 1 s, gone in about 2-3 min). The API takes the default

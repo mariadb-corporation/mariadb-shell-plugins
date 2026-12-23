@@ -578,6 +578,7 @@ def test_a_volume_creation_is_refused(vendor, mock_api, settings, message):
 
 def test_an_attached_volume_is_detached_before_it_is_deleted(vendor, mock_api):
     mock_api.add("GET", "/v1/volumes", json=_page("volumes", [_volume(11, "data1", server=1)]))
+    mock_api.add("GET", "/v1/volumes/11", json={"volume": _volume(11, "data1", server=1)})
     mock_api.add("POST", "/v1/volumes/11/actions/detach", status=201, json={"action": {"id": 40, "command": "detach_volume", "status": "running", "progress": 0}})
     mock_api.add("GET", "/v1/actions/40", json={"action": {"id": 40, "command": "detach_volume", "status": "running", "progress": 50}}, times=1)
     mock_api.add("GET", "/v1/actions/40", json={"action": {"id": 40, "command": "detach_volume", "status": "success", "progress": 100}})
@@ -589,7 +590,7 @@ def test_an_attached_volume_is_detached_before_it_is_deleted(vendor, mock_api):
         "status": "deleted",
     }
     assert [request["method"] + " " + request["path"] for request in mock_api.requests] == [
-        "GET /v1/volumes", "POST /v1/volumes/11/actions/detach", "GET /v1/actions/40",
+        "GET /v1/volumes", "GET /v1/volumes/11", "POST /v1/volumes/11/actions/detach", "GET /v1/actions/40",
         "GET /v1/actions/40", "DELETE /v1/volumes/11",
     ]
 
@@ -601,8 +602,18 @@ def test_a_detached_volume_is_deleted_right_away(vendor, mock_api):
     assert mock_api.requests_to("POST", "/v1/volumes/12/actions/detach") == []
 
 
+def test_a_volume_its_deleted_server_took_off_is_not_detached_again(vendor, mock_api):
+    listed = hetzner._volume(_volume(11, "data1", server=1))
+    mock_api.add("GET", "/v1/volumes/11", json={"volume": _volume(11, "data1")})
+    mock_api.add("DELETE", "/v1/volumes/11", status=204)
+
+    assert vendor.delete_found("volumes", listed)["result"] == {"status": "deleted"}
+    assert mock_api.requests_to("POST", "/v1/volumes/11/actions/detach") == []
+
+
 def test_a_failed_detach_stops_the_delete(vendor, mock_api):
     mock_api.add("GET", "/v1/volumes", json=_page("volumes", [_volume(11, "data1", server=1)]))
+    mock_api.add("GET", "/v1/volumes/11", json={"volume": _volume(11, "data1", server=1)})
     mock_api.add(
         "POST", "/v1/volumes/11/actions/detach", status=201,
         json={"action": {"id": 40, "command": "detach_volume", "status": "error", "error": {"code": "action_failed", "message": "server locked"}}},
@@ -615,6 +626,7 @@ def test_a_failed_detach_stops_the_delete(vendor, mock_api):
 def test_waiting_for_a_detach_is_bounded(vendor, mock_api, monkeypatch):
     monkeypatch.setattr(hetzner, "ACTION_TIMEOUT", 6.0)
     mock_api.add("GET", "/v1/volumes", json=_page("volumes", [_volume(11, "data1", server=1)]))
+    mock_api.add("GET", "/v1/volumes/11", json={"volume": _volume(11, "data1", server=1)})
     mock_api.add("POST", "/v1/volumes/11/actions/detach", status=201, json={"action": {"id": 40, "command": "detach_volume", "status": "running"}})
     mock_api.add("GET", "/v1/actions/40", json={"action": {"id": 40, "command": "detach_volume", "status": "running"}})
 
@@ -766,6 +778,7 @@ def test_an_applied_firewall_is_removed_from_its_resources_before_it_is_deleted(
         {"type": "label_selector", "label_selector": {"selector": "role=db"}, "applied_to_resources": []},
     ]
     mock_api.add("GET", "/v1/firewalls", json=_page("firewalls", [_firewall(7, "mariadb", applied)]))
+    mock_api.add("GET", "/v1/firewalls/7", json={"firewall": _firewall(7, "mariadb", applied)})
     mock_api.add(
         "POST", "/v1/firewalls/7/actions/remove_from_resources", status=201,
         json={"actions": [{"id": 70, "command": "remove_firewall", "status": "success", "progress": 100}]},
@@ -784,6 +797,16 @@ def test_an_applied_firewall_is_removed_from_its_resources_before_it_is_deleted(
         "removed_from_resources": [{"id": 70, "command": "remove_firewall", "status": "success", "progress": 100}],
         "status": "deleted",
     }
+
+
+def test_a_firewall_is_not_removed_from_a_server_deleted_since_it_was_listed(vendor, mock_api):
+    listed = hetzner._firewall(_firewall(7, "mariadb", [{"type": "server", "server": {"id": 1}}]))
+    mock_api.add("GET", "/v1/firewalls/7", json={"firewall": _firewall(7, "mariadb")})
+    mock_api.add("DELETE", "/v1/firewalls/7", status=204)
+
+    result = vendor.delete_found("firewalls", listed)
+    assert not mock_api.requests_to("POST", "/v1/firewalls/7/actions/remove_from_resources")
+    assert result["result"] == {"status": "deleted"}
 
 
 def test_firewall_info():
