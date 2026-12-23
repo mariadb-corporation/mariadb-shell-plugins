@@ -118,10 +118,15 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   tls_ca_certificate, tls_fingerprint, address_range), the MCP tool
   `dba.set_api_key`, `mcp setup --dbaEndpoint --dbaTlsCaFile
   --dbaTlsFingerprint --dbaAddressRange` (each refused before the key is
-  read) or the setup menu. `api_key_fields` lets a key be asked for in
-  parts (Proxmox: user, realm, token name, secret); a vendor that checks a
-  key on store reports what its API said, and nothing is stored on a
-  rejection.
+  read: `operations.check_api_key_options` holds every rule that needs
+  no request, for `set_api_key` and `mcp setup` alike) or the setup menu.
+  `api_key_fields` lets a key be asked for in parts (Proxmox: user, realm,
+  token name, secret), and `endpoint_help` words the menu's CA and
+  fingerprint hints; a vendor that checks a key on store reports what its
+  API said (`token`, `version`, `privileges`), and nothing is stored on a
+  rejection. `store_api_key` removes the old organization and endpoint
+  before it writes, and keeps no key whose endpoint or organization could
+  not be stored.
 - **Proxmox VE** (`vendor_proxmox/vendor.py`; README has the grants, the
   settings and the container-versus-VM tests):
   - Key `<user>@<realm>!<token>=<secret>` with an endpoint; a cluster has no
