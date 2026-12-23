@@ -51,6 +51,9 @@ files, commits or PRs.
     dialog: validation checks the JSON type before `field_errors`.
   - `is_engine_option` strips `loose-` and one of `enable-`/`disable-`/
     `skip-`/`maximum-` before checking, so `skip-log-bin` is refused.
+    `ENGINE_OPTIONS` must hold every option `lib/cluster/` writes into a
+    node's configuration (e.g. `default_storage_engine`, `log_basename`,
+    `sync_binlog`); a new option written there goes into it too.
 - **Edits** (`lib/topology/edits.py`): `apply_edits(document, edits,
   deployed)` on a copy, in order, all or nothing ("Edit N (`op`): ... No edit
   was applied."). `null` removes a key, a dict merges into a dict at any
@@ -237,6 +240,36 @@ files, commits or PRs.
   - The options list the releases under `package_sources.<source>.versions`.
   - The REST Daemon installer stays in `mcp_plugin` until phase 6: it runs
     the daemon's install script on the user's machine, not what a node needs.
+- **Engine, the ported part** (`lib/cluster/`, analysis 3.2 group A): pure
+  functions translated from the MIT-licensed mariadb-operator, no node and no
+  vendor; the engine reads the nodes and hands the readings in.
+  - `gtid.py` (parse, compare within one domain, merge by domain),
+    `galera_state.py` (`grastate.dat`, `--wsrep-recover` position),
+    `galera_recovery_state.py` (`RecoveryStatus` with `as_dict`/`from_dict`
+    to keep it between stages, `bootstrap_source`), `galera_config.py` and
+    `replication_config.py` (option files from typed inputs),
+    `async_failover.py` (candidates and the replica to promote, from a
+    documented dict per replica).
+  - Our facts in place of Kubernetes: provider `<package>/lib/libgalera_smm.so`
+    (`provider_path`), state transfer `mariabackup` (`rsync` allowed,
+    `mysqldump` refused: no `mariadb-dump` in the package), TLS per contract
+    10.3 (`socket.dynamic` only for `on`), `wsrep_sst_auth` left out for
+    `unix_socket`; values that would break an option file are refused.
+  - Deliberate departures from upstream are listed in each module's
+    docstrings (e.g. a lone GTID of another domain is not taken for the one
+    asked for; engine-set provider options cannot be overridden; IPv6
+    members in brackets). Upstream defaults are kept where the translated
+    test tables depend on them (`semi_sync_boot_as_replica=False`): the
+    engine passes its choice explicitly.
+  - Upstream tracking (analysis 3.3): `lib/cluster/operator/UPSTREAM` (the
+    pinned commit), `PORTMAP.json` (ported file -> Go files and functions,
+    what is not ported and why, watched folders; written with
+    `json.dumps(indent=2, sort_keys=True)`), `LICENSE` (MIT); every ported
+    function and test carries `# operator: <file> <func>`, and
+    `test_cluster_port_map.py` checks map and markers agree, so a new
+    module with markers needs its `PORTMAP.json` entry.
+    `tools/operator_port/check.py [--checkout] [--from] [--to] [--diff]
+    [--no-fetch]` (repo root) reports what changed upstream since the pin.
 - `api_keys.download_key_registered()` is False until the commercial key
   exists; the key will live in the secret store beside the vendors' keys.
 
@@ -246,7 +279,8 @@ files, commits or PRs.
   `options.py`, `status.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
-  `lib/provider.py`; `lib/access/base.py`, `fake.py`.
+  `lib/provider.py`; `lib/access/base.py`, `fake.py`; `lib/cluster/`
+  (`operator/PORTMAP.json`, `operator/UPSTREAM`).
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_status.py` (set and deployment states, the builder),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
@@ -260,7 +294,8 @@ files, commits or PRs.
   `tests/unit/test_server_packages.py` (index, install, resolve, the Linux
   functions; stub index and download, no network). The real download is
   `mcp_plugin`'s e2e `test_a_sandbox_really_runs_a_downloaded_server`
-  (`run_tests.py --e2e`).
+  (`run_tests.py --e2e`). `tests/unit/test_cluster_*.py`: the upstream Go
+  tests as tables, plus `test_cluster_port_map.py`.
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Next steps
@@ -284,17 +319,27 @@ files, commits or PRs.
 4. With the engine: its readers fill `status.build`'s `readings` (members
    with role, state and view, the failover candidates, component states),
    and `ENGINE_SET_SUMMARY` goes.
-5. Open points: contract section 12; the three proposals of section 10
-   (engine SQL through the node's client with `--xml`, the lock, TLS) await
-   review.
-6. Planned: an optional performance run (sysbench OLTP) offered after a
+5. Engine decisions the port leaves open: `server_id` needs an index unique
+   across the whole set (node indexes repeat when a set spans groups);
+   `semi_sync_boot_as_replica` (probably True with role discovery by
+   `read_only`, analysis 4.3); `bind_address=*` from upstream versus the
+   node's private address; whether the shell's third-party notices need an
+   operator entry.
+6. To verify in phase 4: a `mariabackup` state transfer as root without
+   `wsrep_sst_auth`; `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
+   node certificates with both serverAuth and clientAuth (one certificate
+   serves both sides of the state transfer).
+7. Open points: contract section 12. The three decisions of section 10
+   (engine SQL through the node's client with `--xml`, the lock, TLS) are
+   settled.
+8. Planned: an optional performance run (sysbench OLTP) offered after a
    successful deployment, results kept in the operation history
    (analysis section 11, phase 5).
-7. Proxmox VE private layout (analysis 7.1), with the management node
+9. Proxmox VE private layout (analysis 7.1), with the management node
    (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
    Workbench LXC template, the management node as NAT gateway and jump
    host; first a live check that an unprivileged container can forward and
    masquerade (risk 36). Open for review: an opt-in letting that node hold
    the limited token (risk 38).
-8. Run engine work live on the Proxmox VE cluster first (see the index's
+10. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
