@@ -134,7 +134,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   - `vms` are unprivileged LXC system containers (`kind` lxc; qemu VMs
     later) from Proxmox's Debian template, with `nesting=1` (Debian 13's
     systemd needs it), no swap, size presets `<c>c-<m>g`, `disk_gb`, in a
-    resource pool (required), SSH keys for root. Location = the cluster
+    resource pool (required), SSH keys for root (`ssh_keys` is a required
+    create setting; `kind` is checked by its strict field choices). Location = the cluster
     node, else the online node with most free memory that fits.
   - Guests are the plugin's by pool membership plus a `dba-labels: {json}`
     line in their notes - NOT tags: a token whose rights come from its pool
@@ -143,20 +144,29 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   - `/cluster/resources` lags a few seconds (a new guest has no name and an
     old status), so listing reads each guest's `status/current`. After a
     delete the guest has left the pool and the token gets 403 on it: that
-    403 means gone (`_gone`). Verified live 2026-12-23: a new guest was
-    still missing from the listing 5 s after its create (and the token got
-    403 on its config for ~2 s, until it joined the pool), so a second
-    create of the same name went through; names are now claimed in-process
-    like addresses (`_claims`, released when a create fails or the guest is
-    deleted). Two processes creating the same name at once still can.
+    403 means gone (`_gone`): `current_status` and `delete_found` raise
+    `ObjectNotFound` (the provisioner takes that as deleted), and a guest
+    gone between the listing and its `/config` read is left out of
+    `_pooled`. A new guest is missing from the listing for more than 5 s
+    (and its config answers 403 for ~2 s, until it joins the pool), so the
+    listing alone lets a second create of the same name through: a create
+    claims its name in-process, like an address (`_claims`, ended when the
+    create fails, the guest is deleted - a replaced node takes its name
+    again - or after `TASK_TIMEOUT`). Two processes creating one name at the
+    same moment still can.
+  - A create reads the cluster once (`_resources_and_pools`, then
+    `_pooled` over that listing) for the name check, the placement and the
+    addresses taken, and makes no request under `_CLAIM_LOCK`; a status poll
+    stops asking for a create task once it saw it end well
+    (`_tasks_done`).
   - Status: `creating` while the create task runs (`create_failed: ...`),
     then Proxmox's; a running container is `starting` until it has an IPv4
     address (from the API, no guest agent); its one LAN address is both
     public and private.
   - `address`: dhcp, a given IPv4, or the next free one of the endpoint's
     range, with prefix and gateway from `/nodes/<n>/network/<bridge>`;
-    taken = any pooled guest's `net0 ip=` plus in-process claims under a
-    lock (parallel creates).
+    taken = any pooled guest's `net0 ip=` plus in-process claims under
+    `_CLAIM_LOCK` (parallel creates).
   - Free (`_free_to_create_vms`/`_free_vms` True): the user's own machines,
     so agents may create and delete without `--allowDbaBilledObjects`.
   - `login_user = "root"`, `locations_are_hosts = True` for the provisioner.
@@ -317,7 +327,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
   - Proxmox VE, with the limited token only: create (also with a fixed
     address from the range, reachable by SSH), list, resize, restart, stop
     and delete of containers; the provisioner's plan, apply and destroy of a
-    three-node group spread over three hosts, a second plan empty. Galera
+    three-node group spread over three hosts, a second plan empty; a second
+    create of a name just created is refused, and deleting a guest already
+    deleted is not found. Galera
     in unprivileged containers (SST, IST, crash rejoin) installed by hand.
   - MariaDB Cloud: every read; a serverless service (`serverless-standalone`)
     created from its topology alone and deleted, by the deploy suite (ready

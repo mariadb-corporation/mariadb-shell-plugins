@@ -186,7 +186,10 @@ files, commits or PRs.
     entry in `not_applied`; spreading by placement group, or - where
     `Vendor.locations_are_hosts` (Proxmox) - by giving each new spread node
     the host (target `locations`, else the vendor's, sorted) with the fewest
-    of them, an existing node keeping its own; a catalogue group setting
+    of them, an existing node keeping its own (every node the plan keeps is
+    counted before the first new one is placed; with no host at all,
+    spreading is a `placement_group` entry in `not_applied`, never a
+    `placement_group` setting); a catalogue group setting
     that is also a VM field of the vendor (Proxmox `disk_gb`) is passed to
     each VM.
   - Proxmox targets are the LAN layout of analysis 7.1: containers on the
