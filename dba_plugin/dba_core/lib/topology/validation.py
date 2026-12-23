@@ -34,6 +34,10 @@ are checked by their description: first that the value has the JSON type
 the field's type asks for - a file is strict where a dialog is lenient, so
 ``"3"`` is no number here - and then by :func:`settings_fields.field_errors`.
 
+A set's ``version`` is checked against the published server packages only
+when the caller passes ``published``, the releases there are (the tools do,
+from the shipped index); the file alone says nothing about which exist.
+
 Node counts can differ per target (``targets.<target>.groups.<group>.count``),
 so the checks on how many nodes a set or group has run per target, on the
 counts that target gets. Targets that get the same counts share their
@@ -144,9 +148,11 @@ def ssh_key_problem(value) -> str | None:
 class _Checker:
     """Collects the findings of one document."""
 
-    def __init__(self, document: dict, download_key: bool, available_kinds, available_components):
+    def __init__(self, document: dict, download_key: bool, available_kinds, available_components,
+                 published=None):
         self.document = document
         self.download_key = download_key
+        self.published = None if published is None else frozenset(published)
         self.available_kinds = available_kinds
         self.available_components = available_components
         self.findings = []
@@ -164,6 +170,29 @@ class _Checker:
         self.count_overrides = {}
 
     # --- reporting and reading -------------------------------------------------
+
+    def check_published(self, version: str, path: str) -> None:
+        """Reports a set's version the published releases do not satisfy.
+
+        An error when nothing of its series is published. An exact version
+        whose series still is, at a later release, is only a warning: the
+        index keeps the latest release of each series, so a pin stops being
+        listed at the next plugin release, and a deployment made with it must
+        stay deployable.
+        """
+        series = ".".join(version.split(".")[:2])
+        in_series = sorted((release for release in self.published if release.startswith(series + ".")),
+                           key=lambda release: tuple(int(part) for part in release.split(".")))
+        if not in_series:
+            self.add("not_published", path,
+                     f"No MariaDB {series} server package is published for Linux nodes. "
+                     "dba.get_topology with `detail: \"options\"` lists the versions that are "
+                     "(`package_sources.community.versions`).")
+        elif version != series and version not in in_series:
+            self.add("not_published", path,
+                     f"MariaDB {version} is no longer published for Linux nodes; its series is, at "
+                     f"{in_series[-1]}. Nodes added from now on cannot get {version}: set the version to "
+                     f"`{series}` to follow the series.", WARNING)
 
     def add(self, code, path, message, severity=ERROR, targets=None) -> None:
         finding = {"code": code, "path": path, "message": message, "severity": severity}
@@ -275,10 +304,12 @@ class _Checker:
                 self.add("format", pointer(*path, "kind"),
                          f"The set `{name}` needs a kind: one of {quoted(cat.KINDS)}.")
             version = value.get("version")
-            if not (isinstance(version, str) and _VERSION.fullmatch(version)):
+            if not is_version(version):
                 self.add("format", pointer(*path, "version"),
                          f"The set `{name}` needs a server version: a series such as `11.8`, "
                          "or an exact version such as `11.8.10`.")
+            elif self.published is not None:
+                self.check_published(version, pointer(*path, "version"))
             for key, allowed in (("packages", cat.PACKAGE_SOURCES), ("tls", cat.TLS_MODES)):
                 if key in value and not (isinstance(value[key], str) and value[key] in allowed):
                     self.add("format", pointer(*path, key),
@@ -616,8 +647,13 @@ class _Checker:
                          WARNING)
 
 
+def is_version(value) -> bool:
+    """Whether a value is a server version as a set takes it: ``11.8`` or ``11.8.10``."""
+    return isinstance(value, str) and bool(_VERSION.fullmatch(value))
+
+
 def validate(document: dict, *, download_key: bool = False,
-             available_kinds=None, available_components=None) -> list:
+             available_kinds=None, available_components=None, published=None) -> list:
     """The findings on a topology document; empty for one without any.
 
     Args:
@@ -627,6 +663,9 @@ def validate(document: dict, *, download_key: bool = False,
             catalogue.AVAILABLE_KINDS by default.
         available_components: The components it can deploy;
             catalogue.AVAILABLE_COMPONENTS by default.
+        published: The ``major.minor.patch`` releases server packages are
+            published for, which a set's ``version`` must name or be the
+            series of. None (the default) checks nothing.
 
     Returns:
         list: The findings, as the module's docstring describes them.
@@ -639,6 +678,7 @@ def validate(document: dict, *, download_key: bool = False,
         download_key,
         cat.AVAILABLE_KINDS if available_kinds is None else frozenset(available_kinds),
         cat.AVAILABLE_COMPONENTS if available_components is None else frozenset(available_components),
+        published,
     ).run()
 
 

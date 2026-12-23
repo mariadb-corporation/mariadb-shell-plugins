@@ -227,6 +227,24 @@ def test_reserved_kind_is_refused():
     assert finding and "reserved" in finding[0]["message"]
 
 
+def test_a_version_is_checked_against_the_packages_only_when_asked():
+    document = shop()
+
+    def unpublished(version, published):
+        document["design"]["sets"]["main"]["version"] = version
+        return [(f["path"], f["severity"]) for f in validate(document, published=published)
+                if f["code"] == "not_published"]
+
+    error, warning = [("/design/sets/main/version", "error")], [("/design/sets/main/version", "warning")]
+    assert unpublished("11.8", None) == [], "nothing is checked without the releases"
+    assert unpublished("11.8", ["11.8.10", "12.3.4"]) == []
+    assert unpublished("11.8.10", ["11.8.10"]) == []
+    assert unpublished("11.8", ["11.80.1", "12.3.4"]) == error, "11.80 is no 11.8"
+    assert unpublished("11.8.9", ["12.3.4"]) == error, "a series that is gone blocks"
+    assert unpublished("11.8.9", ["11.8.10"]) == warning, "a pin the index moved past stays deployable"
+    assert unpublished("11", ["11.8.10"]) == [], "a malformed version is a format finding only"
+
+
 def test_malformed_parts_do_not_crash():
     for broken in ({"design": []}, {"design": {"sets": [], "groups": "x"}}, {"targets": {"t": 5}},
                    {"design": {"sets": {"main": 3}, "groups": {"db": {"count": 1, "components": "mariadb"}}}},

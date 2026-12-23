@@ -136,15 +136,19 @@ def _fields(fields: dict) -> dict:
             for position, (key, details) in enumerate(fields.items(), 1)}
 
 
-def options(download_key: bool = False) -> dict:
+def options(download_key: bool = False, versions=None) -> dict:
     """What a topology may be built from and what can be done with it.
 
     Args:
         download_key (bool): Whether a commercial download key is registered.
+        versions (dict): Per package source, the latest release of each
+            series it publishes for Linux, oldest first; a source not named
+            offers none yet.
 
     Returns:
         dict: ``format``; ``kinds`` and ``reserved_kinds``; ``components``,
-        ``package_sources`` and ``tls_modes``; ``download_key``;
+        ``package_sources`` (each with the ``versions`` it offers) and
+        ``tls_modes``; ``download_key``;
         ``vendors`` (what a target on each takes); ``actions``; ``edits``
         (each edit op with its members). ``available`` says what this
         version can deploy or do yet.
@@ -169,7 +173,8 @@ def options(download_key: bool = False) -> dict:
             for name, details in cat.COMPONENTS.items()
         },
         "package_sources": {
-            name: {"needs_download_key": source["key"], "usable": not source["key"] or download_key}
+            name: {"needs_download_key": source["key"], "usable": not source["key"] or download_key,
+                   "versions": list((versions or {}).get(name, ()))}
             for name, source in cat.PACKAGE_SOURCES.items()
         },
         "tls_modes": list(cat.TLS_MODES),

@@ -564,7 +564,9 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
                 dashes; at most 20 characters).
             kind: create: the set's kind, galera (default) or async.
             nodes: create: the number of database nodes, 3 by default.
-            version: create: the server series, such as 11.8.
+            version: create: the server series, such as 11.8, or an exact
+                version; the newest series published for Linux by default
+                (detail "options" lists them under package_sources).
             edits: edit: a list of edits, each an object with op and its
                 members, for example {"op": "set_group", "group": "db",
                 "count": 5} or {"op": "add_target", "target": "test",

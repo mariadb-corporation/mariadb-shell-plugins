@@ -11,7 +11,7 @@
 # 2. The MariaDB Shell version the plugins are released with -- read from
 #    MYSQL_VERSION on the shell repo's main branch, where the shell version is
 #    bumped for the release.
-# 3. The sandbox server index (mcp_plugin/lib/sandbox_server_versions.json),
+# 3. The sandbox server index (dba_plugin/dba_core/lib/sandbox_server_versions.json),
 #    pointing each package at the release it is, or will be, published in.
 # 4. The lowest mariadb-restd an agent's setup accepts when it names none
 #    (DEFAULT_MINIMUM_VERSION in mcp_plugin/lib/restd.py, and the README that
@@ -90,7 +90,7 @@ RESTD_TAG_PATTERN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 SERVER_SOURCE_REPO = "https://github.com/MariaDB/server"
 SANDBOX_SERVER_WORKFLOW = "sandbox-server.yml"
 
-SERVER_INDEX_FILE = "mcp_plugin/lib/sandbox_server_versions.json"
+SERVER_INDEX_FILE = "dba_plugin/dba_core/lib/sandbox_server_versions.json"
 SERVER_CHECKSUMS_ASSET = "SERVER_SHA256SUMS"
 SUPPORTED_INDEX_VERSION = 1
 
@@ -109,7 +109,7 @@ RUN_SEARCH_LIMIT = 50
 SERVER_TAG_PATTERN = re.compile(r"^mariadb-(\d+)\.(\d+)\.(\d+)$")
 
 # The platform keys the index uses (Node.js naming, see platform_key() in
-# mcp_plugin/lib/sandbox_servers.py), one package per key per version.
+# dba_plugin/dba_core/lib/server_packages.py), one package per key per version.
 EXPECTED_PLATFORMS = (
     "darwin-arm64",
     "darwin-x64",

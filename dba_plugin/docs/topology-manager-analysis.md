@@ -110,7 +110,7 @@ Gaps that matter for clusters:
 | UpCloud has no firewall support (rules belong to a server there) | `vendor_upcloud/vendor.py` | Keeping cluster ports private |
 | UpCloud server groups (anti-affinity) are not implemented | `vendor_upcloud/vendor.py` | Spreading nodes across hosts |
 | One task per object; nothing groups objects | `lib/operations.py` | A cluster deploy spans many objects |
-| The package downloaders live in `mcp_plugin` (`sandbox_servers.py`, `restd_install.py`) | `mcp_plugin/lib/` | `dba_plugin` cannot import from `mcp_plugin`; they must move to a shared place |
+| The package downloaders live in `mcp_plugin` (`sandbox_servers.py`, `restd_install.py`) | `mcp_plugin/lib/` | `dba_plugin` cannot import from `mcp_plugin`; they must move to a shared place. Done for the server packages (`dba_core/lib/server_packages.py`); the REST Daemon's follows with phase 6 |
 
 ## 3. The operator: what to reuse
 

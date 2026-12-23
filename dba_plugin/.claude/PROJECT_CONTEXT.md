@@ -21,7 +21,7 @@ both the GUI and agents (see the context file below).
 | File | Covers |
 |---|---|
 | [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys and organizations, the plugin group, the vendor tasks, MariaDB Cloud specifics; what is built and verified live, and how the tests run |
-| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store; what is built and what comes next |
+| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's); what is built and what comes next |
 
 ## Files that matter
 
@@ -33,6 +33,9 @@ both the GUI and agents (see the context file below).
   groups, and the request-free value checks (`field_errors`).
 - `lib/operations.py`: shared by shell and MCP; the task machinery.
 - `lib/objects.py`: shell object registration, `shell_call`, `task_answer`.
+- `lib/server_packages.py`: the published MariaDB server packages, for the
+  sandbox (this machine) and the topology's Linux nodes; the index
+  `lib/sandbox_server_versions.json` beside it.
 - `lib/api_keys.py`, `lib/vendors.py` (discovery of the group's `vendor_*`),
   `lib/rest_client.py`, `functions.py`, `init.py`.
 - `run_tests.py`, `tests/fixtures.py` (`MockApi`, `mock_api`, `--live`,
@@ -48,20 +51,16 @@ both the GUI and agents (see the context file below).
 1. Topology manager: see [context/topology-manager.md](context/topology-manager.md), "Next steps".
 2. The vscode-extension: move from `util.*` to the `task.*` tools (see the MCP
    plugin's `context/dba.md`), then a dba UI on top of them.
-3. The mariadb-shell release workflows (`shell-release.yml`, `rocky-linux.yml`)
-   must bundle the `dba_plugin` group folder, and `scripts/verify_package.sh`
-   must find the group's members (`vendor_<name>` -> `dba.vendor.<camel>`)
-   one level down.
-4. Run the plugins against a shell with `plugin.json` support: the vendors
+3. Run the plugins against a shell with `plugin.json` support: the vendors
    load after `dba_core`, and without `dba_core` each is reported by name.
-5. Label filters on UpCloud load balancers and object storage and on MariaDB
+4. Label filters on UpCloud load balancers and object storage and on MariaDB
    Cloud services, once their syntax is verified against objects that carry
    labels (their APIs accept `label` / `tags` parameters without an error).
-6. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
+5. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
    create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
    on an account with a payment method); how Galera is sized on a tier that
    offers it.
-7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
+6. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
 

@@ -24,7 +24,7 @@ import os
 
 import pytest
 
-from dba_plugin.dba_core.lib import deployments, policy as policy_lib, store as store_lib
+from dba_plugin.dba_core.lib import deployments, policy as policy_lib, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.deployments import NotOffered
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.policy import Caller, DefaultPolicy, PolicyRefusal, PolicyRequest
@@ -157,7 +157,9 @@ def test_a_broken_section_is_named():
 def test_the_options_say_what_is_offered_yet():
     answer = options_lib.options()
     assert answer["download_key"] is False
-    assert answer["package_sources"]["enterprise"] == {"needs_download_key": True, "usable": False}
+    assert answer["package_sources"]["enterprise"] == {"needs_download_key": True, "usable": False,
+                                                      "versions": []}
+    assert answer["package_sources"]["community"]["versions"] == []
     assert answer["actions"]["switchover"]["available"] is False
     assert answer["actions"]["failover"]["kinds"] == ["async"]
     assert "break_lock" in answer["actions"]["deploy"]["options"]
@@ -280,11 +282,57 @@ def test_create_writes_a_new_file_in_a_folder(tmp_path, files):
     ({"name": "Shop", "version": "11.8"}, "`name` must be a topology name"),
     ({"name": "shop", "version": "11.8", "kind": "raft"}, "`kind` is one of"),
     ({"name": "shop", "version": "11.8", "nodes": 0}, "`nodes` must be a whole number"),
-    ({"name": "shop"}, "`version` must name the server series"),
+    ({"name": "shop", "version": "11"}, "The set `main` needs a server version"),
+    ({"name": "shop", "version": "latest"}, "The set `main` needs a server version"),
+    ({"name": "shop", "version": "9.9"}, "No MariaDB 9.9 server package is published for Linux nodes"),
 ])
 def test_create_checks_its_arguments(tmp_path, arguments, message):
     with pytest.raises(DbaError, match=message):
         deployments.edit_topology("create", str(tmp_path), **arguments)
+
+
+def test_create_takes_the_newest_published_series_by_default(tmp_path, files):
+    answer = deployments.edit_topology("create", str(tmp_path), name="shop", store=files)
+    newest = server_packages.newest_series()
+    assert newest and answer["document"]["design"]["sets"]["main"]["version"] == newest
+    assert {f["code"] for f in answer["validation"]} == {"not_available"}
+
+
+def test_create_without_a_published_series_asks_for_one(tmp_path, files, monkeypatch):
+    monkeypatch.setattr(server_packages, "newest_series", lambda: None)
+    with pytest.raises(DbaError, match="Name the server series with `version`"):
+        deployments.edit_topology("create", str(tmp_path), name="shop", store=files)
+
+
+def test_create_takes_an_exact_published_version(tmp_path, files):
+    release = deployments.published_server_versions()[0]
+    answer = deployments.edit_topology("create", str(tmp_path), name="shop", version=release, store=files)
+    assert answer["document"]["design"]["sets"]["main"]["version"] == release
+
+
+def test_the_options_list_the_published_linux_releases(files):
+    answer = deployments.get_topology(detail="options", store=files)
+    versions = answer["package_sources"]["community"]["versions"]
+    assert versions == deployments.published_server_versions(latest=True) and versions
+    assert answer["package_sources"]["enterprise"]["versions"] == []
+
+
+def test_a_version_nothing_is_published_for_is_an_error(project, files):
+    current = deployments.get_topology(project, store=files)
+    answer = deployments.edit_topology("edit", project, base_hash=current["hash"], store=files,
+                                       edits=[{"op": "set_set", "set": "main", "version": "99.9"}])
+    found = [f for f in answer["validation"] if f["code"] == "not_published"]
+    assert [(f["path"], f["severity"]) for f in found] == [("/design/sets/main/version", "error")]
+    assert not any(target["deployable"] for target in answer["targets"].values())
+
+
+def test_an_unreadable_index_is_not_a_bad_version(project, files, monkeypatch):
+    def unreadable():
+        raise DbaError("The list of downloadable MariaDB server versions could not be read")
+
+    monkeypatch.setattr(server_packages, "load_index", unreadable)
+    answer = deployments.get_topology(project, store=files)
+    assert "not_published" not in {f["code"] for f in answer["validation"]}
 
 
 def test_create_names_the_file_after_the_topology(tmp_path):
