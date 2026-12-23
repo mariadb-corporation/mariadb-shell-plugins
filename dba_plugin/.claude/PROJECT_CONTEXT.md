@@ -60,9 +60,7 @@ both the GUI and agents (see the context file below).
 6. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
    create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
    on an account with a payment method); how Galera is sized on a tier that
-   offers it. For the provisioner: data volumes live (UpCloud's
-   attach-at-create shape; a delete keeping a volume and the next deploy
-   taking it again).
+   offers it.
 7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.

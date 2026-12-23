@@ -148,6 +148,11 @@ files, commits or PRs.
     none runs without them); Hetzner allows at most 10 servers
     in a spread placement group and the provider puts all spread nodes into
     one.
+  - A data volume reaches the node raw (unformatted) and its device name
+    is not stable: on Hetzner a volume taken again came back as `/dev/sda`,
+    the boot disk as `/dev/sdb`. The engine finds it by id (Hetzner
+    `/dev/disk/by-id/scsi-0HC_Volume_<volume id>`, UpCloud the storage's
+    serial under `/dev/disk/by-id/`), never by name.
   - Lock gaps: two first deploys of one target racing before either has a
     record get different ids and different locks; taking over an expired
     lock is not atomic between processes.
@@ -173,19 +178,17 @@ files, commits or PRs.
 
 ## Next steps
 
-1. A live run with a data volume (ask the user first: billed): delete
-   keeping it, the next deploy taking it again, UpCloud's attach at create.
-2. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
+1. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
    commands and file copy are in `mariadb-shell`.
-3. Move the vendor tools onto the policy (item 4), and the package
+2. Move the vendor tools onto the policy (item 4), and the package
    downloaders out of `mcp_plugin` (item 8), then let `create` default to the
    newest series.
-4. A single status builder shared with the engine, and
+3. A single status builder shared with the engine, and
    `download_key_registered` beside `api_keys`.
-5. The provider's and the lock's known gaps above. When the engine lands,
+4. The provider's and the lock's known gaps above. When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
    `_require_provisioned`.
-6. Open points: contract section 12; the three proposals of section 10
+5. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.
