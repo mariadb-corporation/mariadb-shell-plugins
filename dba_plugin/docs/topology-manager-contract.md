@@ -403,7 +403,8 @@ Rules:
 - **`role`** is `writer`, `reader` or `arbiter`. In an async set the writer
   is the primary and readers are replicas; the views label them so.
 - **`tolerates`** is the number of further member failures after which the
-  set still accepts writes. Galera: `floor((online votes - 1) / 2)`. Async:
+  set still accepts writes. Galera: `floor((votes - 1) / 2)`, where every
+  member in the primary view votes (a donor or joiner too). Async:
   the number of replicas that pass the failover candidate check (A 3.1),
   since each stands for one failover a person can trigger.
 - **`view`** is what a Galera member itself reports about the cluster

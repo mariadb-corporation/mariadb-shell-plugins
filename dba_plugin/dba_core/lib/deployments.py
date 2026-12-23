@@ -54,6 +54,7 @@ from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.lib.topology import edits as edits_lib
 from dba_plugin.dba_core.lib.topology import options as options_lib
+from dba_plugin.dba_core.lib.topology import status as status_lib
 from dba_plugin.dba_core.lib.topology import validation
 
 DETAILS_TOPOLOGY = ("document", "options")
@@ -69,12 +70,7 @@ LOCK_LIFETIME = timedelta(minutes=15)
 LOCK_RENEW_SECONDS = 60
 ENGINE_NOTE = ("Installing and configuring the components comes with the topology engine: deploy creates the "
                "nodes, and nothing runs on them yet.")
-
-
-def download_key_registered() -> bool:
-    """Whether a commercial download key is registered. None can be yet: the
-    key and the commercial packages come in a later phase."""
-    return False
+ENGINE_SET_SUMMARY = "The state of the set comes with the topology engine."
 
 
 def published_server_versions(latest: bool = False):
@@ -90,7 +86,7 @@ def published_server_versions(latest: bool = False):
 
 def _validate(document: dict) -> list:
     """The findings on a document, as the tools report them."""
-    return validation.validate(document, download_key=download_key_registered(),
+    return validation.validate(document, download_key=api_keys.download_key_registered(),
                                published=published_server_versions())
 
 
@@ -156,7 +152,7 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
         raise DbaError(f"`detail` is one of {quoted(DETAILS_TOPOLOGY)}.")
     policy_lib.check_call(policy, caller, "dba.get_topology", policy_lib.CLASS_READ)
     if detail == "options":
-        return options_lib.options(download_key_registered(),
+        return options_lib.options(api_keys.download_key_registered(),
                                    {cat.PACKAGES_COMMUNITY: published_server_versions(latest=True) or []})
     if topology_path is None:
         raise DbaError("Name the topology file with `topology_path`, or ask for `detail: \"options\"`.")
@@ -413,70 +409,22 @@ def _operation(lock) -> dict | None:
             "caller": _lock_caller(lock)}
 
 
-def _not_deployed_status(deployment: _Deployment) -> dict:
-    return {
-        "deployment_id": None,
-        "name": deployment.name,
-        "vendor": deployment.vendor,
-        "state": "not_deployed",
-        "design_revision": {"deployed": None,
-                            "file": doc_lib.design_revision(deployment.document, deployment.target)},
-        "read_at": store_lib.timestamp(),
-        "operation": None,
-        "sets": {},
-        "links": [],
-        "nodes": [],
-        "endpoints": [],
-        "findings": [],
-    }
-
-
 def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_revision) -> dict:
     """A deployment's status as far as the provisioner reads it: its nodes,
     with what the design puts on them; the sets and components are
     ``unknown`` until the engine reads them from the nodes."""
-    nodes = provider.nodes()
-    findings = []
-    counts = {}
-    for node in nodes:
-        counts[node["group"]] = counts.get(node["group"], 0) + 1
-        if node["state"] != "ready":
-            findings.append({"severity": "warning", "node": node["name"],
-                             "message": f"{node['name']} is {node['state']} at {provider.vendor.display_name}."})
-    sets = {}
-    if deployment.document is not None:
-        for group, count in doc_lib.group_counts(deployment.document, deployment.target).items():
-            if is_int(count) and counts.get(group, 0) < count:
-                findings.append({"severity": "warning", "group": group,
-                                 "message": f"The group `{group}` has {counts.get(group, 0)} of {count} nodes. "
-                                            "Deploy to create the others."})
-        for name, details in deployment.sets().items():
-            sets[name] = {"kind": as_dict(details).get("kind"), "state": "unknown", "members": [],
-                          "summary": "The state of the set comes with the topology engine."}
-    operation = _operation(lock)
-    state = "changing" if operation else "degraded" if findings else "unknown"
-    return {
-        "deployment_id": deployment_id,
-        "name": deployment.name,
-        "vendor": deployment.vendor,
-        "state": state,
-        "design_revision": {"deployed": design_revision,
-                            "file": doc_lib.design_revision(deployment.document, deployment.target)
-                            if deployment.document is not None else None},
-        "read_at": store_lib.timestamp(),
-        "operation": operation,
-        "sets": sets,
-        "links": [],
-        "nodes": [
-            {"name": node["name"], "group": node["group"], "state": node["state"],
-             "private_address": node["private_address"], "public_address": node["public_address"],
-             "components": [{"id": f"{node['name']}/{component}", "component": component, "state": "unknown"}
-                            for component in node["components"]]}
-            for node in nodes
-        ],
-        "endpoints": [],
-        "findings": findings,
-    }
+    document = deployment.document
+    file_revision, counts = ((doc_lib.design_revision(document, deployment.target),
+                              doc_lib.group_counts(document, deployment.target))
+                             if document is not None else (None, None))
+    answer = status_lib.build(
+        deployment_id=deployment_id, name=deployment.name, vendor=deployment.vendor,
+        vendor_name=provider.vendor.display_name, deployed_revision=design_revision, file_revision=file_revision,
+        read_at=store_lib.timestamp(), operation=_operation(lock), nodes=provider.nodes(), group_counts=counts,
+        sets=deployment.sets())
+    for entry in answer["sets"].values():
+        entry["summary"] = ENGINE_SET_SUMMARY
+    return answer
 
 
 def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lock=False) -> tuple:
@@ -574,7 +522,11 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
         # a target not deployed is planned against what its kept volumes left
         return _plan(deployment, provider_lib.NodeProvider(vendor, _deployment_id(deployment, vendor)), store)[0]
     if not deployed:
-        return {**base, "resources": {}} if detail == "resources" else _not_deployed_status(deployment)
+        if detail == "resources":
+            return {**base, "resources": {}}
+        return status_lib.not_deployed(deployment.name, deployment.vendor,
+                                       doc_lib.design_revision(deployment.document, deployment.target),
+                                       store_lib.timestamp())
     _require_provisioned(deployment, f"The {detail} of a deployment")
     vendor = operations.shared_vendor(deployment.vendor, deployment.project, context)
     provider = provider_lib.NodeProvider(vendor, deployment.deployment_id)

@@ -105,11 +105,11 @@ files, commits or PRs.
   vendor `cat.can_provision`, i.e. has a catalogue `image`):
   - `get_deployment`: `plan` (`_plan`: validation errors and a held lock
     go into `blocked`, never raised; `not_applied` always ends with the
-    "components come with the engine" entry), `resources`, `status` (nodes
-    from `provider.nodes()`, sets and components `unknown`; state
-    `changing` / `degraded` (node not ready, group short) / `unknown`),
-    `history`. Reads use `operations.shared_vendor`. Logs, the list at a
-    vendor and every other target stay `NotOffered`.
+    "components come with the engine" entry), `resources`, `status`
+    (`_status` gathers the document's parts, the lock's operation and
+    `provider.nodes()` for the status builder, and sets each set's summary to
+    `ENGINE_SET_SUMMARY`), `history`. Reads use `operations.shared_vendor`.
+    Logs, the list at a vendor and every other target stay `NotOffered`.
   - `deploy` (the only action offered: `options.PROVISIONER_ACTIONS`): plan,
     refuse `blocked`, policy again with `billed`, `_remember` the record,
     then `_run_locked` -> a task that plans again under the lock (refuses if
@@ -125,6 +125,23 @@ files, commits or PRs.
     `cancelled`, `lock_taken_over` when it broke one), a renewal thread
     (`_renewing`, once a minute), lock released in `finally`; the task kind
     is `<action>_deployment`, claimed on `("deployments", id)`.
+- **Status builder** (`lib/topology/status.py`, contract 6.1): pure, no
+  vendor or node; the provisioner's caller and the engine both hand it what
+  they read. `build(..., nodes, group_counts, sets, readings)`: readings are
+  `{"sets": {name: {version, members, failover_candidates}}, "components":
+  {instance id: state}, "endpoints", "findings"}`; a set or component without
+  a reading is `unknown`. It trusts its readers (they map what they read to
+  the contract's words; `NodeAccess` already checks component states).
+  `set_state(kind, members, failover_candidates)`: Galera votes are the
+  members in the primary view whatever their state (a donor or joiner is in
+  the primary component), arbiters included; writes need an `online`
+  database member in it; `ok` needs every member online. Async: writer
+  online; tolerates = `failover_candidates`, `unknown` without it.
+  `deployment_state`: changing > down > degraded (findings, a node not
+  ready, a set partial/no_tolerance, a component stopped/failed/missing) >
+  unknown (anything unknown, or nothing read) > ok. Per set `actions` is
+  `options.offered_actions(kind, vendor)`, the same `change_deployment`
+  refuses with. `not_deployed` shares the answer skeleton `_answer`.
 - **Lock** (`Store.get/take/update/release_lock`, contract 10.2): the file
   store keeps `locks/<id>.lock` next to its records, `token`-owned, 15
   minutes, `break_lock` takes it over. It locks this machine only, also
@@ -202,16 +219,18 @@ files, commits or PRs.
   - The options list the releases under `package_sources.<source>.versions`.
   - The REST Daemon installer stays in `mcp_plugin` until phase 6: it runs
     the daemon's install script on the user's machine, not what a node needs.
-- `download_key_registered()` is False until the commercial key exists.
+- `api_keys.download_key_registered()` is False until the commercial key
+  exists; the key will live in the secret store beside the vendors' keys.
 
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
-  `options.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
+  `options.py`, `status.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
   `lib/provider.py`; `lib/access/base.py`, `fake.py`.
 - `tests/unit/test_topology.py` (file and validation),
+  `tests/unit/test_status.py` (set and deployment states, the builder),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
   five functions; the `files` fixture is a store in the test's own folder),
   `tests/unit/test_provider.py`, `tests/unit/test_deployments.py` (the tools
@@ -228,18 +247,19 @@ files, commits or PRs.
 
 ## Next steps
 
-1. A single status builder shared with the engine, and
-   `download_key_registered` beside `api_keys`.
-2. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
+1. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
-3. The provider's and the lock's known gaps above. When the engine lands,
+2. The provider's and the lock's known gaps above. When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
    `_require_provisioned`.
-4. With the engine: install a set's server from `fetch_package` (the
+3. With the engine: install a set's server from `fetch_package` (the
    node's architecture follows from its size), and move the REST Daemon's
    download next to it in phase 6.
+4. With the engine: its readers fill `status.build`'s `readings` (members
+   with role, state and view, the failover candidates, component states),
+   and `ENGINE_SET_SUMMARY` goes.
 5. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.

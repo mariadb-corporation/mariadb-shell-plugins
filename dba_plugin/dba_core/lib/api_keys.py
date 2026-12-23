@@ -296,3 +296,11 @@ def list_api_keys(context=CONTEXT_GUI) -> list:
         found.append(entry)
 
     return sorted(found, key=lambda entry: (entry["vendor"], entry["project"]))
+
+
+def download_key_registered() -> bool:
+    """Whether a commercial download key - the key the commercial server
+    packages are downloaded with - is registered. None can be yet: the key
+    and the commercial packages come in a later phase, and the key will be
+    kept in the secret store beside the vendors' API keys."""
+    return False
