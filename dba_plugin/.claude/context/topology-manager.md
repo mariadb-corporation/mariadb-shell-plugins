@@ -318,10 +318,14 @@ files, commits or PRs.
    (use `runuser`).
 4. With the engine: its readers fill `status.build`'s `readings` (members
    with role, state and view, the failover candidates, component states),
-   and `ENGINE_SET_SUMMARY` goes.
-5. Engine decisions the port leaves open: `server_id` needs an index unique
-   across the whole set (node indexes repeat when a set spans groups);
-   `semi_sync_boot_as_replica` (probably True with role discovery by
+   and `ENGINE_SET_SUMMARY` goes. Server ids (decided 2026-12-23: the
+   engine numbers a set's members; MariaDB has no UUID server id, only the
+   read-only `server_uid` hash): `replication_config.server_ids(members,
+   existing)` keeps every id a member holds and gives new members the
+   lowest free one; the engine passes the ids read from the nodes plus
+   those remembered for nodes that did not answer, so it must remember
+   them (record or labels).
+5. Engine decisions the port leaves open: `semi_sync_boot_as_replica` (probably True with role discovery by
    `read_only`, analysis 4.3); `bind_address=*` from upstream versus the
    node's private address; whether the shell's third-party notices need an
    operator entry.
