@@ -24,6 +24,10 @@ shell, a file path is absolute, a service action is one of
 ``_put_file`` and so on. What an implementation offers beyond ``run`` it
 lists in ``capabilities``; the others raise :class:`NotOffered`.
 
+Long work shows its progress and can be cancelled: :meth:`NodeAccess.start`
+answers a :class:`RunningCommand` whose output streams while it runs, and
+:meth:`NodeAccess.put_local_file` a :class:`Transfer` of a local file.
+
 A command that ran and failed is a :class:`Result` with its exit code, not
 an exception: :class:`NodeUnreachable` and :class:`NodeTimeout` say that it
 could not be run at all, so the engine can tell a node that is gone from a
@@ -32,9 +36,10 @@ command that failed.
 
 # cSpell:ignore MariaDB
 
+import os
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, is_int
 
@@ -44,7 +49,10 @@ CAP_PUT_FILE = "put_file"
 CAP_GET_FILE = "get_file"
 CAP_SERVICE = "service"
 CAP_LOGS = "logs"
-CAPABILITIES = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS})
+CAP_START = "start"                  # a command that runs on while its output streams
+CAP_PUT_LOCAL_FILE = "put_local_file"  # a local file copied with progress
+CAPABILITIES = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_START,
+                          CAP_PUT_LOCAL_FILE})
 
 SERVICE_ACTIONS = ("start", "stop", "restart", "kill", "status")
 # What service(component, "status") answers: a component state of section 6.1.
@@ -61,6 +69,10 @@ class NodeTimeout(DbaError):
 
 class FileExists(DbaError):
     """An exclusive :meth:`NodeAccess.put_file` found the file there already."""
+
+
+class FileMissing(DbaError):
+    """:meth:`NodeAccess.get_file` found no such file."""
 
 
 @dataclass(frozen=True)
@@ -99,13 +111,29 @@ def _check_command(*, stdin, env, timeout) -> None:
     """The arguments ``run`` and ``run_offline`` share, besides the command."""
     _check_bytes(stdin, "`stdin`")
     if env is not None and not (
-        isinstance(env, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
+        isinstance(env, dict) and all(isinstance(k, str) and _ENV_NAME.fullmatch(k) and isinstance(v, str)
+                                      for k, v in env.items())
     ):
-        raise DbaError("`env` maps variable names to string values.")
+        raise DbaError("`env` maps variable names (letters, digits and `_`) to string values.")
+    _check_timeout(timeout, "`timeout`")
+
+
+def _check_timeout(timeout, what: str) -> None:
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
-        raise DbaError("`timeout` is a positive number of seconds.")
+        raise DbaError(f"{what} is a positive number of seconds.")
 
 
+def _check_mode(mode) -> None:
+    if not is_int(mode) or not 0 <= mode <= 0o7777:
+        raise DbaError(f"{mode!r} is no file mode.")
+
+
+def _check_owner(owner) -> None:
+    if owner is not None and not (isinstance(owner, str) and _OWNER.fullmatch(owner)):
+        raise DbaError(f"An owner is `user` or `user:group`, not {owner!r}.")
+
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # A user or group by name, or by number (a container volume's files often have no named owner).
 _OWNER = re.compile(r"([a-z_][a-z0-9_.-]*|[0-9]+)(:([a-z_][a-z0-9_.-]*|[0-9]+))?", re.IGNORECASE)
 
@@ -193,15 +221,17 @@ class NodeAccess:
         """
         self._offers(CAP_PUT_FILE)
         _check_bytes(data, "A file's content", required=True)
-        if not is_int(mode) or not 0 <= mode <= 0o7777:
-            raise DbaError(f"{mode!r} is no file mode.")
-        if owner is not None and not (isinstance(owner, str) and _OWNER.fullmatch(owner)):
-            raise DbaError(f"An owner is `user` or `user:group`, not {owner!r}.")
+        _check_mode(mode)
+        _check_owner(owner)
         self._put_file(_check_path(path), data, mode=mode, owner=owner, component=component,
                        exclusive=bool(exclusive))
 
     def get_file(self, path: str, *, component: Optional[str] = None) -> bytes:
-        """A whole file's content."""
+        """A whole file's content.
+
+        Raises:
+            FileMissing: There is no such file.
+        """
         self._offers(CAP_GET_FILE)
         return self._get_file(_check_path(path), component=component)
 
@@ -228,6 +258,70 @@ class NodeAccess:
             raise DbaError("`lines` is a positive number.")
         return self._logs(component, lines=lines)
 
+    def start(self, argv, *, stdin: Optional[bytes] = None, env: Optional[dict] = None,
+              component: Optional[str] = None, as_root: bool = False,
+              on_output: Optional[Callable] = None) -> "RunningCommand":
+        """Starts a command that runs on while its output streams: for long
+        work that shows its progress and can be cancelled. Never through a
+        shell, as :meth:`run`.
+
+        Args:
+            argv: The program and its arguments.
+            stdin (bytes): Written to the command, then its input is closed;
+                without it, the input stays open for
+                :meth:`RunningCommand.write` until
+                :meth:`RunningCommand.close_stdin`.
+            env (dict): Variables to set, as for :meth:`run`.
+            component (str): Whose process space, as for :meth:`run`.
+            as_root (bool): Run it as root.
+            on_output: Called with ``(stream, data)`` - ``"stdout"`` or
+                ``"stderr"``, bytes - for each piece of output as it comes,
+                by the thread waiting on the command; without it, output is
+                kept for :meth:`RunningCommand.read_new`.
+
+        Returns:
+            The :class:`RunningCommand`.
+
+        Raises:
+            NodeUnreachable: The command could not be started.
+        """
+        self._offers(CAP_START)
+        _check_command(stdin=stdin, env=env, timeout=None)
+        if on_output is not None and not callable(on_output):
+            raise DbaError("`on_output` is a function taking the stream and the data.")
+        return self._start(_check_argv(argv), stdin=stdin, env=env, component=component, as_root=bool(as_root),
+                           on_output=on_output)
+
+    def put_local_file(self, local_path: str, path: str, *, mode: int = 0o600, owner: Optional[str] = None,
+                       component: Optional[str] = None, exclusive: bool = False,
+                       on_progress: Optional[Callable] = None) -> "Transfer":
+        """Starts copying a file of this machine to the node, streamed, for
+        files too large for :meth:`put_file`. It appears whole or not at
+        all; a cancelled or failed copy leaves nothing behind.
+
+        Args:
+            local_path (str): The file on this machine.
+            path (str): Its absolute path on the node.
+            mode (int): Its permissions.
+            owner (str): Its owner, as for :meth:`put_file`.
+            component (str): Whose file system, as for :meth:`run`.
+            exclusive (bool): Create it only where it does not exist.
+            on_progress: Called with ``(bytes_done, bytes_total)`` by the
+                thread waiting on the transfer, as the data moves.
+
+        Returns:
+            The :class:`Transfer`; the data moves while a thread waits on it.
+        """
+        self._offers(CAP_PUT_LOCAL_FILE)
+        if not isinstance(local_path, str) or not os.path.isfile(local_path):
+            raise DbaError(f"{local_path!r} is no file on this machine.")
+        _check_mode(mode)
+        _check_owner(owner)
+        if on_progress is not None and not callable(on_progress):
+            raise DbaError("`on_progress` is a function taking the bytes done and the bytes in all.")
+        return self._put_local_file(local_path, _check_path(path), mode=mode, owner=owner, component=component,
+                                    exclusive=bool(exclusive), on_progress=on_progress)
+
     def close(self) -> None:
         """Lets go of the connection; the access is not used after it."""
 
@@ -250,3 +344,90 @@ class NodeAccess:
 
     def _logs(self, component: str, *, lines: int) -> str:
         raise NotImplementedError
+
+    def _start(self, argv: list, *, stdin, env, component, as_root, on_output) -> "RunningCommand":
+        raise NotImplementedError
+
+    def _put_local_file(self, local_path: str, path: str, *, mode: int, owner, component, exclusive: bool,
+                        on_progress) -> "Transfer":
+        raise NotImplementedError
+
+
+class RunningCommand:
+    """A command started with :meth:`NodeAccess.start`. Any thread may call
+    its methods; its output moves while one waits, polls or reads."""
+
+    def write(self, data: bytes) -> None:  # pragma: no cover - the interface
+        """Queues bytes for the command's input; never logged."""
+        raise NotImplementedError
+
+    def close_stdin(self) -> None:  # pragma: no cover
+        """Ends the command's input once what is queued was sent."""
+        raise NotImplementedError
+
+    def read_new(self, timeout: float = 0) -> dict:  # pragma: no cover
+        """The output since the last call, waiting up to ``timeout`` seconds
+        for some: ``{"stdout", "stderr"}`` (bytes) and ``eof``, true once
+        the command ended and all was read. Nothing where ``on_output`` takes it."""
+        raise NotImplementedError
+
+    def poll(self) -> dict:  # pragma: no cover
+        """The command's state without waiting: :data:`COMMAND_STATE_KEYS`."""
+        raise NotImplementedError
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[dict]:  # pragma: no cover
+        """Waits for the command to end, passing its output on meanwhile.
+
+        Returns:
+            :meth:`poll` once it ended (a non-zero exit too), None where
+            ``timeout`` passed first.
+
+        Raises:
+            NodeUnreachable: The connection was lost: whether the command
+                went on is unknown.
+        """
+        raise NotImplementedError
+
+    def cancel(self) -> None:  # pragma: no cover
+        """Kills the command and what it started; a waiting thread returns
+        at once with ``cancelled`` true."""
+        raise NotImplementedError
+
+
+# What RunningCommand.poll answers: whether it runs, how it ended (an exit
+# code, or the name of the signal that ended it), whether it was cancelled,
+# how much output came, seconds since it started and since its last output.
+COMMAND_STATE_KEYS = ("running", "exit_code", "exit_signal", "cancelled", "stdout_bytes", "stderr_bytes",
+                      "elapsed", "last_output_at")
+
+
+class Transfer:
+    """A copy started with :meth:`NodeAccess.put_local_file`. Its data moves
+    while a thread waits on it; any other may poll or cancel."""
+
+    def poll(self) -> dict:  # pragma: no cover - the interface
+        """Its state without waiting: :data:`TRANSFER_STATE_KEYS`."""
+        raise NotImplementedError
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[dict]:  # pragma: no cover
+        """Moves the data until it is done.
+
+        Returns:
+            :meth:`poll` once it finished (``state`` ``done`` or
+            ``cancelled``), None where ``timeout`` passed first.
+
+        Raises:
+            DbaError: It failed; nothing was left behind.
+        """
+        raise NotImplementedError
+
+    def cancel(self) -> None:  # pragma: no cover
+        """Stops it and removes what it wrote."""
+        raise NotImplementedError
+
+
+# What Transfer.poll answers: its state - running, done, failed or
+# cancelled -, the bytes moved and in all, the seconds since it started,
+# and the error that failed it.
+TRANSFER_STATES = ("running", "done", "failed", "cancelled")
+TRANSFER_STATE_KEYS = ("state", "bytes_done", "bytes_total", "elapsed", "error")
