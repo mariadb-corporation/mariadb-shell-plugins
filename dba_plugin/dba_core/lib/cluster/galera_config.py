@@ -43,7 +43,7 @@ import posixpath
 import re
 from typing import Optional
 
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.general import DbaError, is_int
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 # The ports Galera listens on: group communication, incremental and full state transfer.
@@ -299,7 +299,7 @@ def config_file(*, cluster_name: str, members, node_name: str, node_address: str
     if not isinstance(cluster_name, str) or not _NAME.fullmatch(cluster_name):
         raise DbaError(f"{cluster_name!r} is no Galera cluster name: letters, digits, `.`, `_` and `-`.")
     _ip(node_address)
-    if not isinstance(replica_threads, int) or isinstance(replica_threads, bool) or replica_threads < 1:
+    if not is_int(replica_threads) or replica_threads < 1:
         raise DbaError("`replica_threads` is a whole number of at least 1.")
     if sst_method not in SST_METHODS:
         raise DbaError(f"The state transfer method is one of {', '.join(SST_METHODS)}, not {sst_method!r}.")

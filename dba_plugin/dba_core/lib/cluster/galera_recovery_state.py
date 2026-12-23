@@ -43,7 +43,7 @@ the bootstrap node (analysis section 16.2).
 # cSpell:ignore MariaDB grastate seqno wsrep mariadbd garbd
 
 import threading
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -121,9 +121,8 @@ class RecoveryStatus:
         """The status as JSON values, for :meth:`from_dict` to read back
         (the engine keeps it between the stages of a recovery)."""
         with self._lock:
-            answer = {"state": {n: {"version": s.version, "uuid": s.uuid, "seqno": s.seqno,
-                                    "safe_to_bootstrap": s.safe_to_bootstrap} for n, s in self._state.items()},
-                      "recovered": {n: {"uuid": b.uuid, "seqno": b.seqno} for n, b in self._recovered.items()}}
+            answer = {"state": {n: asdict(s) for n, s in self._state.items()},
+                      "recovered": {n: asdict(b) for n, b in self._recovered.items()}}
             if self._bootstrap:
                 answer["bootstrap"] = {"node": self._bootstrap["node"],
                                        "time": self._bootstrap["time"].isoformat()}
