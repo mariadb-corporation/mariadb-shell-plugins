@@ -1,0 +1,67 @@
+<?xml version="1.0"?>
+
+<resultset statement="SHOW REPLICA STATUS" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="Slave_IO_State">Waiting for master to send event</field>
+	<field name="Master_Host">127.0.0.1</field>
+	<field name="Master_User">repl</field>
+	<field name="Master_Port">3306</field>
+	<field name="Connect_Retry">60</field>
+	<field name="Master_Log_File">bin.000001</field>
+	<field name="Read_Master_Log_Pos">1110</field>
+	<field name="Relay_Log_File">r-relay-bin.000002</field>
+	<field name="Relay_Log_Pos">1403</field>
+	<field name="Relay_Master_Log_File">bin.000001</field>
+	<field name="Slave_IO_Running">Yes</field>
+	<field name="Slave_SQL_Running">Yes</field>
+	<field name="Replicate_Do_DB"></field>
+	<field name="Replicate_Ignore_DB"></field>
+	<field name="Replicate_Do_Table"></field>
+	<field name="Replicate_Ignore_Table"></field>
+	<field name="Replicate_Wild_Do_Table"></field>
+	<field name="Replicate_Wild_Ignore_Table"></field>
+	<field name="Last_Errno">0</field>
+	<field name="Last_Error"></field>
+	<field name="Skip_Counter">0</field>
+	<field name="Exec_Master_Log_Pos">1110</field>
+	<field name="Relay_Log_Space">1708</field>
+	<field name="Until_Condition">None</field>
+	<field name="Until_Log_File"></field>
+	<field name="Until_Log_Pos">0</field>
+	<field name="Master_SSL_Allowed">Yes</field>
+	<field name="Master_SSL_CA_File"></field>
+	<field name="Master_SSL_CA_Path"></field>
+	<field name="Master_SSL_Cert"></field>
+	<field name="Master_SSL_Cipher"></field>
+	<field name="Master_SSL_Key"></field>
+	<field name="Seconds_Behind_Master">0</field>
+	<field name="Master_SSL_Verify_Server_Cert">Yes</field>
+	<field name="Last_IO_Errno">0</field>
+	<field name="Last_IO_Error"></field>
+	<field name="Last_SQL_Errno">0</field>
+	<field name="Last_SQL_Error"></field>
+	<field name="Replicate_Ignore_Server_Ids"></field>
+	<field name="Master_Server_Id">1</field>
+	<field name="Master_SSL_Crl"></field>
+	<field name="Master_SSL_Crlpath"></field>
+	<field name="Using_Gtid">Slave_Pos</field>
+	<field name="Gtid_IO_Pos">0-1-5</field>
+	<field name="Replicate_Do_Domain_Ids"></field>
+	<field name="Replicate_Ignore_Domain_Ids"></field>
+	<field name="Parallel_Mode">optimistic</field>
+	<field name="SQL_Delay">0</field>
+	<field name="SQL_Remaining_Delay" xsi:nil="true" />
+	<field name="Slave_SQL_Running_State">Slave has read all relay log; waiting for more updates</field>
+	<field name="Slave_DDL_Groups">4</field>
+	<field name="Slave_Non_Transactional_Groups">0</field>
+	<field name="Slave_Transactional_Groups">1</field>
+	<field name="Replicate_Rewrite_DB"></field>
+  </row>
+</resultset>
+<?xml version="1.0"?>
+
+<resultset statement="SELECT @@global.gtid_current_pos AS gtid_current_pos" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="gtid_current_pos">0-1-5</field>
+  </row>
+</resultset>

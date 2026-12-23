@@ -1,0 +1,1 @@
+ERROR 1109 (42S02) at line 1: Unknown table 'WSREP_MEMBERSHIP' in information_schema

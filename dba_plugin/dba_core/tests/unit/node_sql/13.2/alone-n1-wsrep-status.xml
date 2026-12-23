@@ -1,0 +1,374 @@
+<?xml version="1.0"?>
+
+<resultset statement="SHOW GLOBAL STATUS LIKE 'wsrep%'
+" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="Variable_name">wsrep_local_state_uuid</field>
+	<field name="Value">f97decc0-ff15-11f1-a3eb-b20d587f2335</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_protocol_version</field>
+	<field name="Value">11</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_protocol_application</field>
+	<field name="Value">5</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_protocol_replicator</field>
+	<field name="Value">11</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_protocol_gcs</field>
+	<field name="Value">6</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_last_committed</field>
+	<field name="Value">4</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_replicated</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_replicated_bytes</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_repl_keys</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_repl_keys_bytes</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_repl_data_bytes</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_repl_other_bytes</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_received</field>
+	<field name="Value">13</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_received_bytes</field>
+	<field name="Value">1276</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_commits</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_cert_failures</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_replays</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_send_queue</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_send_queue_max</field>
+	<field name="Value">1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_send_queue_min</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_send_queue_avg</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_recv_queue</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_recv_queue_max</field>
+	<field name="Value">2</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_recv_queue_min</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_recv_queue_avg</field>
+	<field name="Value">0.0769231</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_cached_downto</field>
+	<field name="Value">1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_flow_control_paused_ns</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_flow_control_paused</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_flow_control_sent</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_flow_control_recv</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_flow_control_active</field>
+	<field name="Value">false</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_flow_control_requested</field>
+	<field name="Value">false</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cert_deps_distance</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_apply_oooe</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_apply_oool</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_apply_window</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_apply_waits</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_commit_oooe</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_commit_oool</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_commit_window</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_state</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_state_comment</field>
+	<field name="Value">Initialized</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cert_index_size</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_causal_reads</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cert_interval</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_open_transactions</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_open_connections</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_incoming_addresses</field>
+	<field name="Value">AUTO</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cluster_weight</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_desync_count</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_evs_delayed</field>
+	<field name="Value"></field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_evs_evict_list</field>
+	<field name="Value"></field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_evs_repl_latency</field>
+	<field name="Value">5.792e-06/5.792e-06/5.792e-06/0/1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_evs_state</field>
+	<field name="Value">OPERATIONAL</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_gcomm_uuid</field>
+	<field name="Value">f97dbc2e-ff15-11f1-bbff-3b13cf63a7d5</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_gmcast_segment</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_checkpoint_position</field>
+	<field name="Value">f97decc0-ff15-11f1-a3eb-b20d587f2335:4</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_se_checkpoint</field>
+	<field name="Value">f97decc0-ff15-11f1-a3eb-b20d587f2335:4 0-1-0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_applier_thread_count</field>
+	<field name="Value">1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cluster_capabilities</field>
+	<field name="Value"></field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cluster_conf_id</field>
+	<field name="Value">-1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cluster_size</field>
+	<field name="Value">1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cluster_state_uuid</field>
+	<field name="Value">f97decc0-ff15-11f1-a3eb-b20d587f2335</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_cluster_status</field>
+	<field name="Value">non-Primary</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_connected</field>
+	<field name="Value">ON</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_bf_aborts</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_local_index</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_provider_capabilities</field>
+	<field name="Value">:MULTI_MASTER:CERTIFICATION:PARALLEL_APPLYING:TRX_REPLAY:ISOLATION:PAUSE:CAUSAL_READS:INCREMENTAL_WRITESET:UNORDERED:PREORDERED:STREAMING:NBO:</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_provider_name</field>
+	<field name="Value">Galera</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_provider_vendor</field>
+	<field name="Value">Codership Oy &lt;info@codership.com&gt;</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_provider_version</field>
+	<field name="Value">26.4.27(rf032a46)</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_ready</field>
+	<field name="Value">OFF</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_rollbacker_thread_count</field>
+	<field name="Value">1</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">wsrep_thread_count</field>
+	<field name="Value">2</field>
+  </row>
+</resultset>
