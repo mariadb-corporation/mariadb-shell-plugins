@@ -339,12 +339,14 @@ class _Deployment:
         return self.record.get("deployment_id") if self.record else None
 
     @property
-    def vendor_options(self) -> dict:
-        """The target settings its vendor is opened with - the container
-        engine's endpoint - from the file, else from the record."""
+    def vendor_endpoint(self):
+        """Where the target's vendor is, for a vendor the target names it
+        for - a container target's ``endpoint`` - from the file, else from
+        the record; None where the vendor finds it (or stores it with its key)."""
         if self.document is None:
-            return as_dict((self.record or {}).get("opened_with"))
-        return {key: self.spec[key] for key in cat.opened_with(self.vendor) if self.spec.get(key) not in (None, "")}
+            return (self.record or {}).get("endpoint")
+        url = self.spec.get("endpoint") if cat.target_endpoint(self.vendor) else None
+        return {"url": url} if url else None
 
     @property
     def topology_path(self):
@@ -387,8 +389,8 @@ def _open_vendor(deployment: _Deployment, context, shared: bool = False):
     """The vendor of a deployment's target, opened with its project and the
     target settings it takes; with ``shared`` the one the reads share."""
     opened = operations.shared_vendor if shared else operations.open_vendor
-    options = deployment.vendor_options
-    return opened(deployment.vendor, deployment.project, context, **({"options": options} if options else {}))
+    endpoint = deployment.vendor_endpoint
+    return opened(deployment.vendor, deployment.project, context, **({"endpoint": endpoint} if endpoint else {}))
 
 
 def _provider(vendor, deployment_id: str):
@@ -707,12 +709,12 @@ def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
     where a colleague made it, or new at its first deploy - so that its
     history has a place."""
     if store.get_record(deployment_id) is None:
-        options = deployment.vendor_options
+        endpoint = deployment.vendor_endpoint
         store.put_record(deployment_id, {
             "topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
             "project": deployment.project, "topology_path": deployment.topology_path,
             "design_revision": (deployment.record or {}).get("design_revision"),
-            "created": store_lib.timestamp(), **({"opened_with": options} if options else {})})
+            "created": store_lib.timestamp(), **({"endpoint": endpoint} if endpoint else {})})
 
 
 def _write_file_entry(path: str, target: str, entry, only_if_id=None) -> None:

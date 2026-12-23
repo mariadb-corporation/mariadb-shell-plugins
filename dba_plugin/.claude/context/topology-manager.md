@@ -270,8 +270,9 @@ files, commits or PRs.
     vendor's `node_provider` (`deployments._provider`), so labelled
     finding, resources, apply and destroy are NodeProvider's; it overrides
     plan, apply (image first), nodes, capabilities and access. Catalogue
-    `container`: `image` (so `can_provision`), `opened_with: ("endpoint",)`
-    (`open_vendor`/`shared_vendor` take `options`; the record keeps them),
+    `container`: `image` (so `can_provision`), `target_endpoint: True`
+    (the target's `endpoint` is the vendor's `endpoint`, `{"url"}`, passed
+    to `open_vendor`/`shared_vendor`; the record keeps it as `endpoint`),
     `local: True` (decided 2026-12-23: container deployments stay this
     machine's, never written into the file's `deployments`). Changes are
     never billed (`change` class: an agent may deploy). Labels cannot change,

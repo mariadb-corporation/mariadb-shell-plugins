@@ -62,10 +62,11 @@ def test_the_vendor_needs_no_api_key_and_offers_containers_volumes_and_networks(
 
 
 def test_the_endpoint_given_is_the_one_used(docker):
-    vendor = operations.open_vendor("container", options={"endpoint": "unix:///other/docker.sock"})
+    vendor = operations.open_vendor("container", endpoint={"url": "unix:///other/docker.sock"})
     assert vendor.engine.endpoint.url == "unix:///other/docker.sock"
-    shared = operations.shared_vendor("container", options={"endpoint": "tcp://10.0.0.5:2375"})
-    assert shared is operations.shared_vendor("container", options={"endpoint": "tcp://10.0.0.5:2375"})
+    shared = operations.shared_vendor("container", endpoint={"url": "tcp://10.0.0.5:2375"})
+    assert shared is operations.shared_vendor("container", endpoint={"url": "tcp://10.0.0.5:2375"})
+    assert shared is not operations.shared_vendor("container", endpoint={"url": "tcp://10.0.0.6:2375"})
     assert shared.engine.endpoint.url == "tcp://10.0.0.5:2375"
 
 
@@ -201,3 +202,8 @@ def test_vendor_settings_cannot_reach_the_host_side(docker, engine):
             engine.create_object(types.CONTAINERS, {"name": "c1", "image": "node:1",
                                                     "vendor_settings": {key: {"Privileged": True}}})
     assert docker.by_name("c1") is None
+
+
+def test_no_api_key_is_stored_for_the_engine():
+    with pytest.raises(DbaError, match="needs no API key"):
+        operations.check_api_key_options("container")

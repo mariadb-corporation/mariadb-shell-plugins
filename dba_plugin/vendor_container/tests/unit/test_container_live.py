@@ -90,9 +90,9 @@ def opened(run, monkeypatch):
     with the run's label; closed at the end."""
     vendors = []
 
-    def open_vendor(name, project=None, context=None, options=None):
+    def open_vendor(name, project=None, context=None, endpoint=None):
         assert name == "container"
-        vendor = ContainerEngine(None, project, None, labels=run, **(options or {}))
+        vendor = ContainerEngine(None, project, None, endpoint=endpoint, labels=run)
         vendors.append(vendor)
         return vendor
 

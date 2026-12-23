@@ -136,8 +136,8 @@ class ContainerEngine(vendor_lib.Vendor):
         api_key (str): Not used: the engine needs none.
         project (str): Not used: the engine has no projects.
         organization (str): Not used.
-        endpoint (str): The engine's endpoint, such as a target's
-            ``endpoint``; found as the Docker CLI finds it without one.
+        endpoint (dict): Where the engine is, ``{"url"}`` (a target's
+            ``endpoint``); found as the Docker CLI finds it without one.
         labels (dict): Labels put on everything created, besides its own:
             a test run's mark.
     """
@@ -156,13 +156,12 @@ class ContainerEngine(vendor_lib.Vendor):
     settings_groups = {"image": {"caption": "Image", "description": "The image the container runs."}}
 
     def __init__(self, api_key=None, project=None, organization=None, endpoint=None, labels=None):
-        super().__init__(api_key=api_key, project=project, organization=organization)
-        self.endpoint = endpoint
+        super().__init__(api_key=api_key, project=project, organization=organization, endpoint=endpoint)
         self.labels = dict(labels or {})
 
     def create_client(self):
         """The engine's client, at the endpoint found."""
-        return engine_lib.EngineClient(engine_lib.discover(self.endpoint), labels=self.labels)
+        return engine_lib.EngineClient(engine_lib.discover((self.endpoint or {}).get("url")), labels=self.labels)
 
     @property
     def engine(self):

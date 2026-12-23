@@ -214,17 +214,17 @@ def test_the_endpoint_of_the_target_opens_the_vendor_and_is_remembered(engine, p
     opened = []
     real = operations.open_vendor
 
-    def open_vendor(name, project=None, context=None, options=None):
-        opened.append(options)
-        return real(name, project, context, options=options)
+    def open_vendor(name, project=None, context=None, endpoint=None):
+        opened.append(endpoint)
+        return real(name, project, context, endpoint=endpoint)
 
     monkeypatch.setattr(operations, "open_vendor", open_vendor)
     document = doc_lib.load(project)
     document["targets"]["local"]["endpoint"] = "unix:///fake/docker.sock"
     doc_lib.save(project, document)
     deploy(project, files)
-    assert opened == [{"endpoint": "unix:///fake/docker.sock"}]
-    assert the_record(files)["opened_with"] == {"endpoint": "unix:///fake/docker.sock"}
+    assert opened == [{"url": "unix:///fake/docker.sock"}]
+    assert the_record(files)["endpoint"] == {"url": "unix:///fake/docker.sock"}
 
 
 def test_node_access_to_a_container_node(engine, project, files):

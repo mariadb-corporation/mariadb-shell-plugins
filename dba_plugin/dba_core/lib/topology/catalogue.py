@@ -173,8 +173,9 @@ _PROXMOX_GROUP_SETTINGS = {
 # provisioner creates names the ``image`` they are made from: Debian 13 on
 # every vendor, the one OS the engine supports (topology-manager-analysis.md,
 # sections 6.4 and 7) - on containers the base of the node image built from
-# the server package. ``opened_with`` names the target settings the vendor
-# is opened with, such as the container engine's endpoint. A ``local``
+# the server package. ``target_endpoint`` says the target's ``endpoint``
+# setting is where its vendor is (the container engine), as a key's stored
+# endpoint is for a vendor that ``needs_endpoint``. A ``local``
 # vendor's deployments belong to one machine: the project file does not name
 # them (topology-manager-analysis.md, section 5).
 # What a container target publishes where it names no ``publish``: MariaDB,
@@ -196,7 +197,7 @@ VENDORS = {
         "ssh_key": False,
         "managed": False,
         "image": "debian:13-slim",
-        "opened_with": ("endpoint",),
+        "target_endpoint": True,
         "local": True,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
@@ -261,9 +262,9 @@ def can_provision(vendor) -> bool:
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
 
 
-def opened_with(vendor) -> tuple:
-    """The target settings a target's vendor is opened with."""
-    return tuple(VENDORS.get(vendor, {}).get("opened_with", ())) if isinstance(vendor, str) else ()
+def target_endpoint(vendor) -> bool:
+    """Whether a target's ``endpoint`` setting is where its vendor is."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("target_endpoint"))
 
 
 def is_local(vendor) -> bool:
