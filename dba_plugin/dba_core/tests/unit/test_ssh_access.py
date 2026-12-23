@@ -461,3 +461,17 @@ def test_the_unit_runs_the_current_server_with_the_engine_config():
     unit = vm_install.mariadbd_unit()
     assert "ExecStart=/opt/mariadb-dba/server/current/bin/mariadbd --defaults-file=/etc/mariadb-dba/my.cnf" in unit
     assert "User=mysql" in unit and "SendSIGKILL=no" in unit and "TimeoutStartSec=900" in unit
+
+
+def test_a_take_cut_short_by_a_lost_node_raises_that(tmp_path):
+    class Lost(lock_file.LocalFiles):
+        def link(self, path, new_path):
+            raise NodeUnreachable("the connection was lost")
+
+        def remove(self, path):
+            raise NodeUnreachable("still lost")
+    lock = lock_file.LockFile(Lost(), str(tmp_path / "lock"), "dp-1")
+    with pytest.raises(NodeUnreachable, match="the connection was lost"):
+        lock.take({"token": "a", "expires": "2999-01-01T00:00:00Z"})
+    with pytest.raises(DbaError, match="token is up to 64"):
+        lock.take({"token": "../../etc/passwd"})

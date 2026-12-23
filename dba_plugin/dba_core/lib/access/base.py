@@ -171,7 +171,8 @@ class NodeAccess:
             argv: The program and its arguments. Secrets go in ``stdin``
                 or a file, never here.
             stdin (bytes): What the command reads.
-            env (dict): Variables to set, names and values strings.
+            env (dict): Variables to set, names and values strings. They
+                show in the node's process list: never secrets.
             timeout (float): Seconds before :class:`NodeTimeout`.
             component (str): Whose file system and process space: the
                 container of a component; on a VM it changes nothing.

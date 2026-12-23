@@ -249,7 +249,10 @@ class LockFile:
             return replaced
         finally:
             if not taken:
-                self.files.remove(own)
+                try:
+                    self.files.remove(own)
+                except (OSError, DbaError):
+                    pass  # what stopped the take is the error to raise; the name is the caller's own
 
     def _remove_if_unchanged(self, expected: bytes) -> bool:
         """Removes the lock only while it holds ``expected``: moved aside
