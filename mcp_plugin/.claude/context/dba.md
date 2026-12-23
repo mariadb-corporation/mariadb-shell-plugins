@@ -29,10 +29,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `dba.set_api_key` and `dba.update_vendor_object`, with the `GUI:` keys.
 - **Agents create and delete only objects that are pay-per-use at their
   smallest** (user decision 2026-12-11; nothing is truly free: MariaDB Cloud
-  serverless bills compute past a monthly allowance and storage per GB-hour): the tools pass `free_only=not gui and not
-  config.get_dba_allow_billed_objects()` to `operations.create_object` /
-  `delete_object`, which refuse a billed object (`Vendor.is_free_to_create` /
-  `is_free`) with `BilledObjectError` before any task starts; `_run` adds
+  serverless bills compute past a monthly allowance and storage per GB-hour): every
+  dba tool passes `**_policy_args(gui, ctx)` (an agent `Caller` unless
+  `--gui`, `DefaultPolicy(allow_billed=config.get_dba_allow_billed_objects())`);
+  `operations.create_object` / `delete_object` refuse an agent's billed object
+  (`Vendor.is_free_to_create` / `is_free`) with `BilledRefusal`, a
+  `BilledObjectError`, before any task starts; `_run` adds
   `BILLED_HINT` (the user's `mcp setup --allowDbaBilledObjects=true`, not the
   agent's). The setting `dbaAllowBilledObjects` in settings.json (stored only
   when true) is read at every call. The extension (`--gui`) is never limited.

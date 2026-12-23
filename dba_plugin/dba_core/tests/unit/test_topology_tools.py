@@ -27,10 +27,11 @@ import pytest
 from dba_plugin.dba_core.lib import deployments, policy as policy_lib, store as store_lib
 from dba_plugin.dba_core.lib.deployments import NotOffered
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.policy import AGENT, Caller, DefaultPolicy, PolicyRefusal, PolicyRequest
+from dba_plugin.dba_core.lib.policy import Caller, DefaultPolicy, PolicyRefusal, PolicyRequest
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.lib.topology import options as options_lib
 from dba_plugin.dba_core.lib.topology.edits import EditError, apply_edits
+from dba_plugin.dba_core.tests.fixtures import AN_AGENT
 
 
 def base() -> dict:
@@ -233,9 +234,6 @@ def test_the_store_files_are_ignored_in_git_once(tmp_path):
 
 
 # --- Policy ------------------------------------------------------------------------
-
-AN_AGENT = Caller(kind=AGENT)
-
 
 def _request(action_class, caller=AN_AGENT, billed=False):
     return PolicyRequest(caller=caller, tool="dba.change_deployment", action="deploy", action_class=action_class,

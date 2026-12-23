@@ -39,7 +39,8 @@ import time
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import api_keys, object_types as types, vendor as vendor_lib, vendors
-from dba_plugin.dba_core.lib.general import BilledObjectError, DbaError
+from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.policy import CLASS_CHANGE, CLASS_PROVISION, check_call
 
 TASK_TYPE = "dba"
 # How many dba tasks one owner may have running at once: a cluster takes a few
@@ -506,19 +507,6 @@ def _wait(task, vendor, describe, poll, done, timeout):
         task.sleep(POLL_INTERVAL)
 
 
-def _refuse_billed(vendor, object_type, what, done, free) -> None:
-    """Refuses, before any task starts, an object with fixed or larger costs where only pay-per-use ones may be ``done``.
-
-    Raises:
-        BilledObjectError: The object is not free.
-    """
-    if not free:
-        raise BilledObjectError(
-            f"{vendor.display_name} charges for the {object_type} {what} beyond pay-per-use "
-            f"at its smallest: only such {object_type} may be {done} here."
-        )
-
-
 def _after(task, describe, hook, vendor, object_type, obj):
     """Runs a caller's hook once a task's work is done; a failure is only a warning."""
     if hook is None:
@@ -538,7 +526,8 @@ def create_object(
     context=api_keys.CONTEXT_GUI,
     owner=None,
     on_ready=None,
-    free_only=False,
+    caller=None,
+    policy=None,
 ) -> dict:
     """Starts a task creating one object, which ends once the object is ready.
 
@@ -559,8 +548,10 @@ def create_object(
             connection to it. What it returns, a dict, is added to the task's
             result; a failure is reported as a warning of the task, which the
             object outlives.
-        free_only: Refuse an object with fixed or larger costs (``Vendor.is_free_to_create``),
-            before any task starts, with a :class:`BilledObjectError`.
+        caller (Caller): Who asks; a person without one.
+        policy (Policy): What decides, before any task starts; the default
+            one without one. Creating is ``provision``, billed unless
+            ``Vendor.is_free_to_create``.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is the object,
@@ -570,9 +561,9 @@ def create_object(
 
     def check(v):
         checked = v.check_create_settings(object_type, settings)
-        if free_only:
-            _refuse_billed(v, object_type, f"'{checked['name']}' as given", "created",
-                           v.is_free_to_create(object_type, checked))
+        check_call(policy, caller, "dba.create_vendor_object", CLASS_PROVISION, "create",
+                   subject=f"Creating the {object_type} '{checked['name']}' as given on {v.display_name}",
+                   billed=lambda: not v.is_free_to_create(object_type, checked))
 
     vendor = _open_for("create", vendor_name, object_type, project, context, check)
     name = str(settings["name"])
@@ -604,6 +595,8 @@ def update_object(
     project=None,
     context=api_keys.CONTEXT_GUI,
     owner=None,
+    caller=None,
+    policy=None,
 ) -> dict:
     """Starts a task changing one object, by name or id, which ends once it is ready again.
 
@@ -620,6 +613,9 @@ def update_object(
         context (str): Whose API keys to use.
         owner: Who starts the task, as the task manager compares owners;
             None for the shell's own tasks.
+        caller (Caller): Who asks; a person without one.
+        policy (Policy): What decides, before any task starts; the default
+            one without one. Changing is ``change``.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is the object,
@@ -628,10 +624,12 @@ def update_object(
     if object_name in (None, ""):
         raise DbaError("object_name is empty.")
     object_type = types.check_object_type(object_type)
-    vendor = _open_for(
-        "update", vendor_name, object_type, project, context,
-        lambda v: v.check_update_settings(object_type, settings),
-    )
+    def check(v):
+        v.check_update_settings(object_type, settings)
+        check_call(policy, caller, "dba.update_vendor_object", CLASS_CHANGE, "update",
+                   subject=f"Changing the {object_type} '{object_name}' on {v.display_name}")
+
+    vendor = _open_for("update", vendor_name, object_type, project, context, check)
     describe = f"The {object_type} '{object_name}'"
 
     def work(task, claim):
@@ -663,7 +661,8 @@ def delete_object(
     context=api_keys.CONTEXT_GUI,
     owner=None,
     on_deleted=None,
-    free_only=False,
+    caller=None,
+    policy=None,
 ) -> dict:
     """Starts a task deleting one object, by name or id, which ends once it is gone.
 
@@ -679,8 +678,10 @@ def delete_object(
             obj)``, with the object as it was, once it is gone - such as to
             drop the connection to it; a failure is reported as a warning of
             the task.
-        free_only: Refuse an object with fixed costs (``Vendor.is_free``),
-            before any task starts, with a :class:`BilledObjectError`.
+        caller (Caller): Who asks; a person without one.
+        policy (Policy): What decides, before any task starts; the default
+            one without one. Deleting is ``provision``, billed unless
+            ``Vendor.is_free``, which finds the object first.
 
     Returns:
         dict: ``task_id`` and ``status``. The task's result is ``deleted``
@@ -689,14 +690,18 @@ def delete_object(
     if object_name in (None, ""):
         raise DbaError("object_name is empty.")
     object_type = types.check_object_type(object_type)
-    # the object the free check found, which the task then deletes
+    # the object billed() found, where a policy asked; the task deletes that one
     checked = {}
 
     def check(v):
-        checked["found"] = v.find_object(object_type, object_name)
-        _refuse_billed(v, object_type, f"'{object_name}'", "deleted", v.is_free(object_type, checked["found"]))
+        def billed():
+            checked["found"] = v.find_object(object_type, object_name)
+            return not v.is_free(object_type, checked["found"])
 
-    vendor = _open_for("delete", vendor_name, object_type, project, context, check if free_only else None)
+        check_call(policy, caller, "dba.delete_vendor_object", CLASS_PROVISION, "delete",
+                   subject=f"Deleting the {object_type} '{object_name}' on {v.display_name}", billed=billed)
+
+    vendor = _open_for("delete", vendor_name, object_type, project, context, check)
     describe = f"The {object_type} '{object_name}'"
 
     def work(task, claim):

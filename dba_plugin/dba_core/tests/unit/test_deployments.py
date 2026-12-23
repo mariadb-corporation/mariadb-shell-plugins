@@ -27,13 +27,10 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.policy import AGENT, BilledRefusal, Caller, DefaultPolicy
+from dba_plugin.dba_core.lib.policy import BilledRefusal, DefaultPolicy
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop
-from dba_plugin.dba_core.tests.fixtures import task_ended as ended
-
-AN_AGENT = Caller(kind=AGENT)
-
+from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended as ended
 
 @pytest.fixture
 def cloud(monkeypatch):

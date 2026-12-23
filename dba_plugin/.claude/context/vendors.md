@@ -193,12 +193,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
     needs `provider` and `region`) shows why: serverless bills compute in
     MCU-hours past a monthly free allowance ($25 commit beyond it) and storage
     per GB-hour from the first GB; size and nodes are no serverless meters.
-    Hetzner/UpCloud have none (billed). `operations.create_object(free_only=)` /
-    `delete_object(free_only=)` raise `BilledObjectError` (a `DbaError`, via
-    `_refuse_billed`) for a billed object before any task starts; delete's
-    check finds the object, and the task deletes that one. The
-    MCP plugin passes it for agents unless `mcp setup
-    --allowDbaBilledObjects=true`.
+    Hetzner/UpCloud have none (billed). `operations.create_object` /
+    `delete_object` ask the policy (`policy.check_call`, see
+    topology-manager.md) before any task starts, with `billed` as a function
+    the policy calls only for an agent; delete's finds the object, and the
+    task deletes that one. The MCP plugin passes an agent caller and
+    `DefaultPolicy(allow_billed=mcp setup --allowDbaBilledObjects)`.
   - `allowed_ips` defaults to `0.0.0.0/0` (`DEFAULT_ALLOWED_IPS`) for every
     topology: without it a service is created with an allow list of anyone,
     `[]` sends an empty one (nobody). User decision 2026-12-11.

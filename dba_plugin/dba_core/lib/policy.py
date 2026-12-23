@@ -17,7 +17,9 @@
 (dba_plugin/docs/topology-manager-contract.md, section 9.3).
 
 Every topology and deployment tool call is checked once, by
-:mod:`dba_plugin.dba_core.lib.deployments`, before any work starts. The
+:mod:`dba_plugin.dba_core.lib.deployments`, before any work starts, and so
+is every vendor tool's create, update and delete, by
+:mod:`dba_plugin.dba_core.lib.operations` (:func:`check_call`). The
 check gets the caller - a person or an agent - the class of what is asked
 (read, operate, change, provision, destroy), the labels of what it touches
 and whether it creates or deletes billed objects, and decides: allow, refuse
@@ -31,6 +33,8 @@ it has an agent's delete put to the user.
 
 # cSpell:ignore mysqlsh MariaDB
 
+import functools
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from dba_plugin.dba_core.lib.general import BilledObjectError, DbaError
@@ -57,8 +61,8 @@ class PolicyRefusal(DbaError):
 
 class BilledRefusal(PolicyRefusal, BilledObjectError):
     """A call an agent may not make because it creates or deletes billed
-    objects; the MCP server adds how the user can allow it, as it does for
-    the vendor tools' BilledObjectError."""
+    objects; the MCP server adds how the user can allow it to every
+    BilledObjectError."""
 
 
 @dataclass(frozen=True)
@@ -78,14 +82,29 @@ class Caller:
 
 @dataclass(frozen=True)
 class PolicyRequest:
-    """What a call asks for."""
+    """What a call asks for.
+
+    Attributes:
+        billed: Whether it creates or deletes objects the vendor bills; or a
+            function answering it, called only by a policy that needs to
+            know, since answering may ask the vendor. A policy reads it as
+            :attr:`is_billed`, never directly.
+        subject: How a message names what the call does; the action or the
+            tool without one.
+    """
 
     caller: Caller
     tool: str
     action: str | None
     action_class: str
     labels: dict = field(default_factory=dict)
-    billed: bool = False
+    billed: bool | Callable[[], bool] = False
+    subject: str | None = None
+
+    @functools.cached_property
+    def is_billed(self) -> bool:
+        """Whether it creates or deletes billed objects, asked at most once."""
+        return bool(self.billed() if callable(self.billed) else self.billed)
 
 
 @dataclass(frozen=True)
@@ -122,11 +141,12 @@ class DefaultPolicy(Policy):
             return Decision(REFUSE, f"`{request.action_class}` is no action class.")
         if request.caller.kind != AGENT:
             return Decision(ALLOW)
-        what = request.action or request.tool
-        if request.action_class == CLASS_PROVISION and request.billed and not self.allow_billed:
+        what = request.subject or f"`{request.action or request.tool}`"
+        if request.action_class == CLASS_PROVISION and not self.allow_billed and request.is_billed:
             return Decision(
                 REFUSE,
-                f"`{what}` would create or delete objects the vendor bills, which an agent may not do.",
+                f"{what} would create or delete objects the vendor bills, which an agent may not do: only "
+                "objects that are pay-per-use at their smallest.",
                 billed=True,
             )
         if request.action_class == CLASS_DESTROY:
@@ -135,6 +155,19 @@ class DefaultPolicy(Policy):
                     if labels.get("dba_topology") and labels.get("dba_target") else "a deployment")
             return Decision(ASK, f"An agent asks to delete {name} and everything in it. Allow it?")
         return Decision(ALLOW)
+
+
+def check_call(policy, caller, tool: str, action_class: str, action=None, *, labels=None, billed=False,
+               subject=None, ask=None) -> None:
+    """Checks a tool's call: :func:`enforce` with a person as the caller
+    without one, and :class:`DefaultPolicy` without a policy.
+
+    Raises:
+        PolicyRefusal: The policy refused, or the user did not confirm.
+        BilledRefusal: An agent asked to create or delete billed objects.
+    """
+    enforce(policy or DefaultPolicy(),
+            PolicyRequest(caller or Caller(), tool, action, action_class, labels or {}, billed, subject), ask)
 
 
 def enforce(policy: Policy, request: PolicyRequest, ask=None) -> None:

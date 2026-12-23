@@ -416,9 +416,9 @@ def test_an_agent_creates_and_deletes_a_free_object(agent_keys, no_connections):
 def test_an_agent_is_refused_a_billed_object(agent_keys):
     tools = _tools()
 
-    with pytest.raises(ToolError, match=r"Stub Cloud charges for the vms 'db2' as given beyond pay-per-use.*--allowDbaBilledObjects=true"):
+    with pytest.raises(ToolError, match=r"Creating the vms 'db2' as given on Stub Cloud would create or delete objects the vendor bills.*--allowDbaBilledObjects=true"):
         tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"})
-    with pytest.raises(ToolError, match=r"Stub Cloud charges for the vms 'db1' beyond pay-per-use.*--allowDbaBilledObjects=true"):
+    with pytest.raises(ToolError, match=r"Deleting the vms 'db1' on Stub Cloud would create or delete objects the vendor bills.*--allowDbaBilledObjects=true"):
         tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1")
 
     assert agent_keys.deployed == [] and agent_keys.gone == []
