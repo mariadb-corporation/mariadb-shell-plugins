@@ -130,18 +130,22 @@ files, commits or PRs.
   they read. `build(..., nodes, group_counts, sets, readings)`: readings are
   `{"sets": {name: {version, members, failover_candidates}}, "components":
   {instance id: state}, "endpoints", "findings"}`; a set or component without
-  a reading is `unknown`. It trusts its readers (they map what they read to
+  a reading is `unknown`. A set read that the design lacks (no file at hand)
+  is reported too, of the `kind` its reading names, `unknown` without one.
+  It trusts its readers (they map what they read to
   the contract's words; `NodeAccess` already checks component states).
   `set_state(kind, members, failover_candidates)`: Galera votes are the
   members in the primary view whatever their state (a donor or joiner is in
   the primary component), arbiters included; writes need an `online`
-  database member in it; `ok` needs every member online. Async: writer
+  database member in it, and the summary counts only those; `ok` needs
+  every member online. Async: writer
   online; tolerates = `failover_candidates`, `unknown` without it.
   `deployment_state`: changing > down > degraded (findings, a node not
   ready, a set partial/no_tolerance, a component stopped/failed/missing) >
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
   `options.offered_actions(kind, vendor)`, the same `change_deployment`
-  refuses with. `not_deployed` shares the answer skeleton `_answer`.
+  refuses with, and none for a set whose kind is not one of `cat.KINDS`
+  (its state is `unknown`). `not_deployed` shares the answer skeleton `_answer`.
 - **Lock** (`Store.get/take/update/release_lock`, contract 10.2): the file
   store keeps `locks/<id>.lock` next to its records, `token`-owned, 15
   minutes, `break_lock` takes it over. It locks this machine only, also
