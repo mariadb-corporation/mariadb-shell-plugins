@@ -282,14 +282,15 @@ def rules_from_api(api_rules) -> Optional[list]:
         first, last = item.get("destination_port_start"), item.get("destination_port_end")
         port = (first if last in (None, "", first) else f"{first}-{last}") if first else None
         protocol, comment = item.get("protocol") or "", item.get("comment") or ""
-        rule = rules.get((direction, protocol, port, comment))
+        key = (direction, protocol, port, comment)
+        rule = rules.get(key)
         if rule is None:
             rule = {"direction": direction, "protocol": protocol, f"{side}_ips": []}
             if port is not None:
                 rule["port"] = port
             if comment:
                 rule["description"] = comment
-            rules[(direction, protocol, port, comment)] = rule
+            rules[key] = rule
         rule[f"{side}_ips"] += [str(network) for network in networks]
     if {rule["direction"] for rule in rules.values()} != ended:
         return None
@@ -404,10 +405,7 @@ class UpCloud(v.Vendor):
                 "OpenSSH format, e.g. 'ssh-ed25519 AAAA... user@host'.",
                 "ssh_keys",
             )
-        try:
-            firewall_rules(settings.get("firewall_rules"))
-        except DbaError as e:
-            raise SettingError(str(e), "firewall_rules") from e
+        UpCloud._check_update_vms(settings)
 
     @staticmethod
     def _check_update_vms(settings) -> None:

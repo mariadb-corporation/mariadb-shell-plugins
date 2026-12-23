@@ -129,10 +129,10 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
         def delete(self, obj):
             self.deleted.append((object_type, obj["name"]))
             del self.objects[object_type][obj["id"]]
-            for group in self.objects.get(types.PLACEMENT_GROUPS, {}).values():
-                if object_type == types.VMS and int(obj["id"]) in group["properties"]["servers"]:
-                    group["properties"]["servers"].remove(int(obj["id"]))
             if object_type == types.VMS:
+                for group in self.objects.get(types.PLACEMENT_GROUPS, {}).values():
+                    if int(obj["id"]) in group["properties"]["servers"]:
+                        group["properties"]["servers"].remove(int(obj["id"]))
                 # a VM's volumes are kept, detached
                 for volume in self.objects.get(types.VOLUMES, {}).values():
                     if volume["properties"].get("server") == obj["name"]:

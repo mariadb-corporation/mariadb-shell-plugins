@@ -190,68 +190,34 @@ def test_a_failed_deploy_is_in_the_history_and_leaves_no_lock(cloud, project, fi
     assert the_record(files)["deployment_id"] == record["deployment_id"], "deploying again completes it"
 
 
-def _first_key(project) -> str:
-    """The key a first deploy of the project's target locks."""
+def _new_id(project) -> str:
+    """The id a first deploy of the project's target takes."""
     deployment = deployments._Deployment(doc_lib.load(project), "test", None, project)
-    return deployments._first_deploy_key(deployment)
+    return deployments.new_deployment_id(deployment.vendor, deployment.project, deployment.topology,
+                                         deployment.target)
 
 
-def test_a_second_first_deploy_of_a_target_is_refused(cloud, project, files):
-    files.take_lock(_first_key(project), {"token": "t", "holder": "ben@laptop", "kind": "person",
-                                          "action": "deploy", "started": "2027-01-12T08:59:10Z",
-                                          "expires": "2999-01-01T00:00:00Z"})
-    with pytest.raises(DbaError, match="`shop/test` is being deployed for the first time by someone else: "
-                                       "ben@laptop runs `deploy` since 2027-01-12T08:59:10Z"):
-        deployments.change_deployment("deploy", project, "test", store=files)
-    assert files.list_records() == [] and cloud.created == []
-    deploy(project, files, options={"break_lock": True})
-    assert files.get_lock(_first_key(project)) is None, "released once the deployment holds its own lock"
-    assert files.get_lock(the_record(files)["deployment_id"]) is None
-
-
-def test_the_key_of_a_first_deploy_is_the_targets_wherever_its_file_is(cloud, project, files, tmp_path):
+def test_a_new_deployment_id_is_the_targets_wherever_its_file_is(cloud, project, files, tmp_path):
     copy = str(tmp_path / "copy.topology.json")
     doc_lib.save(copy, doc_lib.load(project))
-    assert _first_key(copy) == _first_key(project)
+    assert _new_id(copy) == _new_id(project)
     document = doc_lib.load(project)
     document["targets"]["test"]["project"] = "shop-prod"
     doc_lib.save(copy, document)
-    assert _first_key(copy) != _first_key(project)
-
-
-def test_a_first_deploy_takes_the_record_another_made_meanwhile(cloud, project, files, monkeypatch):
-    take_lock = files.take_lock
-
-    def racing(key, lock, **kwargs):
-        if key.startswith("first-"):
-            # the other first deploy recorded the deployment before this one got the lock
-            files.put_record("dp-0ther", {"topology": "shop", "target": "test", "vendor": "hetzner",
-                                          "project": "shop-test", "topology_path": project,
-                                          "design_revision": None})
-        return take_lock(key, lock, **kwargs)
-
-    monkeypatch.setattr(files, "take_lock", racing)
+    assert _new_id(copy) != _new_id(project)
     deploy(project, files)
-    assert [r["deployment_id"] for r in files.list_records()] == ["dp-0ther"]
-    assert {obj["labels"]["dba_deployment"] for obj in cloud.objects["vms"].values()} == {"dp-0ther"}
+    assert the_record(files)["deployment_id"] == _new_id(project)
 
 
-def test_a_first_deploy_stops_where_another_machine_made_the_targets_objects(cloud, project, files, monkeypatch):
-    run_locked = deployments._run_locked
-
-    def racing(*args, **kwargs):
-        # another machine's first deploy creates the network meanwhile
-        cloud.create_object("networking", {"name": "shop-test", "ip_range": "10.20.0.0/24", "location": "fsn1",
-                                           "labels": {"dba_deployment": "dp-elsewhere", "dba_topology": "shop",
-                                                      "dba_target": "test"}})
-        cloud.created.clear()
-        return run_locked(*args, **kwargs)
-
-    monkeypatch.setattr(deployments, "_run_locked", racing)
-    snapshot = ended(deployments.change_deployment("deploy", project, "test", store=files))
-    assert snapshot["status"] == task_manager.FAILED
-    assert "the deployment dp-elsewhere created objects at Fake Cloud meanwhile" in str(snapshot)
-    assert cloud.created == []
+def test_a_second_first_deploy_of_a_target_meets_the_first_ones_lock(cloud, project, files):
+    files.take_lock(_new_id(project), {"token": "t", "holder": "ben@laptop", "kind": "person",
+                                       "action": "deploy", "started": "2027-01-12T08:59:10Z",
+                                       "expires": "2999-01-01T00:00:00Z"})
+    with pytest.raises(DbaError, match="ben@laptop runs `deploy` since 2027-01-12T08:59:10Z"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    assert files.list_records() == [] and cloud.created == []
+    deploy(project, files, options={"break_lock": True})
+    assert files.get_lock(_new_id(project)) is None
 
 
 # --- Delete ----------------------------------------------------------------------------

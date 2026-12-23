@@ -21,7 +21,6 @@ the policy and the functions in deployments.py."""
 import copy
 import json
 import os
-import shutil
 import subprocess
 import sys
 
@@ -256,12 +255,9 @@ else:
 
 def _lock_workers(files, *jobs):
     """Runs the lock workers side by side, each a process of its own, until they end."""
-    python = shutil.which("python3")
-    if python is None:
-        pytest.skip("no python3 to run a second process with")
     import dba_plugin
     root = os.path.dirname(os.path.dirname(os.path.abspath(dba_plugin.__file__)))
-    workers = [subprocess.Popen([python, "-I", "-c", _LOCK_WORKER, root, files.records_path, *job],
+    workers = [subprocess.Popen([sys.executable, "-I", "-c", _LOCK_WORKER, root, files.records_path, *job],
                                 stderr=subprocess.PIPE, text=True) for job in jobs]
     for worker in workers:
         _, errors = worker.communicate(timeout=60)
@@ -269,11 +265,7 @@ def _lock_workers(files, *jobs):
 
 
 def _fresh_lock(files, token="a", expires="2000-01-01T00:00:00Z"):
-    try:
-        os.remove(files._lock_path("dp-1"))
-    except FileNotFoundError:
-        pass
-    files.take_lock("dp-1", {"token": token, "expires": expires})
+    files.take_lock("dp-1", {"token": token, "expires": expires}, break_lock=True)
 
 
 def test_a_renewal_in_another_process_never_writes_over_a_takeover(files):

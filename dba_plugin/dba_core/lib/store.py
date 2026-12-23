@@ -73,13 +73,16 @@ class StoreError(DbaError):
     """The store cannot be read or written."""
 
 
+LOCK_HELD_HINT = "Wait for it to end, or pass `break_lock` if it was left behind."
+
+
 class LockHeld(DbaError):
     """Another operation holds a deployment's lock; ``lock`` is that lock."""
 
     def __init__(self, deployment_id: str, lock: dict):
         self.lock = lock
         super().__init__(f"{lock_text(lock)} on the deployment {deployment_id}, so no other operation can start. "
-                         "Wait for it to end, or pass `break_lock` if it was left behind.")
+                         f"{LOCK_HELD_HINT}")
 
 
 def timestamp(moment: datetime | None = None) -> str:
@@ -225,6 +228,32 @@ def _create_exclusively(path: str, text: str) -> bool:
         return False
     finally:
         os.remove(new)
+
+
+def _remove_if_unchanged(path: str, expected: str) -> bool | None:
+    """Removes the file at ``path`` only while it holds ``expected``: moved
+    aside first, which only one process can do, and put back where what was
+    moved is not what was read.
+
+    Returns:
+        None where the file is gone, else whether it held ``expected`` and
+        was removed.
+    """
+    aside = f"{path}.{secrets.token_hex(8)}.old"
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        return None
+    try:
+        if _read_text(aside) == expected:
+            return True
+        try:
+            os.link(aside, path)
+        except FileExistsError:
+            pass
+        return False
+    finally:
+        os.remove(aside)
 
 
 def _rewrite_lock(path: str, token: str, change) -> str | None:
@@ -394,22 +423,11 @@ class FileStore(Store):
                 current = _parse_lock(seen)
                 if not break_lock and not lock_expired(current):
                     raise LockHeld(deployment_id, current)
-                aside = f"{path}.{secrets.token_hex(8)}.old"
-                try:
-                    os.rename(path, aside)
-                except FileNotFoundError:
-                    continue  # released or moved aside by another process meanwhile
-                try:
-                    if _read_text(aside) == seen:
-                        # a lock released, but not removed yet, is no lock
-                        replaced = None if current.get("released") else current
-                    else:  # replaced meanwhile by a lock that was not read: put it back
-                        try:
-                            os.link(aside, path)
-                        except FileExistsError:
-                            pass
-                finally:
-                    os.remove(aside)
+                # None: released or moved aside by another process meanwhile;
+                # False: replaced meanwhile by a lock that was not read, put back
+                if _remove_if_unchanged(path, seen):
+                    # a lock released, but not removed yet, is no lock
+                    replaced = None if current.get("released") else current
         except OSError as e:
             raise StoreError(f"The lock {path} cannot be created: {e}") from e
 
@@ -429,21 +447,8 @@ class FileStore(Store):
         try:
             released = _rewrite_lock(path, token, lambda current: {**current, "released": True,
                                                                    "expires": timestamp()})
-            if released is None:
-                return
-            aside = f"{path}.{secrets.token_hex(8)}.old"
-            try:
-                os.rename(path, aside)
-            except FileNotFoundError:
-                return
-            try:
-                if _read_text(aside) != released:
-                    try:
-                        os.link(aside, path)
-                    except FileExistsError:
-                        pass
-            finally:
-                os.remove(aside)
+            if released is not None:
+                _remove_if_unchanged(path, released)
         except OSError as e:
             raise StoreError(f"The lock of the deployment {deployment_id} cannot be removed: {e}") from e
 
