@@ -293,13 +293,14 @@ def test_a_lock_is_renewed_and_released_by_its_holder_only(files):
     assert files.get_lock("dp-1") == {"token": "a", "expires": "2999-01-01T00:00:00Z", "task_id": None}, \
         "a shorter lock is padded, not cut"
     files.release_lock("dp-1", "a")
-    assert files.get_lock("dp-1") is None and os.listdir(os.path.dirname(files._lock_path("dp-1"))) == []
+    assert files.get_lock("dp-1") is None
+    assert os.listdir(os.path.dirname(files._lock_path("dp-1"))) == ["dp-1.lock"], "left marked released"
     files.update_lock("dp-1", "a", {"task_id": "t"})
     files.release_lock("dp-1", "a")
     assert files.get_lock("dp-1") is None
 
 
-def test_a_lock_released_but_not_removed_is_no_lock(files):
+def test_a_released_lock_is_no_lock(files):
     _fresh_lock(files, expires="2999-01-01T00:00:00Z")
     path = files._lock_path("dp-1")
     with open(path, "r+", encoding="utf-8") as f:

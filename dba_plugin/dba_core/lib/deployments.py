@@ -702,16 +702,22 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
     return started
 
 
-def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
+def _remember(store, deployment: _Deployment, deployment_id: str) -> dict | None:
     """Puts the deployment's record in this machine's store - from the file
     where a colleague made it, or new at its first deploy - so that its
-    history has a place."""
-    if store.get_record(deployment_id) is None:
-        store.put_record(deployment_id, {
-            "topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
-            "project": deployment.project, "topology_path": deployment.topology_path,
-            "design_revision": (deployment.record or {}).get("design_revision"),
-            "created": store_lib.timestamp()})
+    history has a place.
+
+    Returns:
+        dict: The record put, as the store keeps it; None where there was one.
+    """
+    if store.get_record(deployment_id) is not None:
+        return None
+    record = {"topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
+              "project": deployment.project, "topology_path": deployment.topology_path,
+              "design_revision": (deployment.record or {}).get("design_revision"),
+              "created": store_lib.timestamp()}
+    store.put_record(deployment_id, record)
+    return store.get_record(deployment_id)
 
 
 def _write_file_entry(path: str, target: str, entry, only_if_id=None) -> None:
@@ -765,8 +771,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
                               labels=deployment.labels(dba_deployment=deployment_id), ask=ask,
                               billed=plan.billed)
-        remembered = store.get_record(deployment_id) is None
-        _remember(store, deployment, deployment_id)
+        remembered = _remember(store, deployment, deployment_id)
     except BaseException:
         vendor.close()
         raise
@@ -795,9 +800,13 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     try:
         return _run_locked("deploy", f"Deploy {deployment.name} to {vendor.display_name}", deployment_id, vendor,
                            deployment.project, store, caller, owner, work, break_lock=break_lock)
-    except BaseException:
-        if remembered:
-            # the task never started: a record made for it would mark the target deployed
+    except BaseException as e:
+        # the task never started: a record made for it would mark the target
+        # deployed. Not where another first deploy of the target holds the
+        # lock, which has the same id and works with that record, nor where
+        # the record changed meanwhile
+        if (remembered is not None and not isinstance(e, store_lib.LockHeld)
+                and store.get_record(deployment_id) == remembered):
             store.delete_record(deployment_id)
         raise
 

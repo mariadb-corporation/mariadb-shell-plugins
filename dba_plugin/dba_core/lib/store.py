@@ -158,7 +158,7 @@ class Store:
         raise NotImplementedError
 
     def release_lock(self, deployment_id: str, token: str) -> None:  # pragma: no cover
-        """Removes the lock holding ``token``; another one is left alone."""
+        """Releases the lock holding ``token``; another one is left alone."""
         raise NotImplementedError
 
 
@@ -440,17 +440,15 @@ class FileStore(Store):
 
     @_guarded
     def release_lock(self, deployment_id: str, token: str) -> None:
-        # Marked released in place first, which a takeover meanwhile cannot
-        # lose (see _rewrite_lock); then removed, only while it is the lock
-        # marked: one taken over between the two is put back.
-        path = self._lock_path(deployment_id)
+        # Marked released in place, which a takeover meanwhile cannot lose
+        # (see _rewrite_lock), and left there: a released lock is no lock,
+        # and the next one replaces it. Removing it would leave a moment
+        # without the file, in which a lock taken over meanwhile is lost.
         try:
-            released = _rewrite_lock(path, token, lambda current: {**current, "released": True,
-                                                                   "expires": timestamp()})
-            if released is not None:
-                _remove_if_unchanged(path, released)
+            _rewrite_lock(self._lock_path(deployment_id), token,
+                          lambda current: {**current, "released": True, "expires": timestamp()})
         except OSError as e:
-            raise StoreError(f"The lock of the deployment {deployment_id} cannot be removed: {e}") from e
+            raise StoreError(f"The lock of the deployment {deployment_id} cannot be released: {e}") from e
 
 
 def ignore_in_git(folder: str) -> str | None:

@@ -656,8 +656,10 @@ class NodeProvider:
         ``<prefix>-spread-2`` and on. A node stays in the group it is in,
         as the groups' ``servers`` tell, since moving it means stopping it;
         a new node takes the first group with room, in the order of the
-        design's groups and indexes. A node removed leaves its place free,
-        and a group left with no nodes is deleted - all but the first. Nodes
+        design's groups and indexes. A node removed leaves its place free
+        once it is deleted - the VMs created come first, so not to a node
+        created by the same deploy - and a group left with no nodes is
+        deleted - all but the first. Nodes
         of different groups may share a host, which the plan says.
 
         Args:
@@ -683,6 +685,9 @@ class NodeProvider:
                    for group in existing.get(types.PLACEMENT_GROUPS, [])
                    for server in vendor_lib.current_value(group, "servers") or []
                    if str(server) in vm_names and number_of(group["name"])}
+        # a node removed holds its place until the deploy deletes it, after
+        # it creates the new nodes: a new node takes it at the next deploy
+        taken = collections.Counter(current.values())
         members = collections.Counter()
         for settings in nodes:
             if settings["name"] in current:
@@ -691,10 +696,11 @@ class NodeProvider:
         for settings in nodes:
             if "placement_group" not in settings:
                 number = 1
-                while members[name(number)] >= limit:
+                while taken[name(number)] >= limit:
                     number += 1
                 settings["placement_group"] = name(number)
                 members[name(number)] += 1
+                taken[name(number)] += 1
 
         numbered = sorted({prefix} | members.keys(), key=number_of)
         if len(numbered) == 1:

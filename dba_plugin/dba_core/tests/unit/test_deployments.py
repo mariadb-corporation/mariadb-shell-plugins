@@ -215,9 +215,24 @@ def test_a_second_first_deploy_of_a_target_meets_the_first_ones_lock(cloud, proj
                                        "expires": "2999-01-01T00:00:00Z"})
     with pytest.raises(DbaError, match="ben@laptop runs `deploy` since 2027-01-12T08:59:10Z"):
         deployments.change_deployment("deploy", project, "test", store=files)
-    assert files.list_records() == [] and cloud.created == []
+    assert cloud.created == []
+    assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)], \
+        "the record is left to the deploy holding the lock"
     deploy(project, files, options={"break_lock": True})
     assert files.get_lock(_new_id(project)) is None
+
+
+def test_a_first_deploy_losing_the_lock_leaves_the_record_to_the_one_that_won(cloud, project, files, monkeypatch):
+    def won_meanwhile(deployment_id, lock, **kwargs):
+        # another first deploy of the target, with the same id, found the
+        # record this one made and took the lock first
+        raise store_lib.LockHeld(deployment_id, {"holder": "ben@laptop", "action": "deploy",
+                                                 "started": "2027-01-12T08:59:10Z"})
+
+    monkeypatch.setattr(files, "take_lock", won_meanwhile)
+    with pytest.raises(DbaError, match="ben@laptop runs `deploy`"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
 
 
 # --- Delete ----------------------------------------------------------------------------

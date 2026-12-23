@@ -410,6 +410,25 @@ def test_a_node_stays_in_its_placement_group_and_a_new_one_takes_a_free_place():
     assert groups_of(vendor)["shop-test-spread-2"] == ["shop-test-db-3", "shop-test-db-4"]
 
 
+def test_a_node_removed_holds_its_placement_group_place_until_the_deploy_deleted_it():
+    vendor = fake_vendor(spread_limit=2)
+    document = shop()
+    document["design"]["groups"]["db"]["count"] = 4
+    provider = deployed(vendor, document)
+    # db-1 goes and a node comes in one deploy: the VMs are created before
+    # db-1 is deleted, so the new node cannot take its place
+    document["design"]["groups"]["db"]["count"] = 3
+    document["design"]["groups"]["more"] = {**document["design"]["groups"]["db"], "count": 1}
+    document["targets"]["test"]["groups"]["more"] = {"size": "cx32"}
+    plan = provider.plan(document, "test", remove_nodes=["shop-test-db-1"])
+    [(name, group)] = [(c.name, c.settings["placement_group"]) for c in plan.changes
+                       if c.op == "create" and c.object_type == "vms"]
+    assert group == "shop-test-spread-3"
+    provider.apply(plan.changes, FakeTask())
+    assert groups_of(vendor)["shop-test"] == ["shop-test-db-2"]
+    assert name in groups_of(vendor)["shop-test-spread-3"]
+
+
 def test_a_placement_group_left_without_nodes_is_deleted_but_the_first():
     vendor = fake_vendor(spread_limit=2)
     document = shop()
