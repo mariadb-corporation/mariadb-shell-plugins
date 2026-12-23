@@ -29,7 +29,8 @@ on a cloud vendor is:
   VM, or each VM's own rules where the vendor has no firewall objects,
   read from the VM's status and changed in place like a firewall's;
 * a placement group spreading the nodes of the database set and of the
-  monitoring across hosts - or, where each location is a host, those nodes
+  monitoring across hosts - several, where a vendor's group holds fewer
+  VMs than there are nodes - or, where each location is a host, those nodes
   given different locations;
 * the design's SSH keys, stored at a vendor that keeps keys (a key the
   project holds already is used, never stored twice);
@@ -531,13 +532,12 @@ class NodeProvider:
 
         spreading = CAP_HOST_SPREADING in capabilities
         hosts = self._hosts(spec) if offer.spread_by_location else []
-        if spreading and not offer.spread_by_location:
-            wanted.append(Change(OP_CREATE, types.PLACEMENT_GROUPS, prefix, {"name": prefix, "labels": labels},
-                                 "Runs the database nodes on different hosts."))
-        elif not spreading:
+        # the placement groups go here, once the nodes they spread are known
+        spread_at, grouped = len(wanted), []
+        if not spreading:
             not_applied.append(_not_applied("placement_group", prefix, f"{vendor} cannot spread the nodes across "
                                             "hosts: one host failing may stop several."))
-        elif not hosts:
+        elif offer.spread_by_location and not hosts:
             spreading = False
             not_applied.append(_not_applied("placement_group", prefix, f"{vendor} offers no host to spread the "
                                             "nodes across: one host failing may stop several."))
@@ -610,7 +610,7 @@ class NodeProvider:
                     settings["location"] = host
                     spread_nodes += 1
                 elif spread:
-                    settings["placement_group"] = prefix
+                    grouped.append(settings)
                 if volume:
                     data = node + DATA_VOLUME_SUFFIX
                     settings["volumes"] = [data]
@@ -622,6 +622,9 @@ class NodeProvider:
         if spread_nodes > len(hosts) > 0:
             not_applied.append(_not_applied("placement_group", prefix, (
                 f"The {spread_nodes} nodes to spread share {len(hosts)} hosts: one host failing may stop several.")))
+        if spreading and not offer.spread_by_location:
+            wanted[spread_at:spread_at] = self._placement_groups(offer, prefix, labels, grouped, existing,
+                                                                 not_applied)
         return wanted
 
     def _hosts(self, spec: dict) -> list:
@@ -631,6 +634,76 @@ class NodeProvider:
             return list(spec["locations"])
         return sorted(location["name"] for location in self.vendor.object_info(types.VMS).get("locations") or []
                       if location.get("name"))
+
+    def _placement_groups(self, offer, prefix: str, labels: dict, nodes: list, existing: dict,
+                          not_applied: list) -> list:
+        """The placement groups spreading the nodes, as the changes creating
+        them; each node's settings get the group it is in.
+
+        Where a vendor puts at most so many VMs in a placement group - the
+        VM field ``placement_group``'s ``max_members`` - the nodes are
+        spread over as many groups as they need: ``<prefix>``, then
+        ``<prefix>-spread-2`` and on. A node stays in the group it is in,
+        as the groups' ``servers`` tell, since moving it means stopping it;
+        a new node takes the first group with room, in the order of the
+        design's groups and indexes. A node removed leaves its place free,
+        and a group left with no nodes is deleted - all but the first. Nodes
+        of different groups may share a host, which the plan says.
+
+        Args:
+            offer (_Offer): What the vendor offers.
+            prefix (str): The deployment's name, ``<topology>-<target>``.
+            labels (dict): The deployment's labels.
+            nodes (list): The create settings of the nodes to spread, in order.
+            existing (dict): The deployment's objects, by type.
+            not_applied (list): Where the plan's notes go.
+        """
+        limit = offer.vm_fields["placement_group"].get("max_members")
+
+        def name(number):
+            return prefix if number == 1 else f"{prefix}-spread-{number}"
+
+        def number_of(group):
+            found = re.fullmatch(re.escape(prefix) + r"(?:-spread-(\d+))?", str(group))
+            return int(found.group(1) or 1) if found else None
+
+        if not limit:
+            for settings in nodes:
+                settings["placement_group"] = prefix
+            return [Change(OP_CREATE, types.PLACEMENT_GROUPS, prefix, {"name": prefix, "labels": labels},
+                           "Runs the database nodes on different hosts.")]
+
+        vm_names = {vm["id"]: vm["name"] for vm in existing.get(types.VMS, [])}
+        current = {vm_names[str(server)]: group["name"]
+                   for group in existing.get(types.PLACEMENT_GROUPS, [])
+                   for server in vendor_lib.current_value(group, "servers") or []
+                   if str(server) in vm_names and number_of(group["name"])}
+        members = {}
+        for settings in nodes:
+            if settings["name"] in current:
+                settings["placement_group"] = current[settings["name"]]
+                members[settings["placement_group"]] = members.get(settings["placement_group"], 0) + 1
+        for settings in nodes:
+            if "placement_group" not in settings:
+                number = 1
+                while members.get(name(number), 0) >= limit:
+                    number += 1
+                settings["placement_group"] = name(number)
+                members[name(number)] = members.get(name(number), 0) + 1
+
+        used = {prefix} | {group for group, count in members.items() if count}
+        numbered = sorted(used, key=number_of)
+        if len(numbered) == 1:
+            reason = "Runs the database nodes on different hosts."
+        else:
+            reason = (f"Runs up to {limit} of the database nodes on different hosts: {self.vendor.display_name} "
+                      f"spreads at most {limit} VMs in a placement group.")
+            not_applied.append(_not_applied("placement_group", prefix, (
+                f"{self.vendor.display_name} spreads at most {limit} VMs in a placement group: the "
+                f"{len(nodes)} nodes to spread are in the groups {quoted(numbered)}, and nodes of different "
+                "groups may share a host.")))
+        return [Change(OP_CREATE, types.PLACEMENT_GROUPS, group, {"name": group, "labels": labels}, reason)
+                for group in numbered]
 
     def _ssh_keys(self, public_keys: dict, held_keys: list, prefix: str, labels: dict) -> tuple:
         """What a VM names as its SSH keys, and the keys to store for it.

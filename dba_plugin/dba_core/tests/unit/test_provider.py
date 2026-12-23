@@ -353,6 +353,82 @@ def test_a_vendor_that_cannot_change_a_vms_rules_says_so_in_the_plan():
     assert "reach only the nodes created from now on" in plan.not_applied[0]["message"]
 
 
+def groups_of(vendor) -> dict:
+    """The VMs of each placement group, by name."""
+    names = {int(vm["id"]): vm["name"] for vm in vendor.objects["vms"].values()}
+    return {group["name"]: sorted(names[server] for server in group["properties"]["servers"])
+            for group in vendor.objects["placement_groups"].values()}
+
+
+def test_nodes_beyond_what_a_placement_group_holds_go_into_more_groups():
+    vendor = fake_vendor(spread_limit=2)
+    document = shop()
+    document["design"]["groups"]["db"]["count"] = 4
+    plan = NodeProvider(vendor, DEPLOYMENT).plan(document, "test")
+    assert [c.name for c in plan.changes if c.object_type == "placement_groups"] == [
+        "shop-test", "shop-test-spread-2", "shop-test-spread-3"]
+    assert ops(plan)[:5] == [("create", "networking", "shop-test"), ("create", "firewalls", "shop-test"),
+                             ("create", "placement_groups", "shop-test"),
+                             ("create", "placement_groups", "shop-test-spread-2"),
+                             ("create", "placement_groups", "shop-test-spread-3")]
+    assert "spreads at most 2 VMs in a placement group" in plan.changes[2].reason
+    [note] = plan.not_applied
+    assert note["what"] == "placement_group" and "nodes of different groups may share a host" in note["message"]
+    assert "the 5 nodes to spread are in the groups `shop-test`, `shop-test-spread-2`, `shop-test-spread-3`" \
+        in note["message"]
+    provider = deployed(vendor, document)
+    assert groups_of(vendor) == {"shop-test": ["shop-test-db-1", "shop-test-db-2"],
+                                 "shop-test-spread-2": ["shop-test-db-3", "shop-test-db-4"],
+                                 "shop-test-spread-3": ["shop-test-mgmt-1"]}
+    assert [c for c in provider.plan(document, "test").changes] == []
+
+
+def test_a_node_stays_in_its_placement_group_and_a_new_one_takes_a_free_place():
+    vendor = fake_vendor(spread_limit=2)
+    document = shop()
+    document["design"]["groups"]["db"]["count"] = 4
+    provider = deployed(vendor, document)
+    # db-1 goes: its place is free, and no node moves into it
+    document["design"]["groups"]["db"]["count"] = 3
+    plan = provider.plan(document, "test", remove_nodes=["shop-test-db-1"])
+    assert [c for c in ops(plan) if c[0] != "relabel"] == [("delete", "vms", "shop-test-db-1")]
+    provider.apply(plan.changes, FakeTask())
+    assert groups_of(vendor)["shop-test"] == ["shop-test-db-2"]
+    # two new nodes take the first free places
+    document["design"]["groups"]["db"]["count"] = 5
+    plan = provider.plan(document, "test")
+    vms = {c.name: c.settings["placement_group"] for c in plan.changes if c.op == "create" and c.object_type == "vms"}
+    assert vms == {"shop-test-db-1": "shop-test", "shop-test-db-5": "shop-test-spread-3"}
+    provider.apply(plan.changes, FakeTask())
+    assert groups_of(vendor)["shop-test-spread-3"] == ["shop-test-db-5", "shop-test-mgmt-1"]
+    # a new size replaces a node in its own group
+    document["targets"]["test"]["groups"]["db"]["size"] = "cx42"
+    plan = provider.plan(document, "test")
+    assert {c.settings["placement_group"] for c in plan.changes if c.name == "shop-test-db-3"} == {
+        "shop-test-spread-2"}
+    provider.apply(plan.changes, FakeTask())
+    assert groups_of(vendor)["shop-test-spread-2"] == ["shop-test-db-3", "shop-test-db-4"]
+
+
+def test_a_placement_group_left_without_nodes_is_deleted_but_the_first():
+    vendor = fake_vendor(spread_limit=2)
+    document = shop()
+    document["design"]["groups"]["db"]["count"] = 4
+    provider = deployed(vendor, document)
+    document["design"]["groups"]["db"]["count"] = 2
+    plan = provider.plan(document, "test")
+    assert [c for c in ops(plan) if c[0] == "delete" and c[1] == "placement_groups"] == [
+        ("delete", "placement_groups", "shop-test-spread-2")]
+    provider.apply(plan.changes, FakeTask())
+    assert groups_of(vendor) == {"shop-test": ["shop-test-db-1", "shop-test-db-2"],
+                                 "shop-test-spread-3": ["shop-test-mgmt-1"]}
+
+
+def test_hetzner_says_how_many_servers_a_placement_group_holds():
+    assert Hetzner.fields("vms")["placement_group"]["max_members"] == 10
+    assert "max_members" not in UpCloud.fields("vms")["placement_group"]
+
+
 def test_a_design_change_relabels_what_exists():
     vendor = fake_vendor()
     provider = deployed(vendor)

@@ -32,6 +32,7 @@ import struct
 
 from dba_plugin.dba_core.lib import object_types as types, vendor as v
 from dba_plugin.dba_core.lib import settings_fields as sf
+from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.vendor_hetzner.vendor import Hetzner
 
@@ -59,11 +60,12 @@ def shop(vendor="hetzner") -> dict:
 
 
 def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=True, volumes=True,
-                pending_polls=0, name="hetzner", rules_updatable=True):
+                pending_polls=0, name="hetzner", rules_updatable=True, spread_limit=None):
     """A vendor keeping its objects in memory, supporting what it is told to.
 
     A VM's own ``firewall_rules`` are reported by its status, and changed
-    where ``rules_updatable``."""
+    where ``rules_updatable``. A placement group lists its VMs' ids in
+    ``servers``, and holds at most ``spread_limit`` of them."""
     supported = [types.NETWORKING, types.VMS]
     supported += [types.FIREWALLS] if firewalls else []
     supported += [types.PLACEMENT_GROUPS] if spread else []
@@ -91,12 +93,20 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
                               "private_ips": [f"10.20.0.{self.ids}"], "settings": settings}
                 if firewall_rules:
                     properties["firewall_rules"] = copy.deepcopy(settings.get("firewall_rules") or [])
+                if settings.get("placement_group"):
+                    [group] = [g for g in self.objects[types.PLACEMENT_GROUPS].values()
+                               if g["name"] == settings["placement_group"]]
+                    if spread_limit and len(group["properties"]["servers"]) >= spread_limit:
+                        raise DbaError(f"The placement group {group['name']} is full.")
+                    group["properties"]["servers"].append(int(self.ids))
             elif object_type == types.VOLUMES:
                 properties = {"size_gb": settings["size_gb"], "server": settings.get("vm")}
             elif object_type == types.FIREWALLS:
                 properties = {"rules": settings["rules"]}
             elif object_type == types.SSH_KEYS:
                 properties = {"public_key": settings["public_key"]}
+            elif object_type == types.PLACEMENT_GROUPS:
+                properties = {"servers": []}
             obj = v.make_object(object_type, self.ids, settings["name"], status, settings.get("location"),
                                 settings["labels"], None, None, **properties)
             self.objects[object_type][obj["id"]] = obj
@@ -119,6 +129,9 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
         def delete(self, obj):
             self.deleted.append((object_type, obj["name"]))
             del self.objects[object_type][obj["id"]]
+            for group in self.objects.get(types.PLACEMENT_GROUPS, {}).values():
+                if object_type == types.VMS and int(obj["id"]) in group["properties"]["servers"]:
+                    group["properties"]["servers"].remove(int(obj["id"]))
             if object_type == types.VMS:
                 # a VM's volumes are kept, detached
                 for volume in self.objects.get(types.VOLUMES, {}).values():
@@ -143,7 +156,8 @@ def fake_vendor(firewalls=True, firewall_rules=False, spread=True, key_store=Tru
         "settings_fields": {
             **{object_type: {"labels": {"is_updatable": True}} for object_type in supported},
             types.VMS: {"labels": {"is_updatable": True},
-                        **({"firewall_rules": {"is_updatable": True}} if rules_updatable else {})},
+                        **({"firewall_rules": {"is_updatable": True}} if rules_updatable else {}),
+                        **({"placement_group": {"max_members": spread_limit}} if spread_limit else {})},
             types.VOLUMES: {"labels": {"is_updatable": True},
                             "size_gb": {"is_updatable": True, "grows_only": True}},
             types.FIREWALLS: {"labels": {"is_updatable": True}, "rules": {"is_updatable": True}},
