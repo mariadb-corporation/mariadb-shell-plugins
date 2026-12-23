@@ -60,11 +60,9 @@ both the GUI and agents (see the context file below).
 6. Unverified: UpCloud monthly price = hourly x 672; Hetzner load balancer
    create live; the MariaDB Cloud create defaults end to end (a `--deploy` run
    on an account with a payment method); how Galera is sized on a tier that
-   offers it. For the provisioner: whether UpCloud's server firewall is
-   stateful (each VM's rules end in a drop per direction, so replies, DNS and
-   metadata may need accept rules); the UpCloud server-group, batch
-   firewall-rule and attach-at-create request shapes; the UpCloud Debian 13
-   template name in `catalogue.VENDORS`.
+   offers it. For the provisioner: data volumes live (UpCloud's
+   attach-at-create shape; a delete keeping a volume and the next deploy
+   taking it again).
 7. A per-vendor hook in `validate_settings`, so rules that need the vendor's
    offer (MariaDB Cloud's `vendor_settings.service_type` against the topology)
    are reported before a create task starts.
@@ -107,6 +105,11 @@ both the GUI and agents (see the context file below).
 - A first `_system_disk` that trusted `boot_disk` alone orphaned an UpCloud
   system disk: after any live UpCloud VM test, list the private storages and
   delete strays.
+- Live provisioner runs: some networks do not reach UpCloud's addresses at
+  all (no ping, no SSH, whatever the firewall says) while Hetzner's work;
+  check from a node at another vendor before suspecting the firewall. UpCloud
+  templates refuse root logins: log in as the cloud-init user `dba`. An
+  UpCloud firewall rule change takes 10-30 s to apply.
 - Docstrings are parsed: a line ending in `:` is a section header (also inside
   Args), and every parameter must be documented.
 - Through the shell global a `mysqlsh.Error` arrives as itself (older shells: as

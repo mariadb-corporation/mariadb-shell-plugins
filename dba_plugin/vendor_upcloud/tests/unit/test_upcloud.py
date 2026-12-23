@@ -464,12 +464,17 @@ SERVER_GROUP = "0b000000-0000-4000-8000-000000000001"
 STORAGE = "01000000-0000-4000-8000-0000000000d1"
 
 
-def test_a_vm_joins_a_server_group_attaches_storages_and_gets_its_firewall_rules(mock_api):
+def test_a_vm_joins_a_server_group_attaches_storages_and_gets_its_firewall_rules(mock_api, monkeypatch):
+    slept = []
+    monkeypatch.setattr(upcloud, "_sleep", slept.append)
     _creatable(mock_api)
+    # UpCloud refuses the rules while the new server is in maintenance
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}", json=_server_details(SERVER_A, "shop-test-db-1", "maintenance"), times=1)
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}", json=_server_details(SERVER_A, "shop-test-db-1", "started"))
     mock_api.add("GET", "/1.3/storage/normal", json={"storages": {"storage": [
         {"uuid": STORAGE, "title": "shop-test-db-1-data", "zone": "de-fra1", "size": 40}]}})
     mock_api.add("GET", "/1.3/server-group", json={"server_groups": {"server_group": [
-        {"uuid": SERVER_GROUP, "title": "shop-test", "anti_affinity_policy": "yes"}]}})
+        {"uuid": SERVER_GROUP, "title": "shop-test", "anti_affinity": "yes"}]}})
     mock_api.add("PUT", f"/1.3/server/{SERVER_A}/firewall_rule", json=None, status=204)
     instance = UpCloud(api_key=TOKEN)
     try:
@@ -490,6 +495,7 @@ def test_a_vm_joins_a_server_group_attaches_storages_and_gets_its_firewall_rules
     assert server["server_group"] == SERVER_GROUP and server["firewall"] == "on"
     assert server["storage_devices"]["storage_device"][1] == {"action": "attach", "storage": STORAGE, "type": "disk"}
     assert not {"volumes", "placement_group", "firewall_rules"} & set(server), "resolved, not passed through"
+    assert slept == [upcloud.POLL_INTERVAL, upcloud.POLL_INTERVAL], "until the server left maintenance"
     [rules] = mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}/firewall_rule")
     assert rules["json"] == {"firewall_rules": {"firewall_rule": [
         {"direction": "in", "action": "accept", "family": "IPv4", "protocol": "tcp",
@@ -497,6 +503,23 @@ def test_a_vm_joins_a_server_group_attaches_storages_and_gets_its_firewall_rules
          "destination_port_start": "22", "destination_port_end": "22", "comment": "SSH", "position": "1"},
         {"direction": "in", "action": "drop", "position": "2"},
     ]}}
+
+
+def test_a_vm_that_gets_no_firewall_rules_is_deleted_again(vendor, mock_api, monkeypatch):
+    monkeypatch.setattr(upcloud, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(upcloud, "SETUP_TIMEOUT", 2 * upcloud.POLL_INTERVAL)
+    _creatable(mock_api)
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}", json=_server_details(SERVER_A, "db1", "maintenance"), times=2)
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}", json=_server_details(SERVER_A, "db1", "stopped"))
+    mock_api.add("DELETE", f"/1.3/server/{SERVER_A}", status=204)
+    with pytest.raises(DbaError, match=r"'db1' got no firewall rules \(it was still being set up after 10 "
+                                       r"seconds\); it was deleted again"):
+        vendor.create_object("vms", {
+            "name": "db1", "size": "2xCPU-4GB", "location": "de-fra1", "image": TEMPLATE, "ssh_keys": [SSH_KEY],
+            "firewall_rules": [{"direction": "in", "protocol": "tcp", "port": "22", "source_ips": ["203.0.113.4/32"]}],
+        })
+    assert not mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}/firewall_rule")
+    assert mock_api.requests_to("DELETE", f"/1.3/server/{SERVER_A}")
 
 
 def test_firewall_rules_take_ranges_and_both_families():
@@ -536,7 +559,7 @@ def test_a_bad_firewall_rule_of_a_vm_is_refused_before_any_request(vendor, mock_
 
 
 def test_server_groups_are_created_listed_changed_and_deleted(mock_api):
-    group = {"uuid": SERVER_GROUP, "title": "shop-test", "anti_affinity_policy": "yes",
+    group = {"uuid": SERVER_GROUP, "title": "shop-test", "anti_affinity": "yes",
              "labels": {"label": _label(dba_project="shop", dba_deployment="dp-1")},
              "servers": {"server": [SERVER_A]}}
     mock_api.add("POST", "/1.3/server-group", json={"server_group": group})
@@ -554,7 +577,7 @@ def test_server_groups_are_created_listed_changed_and_deleted(mock_api):
         instance.close()
 
     [request] = mock_api.requests_to("POST", "/1.3/server-group")
-    assert request["json"] == {"server_group": {"title": "shop-test", "anti_affinity_policy": "yes", "labels": {
+    assert request["json"] == {"server_group": {"title": "shop-test", "anti_affinity": "yes", "labels": {
         "label": [{"key": "dba_deployment", "value": "dp-1"}, {"key": "dba_project", "value": "shop"}]}}}
     assert created == listed
     assert listed["id"] == SERVER_GROUP and listed["object_type"] == "placement_groups"

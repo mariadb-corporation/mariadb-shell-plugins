@@ -1185,7 +1185,11 @@ class Vendor:
         return self.delete_found(object_type, self.find_object(object_type, object_name))
 
     def delete_found(self, object_type: str, obj: dict) -> dict:
-        """Deletes an object :meth:`find_object` found. See :meth:`delete_object`."""
+        """Deletes an object :meth:`find_object` found. See :meth:`delete_object`.
+
+        ``obj`` may be out of date - listed before other objects were
+        deleted - so a ``_delete_<type>`` reads again what it acts on, such
+        as what the object is attached to."""
         return {"deleted": obj, "result": self._operation("delete", object_type)(obj)}
 
     def update_object(self, object_type: str, object_name: str, settings) -> dict:

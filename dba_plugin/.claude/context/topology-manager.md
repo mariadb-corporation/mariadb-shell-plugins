@@ -144,8 +144,8 @@ files, commits or PRs.
     asked; `access` raises `NotOffered` until node access exists.
   - Known gaps: a VM's own `firewall_rules` (UpCloud) are set at create and
     never compared or updated, so new `ssh_sources` do not reach UpCloud
-    nodes, and a failed rules PUT after the server create leaves a node
-    without rules that later deploys skip; Hetzner allows at most 10 servers
+    nodes (a server that cannot get its rules at create is deleted again, so
+    none runs without them); Hetzner allows at most 10 servers
     in a spread placement group and the provider puts all spread nodes into
     one.
   - Lock gaps: two first deploys of one target racing before either has a
@@ -173,8 +173,8 @@ files, commits or PRs.
 
 ## Next steps
 
-1. A live run of deploy and delete on Hetzner and UpCloud (ask the user
-   first: it creates billed VMs), checking the unverified UpCloud shapes.
+1. A live run with a data volume (ask the user first: billed): delete
+   keeping it, the next deploy taking it again, UpCloud's attach at create.
 2. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
    commands and file copy are in `mariadb-shell`.
 3. Move the vendor tools onto the policy (item 4), and the package
