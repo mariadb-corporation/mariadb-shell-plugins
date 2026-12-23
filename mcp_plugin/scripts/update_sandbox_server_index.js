@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // cSpell:ignore mariadbd sandboxed glibc mkdtemp
 //
-// Fills in lib/sandbox_server_versions.json from GitHub Actions runs of the
+// Fills in dba_plugin/dba_core/lib/sandbox_server_versions.json from GitHub Actions runs of the
 // mariadb-shell repo's Sandbox Server workflow (sandbox-server.yml), instead
 // of copying SHA-256 sums by hand off a release page that may not exist yet.
 //
@@ -35,7 +35,7 @@ const REPO = "mariadb-corporation/mariadb-shell";
 const WORKFLOW = "sandbox-server.yml";
 const VERSION_FILE_BRANCH = "release/candidate";
 const SUPPORTED_INDEX_VERSION = 1;
-const INDEX_PATH = path.join(__dirname, "..", "lib", "sandbox_server_versions.json");
+const INDEX_PATH = path.join(__dirname, "..", "..", "dba_plugin", "dba_core", "lib", "sandbox_server_versions.json");
 
 // Each artifact is a per-platform tarball a few hundred MB in size; a slow
 // or wedged connection to GitHub's blob storage otherwise hangs the script

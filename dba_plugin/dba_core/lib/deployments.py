@@ -46,6 +46,7 @@ from datetime import datetime, timedelta, timezone
 
 from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
+from dba_plugin.dba_core.lib import server_packages
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.policy import Caller
@@ -74,6 +75,23 @@ def download_key_registered() -> bool:
     """Whether a commercial download key is registered. None can be yet: the
     key and the commercial packages come in a later phase."""
     return False
+
+
+def published_server_versions(latest: bool = False):
+    """The releases server packages are published for on Linux nodes of both
+    architectures, oldest first; with ``latest`` one per series. None where
+    the shipped index cannot be read, so that a broken plugin install is not
+    reported as a bad version."""
+    try:
+        return server_packages.published_versions(server_packages.LINUX_PLATFORMS, latest=latest)
+    except DbaError:
+        return None
+
+
+def _validate(document: dict) -> list:
+    """The findings on a document, as the tools report them."""
+    return validation.validate(document, download_key=download_key_registered(),
+                               published=published_server_versions())
 
 
 def _whole(value, name: str, least: int = 1, most: int | None = None) -> int:
@@ -105,7 +123,7 @@ def _record(document: dict, records: dict, target: str) -> dict | None:
 
 
 def _topology_answer(path: str, document: dict, records: dict) -> dict:
-    findings = validation.validate(document, download_key=download_key_registered())
+    findings = _validate(document)
     targets = {}
     for name in _targets(document):
         revision = doc_lib.design_revision(document, name)
@@ -138,7 +156,8 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
         raise DbaError(f"`detail` is one of {quoted(DETAILS_TOPOLOGY)}.")
     policy_lib.check_call(policy, caller, "dba.get_topology", policy_lib.CLASS_READ)
     if detail == "options":
-        return options_lib.options(download_key_registered())
+        return options_lib.options(download_key_registered(),
+                                   {cat.PACKAGES_COMMUNITY: published_server_versions(latest=True) or []})
     if topology_path is None:
         raise DbaError("Name the topology file with `topology_path`, or ask for `detail: \"options\"`.")
     path = doc_lib.resolve_path(topology_path)
@@ -161,12 +180,20 @@ def _new_document(topology_path, name, kind, nodes, version) -> tuple:
     if kind not in cat.KINDS:
         raise DbaError(f"`kind` is one of {quoted(cat.KINDS)}.")
     nodes = _whole(DEFAULT_NODES if nodes is None else nodes, "nodes")
-    if not isinstance(version, str) or not version:
-        raise DbaError("`version` must name the server series, such as `11.8`.")
+    if version is None:
+        version = server_packages.newest_series()
+        if version is None:
+            raise DbaError("This version of the plugin publishes no MariaDB server packages for Linux. "
+                           "Name the server series with `version`, such as `11.8`.")
+    document = doc_lib.new_document(name, version, kind, nodes)
+    # The version's rules are validation's: a malformed or unpublished one is refused with its finding.
+    for finding in _validate(document):
+        if finding["severity"] == validation.ERROR and finding["path"] == validation.pointer("design", "sets", doc_lib.FIRST_SET, "version"):
+            raise DbaError(f"{finding['message']} Nothing was written.")
     path = doc_lib.creation_path(topology_path, name)
     if os.path.exists(path):
         raise DbaError(f"{path} exists already. Read it with dba.get_topology, or choose another name.")
-    return path, doc_lib.new_document(name, version, kind, nodes)
+    return path, document
 
 
 def _refuse_set_while_deployed(before: dict, after: dict, deployed: set) -> None:
@@ -219,7 +246,8 @@ def edit_topology(action: str, topology_path, *, name=None, kind=None, nodes=Non
         name (str): ``create``: the topology's name.
         kind (str): ``create``: the set's kind, galera by default.
         nodes (int): ``create``: the number of database nodes, 3 by default.
-        version (str): ``create``: the server series, such as 11.8.
+        version (str): ``create``: the server series, such as 11.8, or an
+            exact version; the newest series published for Linux if None.
         edits (list): ``edit``: the edits, applied in order, all or nothing.
         document (dict): ``set``: the whole document.
         base_hash (str): ``edit`` and ``set``: the hash the change was made
@@ -456,7 +484,7 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     the provider's :class:`Plan` - None where something blocks it."""
     document, target = deployment.document, deployment.target
     revision = doc_lib.design_revision(document, target)
-    findings = validation.validate(document, download_key=download_key_registered())
+    findings = _validate(document)
     blocked = [{"what": "validation", "path": f["path"], "message": f["message"]}
                for f in validation.blocking(findings, target)]
     lock = None if ignore_lock or deployment.deployment_id is None else store.get_lock(deployment.deployment_id)

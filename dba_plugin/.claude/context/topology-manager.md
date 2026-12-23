@@ -181,14 +181,34 @@ files, commits or PRs.
     record get different ids and different locks; a renewal
     (`update_lock`) reads, checks its token and writes, so a takeover
     between the two is overwritten.
-- `download_key_registered()` is False until the commercial key exists;
-  `create` needs `version` until the package downloaders move out of
-  `mcp_plugin` (contract section 11, item 8).
+- **Server packages** (`lib/server_packages.py`, contract section 11 item
+  8): the downloader and its index (`lib/sandbox_server_versions.json`,
+  written by `tools/update_version`) live here; `mcp_plugin`'s sandbox tools
+  reach them through the thin `mcp_plugin/lib/sandbox_servers.py` (ToolError,
+  `log_event`, refusal without the dba plugin). Functions take platform keys
+  (`LINUX_PLATFORMS` for nodes: a release counts only with packages for both
+  architectures): `published_versions`, `newest_series`, `fetch_package`
+  (download, check, keep under `<server_root>/packages/<key>/`, re-checked on
+  reuse; no caller until the engine). The PATH and installed copies are the
+  sandbox's (`resolve`), never a node's.
+  - `create` without `version` writes `newest_series()`; any version is then
+    judged by validation alone (`_new_document` refuses on the set's
+    `/version` error finding).
+  - `validate(published=)` takes the published releases as data (read once
+    per answer by `deployments.published_server_versions`, None when the
+    index cannot be read). The index keeps only the latest patch per series,
+    so a series gone is a `not_published` error, an exact pin the index moved
+    past only a warning: a deployment pinned to it must stay deployable.
+  - The options list the releases under `package_sources.<source>.versions`.
+  - The REST Daemon installer stays in `mcp_plugin` until phase 6: it runs
+    the daemon's install script on the user's machine, not what a node needs.
+- `download_key_registered()` is False until the commercial key exists.
 
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
   `options.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
+  `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
   `lib/provider.py`; `lib/access/base.py`, `fake.py`.
 - `tests/unit/test_topology.py` (file and validation),
@@ -200,21 +220,26 @@ files, commits or PRs.
   real `Vendor` keeping objects in memory, supporting what each test asks;
   `FakeTask`, `shop()`, `ssh_key()`. `tests/fixtures.py` `task_ended`.
   `tests/unit/test_access.py` (the base's checks, `FakeAccess`).
+  `tests/unit/test_server_packages.py` (index, install, resolve, the Linux
+  functions; stub index and download, no network). The real download is
+  `mcp_plugin`'s e2e `test_a_sandbox_really_runs_a_downloaded_server`
+  (`run_tests.py --e2e`).
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Next steps
 
-1. Move the package downloaders out of `mcp_plugin` (item 8), then let
-   `create` default to the newest series.
-2. A single status builder shared with the engine, and
+1. A single status builder shared with the engine, and
    `download_key_registered` beside `api_keys`.
-3. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
+2. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
-4. The provider's and the lock's known gaps above. When the engine lands,
+3. The provider's and the lock's known gaps above. When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
    `_require_provisioned`.
+4. With the engine: install a set's server from `fetch_package` (the
+   node's architecture follows from its size), and move the REST Daemon's
+   download next to it in phase 6.
 5. Open points: contract section 12; the three proposals of section 10
    (engine SQL through the node's client with `--xml`, the lock, TLS) await
    review.

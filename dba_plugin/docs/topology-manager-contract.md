@@ -204,6 +204,7 @@ planned or deployed.
 | `ssh_key` | A value that is no public key; no key at all with a cloud target | error |
 | `ssh_open` | `ssh_sources` contains `0.0.0.0/0` or `::/0` | warning |
 | `not_available` | A component or kind this version cannot deploy yet (section 11) | warning |
+| `not_published` | A set's `version` names a series with no server package published for Linux on both architectures in the plugin's index; an exact version whose series is published at a later release only | error; warning for the exact version |
 
 `target_incomplete` and `target_setting` block only their own target; the
 other targets stay deployable. Findings that hold for some targets only
@@ -927,7 +928,7 @@ the tests:
 8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
    can use them (A 2).
 
-Built so far: items 1, 3, 4 and 5; of item 2 `NodeAccess` and
+Built so far: items 1, 3, 4, 5 and 8; of item 2 `NodeAccess` and
 `FakeAccess`; and items 6 and 7 on a target whose nodes the provisioner creates
 (Hetzner and UpCloud):
 
@@ -955,12 +956,23 @@ Built so far: items 1, 3, 4 and 5; of item 2 `NodeAccess` and
   the calls a test scripted, in order; a call not scripted fails the test,
   also where the code under test caught the error. `NodeProvider.access`
   refuses until `SshAccess` exists.
+- The server downloader and its index moved from `mcp_plugin` to
+  `dba_core/lib/server_packages.py`; the sandbox tools call it there. It
+  answers for any platform key, not only this machine's: `create` writes the
+  newest series published for Linux on both architectures when it is given
+  no `version`, validation reports a series with no Linux package as
+  `not_published` (an error) and an exact version the index has moved past
+  as a warning, so a deployment pinned to it stays deployable, the options list the published releases under
+  `package_sources.community.versions`, and `fetch_package` downloads,
+  checks and keeps a node's package on the user's machine for the engine to
+  copy. The REST Daemon installer stays in `mcp_plugin` until phase 6: it
+  installs on the user's machine with the daemon's install script, which is
+  not what a node needs.
 
 Not yet: the other actions, the logs and the set states (the engine);
 finding or listing deployments at a vendor by label; container targets. No
 commercial download key can be registered yet, so `download_key` is
-`false`, and `create` needs `version` until the package downloaders of
-item 8 give the newest series.
+`false`.
 
 Not in phase 2: the container vendor (phase 3), anything that configures a
 server (phases 3 to 5), REST Daemon and nginx (6), the commercial

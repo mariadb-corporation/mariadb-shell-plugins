@@ -374,7 +374,8 @@ def edit_topology(
         name (str): create: the topology's name.
         kind (str): create: the set's kind, galera (the default) or async.
         nodes (int): create: the number of database nodes, 3 by default.
-        version (str): create: the server series, such as 11.8.
+        version (str): create: the server series, such as 11.8, or an
+            exact version; the newest series published for Linux by default.
         edits (list): edit: the edits; dba.get.topology's options list them.
         document (dict): set: the whole document.
         base_hash (str): edit and set: the hash the change was made

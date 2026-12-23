@@ -8,8 +8,13 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 ## Architecture / key decisions
 
 - **`sandbox.deploy` can be asked for a server VERSION** (`server_version`), and
-  `sandbox.list_available_versions` says what is on offer. All of it lives in
-  `lib/sandbox_servers.py`; the sandbox tools only call `resolve()` and format the answer.
+  `sandbox.list_available_versions` says what is on offer. All of it lives in the dba
+  plugin's `dba_plugin/dba_core/lib/server_packages.py`, which the topology manager reads
+  too (see `dba_plugin/.claude/context/topology-manager.md`); `lib/sandbox_servers.py` is
+  the sandbox tools' thin side of it (DbaError -> ToolError with the same message, log
+  lines through `general.log_event`, a refusal naming the dba plugin when it is not
+  installed, the `SOURCE_*` names so the tools register without it). The sandbox tools
+  only call `resolve()` and format the answer.
   - **Three places, searched in this order, and the order IS the design**: the PATH (a
     machine that already satisfies the request downloads nothing), then
     `<root>/<version>/` (one directory per version, the version as its name), then the
@@ -22,7 +27,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
     question is whether it satisfies the request. A machine with 11.8.9 installed must not
     fetch 11.8.10 because a client said `11`. Installed copies and the index DO take the
     newest match.
-  - **The index is a static file** (`lib/sandbox_server_versions.json`), not fetched at run
+  - **The index is a static file** (`dba_plugin/dba_core/lib/sandbox_server_versions.json`), not fetched at run
     time: what a plugin version can install is then reproducible and reviewable in a diff,
     and a lookup costs no network. Publishing a new server version means shipping a plugin.
   - **Every package's SHA-256 is pinned there and checked as the body streams past.** This
@@ -40,7 +45,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   - **Staged beside the target, swapped in only once complete and checked**, same shape as
     the migrator's download, including the put-the-old-copy-back on a failed swap.
   - **Install root is NOT `get_data_home()` on Windows.** XDG is a Unix convention;
-    `get_sandbox_server_root()` returns `%LOCALAPPDATA%\Programs\mariadb-sandbox-server`
+    `server_packages.server_root()` returns `%LOCALAPPDATA%\Programs\mariadb-sandbox-server`
     there, `~/.local/share/mariadb-sandbox-server` elsewhere. Verified live on Windows.
   - **`xattr -cr` on macOS only**, best-effort: without it Gatekeeper refuses a binary that
     arrived over the network, with an error naming none of this. A failure is logged with
@@ -101,33 +106,21 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 
 ## Files that matter
 
-- lib/sandbox_servers.py -> EVERYTHING about getting a server of a requested version:
-  `load_index`/`index_path`/`SUPPORTED_INDEX_VERSION`, `platform_key`/`require_platform_key`,
-  `available_versions`, `_matching_series`/`_series_versions`/`_series_text`/`_package_of`/
-  `_sort_key`, `parse_version`/`matches`/`_VERSION_PATTERN`, `find_server_binary`/
-  `installed_versions`/`path_server_version`, `_download_package`/`_extract_package`/
-  `clear_quarantine_flags`, `install`, `resolve`, `ResolvedServer` +
-  `SOURCE_PATH`/`SOURCE_INSTALLED`/`SOURCE_DOWNLOADED`, `WORK_PREFIX`, `DOWNLOAD_TIMEOUT`.
-  Raises `ToolError` (through `tool_registrar.tool_error`, as every MCP-only module does).
-  **100% covered — keep it that way.**
+- lib/sandbox_servers.py -> the adapter over `dba_plugin/dba_core/lib/server_packages.py`
+  (`available_versions`, `resolve`, `_packages()`, `_as_tool_errors()`, `SOURCE_*`).
+  The library, its index (`sandbox_server_versions.json`: `sandboxServerIndexVersion` 1,
+  `serverVersions[]` of `{major, minor, latestPatch, patches[{"<patch>": [{os, url,
+  sha256sum}]}]}`, flattened once in `_series_versions`) and their stubbed tests
+  (`dba_plugin/dba_core/tests/unit/test_server_packages.py`) are the dba plugin's. **The
+  checksums track the published assets** — if the release is re-cut they go stale and the
+  e2e test is what says so.
 
-- lib/sandbox_server_versions.json -> the published index: `sandboxServerIndexVersion` 1,
-  then `serverVersions[]` of `{major, minor, latestPatch, patches[{"<patch>": [{os, url,
-  sha256sum}]}]}`. The nesting is awkward on purpose (diff-friendly as releases are added)
-  and is flattened once, in `_series_versions`. **The checksums track the published
-  assets** — if the release is re-cut they go stale and the e2e test is what says so.
-
-- tests/unit/test_sandbox_servers.py -> the 103 tests for the above. NO network: `urlopen`
-  is stubbed with a locally built `.tar.gz` and `load_index` with an index whose checksums
-  are of it (`_stub_index`/`_stub_download`/`_package_bytes`/`_FakeResponse`). The
-  `server_root` fixture patches BOTH `get_sandbox_server_root` and `get_sandbox_server_path`
-  — patching one leaves the other answering out of the real home. `FAKE_VERSION` is
-  `10.6.1`, deliberately not a version the shipped index carries. Weighted to the failure
-  paths: bad checksum, no server in the package, an entry escaping the target, a failed
-  download keeping the installed copy, a failed SWAP putting it back. The deploy-message
-  tests drive the tool IN-PROCESS through a `_ToolRecorder` + `asyncio.run` rather than
-  paying for three real server starts to read a string back. One `e2e` test really
-  downloads and really deploys.
+- tests/unit/test_sandbox_servers.py -> the adapter (error conversion, the log, the
+  refusal without the dba plugin) and the tools: the deploy-message tests drive the tool
+  IN-PROCESS through a `ToolRecorder` + `asyncio.run` rather than paying for three real
+  server starts to read a string back. One `e2e` test really downloads and really deploys
+  (`run_tests.py --e2e`); it patches `server_packages.server_root` so the developer's home
+  is left alone.
 
 ## Gotchas / things not to repeat
 
