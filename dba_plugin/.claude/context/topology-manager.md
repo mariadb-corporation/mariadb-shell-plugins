@@ -118,10 +118,26 @@ files, commits or PRs.
     (`_renewing`, once a minute), lock released in `finally`; the task kind
     is `<action>_deployment`, claimed on `("deployments", id)`.
 - **Lock** (`Store.get/take/update/release_lock`, contract 10.2): the file
-  store keeps `locks/<id>.lock` next to its records, created `O_EXCL`,
-  `token`-owned, 15 minutes, `break_lock` takes it over. It locks this
-  machine only; the node lock comes with node access. `FileStore` writes are
-  serialised in-process (`_guard`).
+  store keeps `locks/<id>.lock` next to its records, `token`-owned, 15
+  minutes, `break_lock` takes it over. It locks this machine only, also
+  between shell processes: `_create_exclusively` writes the lock aside and
+  hard-links it into place (never seen half written), and an expired or
+  broken lock is `os.rename`d aside and replaced only if the moved file is
+  the one that was read. `FileStore` writes are serialised in-process
+  (`_guard`). The node lock (10.2: `put_file(exclusive=True)`, takeover by
+  renaming aside with `mv -T`) comes with `SshAccess`.
+- **Node access** (`lib/access/`, contract 9.1): `base.NodeAccess`'s public
+  methods check their arguments for every implementation (argv a list of
+  strings, absolute paths, owner `user[:group]` by name or number, bytes,
+  positive timeouts, a status in `COMPONENT_STATES`) and call `_run`,
+  `_put_file`, ...; what is not in `capabilities` raises `NotOffered`.
+  `Result` (a failed command is a result), `NodeUnreachable`, `NodeTimeout`,
+  `FileExists`. `fake.FakeAccess`: `expect(...)` scripts calls in order
+  (only the named arguments compared, values or predicates; answers as
+  `Result`, exit code, stdout, or a callable), `stub(...)` standing answers
+  for polling, `assert_done()` also reports unexpected calls the code under
+  test swallowed; one `FakeAccess` per node. `NodeProvider.access` refuses
+  until `SshAccess`.
 - **Provisioner** (`lib/provider.py`, contract 9.2): one `NodeProvider`
   over the vendor contract; capabilities (`firewalls`, `host_spreading`,
   `volumes`, `ssh_key_store`) are read from the types a vendor creates and
@@ -154,8 +170,9 @@ files, commits or PRs.
     `/dev/disk/by-id/scsi-0HC_Volume_<volume id>`, UpCloud the storage's
     serial under `/dev/disk/by-id/`), never by name.
   - Lock gaps: two first deploys of one target racing before either has a
-    record get different ids and different locks; taking over an expired
-    lock is not atomic between processes.
+    record get different ids and different locks; a renewal
+    (`update_lock`) reads, checks its token and writes, so a takeover
+    between the two is overwritten.
 - `download_key_registered()` is False until the commercial key exists;
   `create` needs `version` until the package downloaders move out of
   `mcp_plugin` (contract section 11, item 8).
@@ -165,7 +182,7 @@ files, commits or PRs.
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
   `options.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
-  `lib/provider.py`.
+  `lib/provider.py`; `lib/access/base.py`, `fake.py`.
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
   five functions; the `files` fixture is a store in the test's own folder),
@@ -174,17 +191,19 @@ files, commits or PRs.
   `shared_vendor` to the fake). `tests/fake_cloud.py`: `fake_vendor(...)`, a
   real `Vendor` keeping objects in memory, supporting what each test asks;
   `FakeTask`, `shop()`, `ssh_key()`. `tests/fixtures.py` `task_ended`.
+  `tests/unit/test_access.py` (the base's checks, `FakeAccess`).
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Next steps
 
-1. `NodeAccess` with `FakeAccess` (item 2); `SshAccess` once libssh remote
-   commands and file copy are in `mariadb-shell`.
-2. Move the vendor tools onto the policy (item 4), and the package
+1. Move the vendor tools onto the policy (item 4), and the package
    downloaders out of `mcp_plugin` (item 8), then let `create` default to the
    newest series.
-3. A single status builder shared with the engine, and
+2. A single status builder shared with the engine, and
    `download_key_registered` beside `api_keys`.
+3. `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
+   are in `mariadb-shell`; then the node lock of contract 10.2. A helper
+   mapping node names to `FakeAccess` comes with the first engine test.
 4. The provider's and the lock's known gaps above. When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and

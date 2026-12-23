@@ -54,6 +54,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
+from dba_plugin.dba_core.lib.access.base import NodeAccess
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -398,14 +399,16 @@ class NodeProvider:
             labels=labels,
         )
 
-    def access(self, node: Node):
-        """Node access to a node. Comes with ``SshAccess`` (contract section 11, item 2).
+    def access(self, node: Node) -> NodeAccess:
+        """Node access to a node, as the admin user (:data:`ADMIN_USER`).
+        Comes with ``SshAccess`` (contract section 11, item 2), once the
+        shell runs commands and copies files over SSH.
 
         Raises:
             NotOffered: Always, in this version.
         """
-        raise NotOffered(f"Reaching the node `{node['name']}` is not available in this version yet: node "
-                         "access comes with the topology engine.")
+        raise NotOffered(f"Reaching the node `{node['name']}` is not available in this version yet: it "
+                         "needs commands and file copy over SSH in the shell.")
 
     # --- The plan -----------------------------------------------------------------------
 

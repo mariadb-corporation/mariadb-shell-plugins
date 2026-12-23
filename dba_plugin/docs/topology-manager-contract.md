@@ -584,9 +584,11 @@ class NodeAccess:
             env: dict | None = None, timeout: float | None = None,
             component: str | None = None, as_root: bool = False) -> Result: ...
     def run_offline(self, component: str, argv: list[str], *,
-                    timeout: float | None = None) -> Result: ...
+                    stdin: bytes | None = None, env: dict | None = None,
+                    timeout: float | None = None, as_root: bool = False) -> Result: ...
     def put_file(self, path: str, data: bytes, *, mode: int = 0o600,
-                 owner: str | None = None, component: str | None = None) -> None: ...
+                 owner: str | None = None, component: str | None = None,
+                 exclusive: bool = False) -> None: ...   # exclusive: FileExists if it is there
     def get_file(self, path: str, *, component: str | None = None) -> bytes: ...
     def service(self, component: str, action: str) -> str: ...   # start, stop, restart, kill, status
     def logs(self, component: str, *, lines: int = 200) -> str: ...
@@ -602,8 +604,16 @@ class NodeAccess:
   be run at all, so the engine can tell "the node is gone" from "the
   command failed".
 - `service(component, "status")` answers a component state of section 6.1.
+- `put_file(..., exclusive=True)` creates a file only where there is none
+  (SFTP's create-exclusive), so two callers cannot both take a lock; it
+  raises `FileExists` otherwise.
+- The checks of what a call is given live in `NodeAccess` itself, so every
+  implementation gets them; what an implementation does not list in
+  `capabilities` raises `NotOffered`.
 - `FakeAccess` is scripted: a test lists the calls it expects with their
-  answers, and a call that was not expected fails the test.
+  answers, and a call that was not expected fails the test. Standing
+  answers (`stub`) serve what the engine polls; a test probing several
+  nodes gives each its own `FakeAccess`.
 
 ### 9.2 Provisioner
 
@@ -825,9 +835,16 @@ Proposal: a lock file on one node of the deployment, with an expiry.
   answers, in this order of groups: the group hosting `monitoring`, then
   the groups of the first set. On containers it is a file in the store,
   since a container deployment belongs to one machine.
-- **How.** Created with exclusive-create semantics, so two callers cannot
-  both succeed. It holds `{"holder", "kind", "action", "task_id",
-  "started", "expires"}`; `holder` is the user and machine name.
+- **How.** Created with `put_file(..., exclusive=True)`, so two callers
+  cannot both succeed; released by its holder with `run(["rm", ...])`. An
+  expired lock is not removed to be taken over, since a second caller's
+  `rm` would remove the first one's new lock: it is renamed aside with
+  `run(["mv", "-T", ...])` to a name of the caller's own, which only one
+  caller can do, and the caller that did checks that what it moved is the
+  expired lock it read before it creates its own. A renewal reads the lock
+  first and writes it only while it still names this task. It holds
+  `{"holder", "kind", "action", "task_id", "started", "expires"}`;
+  `holder` is the user and machine name.
 - **Expiry.** 15 minutes, renewed by the task at every stage. An expired
   lock is taken over and the takeover is written to the history. This is
   what recovers from a shell that was closed mid-operation (A 13, risk 10).
@@ -901,9 +918,10 @@ the tests:
 8. The package downloaders moved out of `mcp_plugin` to where `dba_plugin`
    can use them (A 2).
 
-Built so far: items 1, 3 and 5; the policy of item 4, which the five tools
-call and the vendor tools do not yet; and items 6 and 7 on a target whose
-nodes the provisioner creates (Hetzner and UpCloud):
+Built so far: items 1, 3 and 5; of item 2 `NodeAccess` and `FakeAccess`;
+the policy of item 4, which the five tools call and the vendor tools do not
+yet; and items 6 and 7 on a target whose nodes the provisioner creates
+(Hetzner and UpCloud):
 
 - `NodeProvider` with the vendor additions it needs (Hetzner placement
   groups and firewall rule updates, UpCloud server groups, a VM's own
@@ -922,6 +940,13 @@ nodes the provisioner creates (Hetzner and UpCloud):
   of objects the target's labels carry already, so kept volumes are reused.
 - The lock is the store's (section 9.4), so it locks out this machine's
   operations; the lock on a node of section 10.2 comes with node access.
+- `NodeAccess` (`access/base.py`) checks what every implementation is given
+  (a command is a list of strings, paths are absolute, a status is a
+  component state) and refuses what an implementation does not list in its
+  `capabilities` with `NotOffered`. `FakeAccess` (`access/fake.py`) answers
+  the calls a test scripted, in order; a call not scripted fails the test,
+  also where the code under test caught the error. `NodeProvider.access`
+  refuses until `SshAccess` exists.
 
 Not yet: the other actions, the logs and the set states (the engine);
 finding or listing deployments at a vendor by label; container targets. No
