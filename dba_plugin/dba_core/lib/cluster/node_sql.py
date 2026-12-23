@@ -1562,6 +1562,22 @@ def failed_member(node: str, failure: Exception, *, component: str = cat.MARIADB
     return _entry(node, component, READER, UNKNOWN, str(failure))
 
 
+def stopped_member(node: str, state: str, *, component: str = cat.MARIADB) -> MemberReading:
+    """The reading of a member whose server's service does not run - a
+    component state of contract 6.1 other than ``running`` - read without
+    asking the server: ``offline``, or ``unknown`` where its state is.
+
+    Args:
+        node (str): The node's name.
+        state (str): The component's state.
+        component (str): The component the member is.
+    """
+    if state == "unknown":
+        return MemberReading(_entry(node, component, READER, UNKNOWN, "Its server's state could not be read."))
+    detail = "Its server is not set up." if state == "missing" else f"Its server is {state}."
+    return MemberReading(_entry(node, component, READER, OFFLINE, detail))
+
+
 _MEMBER_SELECT = "SELECT @@global.version AS version, @@global.read_only AS read_only"
 
 
