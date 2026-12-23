@@ -66,6 +66,8 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.general import DbaError, is_int
+# operator: pkg/sql/sql.go parseBool
+from dba_plugin.dba_core.lib.settings_fields import as_bool, as_int  # noqa: F401 (also the engine's)
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 # --- The client -------------------------------------------------------------------------
@@ -421,28 +423,6 @@ def parse(stdout: bytes) -> list:
 
 # --- Values -----------------------------------------------------------------------------
 
-# operator: pkg/sql/sql.go parseBool
-def as_bool(value) -> Optional[bool]:
-    """A server's yes/no value (``ON``, ``Yes``, ``1``, ...) as a bool; None
-    for NULL, an empty value or anything else."""
-    if value is None:
-        return None
-    text = str(value).strip().lower()
-    if text in ("yes", "on", "true", "1"):
-        return True
-    if text in ("no", "off", "false", "0"):
-        return False
-    return None
-
-
-def as_int(value) -> Optional[int]:
-    """A server's number as an int; None for NULL, an empty value or no number."""
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
 def _onoff(value) -> str:
     if isinstance(value, bool):
         return "ON" if value else "OFF"
@@ -460,7 +440,18 @@ def _show(access, what: str, names, like: Optional[str], kwargs) -> dict:
         statement += f" WHERE Variable_name IN ({', '.join(literal(n) for n in names)})"
     elif like is not None:
         statement += f" LIKE {literal(like)}"
-    return {row["Variable_name"].lower(): row["Value"] for row in query(access, statement, **kwargs)}
+    return _by_name(query(access, statement, **kwargs))
+
+
+def _by_name(rows: list) -> dict:
+    """``SHOW ... VARIABLES``/``STATUS`` rows as lower-case name to value."""
+    return {row["Variable_name"].lower(): row["Value"] for row in rows}
+
+
+def _value(sets: list, index: int, name: str) -> Optional[str]:
+    """A value of the first row of the result set at ``index``; None without one."""
+    row = sets[index].first() if len(sets) > index else None
+    return row.get(name) if row else None
 
 
 def global_variables(access, names=None, *, like: Optional[str] = None, **kwargs) -> dict:
@@ -607,6 +598,7 @@ def semi_sync_master_clients(access, **kwargs) -> Optional[int]:
 _GTID_VARIABLES = ("gtid_current_pos", "gtid_binlog_pos", "gtid_binlog_state", "gtid_slave_pos",
                    "gtid_domain_id", "gtid_strict_mode")
 _GTID_SELECT = "SELECT " + ", ".join(f"@@global.{v} AS {v}" for v in _GTID_VARIABLES)
+_CURRENT_POS = "SELECT @@global.gtid_current_pos AS gtid_current_pos"
 
 
 def _gtid_positions(row: dict) -> dict:
@@ -835,13 +827,9 @@ def replica_status(access, connection: str = "", **kwargs) -> Optional[ReplicaSt
         one (no rows). A named connection that does not exist raises
         :class:`SqlError` 1617.
     """
-    sets = execute(access, [f"SHOW REPLICA{_connection(connection)} STATUS",
-                            "SELECT @@global.gtid_current_pos AS gtid_current_pos"], **kwargs)
+    sets = execute(access, [f"SHOW REPLICA{_connection(connection)} STATUS", _CURRENT_POS], **kwargs)
     row = sets[0].first() if sets else None
-    if row is None:
-        return None
-    pos = sets[1].first()["gtid_current_pos"] if len(sets) > 1 and sets[1].rows else None
-    return replica_status_of(row, pos)
+    return replica_status_of(row, _value(sets, 1, "gtid_current_pos")) if row else None
 
 
 def all_replicas_status(access, **kwargs) -> list:
@@ -854,9 +842,8 @@ def all_replicas_status(access, **kwargs) -> list:
     Returns:
         A list of :class:`ReplicaStatus`, empty where there is no connection.
     """
-    sets = execute(access, ["SHOW ALL REPLICAS STATUS", "SELECT @@global.gtid_current_pos AS gtid_current_pos"],
-                   **kwargs)
-    pos = sets[1].first()["gtid_current_pos"] if len(sets) > 1 and sets[1].rows else None
+    sets = execute(access, ["SHOW ALL REPLICAS STATUS", _CURRENT_POS], **kwargs)
+    pos = _value(sets, 1, "gtid_current_pos")
     return [replica_status_of(row, pos) for row in (sets[0].rows if sets else [])]
 
 
@@ -873,7 +860,7 @@ def has_connected_replicas(access, **kwargs) -> bool:
                for row in query(access, "SHOW PROCESSLIST", **kwargs))
 
 
-_USE_GTID = {"current_pos": "current_pos", "slave_pos": "slave_pos", "no": "no"}
+_USE_GTID = ("current_pos", "slave_pos", "no")
 
 
 # operator: pkg/sql/sql.go ChangeMaster buildChangeMasterQuery
@@ -920,7 +907,7 @@ def change_master_statement(host: str, user: str, password: str, *, port: int = 
     if demote:
         options += ["MASTER_USE_GTID = slave_pos", "MASTER_DEMOTE_TO_SLAVE = 1"]
     else:
-        options.append(f"MASTER_USE_GTID = {_USE_GTID[use_gtid]}")
+        options.append(f"MASTER_USE_GTID = {use_gtid}")
     return f"CHANGE MASTER{_connection(connection)} TO " + ", ".join(options)
 
 
@@ -1346,9 +1333,11 @@ class WsrepStatus:
 
 
 _VIEWS = {"primary": "primary", "non-primary": "non_primary", "disconnected": "disconnected"}
-_WSREP_STATUS = "SHOW GLOBAL STATUS LIKE 'wsrep%'"
 _WSREP_INFO = ["SELECT * FROM information_schema.WSREP_MEMBERSHIP ORDER BY `INDEX`",
                "SELECT * FROM information_schema.WSREP_STATUS"]
+# What wsrep_status reads; the wsrep_info plugin's tables come last, so a call without the
+# plugin still has the rest.
+_WSREP = ["SHOW GLOBAL STATUS LIKE 'wsrep%'", "SELECT @@global.wsrep_on AS wsrep_on"] + _WSREP_INFO
 
 
 def wsrep_status_of(variables: dict, wsrep_on=None, membership=None, info=None) -> WsrepStatus:
@@ -1374,10 +1363,6 @@ def wsrep_status_of(variables: dict, wsrep_on=None, membership=None, info=None) 
                        variables=dict(variables))
 
 
-def _status_rows(rows: list) -> dict:
-    return {row["Variable_name"].lower(): row["Value"] for row in rows}
-
-
 # operator: pkg/sql/sql.go GaleraClusterSize GaleraClusterStatus GaleraLocalState
 def wsrep_status(access, *, info: bool = True, **kwargs) -> WsrepStatus:
     """A Galera node's state, with ``wsrep_info``'s tables where the plugin
@@ -1388,22 +1373,27 @@ def wsrep_status(access, *, info: bool = True, **kwargs) -> WsrepStatus:
         info (bool): Also read ``WSREP_MEMBERSHIP`` and ``WSREP_STATUS``.
         **kwargs: ``client``, ``timeout`` as for :func:`execute`.
     """
-    statements = [_WSREP_STATUS, "SELECT @@global.wsrep_on AS wsrep_on"] + (_WSREP_INFO if info else [])
+    return _wsrep_of(_execute_wsrep(access, _WSREP if info else _WSREP[:-len(_WSREP_INFO)], **kwargs))
+
+
+def _execute_wsrep(access, statements: list, **kwargs) -> list:
+    """:func:`execute` for statements ending in :data:`_WSREP`: without the
+    ``wsrep_info`` plugin (error 1109) the call keeps what was read before
+    its tables."""
     try:
-        sets = execute(access, statements, **kwargs)
+        return execute(access, statements, **kwargs)
     except SqlError as e:
-        if e.code != ER_UNKNOWN_TABLE or len(e.result_sets) < 2:
+        read = len(statements) - len(_WSREP_INFO)
+        if not (statements[-len(_WSREP_INFO):] == _WSREP_INFO and e.code == ER_UNKNOWN_TABLE
+                and len(e.result_sets) >= read):
             raise
-        sets = e.result_sets  # no wsrep_info plugin: what was read before it
-    return _wsrep_of(sets)
+        return e.result_sets
 
 
 def _wsrep_of(sets: list) -> WsrepStatus:
-    variables = _status_rows(sets[0].rows) if sets else {}
-    wsrep_on = sets[1].first()["wsrep_on"] if len(sets) > 1 and sets[1].rows else None
-    membership = sets[2].rows if len(sets) > 2 else None
-    info = (sets[3].first() if len(sets) > 3 else None)
-    return wsrep_status_of(variables, wsrep_on, membership, info)
+    """The :class:`WsrepStatus` of the result sets of :data:`_WSREP`."""
+    return wsrep_status_of(_by_name(sets[0].rows) if sets else {}, _value(sets, 1, "wsrep_on"),
+                           sets[2].rows if len(sets) > 2 else None, sets[3].first() if len(sets) > 3 else None)
 
 
 # --- Status readers (contract 6.1) ------------------------------------------------------
@@ -1557,19 +1547,11 @@ def read_member(access, kind: str, *, component: str = cat.MARIADB, client: Clie
         timeout (float): Seconds.
     """
     node = access.node.get("name")
-    statements = [_MEMBER_SELECT, _GTID_SELECT]
-    if kind == cat.KIND_GALERA:
-        statements += [_WSREP_STATUS, "SELECT @@global.wsrep_on AS wsrep_on"] + _WSREP_INFO
-    else:
-        statements += ["SHOW REPLICA STATUS"]
+    galera = kind == cat.KIND_GALERA
+    statements = [_MEMBER_SELECT, _GTID_SELECT] + (_WSREP if galera else ["SHOW REPLICA STATUS"])
     try:
-        try:
-            sets = execute(access, statements, client=client, timeout=timeout)
-        except SqlError as e:
-            if not (kind == cat.KIND_GALERA and e.code == ER_UNKNOWN_TABLE and len(e.result_sets) >= 4):
-                raise
-            sets = e.result_sets
-    except (NodeUnreachable, NodeTimeout, SqlError, DbaError) as e:
+        sets = _execute_wsrep(access, statements, client=client, timeout=timeout)
+    except DbaError as e:  # also NodeUnreachable, NodeTimeout and SqlError
         return MemberReading(failed_member(node, e, component=component), error=e)
     first = sets[0].first() or {}
     found = _VERSION.search(first.get("version") or "")
@@ -1577,7 +1559,7 @@ def read_member(access, kind: str, *, component: str = cat.MARIADB, client: Clie
     gtid = _gtid_positions(sets[1].first() or {}) if len(sets) > 1 else None
     version = found.group(1) if found else None
     current = gtid["current_pos"] if gtid else None
-    if kind == cat.KIND_GALERA:
+    if galera:
         wsrep = _wsrep_of(sets[2:])
         return MemberReading(galera_member(node, wsrep, read_only=read_only, component=component), version,
                              read_only, gtid, wsrep=wsrep)
@@ -1613,10 +1595,6 @@ def arbiter_members(readings: list, arbiters: dict) -> list:
     return entries
 
 
-def _version_key(version: str) -> tuple:
-    return tuple(int(part) for part in version.split("."))
-
-
 def set_reading(readings: list, *, arbiters: Optional[list] = None,
                 failover_candidates: Optional[int] = None) -> dict:
     """A set's entry in :func:`~dba_plugin.dba_core.lib.topology.status.build`'s
@@ -1633,7 +1611,7 @@ def set_reading(readings: list, *, arbiters: Optional[list] = None,
         ``{"version", "members", "failover_candidates"}``; ``version`` is the
         lowest any member runs, None where none was read.
     """
-    versions = sorted((r.version for r in readings if r.version), key=_version_key)
-    return {"version": versions[0] if versions else None,
+    versions = [r.version for r in readings if r.version]
+    return {"version": min(versions, key=lambda v: tuple(map(int, v.split(".")))) if versions else None,
             "members": [r.member for r in readings] + list(arbiters or []),
             "failover_candidates": failover_candidates}
