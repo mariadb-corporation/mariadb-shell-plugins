@@ -815,7 +815,7 @@ class EngineClient:
         """
         if stdin is not None and not self._half_closes():
             # TLS has no half-close: the command reads a file put beside it instead
-            path = f"/tmp/.dba-stdin-{os.urandom(8).hex()}"
+            path = _stdin_path()
             self.put_archive(name, "/tmp", single_file_tar(os.path.basename(path), stdin, 0o600))
             argv, stdin = _reading_file(path, argv), None
         body = {"Cmd": list(argv), "AttachStdin": stdin is not None, "AttachStdout": True, "AttachStderr": True,
@@ -855,7 +855,7 @@ class EngineClient:
             EngineTimeout: It did not end in time; it is removed all the same.
         """
         if stdin is not None and not self._half_closes():
-            path = f"/tmp/.dba-stdin-{os.urandom(8).hex()}"
+            path = _stdin_path()
             body = {**body, "Cmd": _reading_file(path, body["Cmd"])}
         attach_stdin = stdin is not None and self._half_closes()
         body = {**body, "AttachStdin": attach_stdin, "OpenStdin": attach_stdin, "StdinOnce": attach_stdin,
@@ -1025,6 +1025,11 @@ def file_from_tar(archive: bytes) -> Optional[bytes]:
             if member.isfile():
                 return opened.extractfile(member).read()
     return None
+
+
+def _stdin_path() -> str:
+    """Where a command's input is put where the connection cannot carry it."""
+    return f"/tmp/.dba-stdin-{os.urandom(8).hex()}"
 
 
 def _reading_file(path: str, argv: list) -> list:
