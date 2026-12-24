@@ -1069,6 +1069,10 @@ certificate authority.
   owns for the lock, staging and packages. A colleague who can reach the nodes over SSH can therefore
   add a node, which matches "SSH access is the root of trust" (A 13,
   risk 5). It is not stored in the project file or on the user's machine.
+  On a container node, `/etc/mariadb-dba` is the node's TLS volume
+  (`<node>-tls`), kept like its data volume, so a node container made
+  again keeps the authority, its key and its certificate; it is never in
+  the data directory, which state transfers and backups copy.
 - **Certificates** are issued per node, with the node name and its private
   address as names (its public address too, and `localhost` on a
   container), for both server and client use, valid for one year. The

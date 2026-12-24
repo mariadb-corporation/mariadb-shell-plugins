@@ -159,6 +159,12 @@ class Change:
     object_id: Optional[str] = None
 
     @property
+    def keeps_volumes(self) -> bool:
+        """Whether a node this change makes again keeps the files on its
+        volumes (its TLS files among them): not a VM made again."""
+        return False
+
+    @property
     def billed(self) -> bool:
         """Whether the change creates, deletes or grows an object that costs money:
         new rules or labels cost nothing."""

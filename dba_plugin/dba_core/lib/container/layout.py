@@ -36,7 +36,7 @@ the container vendor lists only what the dba plugin made.
 
 # cSpell:ignore MariaDB
 
-from dba_plugin.dba_core.lib.cluster import server
+from dba_plugin.dba_core.lib.cluster import server, tls
 
 # Every object the container vendor creates carries it; the vendor lists
 # nothing else, so no container, volume or network of another program is
@@ -55,6 +55,13 @@ DATA_DIR = server.DATA_DIR
 # container running beside it is given (NodeAccess.run_offline).
 CONFIG_FILES = (server.CONFIG_FILE,)
 DATA_VOLUME_SUFFIX = "-data"
+# Where a node's TLS volume is mounted, in the node container and in its
+# components' (they take the node container's volumes): the deployment's
+# authority and the node's key and certificate, kept outside the data
+# directory, so state transfers and backups never copy them, and kept when
+# the node container is made again.
+TLS_MOUNT = tls.BASE_DIR
+TLS_VOLUME_SUFFIX = "-tls"
 
 # The port each component listens on inside its node, for what the
 # target's ``publish`` maps a host port to. Components not listed are not
@@ -65,6 +72,11 @@ COMPONENT_PORTS = {"mariadb": 3306, "nginx": 443}
 def data_volume(node: str) -> str:
     """The name of a node's data volume."""
     return node + DATA_VOLUME_SUFFIX
+
+
+def tls_volume(node: str) -> str:
+    """The name of a node's TLS volume."""
+    return node + TLS_VOLUME_SUFFIX
 
 
 def component_container(node: str, component) -> str:

@@ -161,7 +161,6 @@ def test_an_async_set_with_tls_gets_an_authority_on_one_node_and_certificates_ev
     assert result["state"] == "ok", result["sets"]
     holders = [n for n in DB if tls.AUTHORITY_KEY in engine.files(n)]
     assert holders == [DB[0]], "the key stays on the first node"
-    assert not any(tls.AUTHORITY_KEY in _component(engine, n) for n in DB), "never in the server's container"
     authority = x509.load_pem_x509_certificate(engine.files(DB[0])[tls.AUTHORITY_CERT]["data"])
     for name in DB:
         node, component = engine.files(name), _component(engine, name)

@@ -36,6 +36,7 @@ publishes server packages of 11.8.10 and 12.3.3 that need no network.
 # cSpell:ignore mysqlsh MariaDB httpx
 
 import collections
+import collections.abc
 import hashlib
 import io
 import itertools
@@ -50,8 +51,38 @@ import pytest
 
 from dba_plugin.dba_core.lib import server_packages
 from dba_plugin.dba_core.lib.container import engine as engine_lib
+from dba_plugin.dba_core.lib.container import layout
 
 FAKE_SOCKET = "/fake/docker.sock"
+
+
+class SharedFiles(collections.abc.MutableMapping):
+    """The files of a container mounting a node's TLS volume, or taking it
+    with ``VolumesFrom``: those under its mount point are the volume's, kept
+    while the volume is, the rest the container's own. (The data volume is
+    modelled by the fakes that read it.)"""
+
+    def __init__(self, source: dict):
+        self.own, self.source = {}, source
+
+    def _of(self, path: str) -> dict:
+        return self.source if path.startswith(layout.TLS_MOUNT + "/") else self.own
+
+    def __getitem__(self, path):
+        return self._of(path)[path]
+
+    def __setitem__(self, path, value):
+        self._of(path)[path] = value
+
+    def __delitem__(self, path):
+        del self._of(path)[path]
+
+    def __iter__(self):
+        yield from self.own
+        yield from (path for path in self.source if path.startswith(layout.TLS_MOUNT + "/"))
+
+    def __len__(self):
+        return sum(1 for _ in self)
 
 
 def frame(stream: int, data: bytes) -> bytes:
@@ -140,6 +171,8 @@ class FakeDocker:
         self.images = {}
         self.containers = {}
         self.volumes = {}
+        # the files of each TLS volume (see SharedFiles), which outlive the containers
+        self.volume_files = {}
         self.networks = {}
         self.execs = {}
         self.exec_stdin = {}
@@ -326,6 +359,12 @@ class FakeDocker:
             "Image": f"sha256:{container_id}", "HostConfig": host_config, "Mounts": mounts,
             "NetworkSettings": {"Networks": networks}, "files": {}, "logs": [],
         }
+        volume = next((m["Name"] for m in mounts if m["Destination"] == layout.TLS_MOUNT), None)
+        source = self._container((host_config.get("VolumesFrom") or [""])[0])
+        if volume is not None:
+            details["files"] = SharedFiles(self.volume_files.setdefault(volume, {}))
+        elif source is not None and isinstance(source["files"], SharedFiles):
+            details["files"] = SharedFiles(source["files"].source)
         self.containers[container_id] = details
         return details
 
@@ -583,6 +622,7 @@ class FakeDocker:
         if any(mount.get("Name") == name for c in self.containers.values() for mount in c["Mounts"]):
             return self._error(409, f"remove {name}: volume is in use")
         del self.volumes[name]
+        self.volume_files.pop(name, None)
         return httpx2.Response(204)
 
     def _create_network(self, request, params, body):

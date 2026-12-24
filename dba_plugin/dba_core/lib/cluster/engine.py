@@ -204,7 +204,8 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         sets (dict): The design's sets, by name.
         nodes (Nodes): The nodes there are.
         planned (list): The nodes the provisioner's plan creates or makes
-            again, each ``{"name", "group", "set", "components"}``.
+            again, each ``{"name", "group", "set", "components",
+            "keeps_volumes"}``: one keeping its volumes keeps its TLS files.
         removed: The names of the nodes the provisioner's plan deletes:
             the sets are planned without them (their ``leave`` is
             :func:`.commands.plan_removal`'s).
@@ -224,7 +225,8 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         new = [n for n in planned if n.get("set") == set_name and cat.MARIADB in (n.get("components") or [])]
         found, skipped = module.plan(set_name, as_dict(spec), nodes, new)
         if tls.enabled(as_dict(spec)):
-            found += tls.plan(set_name, nodes, nodes.members(set_name), new)
+            found += tls.plan(set_name, nodes, nodes.members(set_name),
+                              [n for n in new if not n.get("keeps_volumes")])
         changes += found
         not_applied += skipped
     return changes, not_applied
