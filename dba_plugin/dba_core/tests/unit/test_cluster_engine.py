@@ -29,7 +29,7 @@ from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fake_server import FakeServer
 
 NODE = "shop-local-db-1"
-SPEC = {"kind": "async", "version": "11.8", "options": {"innodb_buffer_pool_size": "64M"}}
+SPEC = {"kind": "async", "version": "11.8", "tls": "off", "options": {"innodb_buffer_pool_size": "64M"}}
 SETS = {"main": SPEC}
 CONFIG = "/etc/my.cnf"
 
@@ -283,3 +283,11 @@ def test_a_single_member_set_states():
     assert status.set_state("async", [{"node": NODE, "role": "reader", "state": "offline"}], 0)[0] == "unavailable"
     two = online + [{"node": "b", "role": "reader", "state": "online"}]
     assert status.set_state("async", two, 0)[:2] == ("no_tolerance", 0)
+
+
+def test_tls_is_said_to_come_later():
+    nodes = FakeNodes([])
+    _, not_applied = engine.plan({"main": {**SPEC, "tls": "on"}}, engine.Nodes([], nodes.access), [
+        {"name": NODE, "group": "db", "set": "main", "components": ["mariadb"]}])
+    assert [(n["what"], n["name"]) for n in not_applied] == [("tls", "main")]
+    assert "asks for TLS `on`, which comes with a later version" in not_applied[0]["message"]

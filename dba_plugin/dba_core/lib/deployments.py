@@ -24,9 +24,12 @@ the MCP tools.
   arguments, the confirmations and the policy, and read the store. On a
   target whose nodes the provisioner creates (:mod:`.provider`) the plan,
   the status of the nodes and the resources are read, and ``deploy`` and the
-  delete run as tasks holding the deployment's lock; what needs the engine -
-  the state of the sets, every other action - is refused as not offered
-  yet, with the message a target that cannot do it will give.
+  delete run as tasks holding the deployment's lock. Where the provisioner
+  reaches the nodes (containers), the engine (:mod:`.cluster.engine`) plans
+  and sets up what runs on them after the provisioner's part, and reads the
+  state of the sets for the status; elsewhere the sets are ``unknown``.
+  Every other action is refused as not offered yet, with the message a
+  target that cannot do it will give.
 
 Every call is checked against the policy (:mod:`.policy`) before any work
 starts. The caller says who asks; ``ask`` puts a question to the user where
@@ -49,6 +52,7 @@ from datetime import datetime, timedelta, timezone
 from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib import server_packages
+from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.policy import Caller
@@ -458,22 +462,60 @@ def _operation(lock) -> dict | None:
             "caller": _lock_caller(lock)}
 
 
-def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_revision) -> dict:
-    """A deployment's status as far as the provisioner reads it: its nodes,
-    with what the design puts on them; the sets and components are
-    ``unknown`` until the engine reads them from the nodes."""
+def _engine_runs(provider) -> bool:
+    """Whether the engine runs on a deployment's nodes: the provisioner
+    reaches them (containers; VMs once SSH access exists)."""
+    try:
+        return provider_lib.CAP_NODE_ACCESS in provider.capabilities()
+    except NotOffered:
+        return False
+
+
+def _set_kinds(deployment: _Deployment, record=None) -> dict:
+    """The deployment's sets, by name: the design's where the file is at
+    hand, else each with the kind the record remembers."""
+    if deployment.document is not None:
+        return deployment.sets()
+    return {name: {"kind": kind} for name, kind in as_dict((record or deployment.record or {}).get("sets")).items()}
+
+
+def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_revision, record=None) -> dict:
+    """A deployment's status: its nodes as the provisioner reads them, with
+    what the design puts on them, and - where the engine runs on them - the
+    sets and components it reads from the nodes; elsewhere those are
+    ``unknown``."""
     document = deployment.document
     file_revision, counts = ((doc_lib.design_revision(document, deployment.target),
                               doc_lib.group_counts(document, deployment.target))
                              if document is not None else (None, None))
+    nodes = provider.nodes()
+    engine = _engine_runs(provider)
+    readings = None
+    if engine:
+        with engine_lib.Nodes(nodes, provider.access) as handles:
+            readings = engine_lib.read(_set_kinds(deployment, record), handles)
     answer = status_lib.build(
         deployment_id=deployment_id, name=deployment.name, vendor=deployment.vendor,
         vendor_name=provider.vendor.display_name, deployed_revision=design_revision, file_revision=file_revision,
-        read_at=store_lib.timestamp(), operation=_operation(lock), nodes=provider.nodes(), group_counts=counts,
-        sets=deployment.sets())
-    for entry in answer["sets"].values():
-        entry["summary"] = ENGINE_SET_SUMMARY
+        read_at=store_lib.timestamp(), operation=_operation(lock), nodes=nodes, group_counts=counts,
+        sets=deployment.sets(), readings=readings)
+    for name, entry in answer["sets"].items():
+        if not engine or engine_lib.handler(entry["kind"]) is None:
+            entry["summary"] = ENGINE_SET_SUMMARY
     return answer
+
+
+def _planned_nodes(document: dict, plan) -> list:
+    """The nodes a provisioner's plan creates or makes again, with the set
+    and components the design gives their group."""
+    groups = as_dict(as_dict(document.get("design")).get("groups"))
+    planned = {}
+    for change in plan.changes:
+        if change.node and change.op in (provider_lib.OP_CREATE, provider_lib.OP_REPLACE) and change.node == change.name:
+            group = as_dict(groups.get(change.group))
+            planned[change.node] = {"name": change.node, "group": change.group, "set": group.get("set"),
+                                    "components": list(group.get("components") or [])}
+    return list(planned.values())
 
 
 def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lock=False) -> tuple:
@@ -490,16 +532,23 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     plan = None if blocked else provider.plan(document, target, remove_nodes)
     if plan is not None:
         blocked += plan.blocked
+    engine_changes, engine_not_applied = [], []
+    if plan is not None and not blocked:
+        if _engine_runs(provider):
+            with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+                engine_changes, engine_not_applied = engine_lib.plan(deployment.sets(), handles,
+                                                                     _planned_nodes(document, plan))
+        else:
+            engine_not_applied = [{"what": "components", "name": deployment.name, "message": ENGINE_NOTE}]
     deployed = (deployment.record or {}).get("design_revision")
     answer = {
         "deployment_id": deployment.deployment_id,
         "name": deployment.name,
         "design_revision": {"deployed": deployed, "file": revision},
-        "in_sync": bool(plan is not None and deployed == revision and not plan.changes),
+        "in_sync": bool(plan is not None and deployed == revision and not plan.changes and not engine_changes),
         "action_class": policy_lib.CLASS_PROVISION if plan is not None and plan.billed else policy_lib.CLASS_CHANGE,
-        "changes": [change.as_dict() for change in plan.changes] if plan is not None else [],
-        "not_applied": ([*plan.not_applied, {"what": "components", "name": deployment.name, "message": ENGINE_NOTE}]
-                        if plan is not None else []),
+        "changes": ([change.as_dict() for change in plan.changes] + engine_changes) if plan is not None else [],
+        "not_applied": [*plan.not_applied, *engine_not_applied] if plan is not None else [],
         "blocked": blocked,
     }
     return answer, plan
@@ -703,7 +752,9 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
                                                               "finished": store_lib.timestamp(), "summary": str(e)})
                 raise
             store.update_history(deployment_id, history, {"status": "succeeded", "finished": store_lib.timestamp(),
-                                                          "summary": result.get("summary")})
+                                                          "summary": result.get("summary"),
+                                                          **({"stages": result["stages"]} if result.get("stages")
+                                                             else {})})
             if finish is not None:
                 try:
                     finish()
@@ -808,7 +859,13 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                            "Read the plan again and deploy again.")
         task.message(_changes_text(plan))
         provider.apply(plan.changes, task)
-        store.put_record(deployment_id, {**store.get_record(deployment_id), "design_revision": revision})
+        engine = _engine_runs(provider)
+        stages = []
+        if engine:
+            stages = _engine_deploy(task, store, deployment, deployment_id, provider)
+        store.put_record(deployment_id, {**store.get_record(deployment_id), "design_revision": revision,
+                                         "sets": {name: as_dict(spec).get("kind")
+                                                  for name, spec in deployment.sets().items()}})
         # the file names the deployment once one is made: until then this
         # machine's record, and the labels at the vendor, find it. A local
         # deployment - containers - is this machine's alone.
@@ -816,9 +873,9 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
             _write_file_entry(deployment.topology_path, deployment.target, {**entry, "design_revision": revision})
         status = _status(deployment, deployment_id, provider, None, revision)
         nodes = len(status["nodes"])
-        summary = (f"`{deployment.name}` has {nodes} node{'s' if nodes != 1 else ''} at {vendor.display_name}. "
-                   + ENGINE_NOTE)
-        return {**status, "summary": summary}
+        summary = f"`{deployment.name}` has {nodes} node{'s' if nodes != 1 else ''} at {vendor.display_name}"
+        summary += (f"; it is {status['state']}." if engine else ". " + ENGINE_NOTE)
+        return {**status, "summary": summary, "stages": stages}
 
     # A record made for a task that then does not start stays, as it does
     # for a deploy that fails: another first deploy of the target has the
@@ -826,6 +883,22 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     # again completes the target; delete_deployment removes it.
     return _run_locked("deploy", f"Deploy {deployment.name} to {vendor.display_name}", deployment_id, vendor,
                        deployment.project, store, caller, owner, work, break_lock=break_lock)
+
+
+def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, provider) -> list:
+    """The engine's part of a deploy: what runs on the nodes, set up after
+    the provisioner made them. The server ids it gives are remembered in
+    the record as soon as they are given. Answers the stages it ran."""
+    def remember(server_ids):
+        store.put_record(deployment_id, {**store.get_record(deployment_id), "server_ids": server_ids})
+
+    with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+        outcome = engine_lib.deploy(task, deployment.sets(), handles,
+                                    remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
+                                    remember=remember)
+    for entry in outcome.not_applied:
+        task.message(entry["message"], "warning")
+    return outcome.stages
 
 
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,

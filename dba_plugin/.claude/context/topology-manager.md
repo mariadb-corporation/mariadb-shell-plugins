@@ -417,6 +417,37 @@ files, commits or PRs.
     `mariadb-backup`): a three-node cluster ran on them, so analysis 6.5's
     "published packages were built before the PR" is out of date.
 
+- **The engine** (phase 3, `lib/cluster/engine.py`, `server.py`,
+  `async_set.py`): task stages each safe to repeat (`engine.Stages`: a
+  step answers whether it changed anything, else the stage is `skipped`;
+  the records go into the history's `stages`), written only against
+  `Node` + `NodeAccess` (`engine.Nodes` opens each node's access once).
+  `deployments.py` drives it where the provider offers `node_access`
+  (`provider.CAP_NODE_ACCESS`: containers; VMs with `SshAccess`):
+  `_plan` adds `engine.plan`'s member/component changes (`install`,
+  `configure`) and `not_applied` (sets of a kind without a module, a set
+  of several members until replication, TLS until 10.3 is built), `deploy`
+  runs `engine.deploy` after `provider.apply` and remembers the server ids
+  (`record.server_ids`, by set and node, written before any server gets
+  one) and the set kinds (`record.sets`, for the status by id), `_status`
+  hands `engine.read`'s readings to `status.build`. A kind's module
+  (`engine.handler(kind)`) has `plan`, `deploy`, `read`; Galera adds its
+  own. On a node: `/opt/mariadb` (package), `/var/lib/mysql`, one
+  `/etc/my.cnf` read by `mariadbd` and the client (socket
+  `/run/mysqld/mysqld.sock`), `mariadbd` as `mysql` through
+  `NodeAccess.define_service` (containers: `<node>-mariadb` from the node
+  image, `NetworkMode container:<node id>`, `VolumesFrom` the node, not
+  started; made again when the node container was replaced);
+  `mariadb-install-db --auth-root-authentication-method=socket` through
+  `run_offline`, whose one-off container gets the component's `/etc/my.cnf`
+  (`layout.CONFIG_FILES`). A set of one member is `ok` while online.
+  Tests: `FakeNodes`/`fake_node` (`access/fake.py`), `tests/fake_server.py`
+  (`FakeServer` answering node_sql's SQL; `serve(docker)` puts one behind
+  each fake container node), `test_cluster_engine.py`; live:
+  `run_tests.py --containers -k test_the_engine_deploys_a_single_node`
+  (publishes 3310, or the next free port where a server of the user's
+  holds it).
+
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,

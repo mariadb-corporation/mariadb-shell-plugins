@@ -87,6 +87,7 @@ CAP_FIREWALLS = "firewalls"            # traffic to the nodes is filtered
 CAP_HOST_SPREADING = "host_spreading"  # nodes run on different hosts
 CAP_VOLUMES = "volumes"                # data volumes that outlive a VM
 CAP_SSH_KEY_STORE = "ssh_key_store"    # SSH keys are stored, and named on a VM
+CAP_NODE_ACCESS = "node_access"        # access() reaches the nodes, so the engine runs on them
 
 # --- Changes -------------------------------------------------------------------------
 

@@ -112,9 +112,10 @@ class ContainerProvider(provider_lib.NodeProvider):
         return self.vendor.engine
 
     def capabilities(self) -> frozenset:
-        """Data volumes that outlive a node's containers; no firewall, no
-        spreading across hosts and no SSH keys on one machine's engine."""
-        return frozenset({provider_lib.CAP_VOLUMES})
+        """Data volumes that outlive a node's containers and node access over
+        the engine's API; no firewall, no spreading across hosts and no SSH
+        keys on one machine's engine."""
+        return frozenset({provider_lib.CAP_VOLUMES, provider_lib.CAP_NODE_ACCESS})
 
     # --- The plan -----------------------------------------------------------------------
 

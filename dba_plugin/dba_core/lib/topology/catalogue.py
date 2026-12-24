@@ -117,8 +117,10 @@ SET_MEMBERS = tuple(name for name, component in COMPONENTS.items() if component.
 # The kinds and components a deployment can be built with today. Each phase
 # adds what it delivers; validation warns about the others (not_available),
 # so that an editor shows them as coming and an agent does not plan with them.
-AVAILABLE_KINDS = frozenset()
-AVAILABLE_COMPONENTS = frozenset()
+# The engine sets up async sets on containers (a set of one member so far)
+# and their MariaDB servers.
+AVAILABLE_KINDS = frozenset({KIND_ASYNC})
+AVAILABLE_COMPONENTS = frozenset({MARIADB})
 
 # --- Targets -------------------------------------------------------------------
 

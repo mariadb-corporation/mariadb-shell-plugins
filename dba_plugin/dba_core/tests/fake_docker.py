@@ -478,6 +478,8 @@ class FakeDocker:
         import httpx2
 
         details = self._container(name)
+        if details is None:
+            return self._error(404, f"No such container: {name}")
         found = details["files"].get(params["path"])
         if found is None:
             return self._error(404, f"Could not find the file {params['path']} in container {name}")

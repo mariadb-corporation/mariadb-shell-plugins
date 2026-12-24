@@ -51,6 +51,16 @@ def _replication_later(set_name: str, count: int) -> dict:
         "deploy sets up a set of one member only.")}
 
 
+def _without_tls(set_name: str, spec: dict) -> list:
+    """The ``not_applied`` entry of a set asking for TLS (contract 10.3),
+    which this version does not set up yet."""
+    if (spec.get("tls") or "on") == "off":
+        return []
+    return [{"what": "tls", "name": set_name, "message": (
+        f"The set `{set_name}` asks for TLS `{spec.get('tls') or 'on'}`, which comes with a later version: its "
+        "servers run without certificates.")}]
+
+
 def member_config(spec: dict, node: dict, server_id: int, members: int) -> str:
     """The whole option file of one member.
 
@@ -99,12 +109,13 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     count = len(members) + len(created)
     if count > 1:
         return [], [_replication_later(set_name, count)]
+    not_applied = _without_tls(set_name, spec) if count else []
     changes = [engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
                                  "A new member: deploy sets up its server.") for n in new]
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
-        return changes, []
+        return changes, not_applied
     ids = server_ids([n["name"] for n in kept], nodes, {})
     for node in kept:
         name = f"{node['name']}/{cat.MARIADB}"
@@ -124,7 +135,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
                                              "and restarts the server."))
         elif state != "running":
             changes.append(engine_lib.change("configure", name, set_name, f"Its server is {state}: deploy starts it."))
-    return changes, []
+    return changes, not_applied
 
 
 def _set_up(stages, access, content: str) -> None:
@@ -170,7 +181,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     access = nodes.access(node)
     _set_up(stages, access, member_config(spec, node, ids[node["name"]], len(members)))
     stages.run(f"Make {node['name']} the writer of `{set_name}`", lambda: _make_writer(access))
-    return []
+    return _without_tls(set_name, spec)
 
 
 def _replica_facts(reading) -> Optional[dict]:

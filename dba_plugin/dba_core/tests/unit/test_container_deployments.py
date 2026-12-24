@@ -28,6 +28,7 @@ from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
+from dba_plugin.dba_core.tests.fake_server import serve
 from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended as ended
 from dba_plugin.vendor_container.vendor import ContainerEngine
 
@@ -225,6 +226,85 @@ def test_the_endpoint_of_the_target_opens_the_vendor_and_is_remembered(engine, p
     deploy(project, files)
     assert opened == [{"url": "unix:///fake/docker.sock"}]
     assert the_record(files)["endpoint"] == {"url": "unix:///fake/docker.sock"}
+
+
+# --- The engine on a container target ---------------------------------------------------
+
+
+@pytest.fixture
+def single(tmp_path):
+    """An async topology of one database node on the local engine."""
+    folder = tmp_path / "solo"
+    folder.mkdir()
+    path = str(folder / "solo.topology.json")
+    document = doc_lib.new_document("solo", "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    doc_lib.save(path, document)
+    return path
+
+
+SOLO = "solo-local-db-1"
+
+
+def test_the_plan_of_a_single_node_installs_its_server(engine, single, files):
+    plan = deployments.get_deployment(single, "local", detail="plan", store=files)
+    assert plan["changes"][-1] == {"op": "install", "what": "component", "name": f"{SOLO}/mariadb",
+                                   "billed": False, "set": "main", "reason": "A new member: deploy sets up its server."}
+    assert not any(n["what"] == "components" for n in plan["not_applied"]), "the engine sets up the components"
+
+
+def test_deploy_sets_up_a_single_node_and_its_status_is_ok(engine, single, files):
+    servers = serve(engine)
+    result = deploy(single, files)
+    assert result["state"] == "ok", result
+    assert result["summary"] == "`solo/local` has 1 node at Container engine; it is ok."
+    component = node_containers(engine)[f"{SOLO}-mariadb"]
+    assert component["State"]["Status"] == "running"
+    assert component["Config"]["Cmd"] == ["/opt/mariadb/bin/mariadbd"] and component["Config"]["User"] == "mysql"
+    assert component["HostConfig"]["NetworkMode"] == f"container:{node_containers(engine)[SOLO]['Id']}"
+    config = component["files"]["/etc/my.cnf"]["data"].decode()
+    assert "server_id=10" in config and "innodb_buffer_pool_size=64M" in config
+    assert f"bind_address={node_containers(engine)[SOLO]['NetworkSettings']['Networks']['solo-local']['IPAddress']}" \
+        in config
+    assert servers[SOLO].initialized and servers[SOLO].variables["read_only"] == "0"
+
+    record = the_record(files)
+    assert record["server_ids"] == {"main": {SOLO: 10}} and record["sets"] == {"main": "async"}
+    [history] = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
+    assert [s["status"] for s in history["stages"]][:4] == ["succeeded"] * 4
+
+    status = deployments.get_deployment(deployment_id=record["deployment_id"], store=files)
+    assert status["state"] == "ok" and status["sets"]["main"]["writer"] == SOLO
+    assert status["sets"]["main"]["version"] == "11.8.10"
+    assert status["nodes"][0]["components"] == [{"id": f"{SOLO}/mariadb", "component": "mariadb",
+                                                 "state": "running"}]
+    plan = deployments.get_deployment(single, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True
+
+
+def test_deploying_a_single_node_again_completes_what_is_missing(engine, single, files):
+    servers = serve(engine)
+    deploy(single, files)
+    again = deploy(single, files)
+    assert {s["status"] for s in again["stages"]} == {"skipped"}
+
+    engine.by_name(f"{SOLO}-mariadb")["State"].update(Status="exited", ExitCode=137)
+    status = deployments.get_deployment(single, "local", store=files)
+    assert status["state"] == "down" and status["sets"]["main"]["members"][0]["state"] == "offline"
+    plan = deployments.get_deployment(single, "local", detail="plan", store=files)
+    assert [(c["op"], c["reason"]) for c in plan["changes"]] == [
+        ("configure", "Its server is failed: deploy starts it.")]
+    deploy(single, files)
+    assert deployments.get_deployment(single, "local", store=files)["state"] == "ok"
+    assert servers[SOLO].initialized
+
+
+def test_a_deleted_single_node_leaves_nothing_but_its_data_volume(engine, single, files):
+    serve(engine)
+    deploy(single, files)
+    snapshot = ended(deployments.delete_deployment(single, "local", confirm="solo/local", store=files))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 1
 
 
 def test_node_access_to_a_container_node(engine, project, files):

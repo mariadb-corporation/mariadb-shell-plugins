@@ -28,12 +28,14 @@ volumes, networks and the node images built. The base image a build pulls
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
 import secrets
+import socket
 
 import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, object_types as types, operations, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
+from dba_plugin.dba_core.lib.cluster import node_sql
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -180,6 +182,84 @@ def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_pat
     assert access.run(["hostname"], component="mariadb").stdout.decode().strip() == node["name"]
 
     # delete with the data: nothing of the deployment is left
+    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                   confirm_delete_data=f"{name}/local", store=files),
+                     timeout=300)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        left = {"dba_deployment": deployment_id}
+        assert engine.containers(left) == [] and engine.volumes(left) == [] and engine.networks(left) == []
+    assert files.list_records() == []
+
+
+def _free_port(first: int) -> int:
+    """The first port from ``first`` on that nothing on this machine listens
+    on: 3310, the default, unless a server of the user's holds it."""
+    for port in range(first, first + 50):
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                continue
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise AssertionError(f"No free port from {first} on.")
+
+
+def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
+    name = f"s{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    port = _free_port(3310)
+    if port != 3310:
+        document["targets"]["local"]["publish"] = {"mariadb": port}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    node = f"{name}-local-db-1"
+
+    snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    result = snapshot["result"]
+    assert result["state"] == "ok", result
+    assert result["sets"]["main"]["writer"] == node and result["sets"]["main"]["state"] == "ok"
+    [record] = files.list_records()
+    deployment_id = record["deployment_id"]
+    assert record["server_ids"] == {"main": {node: 10}}
+
+    status = deployments.get_deployment(deployment_id=deployment_id, store=files)
+    assert status["state"] == "ok" and status["sets"]["main"]["version"].startswith("11.8.")
+    assert status["nodes"][0]["components"][0]["state"] == "running"
+
+    # the client reaches the server through the published port on this machine
+    vendor = opened[-1]
+    provider = ContainerProvider(vendor, deployment_id)
+    access = provider.access(provider.nodes()[0])
+    assert node_sql.read_only(access) is False
+    assert node_sql.global_variables(access, ["innodb_buffer_pool_size"])["innodb_buffer_pool_size"] == str(64 << 20)
+    password = secrets.token_urlsafe(18)
+    node_sql.ensure_account(access, "dba_live", "%", ["SELECT"], password=password)
+    from mysqlsh import mysql
+
+    session = mysql.get_session({"host": "127.0.0.1", "port": port, "user": "dba_live", "password": password})
+    try:
+        row = session.run_sql("SELECT @@server_id, @@hostname, CURRENT_USER()").fetch_one()
+        assert (row[0], row[1]) == (10, node) and row[2].startswith("dba_live@")
+    finally:
+        session.close()
+
+    # deploying again finds everything done
+    plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True, plan
+    snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=600)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert {s["status"] for s in snapshot["result"]["stages"]} == {"skipped"}
+
     snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
                                                    confirm_delete_data=f"{name}/local", store=files),
                      timeout=300)
