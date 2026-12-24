@@ -116,6 +116,7 @@ class FakeDocker:
         self.requests = []
         self.commands = None
         self.refuse_start = set()
+        self.held_ports = set()
         self._ids = itertools.count(1)
 
     # --- Helpers for tests ------------------------------------------------------------
@@ -534,6 +535,11 @@ def docker(monkeypatch):
 
     fake = FakeDocker()
     monkeypatch.setattr(engine_lib, "_transport_factory", lambda endpoint: httpx2.MockTransport(fake.handle))
+    # no port of the machine running the tests is held for the fake engine;
+    # a test names those that are in held_ports
+    from dba_plugin.dba_core.lib.container import preflight
+
+    monkeypatch.setattr(preflight, "host_port_held", lambda port: port in fake.held_ports)
     monkeypatch.setenv("DOCKER_HOST", f"unix://{FAKE_SOCKET}")
     yield fake
 

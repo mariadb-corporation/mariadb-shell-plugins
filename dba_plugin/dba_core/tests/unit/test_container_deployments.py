@@ -120,6 +120,35 @@ def test_mariadb_is_published_from_3310_without_a_publish_setting(project):
     assert container_provider._host_ports(document, "local", nodes)[0] == {}
 
 
+def test_a_port_a_program_of_this_machine_holds_is_passed_over(engine, project, files):
+    engine.held_ports = {13306, 13308}
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["blocked"] == []
+    notes = [n["message"] for n in plan["not_applied"] if n["what"] == "publish"]
+    assert notes == ["The host port 13306 is held by a program on this machine: `mariadb` of shop-local-db-1 is "
+                     "published on 13307.",
+                     "The host port 13307 is taken by `mariadb` of shop-local-db-1: `mariadb` of shop-local-db-2 "
+                     "is published on 13309.",
+                     "The host port 13308 is held by a program on this machine: `mariadb` of shop-local-db-3 is "
+                     "published on 13310."]
+    deploy(project, files)
+    assert [c["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"]
+            for c in sorted(node_containers(engine).values(), key=lambda c: c["Name"])] == ["13307", "13309", "13310"]
+    # its own ports are the deployment's, not a program's: the next plan keeps them
+    engine.held_ports |= {13307, 13309, 13310}
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True
+
+
+def test_a_remote_engine_is_not_asked_about_this_machines_ports(project):
+    from dba_plugin.dba_core.lib.container import preflight
+    from dba_plugin.dba_core.lib.container.engine import Endpoint
+
+    assert preflight.is_local(Endpoint("unix:///var/run/docker.sock", "default"))
+    assert preflight.is_local(Endpoint("tcp://127.0.0.1:2375", "setting"))
+    assert not preflight.is_local(Endpoint("tcp://docker.example.com:2376", "setting"))
+
+
 def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project, files):
     document = doc_lib.load(project)
     document["design"]["groups"]["proxy"] = {"components": ["rest_daemon"], "count": 1}

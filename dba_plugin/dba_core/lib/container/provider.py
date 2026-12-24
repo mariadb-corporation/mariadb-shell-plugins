@@ -70,13 +70,15 @@ class ContainerChange(provider_lib.Change):
         return answer
 
 
-def _host_ports(document: dict, target: str, nodes: list) -> tuple:
+def _host_ports(document: dict, target: str, nodes: list, held=None) -> tuple:
     """The host ports the target's ``publish`` maps to the nodes, and what
     it asks for that cannot be published yet.
 
     The nodes hosting a component get its port one after the other: the
     first ``publish.<component>``, the next one more, and so on; a target
-    naming no ``publish`` gets :data:`catalogue.DEFAULT_PUBLISH`.
+    naming no ``publish`` gets :data:`catalogue.DEFAULT_PUBLISH`. A port
+    ``held(port)`` says a program of this machine holds is passed over for
+    the next free one, and the plan says so.
 
     Returns:
         tuple: ``{node: {container port: host port}}``, ``{host port: what}``
@@ -91,9 +93,19 @@ def _host_ports(document: dict, target: str, nodes: list) -> tuple:
             not_applied.append({"what": "publish", "name": component, "message": (
                 f"`{component}` is not published: its port comes with the component.")})
             continue
+        candidate = port
         for offset, node in enumerate(hosting):
-            by_node.setdefault(node, {})[str(inner)] = port + offset
-            used[port + offset] = f"`{component}` of {node}"
+            wanted = port + offset
+            candidate = max(candidate, wanted)
+            while candidate in used or (held is not None and held(candidate)):
+                candidate += 1
+            if candidate != wanted:
+                why = (f"is taken by {used[wanted]}" if wanted in used else "is held by a program on this machine")
+                not_applied.append({"what": "publish", "name": f"{node}/{component}", "message": (
+                    f"The host port {wanted} {why}: `{component}` of {node} is published on {candidate}.")})
+            by_node.setdefault(node, {})[str(inner)] = candidate
+            used[candidate] = f"`{component}` of {node}"
+            candidate += 1
     return by_node, used, not_applied
 
 
@@ -146,7 +158,8 @@ class ContainerProvider(provider_lib.NodeProvider):
             raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
 
         nodes = self._wanted_nodes(document, target, node_containers, remove_nodes)
-        ports, used, not_applied = _host_ports(document, target, [(n["node"], n["components"]) for n in nodes])
+        ports, used, not_applied = _host_ports(document, target, [(n["node"], n["components"]) for n in nodes],
+                                               self._held(containers))
         engine = preflight.check(
             self.engine, server_nodes=sum(1 for n in nodes if cat.MARIADB in n["components"]),
             other_nodes=sum(1 for n in nodes if cat.MARIADB not in n["components"]), ports=used,
@@ -168,6 +181,15 @@ class ContainerProvider(provider_lib.NodeProvider):
         wanted = self._wanted(document, target, prefix, nodes, ports, image)
         changes += self._diff_containers(wanted, existing, {n["node"] for n in nodes}, not_applied)
         return provider_lib.Plan(changes, not_applied, blocked)
+
+    def _held(self, containers: list):
+        """Whether a program of this machine holds a host port - asked only
+        of an engine on this machine, and never of a port the deployment's
+        own containers publish (the engine holds those for them)."""
+        if not preflight.is_local(self.engine.endpoint):
+            return None
+        own = {port for obj in containers for port in ((obj.get("properties") or {}).get("ports") or {}).values()}
+        return lambda port: port not in own and preflight.host_port_held(port)
 
     @staticmethod
     def _version(document: dict) -> str:

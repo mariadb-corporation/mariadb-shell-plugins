@@ -28,7 +28,6 @@ volumes, networks and the node images built. The base image a build pulls
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
 import secrets
-import socket
 
 import pytest
 from mysqlsh import task_manager
@@ -192,23 +191,6 @@ def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_pat
     assert files.list_records() == []
 
 
-def _free_port(first: int) -> int:
-    """The first port from ``first`` on that nothing on this machine listens
-    on: 3310, the default, unless a server of the user's holds it."""
-    for port in range(first, first + 50):
-        with socket.socket() as probe:
-            probe.settimeout(0.5)
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                continue
-        with socket.socket() as probe:
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        return port
-    raise AssertionError(f"No free port from {first} on.")
-
-
 def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     name = f"s{secrets.token_hex(3)}"
     folder = tmp_path / name
@@ -216,9 +198,6 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     path = str(folder / f"{name}.topology.json")
     document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
     document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
-    port = _free_port(3310)
-    if port != 3310:
-        document["targets"]["local"]["publish"] = {"mariadb": port}
     doc_lib.save(path, document)
     files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
     node = f"{name}-local-db-1"
@@ -232,12 +211,17 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     deployment_id = record["deployment_id"]
     assert record["server_ids"] == {"main": {node: 10}}
 
+    # MariaDB is published from 3310 on, or from the next port a program of this machine does not hold
+    vendor = opened[-1]
+    container = vendor.engine.container(node)
+    port = int(container["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"])
+    assert port >= 3310
+
     status = deployments.get_deployment(deployment_id=deployment_id, store=files)
     assert status["state"] == "ok" and status["sets"]["main"]["version"].startswith("11.8.")
     assert status["nodes"][0]["components"][0]["state"] == "running"
 
     # the client reaches the server through the published port on this machine
-    vendor = opened[-1]
     provider = ContainerProvider(vendor, deployment_id)
     access = provider.access(provider.nodes()[0])
     assert node_sql.read_only(access) is False
