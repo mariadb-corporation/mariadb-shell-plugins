@@ -94,18 +94,12 @@ class ContainerAccess(NodeAccess):
     """
 
     capabilities = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_DEFINE_SERVICE})
+    is_container = True
 
     def __init__(self, node: dict, engine, labels: Optional[dict] = None):
         super().__init__(node)
         self.engine = engine
         self.labels = dict(labels or {})
-
-    def listen_address(self) -> str:
-        """Every address of the node's network namespace: it is the node's
-        own, reached only by the deployment's network and the ports
-        published on 127.0.0.1, and a server bound to it keeps listening
-        when the engine gives the node another address."""
-        return "0.0.0.0"
 
     def container(self, component=None) -> str:
         """The container of a component on the node; the node container without one."""

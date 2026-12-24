@@ -48,6 +48,8 @@ CAP_DEFINE_SERVICE = "define_service"   # a component's service made from its co
 CAPABILITIES = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_DEFINE_SERVICE})
 
 SERVICE_ACTIONS = ("start", "stop", "restart", "kill", "status")
+#: Where a container node's servers listen: every address of its namespace.
+CONTAINER_BIND_ADDRESS = "0.0.0.0"
 # What service(component, "status") answers: a component state of section 6.1.
 COMPONENT_STATES = ("running", "stopped", "failed", "missing", "unknown")
 
@@ -122,6 +124,10 @@ class NodeAccess:
 
     #: What this implementation offers besides ``run``: some of :data:`CAPABILITIES`.
     capabilities: frozenset = frozenset()
+    #: Whether the node is a container on the user's own engine: its network
+    #: namespace is its own, so its servers listen on every address there
+    #: (a VM's on its private address), and it shares the user's machine.
+    is_container: bool = False
 
     def __init__(self, node: dict):
         self.node = node
@@ -256,11 +262,15 @@ class NodeAccess:
         return self._logs(component, lines=lines)
 
     def listen_address(self) -> Optional[str]:
-        """The address a server on the node listens on: the node's private
-        address, which its set's members and the deployment's other nodes
-        reach (a VM keeps its public address closed to the servers).
-        Implementations whose node is reached otherwise answer their own."""
-        return self.node.get("private_address")
+        """The address a server on the node listens on, the same for every
+        kind of set: a VM's private address, which its set's members and
+        the deployment's other nodes reach (its public address stays closed
+        to the servers); every address of a container's network namespace
+        (:data:`CONTAINER_BIND_ADDRESS`), which is the node's own, reached
+        only by the deployment's network and the ports published on
+        127.0.0.1, and where a server keeps listening when the engine gives
+        the node another address."""
+        return CONTAINER_BIND_ADDRESS if self.is_container else self.node.get("private_address")
 
     def close(self) -> None:
         """Lets go of the connection; the access is not used after it."""
