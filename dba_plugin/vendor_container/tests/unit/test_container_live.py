@@ -252,6 +252,9 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     [record] = files.list_records()
     deployment_id = record["deployment_id"]
     assert record["server_ids"] == {"main": {node: 10}}
+    assert doc_lib.deployment_label(deployment_id) == deployment_id and len(deployment_id) == 15, \
+        "a container deployment's id is random, in the form of its label"
+    assert doc_lib.load(path)["deployments"] == {}, "and only this machine's record holds it"
 
     # MariaDB is published from 3310 on, or from the next port a program of this machine does not hold
     vendor = opened[-1]

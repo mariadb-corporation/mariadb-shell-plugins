@@ -80,7 +80,7 @@ def _project(tmp_path, name: str, kind: str, nodes: int) -> str:
         target["jump_host"] = os.environ["DBA_TEST_PROXMOX_JUMP"]
     document["targets"] = {"lab": target}
     path = str(tmp_path / f"{name}.topology.json")
-    doc_lib.save(path, document)
+    doc_lib.save(path, doc_lib.with_deployment_ids(document))
     return path
 
 
@@ -122,6 +122,10 @@ def test_an_async_node_on_a_proxmox_container(proxmox, tmp_path):
         assert result["state"] == "ok", result
         record = files.list_records()[0]
         node = f"{name}-lab-db-1"
+        deployment_id = doc_lib.load(path)["deployments"]["lab"]["deployment_id"]
+        assert record["deployment_id"] == deployment_id, "the deployment runs under the id the file holds"
+        [vm] = proxmox.list_objects("vms", {"dba_topology": name})
+        assert vm["labels"]["dba_deployment"] == doc_lib.deployment_label(deployment_id)
         assert set(record["host_keys"]) == {node}, "the node's host key is kept"
         assert bool(record.get("jump_host_keys")) == bool(os.environ.get("DBA_TEST_PROXMOX_JUMP"))
         history = files.list_history(record["deployment_id"])
@@ -137,6 +141,7 @@ def test_an_async_node_on_a_proxmox_container(proxmox, tmp_path):
         assert stages[f"Install the server on {node}"] == "skipped", "a second deploy finds the server there"
         _delete(path, files, name)
         assert files.list_records() == []
+        assert doc_lib.load(path)["deployments"]["lab"] == {"deployment_id": deployment_id}, "the id stays"
     finally:
         _sweep(proxmox, name)
 
