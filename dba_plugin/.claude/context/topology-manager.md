@@ -628,8 +628,7 @@ files, commits or PRs.
   (`provider.CAP_NODE_ACCESS`: containers; VMs once the `Login` has the
   design's public keys, built 2026-12-24):
   `_plan` adds `engine.plan`'s member/component changes (`install`,
-  `configure`) and `not_applied` (sets of a kind without a module, TLS
-  until 10.3 is built), `deploy`
+  `configure`) and `not_applied` (sets of a kind without a module), `deploy`
   runs `engine.deploy` after `provider.apply` and remembers the server ids
   (`record.server_ids`, by set and node, written before any server gets
   one) and the set kinds (`record.sets`, for the status by id), `_status`
@@ -765,6 +764,67 @@ files, commits or PRs.
   (deploy, kill one -> degraded -> rejoin, stop all -> recover with rows
   kept, kill two -> no_quorum -> re-form, delete; about 2 minutes).
 
+- **TLS** (contract 10.3, `lib/cluster/tls.py`, branch
+  `dba/tls-authority`, 2026-12-24). Decisions taken alone, **to review**:
+  - The authority (EC P-256, 10 years, CN `dba-<deployment id>`) is made
+    by the first deploy of a set with TLS on the first database node by
+    (set, group, index), when every candidate answers; a later deploy finds
+    it on whichever node holds `/etc/mariadb-dba/ca/ca-key.pem` (0700/0600
+    root). If none holds it and a candidate does not answer, deploy stops
+    instead of making a second one.
+  - A node's certificate: key made on the node (`/etc/mariadb-dba/tls/
+    server-key.pem`, 0640 root:mysql), CSR read back, signed on the
+    authority's node with the CSR on stdin (`openssl x509 -req`), so only
+    public data travels through the engine. SAN: node name, private and
+    public address, and `localhost`/`127.0.0.1` on containers (published
+    port); EKU serverAuth+clientAuth (one certificate serves both sides of
+    replication, Galera, the SST and the seed). One year; deploy renews
+    within 30 days of expiry, and when the key, the names or the issuing
+    authority changed. The plan reports `issue`/`renew` (what
+    `certificate`).
+  - Trusted bundle `/etc/mariadb-dba/tls/ca.pem`: the authority plus any
+    unexpired old authority that still issued some member's certificate
+    (lost authority node: a new authority, bundle written and reloaded on
+    every member first, then the certificates re-issued; the old one drops
+    out on the next deploy).
+  - Reload without restart: async `FLUSH SSL`; Galera `FLUSH SSL` plus
+    `wsrep_provider_socket_ssl_reload=1` (11.8 plugin variable), falling
+    back to the provider option, else the rolling-restart mark.
+  - Containers: the files are made in the node container (where the seed
+    receives) and copied into the `-mariadb` container (owner by number;
+    the key passes through the engine API in memory); the node image now
+    has `/etc/mariadb-dba/tls` (image hash changes).
+  - `required`: `require_secure_transport=ON` and the replication account
+    `REQUIRE SSL` (re-ensured when `ssl_type` differs); replicas use
+    `MASTER_SSL_CA/CERT/KEY` with `MASTER_SSL_VERIFY_SERVER_CERT`, and a
+    replica not on TLS counts as `elsewhere` (re-pointed). Galera: the
+    `socket.ssl_*` options and the `[sst]` section with `encrypt=3`.
+  - The record keeps only `ca_certificates` (the public bundle); the status
+    writes it to `<records dir>/certificates/<id>-ca.pem` and lists
+    `{"component": "mariadb", "purpose": "ca_certificate", "path": ...}`
+    in `endpoints`; delete removes the file.
+  - The async seed runs over socat `OPENSSL-LISTEN`/`OPENSSL` with
+    `cert,key,cafile,verify=1` both ends (the donor also checks the
+    receiver's address against its SAN). Without TLS a seed is refused
+    unless both ends are containers (it was not refused before: added,
+    tested before any stage runs).
+  Live 2026-12-24: `--containers` (all 9 container tests, incl. an async
+  set with `tls: required` - client verified against the endpoint's CA
+  file, `ssl-mode=DISABLED` refused, replication over TLS, a third member
+  seeded over TLS - and a 3-node Galera set with `tls: on`, SST encrypted)
+  and `--proxmox` (the single-node async LXC test, TLS on by default).
+  Open: off→required on a running Galera set should go through `on`
+  (rolling restart with `socket.dynamic` false); a status read on a
+  machine without the record has no CA endpoint; the authority's own
+  expiry (10 years) is not handled; turning TLS off leaves the replicas'
+  `MASTER_SSL_*` and the files in place; a failed `FLUSH SSL` fails an
+  async deploy; existing container deployments built from an image
+  without `/etc/mariadb-dba/tls` get it only once their image is rebuilt;
+  on containers the authority and node keys live in the node container's
+  filesystem, not the data volume, so a replaced node container (new
+  ports) loses them: deploy makes a new authority and re-issues (the
+  lost-authority path).
+
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
@@ -854,8 +914,7 @@ files, commits or PRs.
    action stops the unit right after the kill, cancelling the pending
    restart. (b) Settings MariaDB can change at runtime (semi-sync on a
    member-count change) go in with `SET GLOBAL` plus the file, no restart.
-   (c) Contract 10.3 next: the deployment's certificate authority, and the
-   replica seed moves onto TLS; until then deploy refuses seeding on VMs.
+   (c) Contract 10.3: done on dba/tls-authority (see "TLS" below).
    (d) Host keys made when a node is created (cloud-init on Hetzner and
    UpCloud, the bootstrap step on Proxmox), public keys in the project
    file's deployment entry and checked from every machine; trust on first
@@ -874,8 +933,8 @@ files, commits or PRs.
    node commands (`dba/node-commands`) are built. Open: concurrent
    deployments racing for the same host ports between plan and start; a
    node container replaced for new ports loses the namespace its components
-   joined; the seed's listener is unauthenticated on the private network
-   (TLS with section 10.3); a legacy data directory without the marker and
+   joined; the seed's listener is unauthenticated only where TLS is
+   `off` (containers only); a legacy data directory without the marker and
    with user tables in `ibdata1` would be wiped as an unfinished init; the
    TLS stdin path and Windows named pipes; the preflight memory figures.
 2. `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
@@ -964,7 +1023,7 @@ files, commits or PRs.
    survey raises); redefining a member's service (new image) force-removes
    every running member at once - should move into the rolling restart;
    async sets still bind the private address on containers too (Galera
-   binds 0.0.0.0); the `recover` action with a forced `from`; garbd; TLS;
+   binds 0.0.0.0); the `recover` action with a forced `from`; garbd;
    VMs (`run_offline` is containers-only, so recovery there needs
    `SshAccess`'s equivalent); `rebuild_member` not yet run live; the
    other members' cluster address keeps a removed member until the next
