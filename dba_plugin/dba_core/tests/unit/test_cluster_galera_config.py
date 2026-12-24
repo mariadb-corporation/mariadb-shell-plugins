@@ -166,6 +166,10 @@ _IPV6_CONFIG = expected(address="2001:db8::a1", receive="[2001:db8::a1]:4444",
     (_IPV4_CONFIG, "foo", None),
     (_IPV4_CONFIG, "10.244.0.33", _IPV4_CONFIG.replace("10.244.0.32", "10.244.0.33")),
     (_IPV6_CONFIG, "2001:db8::a2", _IPV6_CONFIG.replace("2001:db8::a1", "2001:db8::a2")),
+    # As upstream: no IPv6 zone, and lines end at \n (\r\n too) only.
+    (_IPV6_CONFIG, "fe80::1%eth0", None),
+    (_IPV4_CONFIG.replace("\n", "\r\n"), "10.244.0.33", _IPV4_CONFIG.replace("10.244.0.32", "10.244.0.33")),
+    ('[mariadb]\x1cwsrep_node_address="10.244.0.32"', "10.244.0.33", '[mariadb]\x1cwsrep_node_address="10.244.0.32"'),
 ])
 def test_update_config(before, address, after):
     before = before.rstrip("\n")
@@ -199,6 +203,9 @@ def test_option_line(key, value, quoted, line):
     ('wsrep_sst_receive_address="[2001:db8::a2]:4444"', ("wsrep_sst_receive_address", "[2001:db8::a2]:4444", True)),
     ('wsrep_provider_options="gcache.size=1G;gcs.fc_limit=128"',
      ("wsrep_provider_options", "gcache.size=1G;gcs.fc_limit=128", True)),
+    # As upstream: Go's white space is trimmed, which has no \x1c to \x1f.
+    ("\u3000a = 1\x85", ("a", "1", False)),
+    ("a=1\x1c", ("a", "1\x1c", False)),
 ])
 def test_parse_option_line(line, parsed):
     if parsed is None:
@@ -231,6 +238,8 @@ def test_provider_options_text(options, text):
       "ist.recv_addr": "[2001:db8::a1]:4568"}),
     # Not upstream: a trailing `;` is no option of its own.
     ("gcache.size=1G;", {"gcache.size": "1G"}),
+    # As upstream: Go's white space is trimmed, which has no \x1c to \x1f.
+    ("\xa0a=1;\x1fb=2", {"a": "1", "\x1fb": "2"}),
 ])
 def test_parse_provider_options(text, options):
     if options is None:

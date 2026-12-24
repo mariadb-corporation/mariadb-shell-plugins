@@ -43,6 +43,7 @@ import posixpath
 import re
 from typing import Optional
 
+from dba_plugin.dba_core.lib.cluster.go_text import scan_lines, trim_space
 from dba_plugin.dba_core.lib.general import DbaError, is_int
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -94,9 +95,10 @@ def provider_path(package_root: str) -> str:
 
 
 def _ip(address):
-    # ip_address() takes a number as well (5 is 0.0.0.5); an address here is text.
+    # ip_address() takes a number as well (5 is 0.0.0.5), and an IPv6 address
+    # with a zone (fe80::1%eth0), which upstream's net.ParseIP does not.
     try:
-        if not isinstance(address, str):
+        if not isinstance(address, str) or "%" in address:
             raise ValueError
         return ipaddress.ip_address(address)
     except ValueError:
@@ -152,12 +154,12 @@ def parse_option_line(text: str) -> tuple:
     Raises:
         DbaError: It is empty or has no ``=``.
     """
-    text = text.strip()
+    text = trim_space(text)
     if not text:
         raise DbaError("An option was expected and the line is empty.")
     if "=" not in text:
         raise DbaError(f"{text!r} is no option: it has no `=`.")
-    key, value = (part.strip() for part in text.split("=", 1))
+    key, value = (trim_space(part) for part in text.split("=", 1))
     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
         return key, value[1:-1], True
     return key, value, False
@@ -185,11 +187,12 @@ def parse_provider_options(text: str) -> dict:
     Raises:
         DbaError: It is empty, or a part has no ``=``.
     """
-    if not text.strip():
+    text = trim_space(text)
+    if not text:
         raise DbaError("The provider options are empty.")
     options = {}
-    for part in text.strip().split(_PROVIDER_OPTIONS_DELIMITER):
-        if part.strip():
+    for part in text.split(_PROVIDER_OPTIONS_DELIMITER):
+        if trim_space(part):
             key, value, _quoted = parse_option_line(part)
             options[key] = value
     return options
@@ -374,4 +377,4 @@ def update_config(config: str, node_address: str) -> str:
             cannot be read.
     """
     _ip(node_address)
-    return "\n".join(_updated_line(line, node_address) for line in config.splitlines())
+    return "\n".join(_updated_line(line, node_address) for line in scan_lines(config))
