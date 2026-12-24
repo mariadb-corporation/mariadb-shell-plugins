@@ -119,12 +119,6 @@ def _records(store, path: str) -> dict:
     return {r.get("target"): r for r in store.list_records() if r.get("topology_path") == path}
 
 
-def _file_id(document: dict, target: str):
-    """The deployment id the file holds for a target; None for a target on
-    a local vendor, and in a file from before the ids."""
-    return as_dict(as_dict(document.get("deployments")).get(target)).get("deployment_id")
-
-
 def _record(document: dict, records: dict, target: str) -> dict | None:
     """A target's deployment record: this machine's, else the one in the
     file - once a deploy wrote it. This machine's record of another id than
@@ -132,7 +126,7 @@ def _record(document: dict, records: dict, target: str) -> dict | None:
     the target's."""
     shared = as_dict(document.get("deployments")).get(target)
     record = records.get(target)
-    if record is not None and _file_id(document, target) in (None, record.get("deployment_id")):
+    if record is not None and as_dict(shared).get("deployment_id") in (None, record.get("deployment_id")):
         return record
     return {**shared, "target": target, "topology": document.get("name")} if doc_lib.is_deployed(shared) else None
 
@@ -378,8 +372,11 @@ class _Deployment:
 
     @property
     def file_id(self):
-        """The deployment id the file holds for the target, deployed or not."""
-        return _file_id(self.document, self.target) if self.document is not None else None
+        """The deployment id the file holds for the target, deployed or not;
+        None for a target on a local vendor, and in a file from before the ids."""
+        if self.document is None:
+            return None
+        return as_dict(as_dict(self.document.get("deployments")).get(self.target)).get("deployment_id")
 
     def labels(self, **more) -> dict:
         """The labels the policy is asked with: those the vendor objects carry."""
@@ -1073,8 +1070,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                            + " ".join(b["message"] for b in answer["blocked"]))
         # checked again, now that the plan says whether it creates or deletes billed objects
         policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
-                              labels=deployment.labels(dba_deployment=doc_lib.deployment_label(deployment_id)), ask=ask,
-                              billed=plan.billed)
+                              labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed)
         _remember(store, deployment, deployment_id)
         # a node made again, or gone, has a new host key, or none
         renewed = [change.node for change in plan.changes if change.node and change.node == change.name
