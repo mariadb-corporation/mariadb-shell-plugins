@@ -303,7 +303,29 @@ files, commits or PRs.
   only. Forgotten: nodes a deploy creates, replaces or deletes, after
   `provider.apply`; the deploy option `forget_host_keys` (node names, jump
   hosts `host[:port]`), inside the task, so a refused deploy forgets
-  nothing. Login: `find_key_file`
+  nothing. **Made host keys** (branch `dba/host-keys`, decision (d), to
+  review): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
+  OpenSSH private format; `fingerprint(public)` = the shell's
+  `SHA256:<b64>`). A deploy, in its task under the lock
+  (`deployments._making_host_keys` sets `Login.made`; never while
+  planning), makes a pair per node it creates: `NodeProvider._with_host_key`
+  puts it into the VM's cloud-init user data (`with_host_key`: `ssh_keys`
+  ed25519_private/public, `ssh_deletekeys`; Hetzner, UpCloud) after calling
+  `made(node, public)`; on Proxmox (no user data) the SSH bootstrap
+  (`SshAccess(on_host_key_made=...)`) makes it, installs it as root
+  (`_HOST_KEY`: private key on stdin, `systemctl try-restart ssh`) and
+  calls `made` once installed; its root session is the only unchecked one
+  (`_connect(keep=False)`). `_keep_made_host_key` writes the public key to
+  the file's `deployments.<target>.host_keys` {node: "ssh-ed25519 ..."}
+  and the record's `made_host_keys` (a copy for by-id calls, refreshed from
+  the file by `_login`), dropping a TOFU key of that node. `_login`: file
+  (else record copy) fingerprints win over the record's TOFU `host_keys`.
+  After apply, renewed nodes whose key the apply did not make are
+  forgotten (record and file); `forget_host_keys` drops file keys too;
+  delete strips the entry to the id. The private key is never stored
+  (test checks file, record, history). Live 2026-12-24 on Proxmox: an
+  LXC's bootstrap installed the made key, a second machine's store reached
+  it checking it without TOFU. Login: `find_key_file`
   (the private key next to a `~/.ssh/*.pub` holding one of the design's
   keys) or the agent; no passphrase or password passes through the plugin.
   User `dba`; `as_root` = `sudo -n -- [env -- K=V ...] argv`. Bootstrap:
@@ -879,10 +901,16 @@ files, commits or PRs.
    member-count change) go in with `SET GLOBAL` plus the file, no restart.
    (c) Contract 10.3 next: the deployment's certificate authority, and the
    replica seed moves onto TLS; until then deploy refuses seeding on VMs.
-   (d) Host keys made when a node is created (cloud-init on Hetzner and
-   UpCloud, the bootstrap step on Proxmox), public keys in the project
-   file's deployment entry and checked from every machine; trust on first
-   use only for nodes the tool did not create. (e) done on
+   (d) done on `dba/host-keys` (see SshAccess, made host keys). Open: the
+   private host key is in the cloud-init user data, which the Hetzner and
+   UpCloud APIs show to the project's API key holders (who could delete or
+   reach the nodes anyway, but could impersonate a node to a colleague);
+   no cheap fix (a key fetched over a first SSH session would be TOFU
+   again). A Proxmox node first reached while planning (a deploy that
+   failed between create and prepare) gets its admin user then, keeps its
+   own key by TOFU and never a made one. Restarting sshd assumes systemd
+   units `ssh` or `sshd`. UpCloud's user data size limit is not declared
+   (ours stays under 4 KiB). (e) done on
    `dba/deployment-uuid` (see `deploy` under the five tools). To review:
    a file from before the ids gets its id at its next edit, or its deploy
    writes one first thing; a stale record of another id at the same path
@@ -927,7 +955,8 @@ files, commits or PRs.
    lock on a node it deletes while a first deploy elsewhere would use the
    store; a set given as a series can install a newer release on a new
    member than the others run (resolve once per set); a by-id call on a
-   machine without the record trusts on first use every time; HostKeyChanged
+   machine without the record trusts on first use every time (with the
+   record, made keys are checked through its copy); HostKeyChanged
    during a status read shows as unknown, not as a finding; management and
    proxy nodes get no install or wait step yet; forgetting a key is not
    named in the confirmation's subject.
