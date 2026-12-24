@@ -345,7 +345,7 @@ class ContainerProvider(provider_lib.NodeProvider):
         """Nothing: the node image holds the server."""
         return []
 
-    def node_lock(self, nodes: list, sets) -> None:
+    def node_lock(self, nodes: list, sets, avoid=()) -> None:
         """None: the store keeps a container deployment's lock, since the
         deployment belongs to one machine (contract section 10.2)."""
         return None

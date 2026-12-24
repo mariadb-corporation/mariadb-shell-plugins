@@ -57,11 +57,12 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Optional, TypedDict
+from typing import Callable, Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeUnreachable
-from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, SshAccess, find_key_file, jump_name
+from dba_plugin.dba_core.lib.access.ssh import (AuthenticationFailed, HostKeyChanged, SshAccess, find_key_file,
+                                                jump_name)
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, key_material, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -221,7 +222,7 @@ class Login:
     jump: Optional[dict] = None
     host_keys: dict = field(default_factory=dict)
     jump_host_keys: dict = field(default_factory=dict)
-    keep: Optional[object] = None
+    keep: Optional[Callable] = None
 
 
 # How long a new VM may take to let node access in after its vendor says it
@@ -559,7 +560,7 @@ class NodeProvider:
             task.sleep(_SSH_POLL_SECONDS)
             waited += _SSH_POLL_SECONDS
 
-    def node_lock(self, nodes: list, sets) -> Optional[object]:
+    def node_lock(self, nodes: list, sets, avoid=()) -> Optional[object]:
         """The deployment lock on a node (contract 10.2): on the lowest index
         of the group hosting ``monitoring``, then of the groups of the first
         set, of the ready nodes that let node access in, tried in that
@@ -569,23 +570,24 @@ class NodeProvider:
         Args:
             nodes (list): The deployment's nodes.
             sets: The design's set names, the first first.
+            avoid: Names of nodes not to hold it: those the operation
+                deletes or makes again.
 
         Returns:
-            NodeLock: With its own access, which the caller closes.
-
-        Raises:
-            HostKeyChanged: A node answered with another host key.
+            NodeLock: With its own access, which the caller closes. A node
+            that answers with another host key than the kept one is passed
+            over, as one that does not answer.
         """
         from dba_plugin.dba_core.lib.access import node_lock
 
         if CAP_NODE_ACCESS not in self.capabilities():
             return None
-        ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY]
+        ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY and node["name"] not in avoid]
         for node in node_lock.lock_nodes(ready, list(sets), monitoring_groups(ready)):
             try:
                 access = self.access(node)
                 access.connect()
-            except (NodeUnreachable, AuthenticationFailed):
+            except (NodeUnreachable, AuthenticationFailed, HostKeyChanged):
                 continue
             return node_lock.NodeLock(access)
         return None

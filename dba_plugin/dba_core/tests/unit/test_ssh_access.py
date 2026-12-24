@@ -29,7 +29,7 @@ from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.base import FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, FakeTransfer
 from dba_plugin.dba_core.lib.access.ssh import (STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
-                                                find_key_file, service_state)
+                                                find_key_file, jump_name, service_state)
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.tests.fake_ssh import FakeShell, ShellError
 
@@ -127,6 +127,15 @@ def test_host_keys_met_first_are_handed_to_the_caller(tmp_path):
                        on_host_key=lambda host, key: kept.append((host, key)))
     known.connect()
     assert len(kept) == 2, "kept keys are not handed over again"
+
+
+def test_a_key_the_caller_refuses_closes_the_session_unused(tmp_path):
+    def refuse(host, key):
+        raise HostKeyChanged("another key is kept")
+    access, shell = _access(tmp_path, on_host_key=refuse)
+    with pytest.raises(HostKeyChanged):
+        access.connect()
+    assert shell.sessions[0].closed and not shell.sessions[0].ran and access.host_key is None
 
 
 def test_a_changed_host_key_says_how_to_forget_it(tmp_path):
@@ -477,9 +486,9 @@ def test_unpack_select_user_and_unit(tmp_path):
     access = (FakeAccess()
               .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-3:] == [
                   "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA], as_root=True, answer="kept")
-              .expect("run", argv=lambda argv: argv[-3:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
-                                                             "/opt/mariadb"] and "/usr/local/bin/" in argv[2],
-                      as_root=True)
+              .expect("run", argv=lambda argv: argv[4:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
+                                                            "/opt/mariadb", "mariadb", "mariadb-backup", "mbstream"]
+                      and "/usr/local/bin/" in argv[2], as_root=True)
               .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"] and "install -d" in argv[2],
                       as_root=True)
               .expect("run", argv=["cat", "--", "/etc/systemd/system/dba-mariadb.service"], answer=1)
@@ -587,7 +596,7 @@ def test_the_engines_install_step_on_a_new_node(published):
               .expect("put_local_file", path=remote)
               .expect("run", argv=["sha256sum", "--", remote], answer=f"{sha}  {remote}\n")
               .expect("run", argv=lambda argv: argv[-1] == sha, as_root=True, answer="unpacked")
-              .expect("run", argv=lambda argv: argv[-2] == folder, as_root=True)
+              .expect("run", argv=lambda argv: argv[5] == folder, as_root=True)
               .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \nii \nii \nii \n")
               .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"], as_root=True))
     task = _Task()
@@ -632,3 +641,9 @@ def test_a_node_of_another_architecture_is_refused(published):
 def test_an_ssh_host_is_read_from_its_text(text, host):
     from dba_plugin.dba_core.lib.general import ssh_host
     assert ssh_host(text) == host
+
+
+def test_a_jump_host_is_named_as_its_setting_writes_it():
+    assert jump_name({"host": "192.0.2.1"}) == "192.0.2.1:22"
+    assert jump_name({"host": "fd00::1", "port": 2222}) == "[fd00::1]:2222"
+

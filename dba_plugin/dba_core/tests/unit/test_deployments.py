@@ -25,6 +25,7 @@ import time
 import pytest
 from mysqlsh import task_manager
 
+from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib import deployments, operations, provider as provider_lib, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileMissing, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess
@@ -83,7 +84,7 @@ def vms(monkeypatch):
     fake = _Vms()
     monkeypatch.setattr(provider_lib.NodeProvider, "access", lambda provider, node, **kw: fake.access(provider, node))
     monkeypatch.setattr(provider_lib.NodeProvider, "prepare", lambda provider, *args: fake.prepare(provider, *args))
-    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda self, nodes, sets: None)
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda self, nodes, sets, avoid=(): None)
     monkeypatch.setattr(engine_lib, "deploy", fake.deploy)
     return fake
 
@@ -379,8 +380,13 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
     deployment_id = the_record(files)["deployment_id"]
     deployment = deployments._find(files, project, "test")
     login = deployments._login(deployment, deployment_id, files)
+    before = deployments._login(deployment, deployment_id, files)   # read before the first key was kept
     login.keep("shop-test-db-1", None, "SHA256:one")
-    login.keep("shop-test-db-1", None, "SHA256:other")
+    login.keep("shop-test-db-1", None, "SHA256:one")
+    with pytest.raises(HostKeyChanged, match="forget_host_keys"):
+        login.keep("shop-test-db-1", None, "SHA256:other")
+    with pytest.raises(HostKeyChanged):
+        before.keep("shop-test-db-1", None, "SHA256:other")   # kept meanwhile by another session
     login.keep("shop-test-db-2", "192.0.2.1:22", "SHA256:jump")
     record = the_record(files)
     assert record["host_keys"] == {"shop-test-db-1": "SHA256:one"}, "the first key met is kept, never replaced"
@@ -390,10 +396,14 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
     document = doc_lib.load(project)
     document["targets"]["test"]["groups"]["db"]["size"] = "cx42"   # both db nodes are made again
     doc_lib.save(project, document)
+    with pytest.raises(BilledRefusal):
+        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files,
+                                      options={"forget_host_keys": ["shop-test-db-1", "192.0.2.1"]})
+    assert the_record(files)["host_keys"] and the_record(files)["jump_host_keys"], "a refused deploy forgets nothing"
     deploy(project, files, caller=None)
     assert the_record(files)["host_keys"] == {}, "a node made again has a new host key"
-    deploy(project, files, options={"forget_host_keys": ["192.0.2.1:22"]})
-    assert the_record(files)["jump_host_keys"] == {}
+    deploy(project, files, options={"forget_host_keys": ["192.0.2.1"]})
+    assert the_record(files)["jump_host_keys"] == {}, "a jump host named without its port is port 22"
     with pytest.raises(DbaError, match="`forget_host_keys` is a list"):
         deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
 
@@ -420,7 +430,7 @@ class _NodeLock(store_lib.FileStore):
 def test_vm_operations_hold_the_lock_on_a_node_once_there_are_nodes(cloud, project, files, monkeypatch, tmp_path):
     taken = []
 
-    def node_lock(provider, nodes, sets):
+    def node_lock(provider, nodes, sets, avoid=()):
         if not nodes:
             return None
         taken.append(_NodeLock(str(tmp_path / "node" / "deployments.json")))
@@ -440,7 +450,7 @@ def test_vm_operations_hold_the_lock_on_a_node_once_there_are_nodes(cloud, proje
 
     lock.take_lock(deployment_id, {"token": "t", "holder": "ben@laptop", "kind": "person", "action": "restart",
                                    "started": "2027-01-12T08:59:10Z", "expires": "2999-01-01T00:00:00Z"})
-    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets: lock)
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets, avoid=(): lock)
     status = deployments.get_deployment(project, "test", store=files)
     assert status["state"] == "changing" and status["operation"]["caller"]["user"] == "ben@laptop", \
         "the node's lock is the one read"
@@ -448,10 +458,36 @@ def test_vm_operations_hold_the_lock_on_a_node_once_there_are_nodes(cloud, proje
         deployments.change_deployment("deploy", project, "test", store=files)
 
 
+def test_a_lock_the_store_holds_keeps_the_store_the_place(cloud, project, files, monkeypatch, tmp_path):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    node = _NodeLock(str(tmp_path / "node" / "deployments.json"))
+    avoided = []
+
+    def node_lock(provider, nodes, sets, avoid=()):
+        avoided.append(sorted(avoid))
+        return node
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", node_lock)
+    files.take_lock(deployment_id, {"token": "t", "holder": "ann@desk", "kind": "person", "action": "deploy",
+                                    "started": "2027-01-12T08:59:10Z", "expires": "2999-01-01T00:00:00Z"})
+    status = deployments.get_deployment(project, "test", store=files)
+    assert status["operation"]["caller"]["user"] == "ann@desk", "a first deploy's lock in the store is seen"
+    with pytest.raises(store_lib.LockHeld, match="ann@desk runs `deploy`"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    assert avoided == [], "no lock is looked for on a node while the store holds one"
+    files.release_lock(deployment_id, "t")
+
+    document = doc_lib.load(project)
+    document["targets"]["test"]["groups"]["db"]["size"] = "cx42"   # both db nodes are made again
+    doc_lib.save(project, document)
+    deploy(project, files, caller=None)
+    assert ["shop-test-db-1", "shop-test-db-2"] in avoided, "no node the deploy makes again holds its lock"
+
+
 def test_a_lock_on_a_node_the_delete_deletes_goes_with_it(cloud, project, files, monkeypatch, tmp_path):
     deploy(project, files)
     lock = _NodeLock(str(tmp_path / "node" / "deployments.json"), fail_release=True)
-    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets: lock)
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets, avoid=(): lock)
     answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
                                            store=files)
     snapshot = ended(answer)

@@ -71,6 +71,8 @@ CONFIG_PATH = engine_server.CONFIG_FILE
 PACKAGE_MARKER = ".dba-package-sha256"
 STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
 SERVICE_USER = "mysql"
+# The server's programs the engine runs on a node by name, on the PATH.
+PROGRAMS = ("mariadb", "mariadb-backup", "mbstream")
 OS_PACKAGES_TIMEOUT = 1800
 
 # Unpacks a package as root: $1 the package, $2 its folder (named by version
@@ -99,13 +101,19 @@ echo unpacked
 # Points current at a server folder, in one rename: $1 the server root, $2 the
 # folder's name; and $3, the engine's server home, at current.
 _SELECT = r"""set -eu
+home=$3
 ln -sfnT -- "$2" "$1/.current.new"
 mv -fT -- "$1/.current.new" "$1/current"
 ln -sfnT -- "$1/current" "$3.new"
 mv -fT -- "$3.new" "$3"
-for tool in "$3"/bin/*; do
-  link="/usr/local/bin/${tool##*/}"
-  [ -e "$link" ] && [ ! -L "$link" ] || ln -sfnT -- "$3/bin/${tool##*/}" "$link"
+shift 3
+for tool in "$@"; do
+  link="/usr/local/bin/$tool"
+  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+    ln -sT -- "$home/bin/$tool" "$link"
+  elif [ -L "$link" ]; then
+    case "$(readlink -- "$link")" in "$home"/bin/*) ln -sfnT -- "$home/bin/$tool" "$link" ;; esac
+  fi
 done
 """
 
@@ -116,9 +124,10 @@ apt-get -q -y -o DPkg::Lock::Timeout=600 install --no-install-recommends "$@"
 """
 
 _SERVICE_USER = r"""set -eu
-id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$2" --no-create-home \
+id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --no-create-home \
   --shell /usr/sbin/nologin "$1"
 [ -d "$2" ] || install -d -o "$1" -g "$1" -m 0750 -- "$2"
+[ "$(stat -c %U -- "$2")" = "$1" ] || chown -- "$1:$1" "$2"
 """
 
 
@@ -307,9 +316,9 @@ def select_server(access: NodeAccess, folder: str) -> None:
     """Points :data:`CURRENT_SERVER`, which the unit runs, at a server
     folder :func:`unpack_server` made, and links the server's programs
     into ``/usr/local/bin`` through it, on the PATH that ``sudo`` keeps,
-    as the node image puts them on a container's PATH (the engine runs
-    ``mariadb``, ``mariadb-backup`` and ``mbstream``); a program of
-    another origin there is left as it is.
+    as the node image puts them on a container's PATH: those the engine
+    runs (:data:`PROGRAMS`); a program or link of another origin there is
+    left as it is.
 
     Args:
         access (NodeAccess): The node.
@@ -318,7 +327,7 @@ def select_server(access: NodeAccess, folder: str) -> None:
     parent, name = os.path.split(folder)
     if parent != SERVER_ROOT or not name or name.startswith(".") or name == "current":
         raise DbaError(f"{folder!r} is no server folder.")
-    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name, engine_server.SERVER_HOME],
+    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name, engine_server.SERVER_HOME, *PROGRAMS],
           f"Selecting the server {name}")
 
 
@@ -352,8 +361,10 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
 
 def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER) -> None:
     """Creates the system user the server runs as, where there is none, and
-    the data directory, owned by it, where there is none (the engine
-    initializes it)."""
+    the data directory, owned by it (the engine initializes it); one there
+    already is given to it, not what is in it. The user's home is none, so
+    that no ``~/.my.cnf`` the server could be made to write is read as
+    its options."""
     _root(access, ["sh", "-c", _SERVICE_USER, "sh", user, engine_server.DATA_DIR], f"Creating the user {user}")
 
 

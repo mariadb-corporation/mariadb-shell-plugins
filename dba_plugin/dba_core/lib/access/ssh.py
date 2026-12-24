@@ -103,8 +103,10 @@ def unit_name(component: str) -> str:
 
 
 def jump_name(jump: dict) -> str:
-    """A jump host as the deployment record keeps its key: ``host:port``."""
-    return f"{jump['host']}:{jump.get('port') or 22}"
+    """A jump host as the deployment record keeps its key: ``host:port``,
+    an IPv6 address in brackets, as the ``jump_host`` setting writes it."""
+    host = jump["host"]
+    return f"{f'[{host}]' if ':' in host else host}:{jump.get('port') or 22}"
 
 
 def find_key_file(public_keys, folder: Optional[str] = None) -> Optional[str]:
@@ -125,6 +127,15 @@ def find_key_file(public_keys, folder: Optional[str] = None) -> Optional[str]:
     return None
 
 
+def host_key_changed(where: str) -> HostKeyChanged:
+    """The refusal of a host that answered with another host key than the
+    kept one, saying how to forget it."""
+    return HostKeyChanged(f"{where} The host key is not the one kept when the host was first reached, so "
+                          "nothing was sent to it: someone may be in between. If the host was replaced or "
+                          "reinstalled, deploy with the option `forget_host_keys` naming it (a node by its "
+                          "name, a jump host as `host:port`).")
+
+
 def _ssh_code(error: BaseException) -> Optional[int]:
     code = getattr(error, "code", None)
     return code if isinstance(code, int) and SSH_UNREACHABLE <= code <= SSH_CANCELLED else None
@@ -141,10 +152,7 @@ def mapped_error(error: BaseException, where: str) -> BaseException:
     if code == SSH_COMMAND_TIMEOUT:
         return NodeTimeout(text)
     if code == SSH_HOST_KEY_CHANGED:
-        return HostKeyChanged(f"{text} The host key is not the one kept when the host was first reached, so "
-                              "nothing was sent to it: someone may be in between. If the host was replaced or "
-                              "reinstalled, deploy with the option `forget_host_keys` naming it (a node by its "
-                              "name, a jump host as `host:port`).")
+        return host_key_changed(text)
     if code == SSH_AUTH_FAILED:
         return AuthenticationFailed(text)
     if code == SSH_EXISTS:
@@ -304,16 +312,26 @@ class SshAccess(NodeAccess):
             session = self._open_session(self._options(user))
         except Exception as e:  # noqa: BLE001 - mapped, or raised as it is
             raise mapped_error(e, f"Connecting to the node `{self.name}` ({self.address}) as {user}") from e
-        if self.jump and not self.jump_host_key:
-            self.jump_host_key = session.jump_host_key
-            self._kept(jump_name(self.jump), self.jump_host_key)
-        if not self.host_key:
-            self.host_key, self.host_key_is_new = session.host_key, True
-            self._kept(None, self.host_key)
+        try:
+            if self.jump and not self.jump_host_key:
+                self._kept(jump_name(self.jump), session.jump_host_key)
+                self.jump_host_key = session.jump_host_key
+            if not self.host_key:
+                self._kept(None, session.host_key)
+                self.host_key, self.host_key_is_new = session.host_key, True
+        except BaseException:
+            # the caller refused a key: nothing goes over this session
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001 - the refusal is what counts
+                pass
+            raise
         return session
 
     def _kept(self, host: Optional[str], key: Optional[str]) -> None:
-        """Hands a host key accepted on first contact to the caller."""
+        """Hands a host key accepted on first contact to the caller, which
+        refuses it (HostKeyChanged) where another key is kept for the host
+        meanwhile."""
         if self._on_host_key is not None and key:
             self._on_host_key(host, key)
 
