@@ -37,6 +37,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from typing import Optional
 
 import pytest
 
@@ -67,15 +68,19 @@ def _key_pair(folder) -> tuple:
         return key, f.read().strip()
 
 
-def _wait_for_ssh(host: str, port: int, key: str, timeout: float = 60) -> None:
+def _wait_for_ssh(host: str, port: int, key: str, timeout: float = 60, jump: Optional[dict] = None) -> None:
     """Until root logs in: sshd starts after the container does."""
     import mysqlsh
 
+    options = {"host": host, "port": port, "user": "root", "keyFile": key, "acceptNewHostKey": True,
+               "connectTimeout": 2}
+    if jump:
+        options["jump"] = {"host": jump["host"], "port": jump.get("port", 22), "user": jump.get("user"),
+                           "keyFile": jump.get("key_file"), "acceptNewHostKey": True}
     deadline = time.monotonic() + timeout
     while True:
         try:
-            mysqlsh.open_ssh_session({"host": host, "port": port, "user": "root", "keyFile": key,
-                                      "acceptNewHostKey": True, "connectTimeout": 2}).close()
+            mysqlsh.open_ssh_session(options).close()
             return
         except mysqlsh.Error:
             if time.monotonic() > deadline:
@@ -177,7 +182,8 @@ from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.ssh import SshAccess
 from dba_plugin.dba_core.lib.lock_file import LockHeld
 node, key, host_key, token, start = json.loads(sys.argv[2])
-access = SshAccess(node, user="dba", port=node.pop("port"), key_file=key, host_key=host_key)
+access = SshAccess(node, user="dba", port=node.pop("port"), key_file=key, host_key=host_key,
+                   jump=node.pop("jump", None))
 access.connect()
 time.sleep(max(0, start - time.time()))
 try:
@@ -330,6 +336,20 @@ def test_a_node_through_a_jump_host(lab):
 # --- On a Proxmox VE container ---------------------------------------------------------------
 
 
+def _proxmox_jump() -> Optional[dict]:
+    """The jump host to reach the cluster's guests through, where this machine
+    reaches the Proxmox VE hosts but not the guests' addresses (a VPN that
+    routes only known hosts): ``DBA_TEST_PROXMOX_JUMP`` as ``user@host[:port]``,
+    logged in with ``DBA_TEST_PROXMOX_JUMP_KEY`` (default ``~/.ssh/id_rsa``)."""
+    given = os.environ.get("DBA_TEST_PROXMOX_JUMP")
+    if not given:
+        return None
+    user, _, host = given.rpartition("@")
+    host, _, port = host.partition(":")
+    return {"host": host, "port": int(port or 22), "user": user or "root",
+            "key_file": os.path.expanduser(os.environ.get("DBA_TEST_PROXMOX_JUMP_KEY") or "~/.ssh/id_rsa")}
+
+
 @pytest.mark.proxmox
 def test_node_access_lock_and_install_on_a_proxmox_container(tmp_path):
     proxmox = pytest.importorskip("dba_plugin.vendor_proxmox.vendor")
@@ -351,13 +371,14 @@ def test_node_access_lock_and_install_on_a_proxmox_container(tmp_path):
             assert time.monotonic() < deadline, f"{name} is still {current.get('status')}"
             time.sleep(5)
         node = {"name": name, "public_address": address}
+        jump = _proxmox_jump()
 
         def make_access(**kwargs):
             return SshAccess(node, user="dba", key_file=key, bootstrap_user=vendor.login_user,
-                             public_keys=[public_key], **kwargs)
-        _wait_for_ssh(address, 22, key, timeout=180)
+                             public_keys=[public_key], jump=jump, **kwargs)
+        _wait_for_ssh(address, 22, key, timeout=180, jump=jump)
         host_key = check_node_access(make_access, str(tmp_path))
-        check_node_lock(make_access, {**node, "port": 22}, key, host_key, str(tmp_path))
+        check_node_lock(make_access, {**node, "port": 22, "jump": jump}, key, host_key, str(tmp_path))
         check_install_step(make_access, host_key)
     finally:
         vendor.delete_found("vms", vendor.current_status("vms", created))

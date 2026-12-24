@@ -379,8 +379,14 @@ files, commits or PRs.
 0. With the engine: when `SshAccess.host_key_is_new` (or the jump
    host's), store `host_key` / `jump_host_key` in the deployment record
    (decided 2026-12-24), so later sessions are strict.
-1. Run `--proxmox` once this branch is on main's `vendor_proxmox` (never
-   touch CTs 9101-9103 or templates 210/1212). A helper mapping node names
+1. `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
+   `dba`, node lock raced by two processes, install step with the 11.8
+   package and its unit; deleted after). This Mac reaches the cluster only
+   through a VPN (`utun9`) that routes the Proxmox hosts but not new guest
+   addresses: run it with `DBA_TEST_PROXMOX_JUMP=root@192.168.10.201` (pve1
+   as jump host, `~/.ssh/id_rsa`). The engine will need the same: a target
+   setting for a jump host (`private_nodes` is still reserved). Never touch
+   CTs 9101-9103 or templates 210/1212. A helper mapping node names
    to `FakeAccess` comes with the first engine test; the engine chooses
    between the store's lock and `NodeLock` in `_run_locked`, and keeps the
    host keys `SshAccess` accepted in the deployment record.
