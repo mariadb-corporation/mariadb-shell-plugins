@@ -37,7 +37,7 @@ from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.cluster import node_sql, server
-from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
+from dba_plugin.dba_core.lib.container import engine as engine_lib
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
