@@ -428,6 +428,62 @@ def test_the_engine_runs_an_async_set(opened, run, tmp_path):
     assert files.list_records() == []
 
 
+def test_a_second_async_member_turns_semi_sync_on_without_a_restart(opened, run, tmp_path):
+    """One member, then two: the primary takes semi-sync at run time and
+    runs on; then one again, semi-sync's primary side off, still running."""
+    name = f"s{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"]["local"]["publish"] = {"mariadb": 3350}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    db = [f"{name}-local-db-{i}" for i in (1, 2)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        primary = provider.access(next(n for n in provider.nodes() if n["name"] == db[0]))
+
+        def ran_on() -> bool:
+            """Whether the primary's server ran all along since ``since``."""
+            uptime = int(node_sql.global_status(primary, ["Uptime"])["uptime"])
+            return uptime >= before + int(time.monotonic() - since) - 2
+
+        since, before = time.monotonic(), int(node_sql.global_status(primary, ["Uptime"])["uptime"])
+        _count(path, 2)
+        result = _deploy(path, files)
+        assert result["state"] == "ok" and result["sets"]["main"]["tolerates"] == 1, _roles(result)
+        names = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+        assert f"Set the changed options on the running server of {db[0]}" in names, names
+        assert ran_on(), "the primary was not restarted"
+        variables = node_sql.global_variables(primary, ["rpl_semi_sync_master_enabled", "rpl_semi_sync_slave_enabled",
+                                                        "rpl_semi_sync_master_wait_point", "read_only"])
+        assert variables == {"rpl_semi_sync_master_enabled": "ON", "rpl_semi_sync_slave_enabled": "ON",
+                             "rpl_semi_sync_master_wait_point": "AFTER_SYNC", "read_only": "OFF"}, variables
+        node_sql.execute(primary, ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                   "INSERT INTO shop.t VALUES (1)"])
+        assert node_sql.global_status(primary, ["Rpl_semi_sync_master_yes_tx"])["rpl_semi_sync_master_yes_tx"] != "0"
+
+        _count(path, 1)
+        result = _action("deploy", path, files, options={"remove_nodes": [db[1]]})
+        assert result["state"] == "ok", _roles(result)
+        assert ran_on(), "the primary was not restarted"
+        assert node_sql.semi_sync_master_enabled(primary) is False
+        again = _deploy(path, files)
+        assert {s["status"] for s in again["stages"]} == {"skipped"}, again["stages"]
+    finally:
+        if deployment_id is not None:
+            snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                           confirm_delete_data=f"{name}/local", store=files),
+                             timeout=300)
+            assert snapshot["status"] == task_manager.COMPLETED, snapshot
+
+
 def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     name = f"g{secrets.token_hex(3)}"
     folder = tmp_path / name
