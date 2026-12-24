@@ -27,6 +27,12 @@ taken of it:
   what a deployment records as applied, and what the plan compares; moving a
   figure or adding another target leaves it as it is.
 
+Each target on a shared vendor holds its deployment id in the file's
+``deployments`` entry from the moment it is made (:func:`with_deployment_ids`):
+a random UUID, so that copies of the file in git name one deployment, and a
+new or copied target another. Names and labels carry its short form,
+:func:`deployment_label`.
+
 Writing does not validate: a design can be saved half done, and validation
 (:mod:`.validation`) says what keeps it from being deployed.
 """
@@ -37,6 +43,7 @@ import hashlib
 import json
 import os
 import tempfile
+import uuid
 
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue
@@ -52,6 +59,12 @@ FIRST_TARGET = "local"
 # How many hex digits of a SHA-256 a hash keeps. 64 bits: enough to tell two
 # versions of one file apart, and short enough for a label value.
 HASH_LENGTH = 16
+
+
+# What a deployment's label - and its Galera cluster's name - carries of its id:
+# ``dp-`` and this many hex digits of the UUID (48 bits).
+LABEL_DIGITS = 12
+LABEL_PREFIX = "dp-"
 
 
 class TopologyFileError(DbaError):
@@ -75,6 +88,62 @@ def group_counts(document: dict, target: str) -> dict:
     overrides = as_dict(as_dict(as_dict(document.get("targets")).get(target)).get("groups"))
     return {name: as_dict(overrides.get(name)).get("count", as_dict(group).get("count"))
             for name, group in as_dict(as_dict(document.get("design")).get("groups")).items()}
+
+
+def new_deployment_uuid() -> str:
+    """A new deployment id: a random UUID, as the project file holds it."""
+    return str(uuid.uuid4())
+
+
+def is_deployment_uuid(value) -> bool:
+    """Whether a value is a deployment id as the project file holds it: a
+    UUID, lowercase, with its dashes."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def deployment_label(deployment_id: str) -> str:
+    """What names and the ``dba_deployment`` label carry of a deployment id:
+    ``dp-`` and the first 12 hex digits of its UUID. An id that is no UUID -
+    a local deployment's, which is its label already, or one from before the
+    ids were UUIDs - is its own label."""
+    if not is_deployment_uuid(deployment_id):
+        return deployment_id
+    return LABEL_PREFIX + deployment_id.replace("-", "")[:LABEL_DIGITS]
+
+
+def new_local_deployment_id() -> str:
+    """A new id of a deployment on a local vendor (containers), which only
+    this machine's record holds: random, in the form of a label."""
+    return deployment_label(new_deployment_uuid())
+
+
+def is_deployed(entry) -> bool:
+    """Whether a target's ``deployments`` entry tells of a deployment: a
+    deploy wrote the vendor into it. Before that it holds the id alone."""
+    return isinstance(entry, dict) and "vendor" in entry
+
+
+def with_deployment_ids(document: dict) -> dict:
+    """The document with a ``deployments`` entry holding an id for each
+    target on a shared vendor that has none - a new or renamed target, or a
+    file from before the ids - and without the entries of targets that are
+    gone, and of targets on a local vendor that are not deployed: a local
+    deployment's id is this machine's (contract section 3.5)."""
+    current = as_dict(document.get("deployments"))
+    entries = {}
+    for name, spec in as_dict(document.get("targets")).items():
+        entry = current.get(name)
+        if is_deployed(entry):
+            entries[name] = entry
+        elif not catalogue.is_local(as_dict(spec).get("vendor")):
+            entry = as_dict(entry)
+            entries[name] = entry if entry.get("deployment_id") else {**entry, "deployment_id": new_deployment_uuid()}
+    return document if entries == current and "deployments" in document else {**document, "deployments": entries}
 
 
 def design_revision(document: dict, target: str) -> str:

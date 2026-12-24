@@ -99,7 +99,7 @@ def project(tmp_path):
     folder = tmp_path / "shop"
     folder.mkdir()
     path = str(folder / "shop.topology.json")
-    doc_lib.save(path, shop())
+    doc_lib.save(path, doc_lib.with_deployment_ids(shop()))
     return path
 
 
@@ -241,22 +241,54 @@ def test_a_failed_deploy_is_in_the_history_and_leaves_no_lock(cloud, project, fi
 
 
 def _new_id(project) -> str:
-    """The id a first deploy of the project's target takes."""
-    deployment = deployments._Deployment(doc_lib.load(project), "test", None, project)
-    return deployments.new_deployment_id(deployment.vendor, deployment.project, deployment.topology,
-                                         deployment.target)
+    """The id a first deploy of the project's target takes: the file's."""
+    return doc_lib.load(project)["deployments"]["test"]["deployment_id"]
 
 
-def test_a_new_deployment_id_is_the_targets_wherever_its_file_is(cloud, project, files, tmp_path):
-    copy = str(tmp_path / "copy.topology.json")
-    doc_lib.save(copy, doc_lib.load(project))
-    assert _new_id(copy) == _new_id(project)
-    document = doc_lib.load(project)
-    document["targets"]["test"]["project"] = "shop-prod"
-    doc_lib.save(copy, document)
-    assert _new_id(copy) != _new_id(project)
+def test_the_deployment_id_is_the_one_the_file_holds(cloud, project, files):
+    deploy(project, files)
+    deployment_id = _new_id(project)
+    assert the_record(files)["deployment_id"] == deployment_id
+    label = doc_lib.deployment_label(deployment_id)
+    assert label == "dp-" + deployment_id.replace("-", "")[:12]
+    assert {obj["labels"]["dba_deployment"] for objects in cloud.objects.values() for obj in objects.values()} \
+        == {label}, "names and labels carry its short form"
+    status = deployments.get_deployment(deployment_id=label, store=files)
+    assert status["deployment_id"] == deployment_id, "found by the label its objects carry, too"
+
+
+def test_a_file_from_before_the_ids_gets_one_with_its_first_deploy(cloud, project, files):
+    doc_lib.save(project, shop())
+    assert "test" not in doc_lib.load(project)["deployments"]
     deploy(project, files)
     assert the_record(files)["deployment_id"] == _new_id(project)
+    assert doc_lib.is_deployment_uuid(_new_id(project))
+
+
+def test_a_copied_file_or_target_is_refused_where_its_id_is_another_ones(cloud, project, files, tmp_path):
+    deploy(project, files)
+    copy = doc_lib.load(project)
+    copy["name"] = "shop2"
+    copy["deployments"]["test"] = {"deployment_id": _new_id(project)}
+    path = str(tmp_path / "shop2.topology.json")
+    doc_lib.save(path, copy)
+    plan = deployments.get_deployment(path, "test", detail="plan", store=files)
+    [blocked] = plan["blocked"]
+    assert blocked["what"] == "deployment_id" and "is that of `shop/test` at Fake Cloud" in blocked["message"]
+    with pytest.raises(DbaError, match="the target, or its file, was copied"):
+        deployments.change_deployment("deploy", path, "test", store=files)
+
+
+def test_objects_of_the_target_under_another_id_block_the_deploy(cloud, project, files):
+    deploy(project, files)
+    deployment_id = _new_id(project)
+    document = doc_lib.load(project)
+    document["deployments"]["test"] = {"deployment_id": doc_lib.new_deployment_uuid()}
+    doc_lib.save(project, document)
+    files.delete_record(deployment_id)
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert [b["what"] for b in plan["blocked"]] == ["deployment_id"]
+    assert f"belong to another deployment, {doc_lib.deployment_label(deployment_id)}" in plan["blocked"][0]["message"]
 
 
 def test_a_second_first_deploy_of_a_target_meets_the_first_ones_lock(cloud, project, files):
@@ -314,7 +346,9 @@ def test_delete_keeps_the_data_volumes_for_the_next_deploy(cloud, project, files
     assert snapshot["result"]["kept_volumes"] == ["shop-test-db-1-data", "shop-test-db-2-data"]
     assert cloud.objects["vms"] == {} and len(cloud.objects["volumes"]) == 2
     assert files.list_records() == [] and files.get_lock(deployment_id) is None
-    assert "test" not in doc_lib.load(project)["deployments"]
+    assert doc_lib.load(project)["deployments"]["test"] == {"deployment_id": deployment_id}, \
+        "the target keeps its id, and is no longer deployed"
+    assert deployments.get_topology(project, store=files)["targets"]["test"]["deployed"] is False
 
     cloud.created.clear()
     deploy(project, files)

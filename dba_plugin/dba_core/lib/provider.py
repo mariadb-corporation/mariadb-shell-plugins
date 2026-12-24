@@ -321,12 +321,12 @@ def list_labelled(vendor, labels: dict, unfiltered: Optional[str] = None) -> lis
 
 
 def labelled_deployment(vendor, topology: str, target: str) -> Optional[str]:
-    """The id of a deployment of a file's target that left objects at the
-    vendor - volumes kept by a delete, or what a deploy made before its
-    record was lost - so that the next deploy of the target takes them again.
+    """The ``dba_deployment`` label of the objects carrying a target's
+    names at the vendor - volumes kept by a delete, or what a deploy made
+    before its record was lost - None where there are none.
 
     Raises:
-        DbaError: Objects of more than one deployment carry the target's labels.
+        DbaError: Objects of more than one deployment carry the target's names.
     """
     listing = list_labelled(vendor, {LABEL_TOPOLOGY: topology, LABEL_TARGET: target})
     found = sorted({obj["labels"].get(LABEL_DEPLOYMENT) for _, objects in listing for obj in objects} - {None, ""})
@@ -337,13 +337,40 @@ def labelled_deployment(vendor, topology: str, target: str) -> Optional[str]:
     return found[0] if found else None
 
 
+def label_conflicts(vendor, label: str, topology: str, target: str) -> list:
+    """Why a file's target may not deploy under its id at the vendor, as
+    the plan's ``blocked`` entries: objects carrying its id's label under
+    other names - the id of a target, or a file, that was copied - or
+    objects carrying its names under another id. Empty where neither."""
+    by_id, by_name = vendor_lib.parallel(
+        functools.partial(list_labelled, vendor, {LABEL_DEPLOYMENT: label}),
+        functools.partial(labelled_deployment, vendor, topology, target))
+    names = sorted({f"{obj['labels'].get(LABEL_TOPOLOGY)}/{obj['labels'].get(LABEL_TARGET)}"
+                    for _, objects in by_id for obj in objects} - {f"{topology}/{target}"})
+    blocked = []
+    if names:
+        blocked.append({"what": "deployment_id", "message": (
+            f"The deployment id of `{topology}/{target}` ({label}) is that of {quoted(names)} at "
+            f"{vendor.display_name}: the target, or its file, was copied with its `deployments` entry. Remove "
+            f"the entry of `{target}` from this file; its next deploy, or dba.edit_topology, gives it a new id.")})
+    if by_name is not None and by_name != label:
+        blocked.append({"what": "deployment_id", "message": (
+            f"Objects of `{topology}/{target}` at {vendor.display_name} belong to another deployment, {by_name}, "
+            f"not to this file's ({label}): one made from another copy of the file, or before the file held its "
+            "id. Delete that deployment from the file that holds its id, or its objects with "
+            "dba.delete_vendor_object, first.")})
+    return blocked
+
+
 class NodeProvider:
     """A deployment's vendor objects and nodes, over the vendor contract.
 
     Args:
         vendor (Vendor): The vendor, opened with the target's project and its
             API key; closed by its owner, not here.
-        deployment_id (str): The deployment's id, its ``dba_deployment`` label.
+        deployment_id (str): The deployment's id; its objects carry its
+            short form (:func:`document.deployment_label`) as their
+            ``dba_deployment`` label.
     """
 
     def __init__(self, vendor, deployment_id: str, login: Optional[Login] = None):
@@ -351,6 +378,7 @@ class NodeProvider:
             raise DbaError("A deployment needs its id.")
         self.vendor = vendor
         self.deployment_id = deployment_id
+        self.label = doc_lib.deployment_label(deployment_id)
         self.login = login
 
     # --- What the vendor can do -------------------------------------------------
@@ -405,7 +433,7 @@ class NodeProvider:
         """The deployment's objects by type, as :meth:`resources` answers them,
         and with ``all_keys`` every SSH key of the project too - asked for in
         the same listing, not twice."""
-        labels = {LABEL_DEPLOYMENT: self.deployment_id}
+        labels = {LABEL_DEPLOYMENT: self.label}
         unfiltered = types.SSH_KEYS if all_keys else None
         found, keys = {}, []
         for object_type, objects in list_labelled(self.vendor, labels, unfiltered):
@@ -424,7 +452,7 @@ class NodeProvider:
 
     def nodes(self) -> list:
         """The deployment's nodes, by group and index: its VMs, as :class:`Node`."""
-        vms = self.vendor.list_objects(types.VMS, {LABEL_DEPLOYMENT: self.deployment_id})
+        vms = self.vendor.list_objects(types.VMS, {LABEL_DEPLOYMENT: self.label})
         # a listing may leave the private address out: the status of a
         # ready VM tells it, asked for side by side
         lacking = [vm for vm in vms if vm["state"] == vendor_lib.STATE_READY
@@ -667,7 +695,7 @@ class NodeProvider:
         design = document["design"]
         spec = document["targets"][target]
         prefix = f"{document['name']}-{target}"
-        labels = {LABEL_DEPLOYMENT: self.deployment_id, LABEL_TOPOLOGY: document["name"], LABEL_TARGET: target,
+        labels = {LABEL_DEPLOYMENT: self.label, LABEL_TOPOLOGY: document["name"], LABEL_TARGET: target,
                   LABEL_DESIGN: doc_lib.design_revision(document, target)}
         if spec.get("project"):
             labels[LABEL_PROJECT] = spec["project"]
@@ -887,13 +915,13 @@ class NodeProvider:
         for obj in held_keys:
             material = key_material((obj.get("properties") or {}).get("public_key"))
             # a key of this deployment's wins over another's with the same material
-            if material and (material not in held or obj["labels"].get(LABEL_DEPLOYMENT) == self.deployment_id):
+            if material and (material not in held or obj["labels"].get(LABEL_DEPLOYMENT) == self.label):
                 held[material] = obj
         names, stored, storing = [], [], {}
         for key_name, public_key in public_keys.items():
             material = key_material(public_key)
             obj = held.get(material)
-            if obj is not None and obj["labels"].get(LABEL_DEPLOYMENT) != self.deployment_id:
+            if obj is not None and obj["labels"].get(LABEL_DEPLOYMENT) != self.label:
                 names.append(obj["name"])
                 continue
             if material in storing:

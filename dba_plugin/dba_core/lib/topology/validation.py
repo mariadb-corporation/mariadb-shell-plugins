@@ -56,7 +56,7 @@ import struct
 from dba_plugin.dba_core.lib import settings_fields as sf
 from dba_plugin.dba_core.lib.general import is_int, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
-from dba_plugin.dba_core.lib.topology.document import FORMAT
+from dba_plugin.dba_core.lib.topology.document import FORMAT, is_deployment_uuid
 
 ERROR = "error"
 WARNING = "warning"
@@ -495,11 +495,28 @@ class _Checker:
             if target not in self.target_names:
                 self.add("format", pointer("deployments", target),
                          f"There is a deployment record for `{target}`, which is no target.")
-        for _, record, path in self.entries(deployments, ("deployments",), "The deployment record of `{}`"):
+        holders = {}
+        for target, record, path in self.entries(deployments, ("deployments",), "The deployment record of `{}`"):
             self.unknown_keys(record, _DEPLOYMENT_KEYS, path, "A deployment record")
-            for key in _DEPLOYMENT_KEYS:
+            deployment_id = record.get("deployment_id")
+            if not is_deployment_uuid(deployment_id):
+                self.add("format", pointer(*path, "deployment_id"),
+                         "The deployment record needs `deployment_id`, a UUID such as "
+                         "`3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b`.", targets=[target])
+            else:
+                holders.setdefault(deployment_id, []).append(target)
+            # the vendor, its project and the revision come together, with the first deploy
+            deployed = set(_DEPLOYMENT_KEYS[1:]) & set(record)
+            for key in (_DEPLOYMENT_KEYS[1:] if deployed else ()):
                 if not (isinstance(record.get(key), str) and record[key]):
                     self.add("format", pointer(*path, key), f"The deployment record needs `{key}`.")
+        for targets in holders.values():
+            for target in sorted(targets) if len(targets) > 1 else ():
+                self.add("deployment_id_twice", pointer("deployments", target, "deployment_id"),
+                         f"The targets {quoted(sorted(targets))} hold the same deployment id: a target copied "
+                         "with its entry in `deployments`. Each target needs its own; remove the copy's entry "
+                         "from the file, and dba.edit_topology or its next deploy gives it a new one.",
+                         targets=targets)
 
     # --- between the parts -------------------------------------------------------
 

@@ -817,12 +817,14 @@ def deployed_shop(allowed_temp_dir):
     deployments.edit_topology("edit", path, base_hash=deployments.get_topology(path)["hash"], edits=[
         {"op": "add_target", "target": "test", "vendor": "hetzner"}])
     files = store.FileStore()
-    files.put_record("dp-00000001", {"topology": "shop", "target": "test", "vendor": "hetzner",
+    # the id the file holds for the target since it was added
+    deployment_id = deployments.get_topology(path)["document"]["deployments"]["test"]["deployment_id"]
+    files.put_record(deployment_id, {"topology": "shop", "target": "test", "vendor": "hetzner",
                                      "project": "shop-test", "design_revision": "x", "topology_path": path})
     try:
         yield path
     finally:
-        files.delete_record("dp-00000001")
+        files.delete_record(deployment_id)
 
 
 def test_an_agents_delete_is_put_to_the_user(stub_vendor, clean_config, deployed_shop, monkeypatch):
@@ -863,8 +865,14 @@ def test_the_deployment_tools_use_the_agents_keys_and_own_their_tasks(stub_vendo
 
 
 def test_a_deployment_named_by_id_is_authorized_by_its_project_file(stub_vendor, clean_config, deployed_shop):
+    from dba_plugin.dba_core.lib import deployments
+    from dba_plugin.dba_core.lib.topology import document as doc_lib
+
+    deployment_id = deployments.get_topology(deployed_shop)["targets"]["test"]["deployment_id"]
     tools = _tools()
-    assert _call(tools, "dba.get_deployment", deployment_id="dp-00000001", detail="history")["name"] == "shop/test"
+    for named in (deployment_id, doc_lib.deployment_label(deployment_id)):
+        assert _call(tools, "dba.get_deployment", deployment_id=named, detail="history")["name"] == "shop/test"
     config.set_allowed_paths([])
-    with pytest.raises(ToolError, match="not in the MCP server's list of allowed paths|not allowed"):
-        _call(tools, "dba.get_deployment", deployment_id="dp-00000001", detail="history")
+    for named in (deployment_id, doc_lib.deployment_label(deployment_id)):
+        with pytest.raises(ToolError, match="not in the MCP server's list of allowed paths|not allowed"):
+            _call(tools, "dba.get_deployment", deployment_id=named, detail="history")
