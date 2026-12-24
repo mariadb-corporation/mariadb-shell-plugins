@@ -24,7 +24,9 @@ shell's MCP server image; the server needs glibc 2.34 or later - with
   index pins (:func:`server_packages.fetch_package`), unpacked to
   :data:`SERVER_HOME`;
 * the tools a Galera state transfer calls and the package does not ship:
-  ``socat``, ``iproute2`` (``ss``), ``rsync`` and ``openssl`` (section 6.5);
+  ``socat``, ``iproute2`` (``ss``), ``rsync``, ``openssl`` (section 6.5) and
+  ``procps`` (``ps``: a joiner's transfer script checks with ``ps -p`` that
+  its server still runs, and fails without it);
 * a ``mysql`` user owning the data directory.
 
 The image is named by the release and a hash of what it is built from - the
@@ -37,7 +39,7 @@ The commercial components' images (REST Daemon, MaxScale) and nginx's
 official image come with the components.
 """
 
-# cSpell:ignore mysqlsh MariaDB socat iproute rsync openssl dockerfile nologin
+# cSpell:ignore mysqlsh MariaDB socat iproute rsync openssl dockerfile nologin procps
 
 import hashlib
 import io
@@ -55,7 +57,7 @@ BASE_IMAGE = "debian:13-slim"
 REPOSITORY = "mariadb-dba-node"
 SERVER_HOME = server.SERVER_HOME
 # What a Galera state transfer calls that the server package does not ship.
-TOOLS = ("socat", "iproute2", "rsync", "openssl")
+TOOLS = ("socat", "iproute2", "rsync", "openssl", "procps")
 
 LABEL_IMAGE = "dba_image"
 LABEL_SERVER_VERSION = "dba_server_version"

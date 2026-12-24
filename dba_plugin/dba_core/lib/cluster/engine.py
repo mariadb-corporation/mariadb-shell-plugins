@@ -36,9 +36,9 @@ VMs and the scripted access of the tests are the same to it.
   (contract 7.1), in stages like deploy.
 
 What a set of a kind needs is the kind's module (:func:`handler`): ``async``
-is :mod:`.async_set`. A module has ``plan``, ``deploy`` and ``read``, and
-may have ``ACTIONS``, the actions it carries out by name. A set whose kind
-has none is left alone, and the plan says so.
+is :mod:`.async_set`, ``galera`` :mod:`.galera_set`. A module has ``plan``,
+``deploy`` and ``read``, and may have ``ACTIONS``, the actions it carries
+out by name. A set whose kind has none is left alone, and the plan says so.
 
 The writer is the one member with ``read_only`` off (analysis 4.3); the
 engine reads roles from the nodes, never from a record.
@@ -138,10 +138,10 @@ class Nodes:
         other._opened = self._opened
         return other
 
-    def members(self, set_name: str) -> list:
-        """The database members of a set: its nodes hosting ``mariadb``, by
-        group and index."""
-        return sorted((n for n in self.nodes if n.get("set") == set_name and cat.MARIADB in (n.get("components") or [])),
+    def members(self, set_name: str, component: str = cat.MARIADB) -> list:
+        """The database members of a set: its nodes hosting ``mariadb`` (or
+        ``component``), by group and index."""
+        return sorted((n for n in self.nodes if n.get("set") == set_name and component in (n.get("components") or [])),
                       key=lambda n: (str(n.get("group")), n.get("index") or 0, n["name"]))
 
     def close(self) -> None:
@@ -166,9 +166,9 @@ class Outcome:
 
 
 def _kinds():
-    from dba_plugin.dba_core.lib.cluster import async_set
+    from dba_plugin.dba_core.lib.cluster import async_set, galera_set
 
-    return {cat.KIND_ASYNC: async_set}
+    return {cat.KIND_ASYNC: async_set, cat.KIND_GALERA: galera_set}
 
 
 def handler(kind):

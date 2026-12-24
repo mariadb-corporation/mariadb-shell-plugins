@@ -17,8 +17,9 @@
 
 :class:`FakeServer` answers what :mod:`...lib.cluster.node_sql` sends the
 ``mariadb`` client on a node, as the client would: ``SELECT`` of global
-variables and constants, ``SET GLOBAL``, ``SHOW REPLICA STATUS``, in the
-client's ``--xml`` form; a statement it does not know is a syntax error,
+variables and constants, ``SET GLOBAL``, ``SHOW REPLICA STATUS``, a Galera
+node's ``SHOW GLOBAL STATUS LIKE 'wsrep%'`` and the accounts the engine
+makes, in the client's ``--xml`` form; a statement it does not know is a syntax error,
 and a server that is down answers as the client does without one. It
 plugs into a :class:`FakeAccess` (:meth:`FakeServer.expect_on`,
 :meth:`FakeServer.stub_on`) and into the fake container engine
@@ -44,9 +45,14 @@ _SET_GLOBAL = re.compile(r"SET GLOBAL (\w+) = '?([^']*)'?$", re.IGNORECASE)
 _OPTION = re.compile(r"MASTER_(\w+) = ('(?:[^'\\]|\\.)*'|\w+)")
 _ACCOUNT = re.compile(r"(CREATE USER IF NOT EXISTS|ALTER USER) '([^']*)'@'([^']*)'.*?PASSWORD\('((?:[^'\\]|\\.)*)'\)",
                       re.IGNORECASE)
+# an account without a password (unix_socket), as the Galera state transfer's
+_SOCKET_ACCOUNT = re.compile(r"^(?:CREATE USER IF NOT EXISTS|ALTER USER) '([^']*)'@'([^']*)'", re.IGNORECASE)
 _HASH_OF = re.compile(r"FROM mysql\.global_priv WHERE User = '([^']*)' AND Host = '([^']*)'")
+_USER_COUNT = re.compile(r"COUNT\(\*\) AS n FROM mysql\.global_priv WHERE User = '([^']*)' AND Host = '([^']*)'",
+                         re.IGNORECASE)
 _GTID_WAIT = re.compile(r"MASTER_GTID_WAIT\('([^']*)'")
 _BINLOG_GTID_POS = re.compile(r"BINLOG_GTID_POS\(")
+GALERA_UUID = "6b1f0c58-0000-4000-8000-0000000000aa"
 NO_SERVER = b"ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)\n"
 
 
@@ -73,6 +79,12 @@ class FakeServer:
         statements (list): Every statement it was sent.
         initialized (bool): Whether its data directory has system tables.
         data (list): The entries of its data directory, two levels deep.
+        status (dict): Its global status variables, by lower-case name;
+            ``SHOW GLOBAL STATUS LIKE 'wsrep%'`` answers those of Galera.
+        users (dict): Its accounts, ``(user, host)`` -> password hash
+            (None for an account without a password).
+        on_set: Called with a variable's name and value after ``SET GLOBAL``;
+            what it answers (an error's ``(code, message)``) is the answer.
     """
 
     def __init__(self, version: str = "11.8.10-MariaDB", **variables):
@@ -87,6 +99,8 @@ class FakeServer:
         self.binlog_start = ""      # BINLOG_GTID_POS of the first binary log
         self.resolve = lambda host: None   # a primary's address -> its FakeServer, while it answers
         self.statements = []
+        self.status = {}
+        self.on_set = None
         self.variables = {"version": version, "read_only": "0", "server_id": "1", "gtid_domain_id": "0",
                           "gtid_strict_mode": "1", "gtid_current_pos": "", "gtid_binlog_pos": "",
                           "gtid_binlog_state": "", "gtid_slave_pos": "", "rpl_semi_sync_master_enabled": "0"}
@@ -104,6 +118,9 @@ class FakeServer:
             if answer is False:
                 return 1, "".join(out).encode(), (
                     f"ERROR 1064 (42000) at line {line}: You have an error in your SQL syntax\n").encode()
+            if isinstance(answer, tuple):
+                code, message = answer
+                return 1, "".join(out).encode(), f"ERROR {code} (42S02) at line {line}: {message}\n".encode()
             if answer is not None:
                 out.append(answer)
         return 0, "".join(out).encode(), b""
@@ -119,11 +136,24 @@ class FakeServer:
             self.variables[name] = {"ON": "1", "OFF": "0"}.get(value.upper(), value)
             if name == "gtid_binlog_state":   # a new binary log starting from it
                 self.variables["gtid_binlog_pos"] = self.binlog_start = value
-            return None
+            # on_set may refuse the statement, answering (error code, message)
+            return self.on_set(name, value) if self.on_set is not None else None
         if upper == "RESET MASTER":
             self.variables.update(gtid_binlog_pos="", gtid_binlog_state="")
             self.binlog_start = ""
             return None
+        if upper == "SHOW GLOBAL STATUS LIKE 'WSREP%'":
+            return xml(text, [{"Variable_name": k, "Value": v} for k, v in sorted(self.status.items())
+                              if k.startswith("wsrep")])
+        if "INFORMATION_SCHEMA.WSREP_" in upper:
+            return node_sql.ER_UNKNOWN_TABLE, "Unknown table 'WSREP_MEMBERSHIP' in information_schema"
+        account = _SOCKET_ACCOUNT.match(text)
+        if account and not _ACCOUNT.match(text):
+            self.users.setdefault((account.group(1), account.group(2)), None)
+            return None
+        count = _USER_COUNT.search(text)
+        if count:
+            return xml(text, [{"n": int((count.group(1), count.group(2)) in self.users)}])
         if upper == "SHOW REPLICA STATUS":
             self.sync()
             row = self.replica if self.replica is not None else self.replica_row()
@@ -270,8 +300,11 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
     calls in the ``mariadb`` component's container, its data directory
     (``find``) and ``mariadb-install-db``, and a ``mariadb-backup`` seed
     from another node's server; its marker is a file of the node's
-    container. The servers reach each other by their nodes' addresses.
-    Answers the servers by node name, made as the nodes are first asked."""
+    container. The servers reach each other by their nodes' addresses. A
+    server whose option file turns Galera on answers as a synced member of
+    one primary component; ``grastate.dat`` is read and removed on the
+    node's files, and ``--wsrep-recover`` finds that state. Answers the
+    servers by node name, made as the nodes are first asked."""
     servers = {}
     booted = {}
     seeds = {}
@@ -314,9 +347,15 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             if container["State"]["Status"] != "running" or not found.initialized:
                 return 1, b"", NO_SERVER
             starts = container["State"].get("Starts", 0)
+            config = (container["files"].get(server_lib.CONFIG_FILE) or {}).get("data", b"")
             if booted.get(node_of(container)) != starts:
                 booted[node_of(container)] = starts
-                found.boot((container["files"].get(server_lib.CONFIG_FILE) or {}).get("data", b"").decode())
+                found.boot(config.decode())
+            if b"wsrep_on=ON" in config:
+                found.variables["wsrep_on"] = "1"
+                found.status = {"wsrep_cluster_status": "Primary", "wsrep_local_state_comment": "Synced",
+                                "wsrep_cluster_state_uuid": GALERA_UUID, "wsrep_last_committed": "0",
+                                "wsrep_ready": "ON", "wsrep_connected": "ON"}
             return found.run(stdin or b"")
         if argv[:2] == ["find", server_lib.DATA_DIR] and "-printf" in argv:
             return 0, "".join(f"{entry}\n" for entry in found.data).encode(), b""
@@ -326,6 +365,19 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             for path in [p for p in files if p.startswith(server_lib.DATA_DIR + "/")]:
                 del files[path]
             return 0, b"", b""
+        if argv[:1] == ["cat"] and argv[1].endswith("/grastate.dat"):
+            there = container["files"].get(argv[1])
+            return (0, there["data"], b"") if there else (1, b"", b"No such file or directory\n")
+        if argv[:2] == ["rm", "-f"]:
+            for path in argv[2:]:
+                container["files"].pop(path, None)
+            return 0, b"", b""
+        if argv == ["test", "-d", f"{server_lib.DATA_DIR}/mysql"]:
+            return (0 if found.initialized else 1), b"", b""
+        if argv[:1] == [server_lib.MARIADBD] and "--wsrep-recover" in argv:
+            # a server that ran is at the one cluster state every fake member shares
+            position = f"{GALERA_UUID}:0" if found.initialized else f"{'0' * 8}-0000-0000-0000-{'0' * 12}:-1"
+            return 0, b"", f"[Note] WSREP: Recovered position: {position}\n".encode()
         if argv[:1] == [server_lib.INSTALL_DB]:
             found.initialized = True
             found.data = list(INSTALLED)

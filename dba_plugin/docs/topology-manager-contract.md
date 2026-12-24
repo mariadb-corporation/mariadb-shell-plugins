@@ -1087,21 +1087,33 @@ Container targets are provisioned too (phase 3 start): the container
 vendor, a `ContainerProvider`, `ContainerAccess`, the node image and the
 preflight; their deployments stay on the machine that made them.
 
-The engine runs on container targets (phase 3, analysis 4.3): `deploy`
-sets up each set's members after the provisioner's `apply` (configuration,
-data directory with its marker, the server as the component's service)
-and, for an async set, its replication: the replication account, a new
-member replicating from an empty start where the primary's binary logs
-reach back that far or else seeded with `mariadb-backup`, semi-sync
-`AFTER_SYNC` on sets of several members, the replicas read-only. The
-status reads the sets from the nodes (section 6.1, `tolerates` and the
-failover candidates included), the history keeps each operation's
-`stages`, and `switchover`, `failover` and `rebuild` are offered on async
-sets (section 7.1). A count that went down takes the members out (`leave`),
-never the writer.
+The engine runs on targets that offer node access (containers so far):
+`deploy` sets up each set's members after the provisioner's `apply`
+(configuration, data directory with its marker, the server as the
+component's service).
 
-Not yet: the other actions, the logs, Galera sets and the engine on VMs
-(`SshAccess`);
+For an async set (phase 3, analysis 4.3) that includes its replication:
+the replication account, a new member replicating from an empty start
+where the primary's binary logs reach back that far or else seeded with
+`mariadb-backup`, semi-sync `AFTER_SYNC` on sets of several members, the
+replicas read-only. `switchover`, `failover` and `rebuild` are offered on
+async sets (section 7.1).
+
+For a Galera set of three or more members (phase 4): the bootstrap of a new
+cluster, the start of stopped members one at a time until synced, the
+re-forming of a lost quorum on the most advanced running member where that
+is safe, and the recovery of a set none of whose members runs from its most
+advanced member (what section 7's `recover` does with `method` `auto`, here
+as part of `deploy` and with no monitor; the action itself is not built
+yet).
+
+The status reads the sets from the nodes (section 6.1: each member's role,
+state and view, `tolerates` and the failover candidates included), so set
+states are built on these targets; the history keeps each operation's
+`stages`. A count that went down takes the members out (`leave`), never the
+writer. TLS (section 10.3) is still `not_applied`.
+
+Not yet: the other actions, the logs and the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

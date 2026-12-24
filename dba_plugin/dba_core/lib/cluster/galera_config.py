@@ -33,6 +33,10 @@ released servers (MDEV-40688), and the package has no ``mariadb-dump``.
 
 A file with ``sst_password`` holds a secret: it goes on the node with mode
 0600, as ``NodeAccess.put_file`` writes by default.
+
+Unlike upstream, ``bind_address`` can be left out (``bind_address=None``):
+the engine binds a node to its private address on VMs (decided
+2026-12-23) and writes that line itself.
 """
 
 # cSpell:ignore MariaDB wsrep mariabackup gcomm galera libgalera smm gmcast tcert tkey tca autoinc
@@ -264,7 +268,7 @@ def cluster_address(addresses) -> str:
 def config_file(*, cluster_name: str, members, node_name: str, node_address: str, provider: str,
                 replica_threads: int = 1, sst_method: str = SST_MARIABACKUP, sst_user: Optional[str] = None,
                 sst_password: str = "", provider_options: Optional[dict] = None, tls: str = "off",
-                tls_files: Optional[dict] = None, encrypt_sst: bool = True) -> str:
+                tls_files: Optional[dict] = None, encrypt_sst: bool = True, bind_address: Optional[str] = "*") -> str:
     """The Galera configuration of one node, as an option file.
 
     Args:
@@ -292,6 +296,9 @@ def config_file(*, cluster_name: str, members, node_name: str, node_address: str
             transfer's side (``cert`` and ``key`` without them).
         encrypt_sst (bool): With TLS, whether the state transfer is
             encrypted too (the ``[sst]`` group).
+        bind_address (str): ``bind_address``; upstream's ``*`` by default.
+            None leaves the line out, for an engine that writes where the
+            server listens itself (:func:`.server.config_file`).
 
     Returns:
         The file's content, ending in a line break.
@@ -309,9 +316,10 @@ def config_file(*, cluster_name: str, members, node_name: str, node_address: str
     if not isinstance(provider, str) or not _PATH.fullmatch(provider):
         raise DbaError(f"The provider is the absolute path of the library on the node, not {provider!r}.")
     files = _tls_files(tls, tls_files)
+    bind = [f"bind_address={_safe(bind_address, 'The bind address')}"] if bind_address else []
     lines = [
         "[mariadb]",
-        "bind_address=*",
+        *bind,
         "default_storage_engine=InnoDB",
         "binlog_format=row",
         "innodb_autoinc_lock_mode=2",

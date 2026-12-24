@@ -589,6 +589,50 @@ files, commits or PRs.
     hooks), `test_cluster_async.py`; `FakeServer` models replication,
     accounts, binary log state and seeds. Live: `run_tests.py --containers
     -k test_the_engine_runs_an_async_set` (publishes from 3340).
+- **The Galera engine** (phase 4, `lib/cluster/galera_set.py`, kind
+  `galera` in `engine._kinds()` and `AVAILABLE_KINDS`; branch
+  `dba/engine-galera`): every member's option file from `galera_config`
+  (package provider, members' private addresses as `gcomm://`, cluster
+  name `<set>-<deployment id>`, `wsrep_sst_method=mariabackup` reading the
+  donor as `mysql` over the socket - no `wsrep_sst_auth`; 11.8's donor makes
+  its own temporary SST user), `read_only=ON` at boot and one writer kept by
+  deploy (the first member with `read_only` off, else the first member;
+  kept across a rolling restart), on containers `bind_address=0.0.0.0` and
+  `gcache.size=32M` (`NodeAccess.is_container`), on VMs the private
+  address. Deploy, each stage safe to repeat, no monitor (user decision):
+  define, write configs (a running member whose file changes is marked
+  `/etc/my.cnf.restart` first), initialize; then `_form_primary`: nothing
+  to do if a member is primary; refuse if a member's state is unknown or a
+  running server does not answer; stop failed members (restart policy);
+  survivors outside a primary component -> `pc.bootstrap` on the one with
+  the highest `wsrep_last_committed` only if all survivors share the
+  cluster uuid and no stopped member (grastate, else `--wsrep-recover`) is
+  further on or of another uuid, else stop them and recover; nobody runs ->
+  a new cluster on the first member only if no member has history
+  (grastate/galera.cache, or `--wsrep-recover` on data this deploy did not
+  initialize), else `RecoveryStatus.bootstrap_source` (grastate, else
+  `--wsrep-recover` on all; tie -> the later node, as upstream), refusing
+  different cluster uuids; every member read again right before the
+  bootstrap or `pc.bootstrap`. The bootstrap writes `safe_to_bootstrap`
+  and the position, starts with `wsrep_new_cluster` and puts the plain
+  option file back as soon as the server answers (fails if it cannot).
+  Then every other member started one at a time until SYNCED (crashed ones
+  get the recovered seqno into grastate.dat first, so they join by IST);
+  one outside the component restarted; rolling restart of marked members,
+  readers first. 11.8 loads Galera as the `wsrep_provider` plugin and
+  refuses `wsrep_provider_options` changes: `pc.bootstrap` is
+  `SET GLOBAL wsrep_provider_pc_bootstrap=ON` (fallback to the options on
+  servers without the plugin). The node image has `procps` (the joiner's
+  SST script checks its parent with `ps`). Node-command hooks for
+  `dba/node-commands`: `check_node_command` (stop/restart refused without
+  a majority of designed votes or the last online member), `remove_member`
+  (clean stop, >= 3 votes left), `rebuild_member` (stop, empty the data dir,
+  initialize, start once with `wsrep_sst_donor`). Tests:
+  `test_cluster_galera_set.py` (a simulated cluster behind `FakeAccess`),
+  `FakeServer` with wsrep status and a refusing `on_set`; live:
+  `run_tests.py --containers -k test_the_engine_deploys_and_repairs_a_galera_set`
+  (deploy, kill one -> degraded -> rejoin, stop all -> recover with rows
+  kept, kill two -> no_quorum -> re-form, delete; about 2 minutes).
 
 ## Files that matter
 
@@ -662,9 +706,11 @@ files, commits or PRs.
    (decided 2026-12-24), so later sessions are strict; the engine chooses
    between the store's lock and `NodeLock` in `_run_locked` (the node lock
    for VM and Proxmox targets, the store's on containers, contract 10.2).
-1. The engine on containers (phase 3): single node and async replication
-   are built (`dba/engine-async`). Open: concurrent deployments racing for
-   the same host ports between plan and start; the seed's listener is
+1. The engine on containers (phases 3 and 4): single node, async
+   replication (`dba/engine-async`) and Galera (`dba/engine-galera`) are
+   built. Open: concurrent deployments racing for the same host ports
+   between plan and start; a node container replaced for new ports loses
+   the namespace its components joined; the seed's listener is
    unauthenticated on the private network (TLS with section 10.3); a
    legacy data directory without the marker and with user tables in
    `ibdata1` would be wiped as an unfinished init; the TLS stdin path and
@@ -708,8 +754,9 @@ files, commits or PRs.
    switchover and failover are actions only. To be discussed with the user:
    the licence questions (the operator's MIT notice in the shell's
    third-party notices).
-7. To verify in phase 4: a `mariabackup` state transfer as root without
-   `wsrep_sst_auth`; `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
+7. Verified in phase 4 (live, 11.8 containers): a `mariabackup` state
+   transfer without `wsrep_sst_auth` (the donor makes its own temporary
+   user). Still to verify: `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
    node certificates with both serverAuth and clientAuth (one certificate
    serves both sides of the state transfer); `SST_PRIVILEGES` in a full
    state transfer under that account (only checked with `mariadb-backup
@@ -730,3 +777,15 @@ files, commits or PRs.
    the limited token (risk 38).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
+11. Galera, open (decided provisionally on 2026-12-24, for review):
+   right after members are killed the survivor may stay primary for
+   `evs.inactive_timeout` (15 s): a deploy then tries joins that fail, and
+   the next deploy repairs; one unreachable node blocks every repair (the
+   survey raises); redefining a member's service (new image) force-removes
+   every running member at once - should move into the rolling restart;
+   async sets still bind the private address on containers too (Galera
+   binds 0.0.0.0); the `recover` action with a forced `from`; garbd; TLS;
+   VMs (`run_offline` is containers-only, so recovery there needs
+   `SshAccess`'s equivalent); `rebuild_member` not yet run live; the
+   other members' cluster address keeps a removed member until the next
+   deploy's rolling restart.

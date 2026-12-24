@@ -203,11 +203,11 @@ def test_a_server_that_does_not_answer_in_time_is_reported():
 
 def test_sets_this_version_does_not_set_up_are_left_alone():
     nodes = FakeNodes([fake_node(f"shop-local-db-{i}", group="db", index=i, set="other") for i in (1, 2)])
-    outcome = engine.deploy(FakeTask(), {"main": SPEC, "other": {"kind": "galera"}},
+    outcome = engine.deploy(FakeTask(), {"main": SPEC, "other": {"kind": "raft"}},
                             engine.Nodes(nodes.nodes, nodes.access))
     nodes.assert_done()
     assert [entry["message"].split(":")[0] for entry in outcome.not_applied] == [
-        "Sets of the kind `galera` are not configured by this version yet"]
+        "Sets of the kind `raft` are not configured by this version yet"]
 
 
 # --- The plan ------------------------------------------------------------------------
@@ -241,8 +241,8 @@ def test_the_plan_of_a_member_compares_its_server(state, config, expected):
 
 def test_the_plan_says_a_set_of_another_kind_is_not_set_up():
     nodes = FakeNodes([])
-    _, not_applied = engine.plan({"main": {"kind": "galera"}}, engine.Nodes([], nodes.access), [])
-    assert not_applied == [engine.not_configured("main", "galera")]
+    _, not_applied = engine.plan({"main": {"kind": "raft"}}, engine.Nodes([], nodes.access), [])
+    assert not_applied == [engine.not_configured("main", "raft")]
 
 
 # --- Reading the status ----------------------------------------------------------------

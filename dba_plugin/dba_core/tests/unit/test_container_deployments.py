@@ -37,7 +37,9 @@ NODES = ["shop-local-db-1", "shop-local-db-2", "shop-local-db-3"]
 
 @pytest.fixture
 def engine(docker, packages, monkeypatch):
-    """The fake engine, which every container vendor the tools open talks to."""
+    """The fake engine, which every container vendor the tools open talks to,
+    a server behind each node (:func:`serve`)."""
+    serve(docker)
     monkeypatch.setattr(operations, "POLL_INTERVAL", 0)
     operations.close_vendors()
     task_manager.clear()
@@ -93,7 +95,8 @@ def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine,
         ("image", plan["changes"][0]["name"]), ("network", "shop-local"),
         ("volume", "shop-local-db-1-data"), ("container", "shop-local-db-1"),
         ("volume", "shop-local-db-2-data"), ("container", "shop-local-db-2"),
-        ("volume", "shop-local-db-3-data"), ("container", "shop-local-db-3")]
+        ("volume", "shop-local-db-3-data"), ("container", "shop-local-db-3"),
+        *[("component", f"{n}/mariadb") for n in NODES]]
     assert plan["changes"][0]["name"].startswith("mariadb-dba-node:11.8.10-")
     assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
 
@@ -145,8 +148,9 @@ def test_a_port_a_program_of_this_machine_holds_is_passed_over(engine, project, 
                      "The host port 13308 is held by a program on this machine: `mariadb` of shop-local-db-3 is "
                      "published on 13310."]
     deploy(project, files)
-    assert [c["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"]
-            for c in sorted(node_containers(engine).values(), key=lambda c: c["Name"])] == ["13307", "13309", "13310"]
+    containers = node_containers(engine)
+    assert [containers[n]["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"] for n in NODES] == [
+        "13307", "13309", "13310"]
     # its own ports are the deployment's, not a program's: the next plan keeps them
     engine.held_ports |= {13307, 13309, 13310}
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
@@ -189,7 +193,7 @@ def test_deploy_runs_the_node_containers_and_records_the_deployment(engine, proj
     assert files.get_lock(deployment_id) is None
 
     containers = node_containers(engine)
-    assert sorted(containers) == NODES
+    assert sorted(containers) == sorted(NODES + [f"{n}-mariadb" for n in NODES]), "each with its server"
     first = containers["shop-local-db-1"]
     assert first["State"]["Status"] == "running"
     assert first["Config"]["Labels"]["dba_deployment"] == deployment_id
@@ -234,10 +238,12 @@ def test_scaling_down_keeps_the_data_volume(engine, project, files):
     _count(project, 3)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
     assert [(c["op"], c["what"], c["name"]) for c in plan["changes"]] == [
-        ("delete", "container", "shop-local-db-4"), ("leave", "member", "shop-local-db-4/mariadb")]
+        ("delete", "container", "shop-local-db-4"), ("delete", "container", "shop-local-db-4-mariadb"),
+        ("leave", "member", "shop-local-db-4/mariadb")] + [
+        ("configure", "component", f"{n}/mariadb") for n in NODES], "the members' cluster address names three"
     assert any(n["what"] == "volume" and n["name"] == "shop-local-db-4-data" for n in plan["not_applied"])
     deploy(project, files)
-    assert sorted(node_containers(engine)) == NODES
+    assert sorted(node_containers(engine)) == sorted(NODES + [f"{n}-mariadb" for n in NODES])
     assert len(engine.volumes) == 4
 
 
@@ -247,7 +253,8 @@ def test_a_changed_port_creates_the_node_container_again(engine, project, files)
     document["targets"]["local"]["publish"]["mariadb"] = 23306
     doc_lib.save(project, document)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
-    assert [(c["op"], c["name"]) for c in plan["changes"]] == [("replace", n) for n in NODES]
+    assert [(c["op"], c["name"]) for c in plan["changes"]] == [("replace", n) for n in NODES] + [
+        ("install", f"{n}/mariadb") for n in NODES]
     deploy(project, files)
     assert node_containers(engine)["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
         "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "23307"}]}
@@ -356,7 +363,7 @@ def test_node_access_to_a_container_node(engine, project, files):
         node = provider.nodes()[0]
         access = provider.access(node)
         assert access.run(["true"]).exit_code == 0
-        assert access.service("mariadb", "status") == "missing", "the engine's component comes later"
+        assert access.service("mariadb", "status") == "running", "the engine set up its server"
     finally:
         vendor.close()
 
