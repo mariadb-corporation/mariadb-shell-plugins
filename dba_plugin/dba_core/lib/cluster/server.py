@@ -181,21 +181,6 @@ def online_options(current: Optional[str], wanted: str, boot_only=frozenset()) -
     return changed
 
 
-def running_online_options(access, content: str, boot_only=frozenset()) -> Optional[dict]:
-    """:func:`online_options` of a member's running server, from the option
-    file on its node to ``content``; None where its server does not run or
-    only a restart gets it there, empty where the file is as it is or only
-    ``boot_only`` options differ.
-
-    Raises:
-        NodeUnreachable: The node does not answer.
-    """
-    if access.service(cat.MARIADB, "status") != "running":
-        return None
-    current = read_config(access)
-    return {} if current == content else online_options(current, content, boot_only)
-
-
 def set_online(access, options: dict) -> bool:
     """Sets :func:`online_options` on the running server in one client
     call; numbers as numbers, every other value as text."""

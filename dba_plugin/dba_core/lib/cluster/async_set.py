@@ -176,6 +176,16 @@ def _differs(state: str, current: Optional[str], wanted: str) -> str:
     return "Its configuration differs from what the file asks for: deploy writes it and restarts the server."
 
 
+def _online_options(access, content: str) -> Optional[dict]:
+    """What a member's running server is given at run time for ``content``
+    (:func:`.server.online_options`): empty where its file is as it is;
+    None where its server does not run or only a restart gets it there."""
+    if access.service(cat.MARIADB, "status") != "running":
+        return None
+    current = server.read_config(access)
+    return {} if current == content else server.online_options(current, content, BOOT_ONLY)
+
+
 def _set_up(stages, access, content: str) -> None:
     """Sets up one member's server, stage by stage. A server that runs an
     older option file is restarted, unless every option that differs is
@@ -184,7 +194,7 @@ def _set_up(stages, access, content: str) -> None:
     the file still differing and sets them again."""
     node = access.node["name"]
     stages.run(f"Define the server of {node}", lambda: server.define(access))
-    online = server.running_online_options(access, content, BOOT_ONLY)
+    online = _online_options(access, content)
     if online:
         stages.run(f"Set the changed options on the running server of {node}",
                    lambda: server.set_online(access, online))
