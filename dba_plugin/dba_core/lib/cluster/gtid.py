@@ -154,15 +154,8 @@ def parse_for_domain(raw: str, domain_id: int) -> Gtid:
     Raises:
         DbaError: The position has no GTID of that domain.
     """
-    parts = raw.split(",") if isinstance(raw, str) and "," in raw else ()
-    if not parts:
-        found = parse(raw)
-        if found.domain_id == domain_id:
-            return found
-    for part in parts:
-        part = trim_space(part)
-        if not part:
-            continue
+    lone = not isinstance(raw, str) or "," not in raw
+    for part in [raw] if lone else map(trim_space, raw.split(",")):
         try:
             gtid = parse(part)
         except DbaError:

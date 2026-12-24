@@ -655,7 +655,7 @@ DEVIATIONS = [
               lambda a, go, port: not failed(port) and failed(go) and ";" in a["config"]),
     Deviation("update_config", "The new address is checked first; upstream checks it only on the lines that "
               "need it and writes it unchecked into wsrep_node_address.",
-              lambda a, go, port: port_refuses(go, port) and _python_ip(a["ip"]) is None),
+              lambda a, go, port: port_refuses(go, port) and failed(outcome(galera_config._ip, a["ip"]))),
     Deviation("galera_config_file", f"{_TYPED} {_BREAKS_FILE} The engine sets its provider options; others may "
               "not override them. No mysqldump state transfer: the server package has no mariadb-dump.",
               lambda a, go, port: port_refuses(go, port) and _config_file_refusal(a)),
