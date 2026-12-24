@@ -34,6 +34,7 @@ unarmed, so that a restarted old primary never takes writes by itself.
 import re
 from typing import Optional
 
+from dba_plugin.dba_core.lib.cluster.go_text import atoi
 from dba_plugin.dba_core.lib.general import DbaError, is_int
 
 # The server id of the member with index 0; upstream's default.
@@ -51,12 +52,15 @@ def node_index(name: str) -> int:
         name (str): The node's name.
 
     Raises:
-        DbaError: The name does not end in ``-<number>``.
+        DbaError: The name does not end in ``-<digits>``, a number of 64 bits.
     """
     last = str(name).rsplit("-", 1)[-1]
-    if "-" not in str(name) or not (last.isascii() and last.isdigit()):
-        raise DbaError(f"The node name {name!r} does not end in an index.")
-    return int(last)
+    try:
+        if "-" not in str(name) or not (last.isascii() and last.isdigit()):
+            raise ValueError
+        return atoi(last)
+    except ValueError:
+        raise DbaError(f"The node name {name!r} does not end in an index.") from None
 
 
 # operator: pkg/controller/replication/config.go serverId
