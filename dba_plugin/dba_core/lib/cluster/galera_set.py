@@ -761,6 +761,8 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         if current not in (wanted, bootstrap_config(wanted)):
             online = server.online_options(current, wanted, BOOT_ONLY) if state == "running" else None
             detail = "differs" if online is None else "online" if online else "boot"
+            if online is not None and _restart_pending(access):
+                detail = "pending"   # an earlier deploy's file waits for the rolling restart all the same
         elif state == "running" and _restart_pending(access):
             detail = "pending"
         else:

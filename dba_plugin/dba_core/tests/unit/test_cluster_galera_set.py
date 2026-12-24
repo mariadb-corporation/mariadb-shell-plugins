@@ -548,6 +548,16 @@ def test_a_new_member_list_alone_is_written_without_a_restart():
     assert sims[NAMES[0]].config == old and sims[NAMES[0]].restart_mark in (b"", None)
 
 
+def test_a_restart_an_earlier_deploy_left_is_planned_whatever_else_differs():
+    nodes, _, sims = deployed()
+    sims[NAMES[0]].config = sims[NAMES[0]].config.replace("gcomm://10.89.0.2,", "gcomm://")
+    sims[NAMES[0]].restart_mark = b"pending\n"
+    plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert [c["reason"] for c in plan] == [
+        "Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the member, one "
+        "at a time."]
+
+
 # --- The plan -------------------------------------------------------------------------------
 
 
