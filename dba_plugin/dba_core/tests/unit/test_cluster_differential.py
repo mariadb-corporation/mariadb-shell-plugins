@@ -31,7 +31,7 @@ The upstream side is ``tools/operator_port/differential``.
 """
 
 # cSpell:ignore MariaDB grastate seqno wsrep mariabackup gcomm gmcast mysqldump libgalera smm tcert tkey
-# cSpell:ignore basename urandom
+# cSpell:ignore basename
 
 import importlib.util
 import ipaddress
@@ -143,7 +143,6 @@ UUIDS = ["6f9b4a1c-1f1e-4b9e-9a0e-2b2b2b2b2b2b", "6F9B4A1C-1F1E-4B9E-9A0E-2B2B2B
 SEQNOS = ["-1", "0", "5", "+5", "-0", "007", "9223372036854775807", "9223372036854775808",
           "-9223372036854775808", "-9223372036854775809", "5.0", "", "x", "-2"]
 LINE_ENDS = ["\n"] * 6 + ["\r\n", "\r", "\v", "\f", "\x1c", "\x85", "\u2028"]
-INT64 = (-2**63, 2**63 - 1)
 
 
 def _seqno_ints(r) -> int:
@@ -317,7 +316,8 @@ def _provider_text(r) -> str:
 
 
 def _option_key(r) -> str:
-    return "".join(r.choice(["a", "B", ".", "_", "-", "1", "é", "日", "\U0001f600", " "]) for _ in range(r.randint(1, 4)))
+    return "".join(r.choice(["a", "B", ".", "_", "-", "1", "é", "日", "\U0001f600", " "])
+                   for _ in range(r.randint(1, 4)))
 
 
 def _config_line(r) -> str:
@@ -353,7 +353,8 @@ def _galera_config_args(r) -> dict:
                                   {"bad key": "1"}, {"k": ""}, {"k": 'a"b'}], 0.06),
         "tls": tls, "tls_required": r.random() < 0.5, "tls_sst": r.random() < 0.5,
         "ca": path("ca"), "server_cert": path("cert"), "server_key": path("key"),
-        "client_cert": edge(r, [path("client-cert")], [""], 0.2), "client_key": edge(r, [path("client-key")], [""], 0.2),
+        "client_cert": edge(r, [path("client-cert")], [""], 0.2),
+        "client_key": edge(r, [path("client-key")], [""], 0.2),
     }
 
 
@@ -489,7 +490,8 @@ CASES = {
                          _compare_port),
     "gtid_raw_in_meta_file": Case(
         lambda r: {"data": r.choice(SPACES + [""]).join(
-            spaced(r, t) for t in [r.choice(["mariadb-bin.000001", ""]), number(r), position(r), "x"][:r.randint(0, 4)])},
+            spaced(r, t)
+            for t in [r.choice(["mariadb-bin.000001", ""]), number(r), position(r), "x"][:r.randint(0, 4)])},
         lambda a: outcome(gtid.raw_gtid_in_binlog_info, a["data"].encode("utf-8"))),
     "gtid_parse_all": Case(lambda r: {"raw": position(r) if r.random() < 0.9 else r.choice(["", ",", " "])},
                            lambda a: outcome(lambda: [gtid_json(g) for g in gtid.parse_all(a["raw"])])),
@@ -517,7 +519,8 @@ CASES = {
                                           "seqno": _seqno_ints(r)},
                                lambda a: outcome(as_reading(a).validate)),
     "bootstrap_unmarshal": Case(lambda r: {"text": lines(r, [_recovered_line])},
-                                lambda a: outcome(lambda: reading_json(galera_state.parse_recovered_position(a["text"])))),
+                                lambda a: outcome(lambda: reading_json(
+                                    galera_state.parse_recovered_position(a["text"])))),
     "recoverer_compare": Case(lambda r: {"a": random_reading(r), "b": None if r.random() < 0.1 else random_reading(r)},
                               lambda a: outcome(galera_state.compare, as_reading(a["a"]), as_reading(a["b"]))),
 
@@ -526,16 +529,16 @@ CASES = {
                        lambda a: outcome(galera_config.option_line, a["key"], a["value"], a["quoted"])),
     "kv_unmarshal": Case(lambda r: {"text": _kv_text(r)},
                          lambda a: outcome(galera_config.parse_option_line, a["text"])),
-    "provider_options_marshal": Case(lambda r: {"options": {_option_key(r): _kv_text(r) for _ in range(r.randint(0, 5))}},
+    "provider_options_marshal": Case(lambda r: {"options": {_option_key(r): _kv_text(r)
+                                                            for _ in range(r.randint(0, 5))}},
                                      lambda a: outcome(galera_config.provider_options_text, a["options"])),
     "provider_options_unmarshal": Case(lambda r: {"text": _provider_text(r)},
                                        lambda a: outcome(galera_config.parse_provider_options, a["text"])),
-    "wrap_ip": Case(lambda r: {"ip": ip(r)}, lambda a: outcome(galera_config._wrapped, a["ip"])),
-    "this_host_ip": Case(lambda r: {"ip": ip(r)}, lambda a: outcome(galera_config._any_address, a["ip"])),
-    "sst_receive_address": Case(lambda r: {"ip": ip(r)}, lambda a: outcome(galera_config._sst_receive_address, a["ip"])),
-    "gmcast_listen_address": Case(lambda r: {"ip": ip(r)},
-                                  lambda a: outcome(galera_config._gmcast_listen_address, a["ip"])),
-    "ist_receive_address": Case(lambda r: {"ip": ip(r)}, lambda a: outcome(galera_config._ist_receive_address, a["ip"])),
+    **{function: Case(lambda r: {"ip": ip(r)}, lambda a, ported=ported: outcome(ported, a["ip"]))
+       for function, ported in (("wrap_ip", galera_config._wrapped), ("this_host_ip", galera_config._any_address),
+                                ("sst_receive_address", galera_config._sst_receive_address),
+                                ("gmcast_listen_address", galera_config._gmcast_listen_address),
+                                ("ist_receive_address", galera_config._ist_receive_address))},
     "updated_config_line": Case(lambda r: {"line": _config_line(r), "ip": ip(r)},
                                 lambda a: outcome(galera_config._updated_line, a["line"], a["ip"])),
     "update_config": Case(lambda r: {"config": lines(r, [_config_line]), "ip": ip(r)},
@@ -561,7 +564,8 @@ CASES = {
                                   for i in r.sample(range(9), r.randint(0, 5))]},
         lambda a: outcome(lambda: (async_failover.furthest_advanced(
             [{"node": c["name"], "position": as_gtid(c["gtid"])} for c in a["candidates"]]) or {}).get("node"))),
-    "promotion_candidate": Case(lambda r: {"replicas": [_replica(r, f"db-{i}") for i in r.sample(range(9), r.randint(0, 5))]},
+    "promotion_candidate": Case(lambda r: {"replicas": [_replica(r, f"db-{i}")
+                                                        for i in r.sample(range(9), r.randint(0, 5))]},
                                 _promotion_port),
 
     # pkg/controller/galera/recovery_status.go

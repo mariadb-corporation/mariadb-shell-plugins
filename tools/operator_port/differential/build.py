@@ -66,7 +66,8 @@ def go_command():
 
 
 def build(operator: Path, out: Path = None, go: str = None) -> Path:
-    """Builds the program and answers its path.
+    """Builds the program and answers its path; without ``out`` it stays in
+    its build folder, which is otherwise removed.
 
     Raises:
         RuntimeError: The checkout is not the operator, or a go step failed.
@@ -83,14 +84,19 @@ def build(operator: Path, out: Path = None, go: str = None) -> Path:
     overlay = {"Replace": {str(operator / package / "zz_differential.go"): str(HERE / "overlay" / name)
                            for name, package in OVERLAY.items()}}
     (folder / "overlay.json").write_text(json.dumps(overlay), encoding="utf-8")
-    out = Path(out).resolve() if out else folder / "differential"
+    keep = out is None
+    out = folder / "differential" if keep else Path(out).resolve()
     env = dict(os.environ, GOFLAGS="-mod=mod", GOWORK="off", CGO_ENABLED="0")
-    for step in ([go, "mod", "edit", f"-replace={MODULE}={operator}"],
-                 [go, "mod", "tidy"],
-                 [go, "build", f"-overlay={folder / 'overlay.json'}", "-o", str(out), "."]):
-        result = subprocess.run(step, cwd=folder, env=env, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise RuntimeError(f"{' '.join(step[:3])} failed:\n{result.stdout}{result.stderr}")
+    try:
+        for step in ([go, "mod", "edit", f"-replace={MODULE}={operator}"],
+                     [go, "mod", "tidy"],
+                     [go, "build", f"-overlay={folder / 'overlay.json'}", "-o", str(out), "."]):
+            result = subprocess.run(step, cwd=folder, env=env, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(f"{' '.join(step[:3])} failed:\n{result.stdout}{result.stderr}")
+    finally:
+        if not keep:
+            shutil.rmtree(folder, ignore_errors=True)
     return out
 
 
