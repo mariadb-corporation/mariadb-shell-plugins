@@ -94,6 +94,7 @@ class ContainerAccess(NodeAccess):
     """
 
     capabilities = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_DEFINE_SERVICE})
+    is_container = True
 
     def __init__(self, node: dict, engine, labels: Optional[dict] = None):
         super().__init__(node)

@@ -194,20 +194,20 @@ def _replica_facts(reading) -> Optional[dict]:
             "gtid_io_pos": reading.replica.gtid_io_pos, "gtid_current_pos": gtid.get("current_pos")}
 
 
-def read_members(set_name: str, nodes, components: dict) -> list:
+def read_members(set_name: str, nodes, components: dict, kind: str = cat.KIND_ASYNC) -> list:
     """Each member's :class:`node_sql.MemberReading`, in member order; a
     member whose server does not run is read without asking it."""
     def one(node):
         state = components.get(f"{node['name']}/{cat.MARIADB}")
         if state == "running":
-            return node_sql.read_member(nodes.access(node), cat.KIND_ASYNC)
+            return node_sql.read_member(nodes.access(node), kind)
         if state is None:
             try:
                 state = nodes.access(node).service(cat.MARIADB, "status")
             except DbaError as e:
                 return node_sql.MemberReading(node_sql.failed_member(node["name"], e), error=e)
             if state == "running":
-                return node_sql.read_member(nodes.access(node), cat.KIND_ASYNC)
+                return node_sql.read_member(nodes.access(node), kind)
         return node_sql.stopped_member(node["name"], state)
 
     members = nodes.members(set_name)

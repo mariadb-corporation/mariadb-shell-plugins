@@ -122,6 +122,10 @@ class NodeAccess:
 
     #: What this implementation offers besides ``run``: some of :data:`CAPABILITIES`.
     capabilities: frozenset = frozenset()
+    #: Whether the node is a container on the user's own engine: its network
+    #: namespace is its own, so its servers listen on every address there
+    #: (a VM's on its private address), and it shares the user's machine.
+    is_container: bool = False
 
     def __init__(self, node: dict):
         self.node = node

@@ -37,7 +37,7 @@ answering whether it changed anything.
 # cSpell:ignore MariaDB mariadbd basedir datadir
 
 import re
-from typing import Optional
+from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import node_sql
@@ -179,8 +179,17 @@ def restart(access) -> bool:
     return True
 
 
-def wait_ready(access, task, seconds: float = READY_SECONDS) -> bool:
-    """Waits until the server answers the engine's SQL.
+def wait_ready(access, task, seconds: float = READY_SECONDS, *, until: Optional[Callable] = None,
+               what: str = "answer") -> bool:
+    """Waits until the server answers the engine's SQL - and, with
+    ``until``, until that says so too.
+
+    Args:
+        access (NodeAccess): The node.
+        task: The task, for sleeping.
+        seconds (float): How long to wait.
+        until: ``until(access)`` -> bool, asked once the server answers.
+        what (str): What it waits for, for the message.
 
     Raises:
         DbaError: Its service stopped or failed, or it did not answer in
@@ -190,7 +199,9 @@ def wait_ready(access, task, seconds: float = READY_SECONDS) -> bool:
     while True:
         try:
             node_sql.query(access, "SELECT 1 AS ready", timeout=30)
-            return False
+            if until is None or until(access):
+                return False
+            failure = "not yet"
         except (node_sql.SqlError, NodeUnreachable) as e:
             if isinstance(e, node_sql.SqlError) and not e.server_down:
                 raise
@@ -198,7 +209,7 @@ def wait_ready(access, task, seconds: float = READY_SECONDS) -> bool:
         state = access.service(cat.MARIADB, "status")
         if state in ("stopped", "failed", "missing") or waited >= seconds:
             why = (f"its server is {state}" if state != "running" else
-                   f"its server did not answer within {int(seconds)} seconds ({failure})")
+                   f"its server did not {what} within {int(seconds)} seconds ({failure})")
             raise DbaError(f"`{access.node['name']}` is not ready: {why}. {_log_tail(access)}".strip())
         task.sleep(_POLL_SECONDS)
         waited += _POLL_SECONDS
