@@ -117,6 +117,12 @@ class FakeServer:
         if found:
             name, value = found.group(1).lower(), found.group(2)
             self.variables[name] = {"ON": "1", "OFF": "0"}.get(value.upper(), value)
+            if name == "gtid_binlog_state":   # a new binary log starting from it
+                self.variables["gtid_binlog_pos"] = self.binlog_start = value
+            return None
+        if upper == "RESET MASTER":
+            self.variables.update(gtid_binlog_pos="", gtid_binlog_state="")
+            self.binlog_start = ""
             return None
         if upper == "SHOW REPLICA STATUS":
             self.sync()
@@ -302,6 +308,8 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
 
     def commands(container, argv, stdin, user):
         found = of(container)
+        if argv[:1] == ["timeout"]:   # a bounded pipeline: what it runs
+            argv = argv[argv.index("bash"):]
         if argv[:1] == ["mariadb"]:
             if container["State"]["Status"] != "running" or not found.initialized:
                 return 1, b"", NO_SERVER

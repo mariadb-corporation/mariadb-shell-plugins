@@ -20,18 +20,23 @@ servers of :mod:`..fake_server`."""
 
 # cSpell:ignore mysqlsh MariaDB
 
+import contextlib
+
 import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments
-from dba_plugin.dba_core.lib.cluster import async_topology
+from dba_plugin.dba_core.lib.cluster import async_set, async_topology, engine as engine_lib, server
+from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
 from dba_plugin.dba_core.tests.fake_server import serve
 from dba_plugin.dba_core.tests.fixtures import task_ended as ended
 from dba_plugin.dba_core.tests.unit.test_container_deployments import (  # noqa: F401 - the fixtures
     engine, files, node_containers, the_record)
+from dba_plugin.vendor_container.vendor import ContainerEngine
 
 DB = [f"shop-local-db-{i}" for i in (1, 2, 3)]
 SECRET = async_topology.SECRET_FILE
@@ -238,3 +243,104 @@ def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed
 def test_an_action_the_kind_does_not_have_is_not_offered(engine, topology, files, deployed):
     with pytest.raises(NotOffered, match="`upgrade` is not offered for `shop/local`"):
         deployments.change_deployment("upgrade", topology, "local", store=files)
+
+
+def _failing(monkeypatch, module, name, when):
+    """Makes ``module.name`` raise once ``when(*args)`` holds."""
+    real = getattr(module, name)
+
+    def step(*args, **kwargs):
+        if when(*args):
+            raise DbaError("injected failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, step)
+
+
+def test_a_switchover_failing_after_the_new_primary_was_configured_is_undone(engine, topology, files, deployed,
+                                                                             monkeypatch):
+    servers, _ = deployed
+    new_host = address(engine, DB[1])
+    with monkeypatch.context() as patched:
+        _failing(patched, async_topology, "configure_replica",
+                 lambda access, host, *_: access.node["name"] == DB[2] and host == new_host)
+        assert "injected failure" in failed("switchover", topology, files, options={"to": DB[1]})
+    assert servers[DB[0]].variables["read_only"] == "0" and servers[DB[0]].master is None
+    assert servers[DB[1]].master["host"] == address(engine, DB[0]) and servers[DB[1]].variables["read_only"] == "1"
+    assert status(topology, files)["state"] == "ok"
+
+
+def test_a_failover_run_again_finishes_with_the_member_it_promoted(engine, topology, files, deployed, monkeypatch):
+    servers, _ = deployed
+    kill(engine, DB[0])
+    with monkeypatch.context() as patched:
+        _failing(patched, async_topology, "configure_replica", lambda access, *_: access.node["name"] == DB[2])
+        assert "injected failure" in failed("failover", topology, files, options={"to": DB[1]})
+    assert servers[DB[1]].master is None and servers[DB[1]].variables["read_only"] == "1"
+    result = run("failover", topology, files)
+    assert result["sets"]["main"]["writer"] == DB[1]
+    assert servers[DB[2]].master["host"] == address(engine, DB[1])
+
+
+def test_a_failover_is_refused_while_the_old_primary_answers_again(engine, topology, files, deployed):
+    kill(engine, DB[0])
+    start(engine, DB[0])  # back, read-only
+    message = failed("failover", topology, files)
+    assert f"`{DB[0]}`, the primary the replicas replicate from, answers again" in message
+    assert run("deploy", topology, files)["sets"]["main"]["writer"] == DB[0]
+
+
+def test_a_new_member_is_seeded_where_the_primary_was_seeded_itself(engine, topology, files, deployed):
+    servers, _ = deployed
+    run("rebuild", topology, files, node=DB[2])
+    run("switchover", topology, files, options={"to": DB[2]})
+    _count(topology, 4)
+    result = run("deploy", topology, files)
+    assert f"Copy the data of {DB[2]} to shop-local-db-4" in [s["name"] for s in result["stages"]]
+    assert result["state"] == "ok"
+    assert servers[DB[0]].replicating and servers[DB[1]].replicating, "they replicate from the seeded primary"
+
+
+def test_a_member_that_fails_leaves_the_writer_armed(engine, topology, files, deployed, monkeypatch):
+    servers, _ = deployed
+    document = doc_lib.load(topology)
+    document["design"]["sets"]["main"]["options"]["max_connections"] = 50  # every server restarts
+    doc_lib.save(topology, document)
+    with monkeypatch.context() as patched:
+        _failing(patched, server, "wait_ready", lambda access, *_: access.node["name"] == DB[2])
+        message = failed("deploy", topology, files)
+    assert f"`{DB[2]}` of `main`: injected failure" in message and f"The writer of `main` is {DB[0]}" in message
+    assert servers[DB[0]].variables["read_only"] == "0"
+    assert run("deploy", topology, files)["state"] == "ok"
+
+
+def test_a_renewed_password_logs_a_stopped_replica_in_again(engine, topology, files, deployed):
+    servers, _ = deployed
+    for name in DB:
+        del engine.files(name)[SECRET]
+    servers[DB[2]].replicating = False
+    run("deploy", topology, files)
+    password = engine.files(DB[0])[SECRET]["data"].decode().strip()
+    assert servers[DB[2]].master["password"] == password and servers[DB[2]].replicating
+
+
+@contextlib.contextmanager
+def _nodes(files):
+    vendor = ContainerEngine()
+    try:
+        provider = ContainerProvider(vendor, the_record(files)["deployment_id"])
+        with engine_lib.Nodes(provider.nodes(), provider.access) as nodes:
+            yield nodes
+    finally:
+        vendor.close()
+
+
+def test_the_hooks_remove_and_rebuild_a_member(engine, topology, files, deployed):
+    servers, _ = deployed
+    with _nodes(files) as nodes:
+        assert async_set.writers("main", nodes, DB) == [DB[0]]
+        stages = engine_lib.Stages(FakeTask())
+        async_set.rebuild_member(stages, "main", {}, nodes.node(DB[1]), nodes, DB[2])
+        assert f"Copy the data of {DB[2]} to {DB[1]}" in [r["name"] for r in stages.records]
+        async_set.remove_member(stages, "main", {}, nodes.node(DB[2]), nodes)
+    assert servers[DB[2]].master is None and servers[DB[1]].replicating

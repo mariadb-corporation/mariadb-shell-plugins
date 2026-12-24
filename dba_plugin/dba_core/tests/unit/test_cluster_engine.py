@@ -93,6 +93,7 @@ def expect_initialize(access, *, listed=b"", wiped=False):
     access.expect("service", component="mariadb", action="status", answer="stopped")
     access.expect("run", argv=LISTED, component=None, as_root=True, answer=listed or Result(0))
     if wiped:
+        access.expect("run", argv=["rm", "-f", server.INIT_MARKER], component=None, as_root=True, answer=0)
         access.expect("run", argv=WIPED, component=None, as_root=True, answer=0)
     access.expect("run_offline", component="mariadb", as_root=True, answer=0, argv=INSTALL)
     access.expect("put_file", path=server.INIT_MARKER, component=None, owner="mysql")
@@ -314,6 +315,16 @@ def test_an_unfinished_data_directory_is_wiped_and_initialized_again():
     expect_initialize(access, wiped=True,
                       listed=b"ibdata1\nib_logfile0\naria_log_control\nmysql\nmysql/db.MAD\n"
                              b"mysql/gtid_slave_pos.ibd\nsys\nsys/sys_config.ibd\nmariadb.pid\nlost+found\n")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
+def test_an_unfinished_seed_is_wiped_and_initialized_again():
+    nodes = one_node()
+    access = nodes[NODE]
+    expect_initialize(access, wiped=True,
+                      listed=b"ibdata1\nmysql\nmysql/db.MAD\nshop\nshop/orders.ibd\nbackup-my.cnf\n"
+                             b"mariadb_backup_checkpoints\n")
     assert server.initialize(access) is True
     nodes.assert_done()
 

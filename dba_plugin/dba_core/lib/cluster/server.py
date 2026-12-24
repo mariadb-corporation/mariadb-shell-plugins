@@ -117,6 +117,21 @@ def server_id_of(content: Optional[str]) -> Optional[int]:
 # --- The steps ---------------------------------------------------------------------------
 
 
+def read_file(access, path: str, component: Optional[str] = None) -> Optional[bytes]:
+    """A file on the node, or in one of its components; None where there is
+    none.
+
+    Raises:
+        NodeUnreachable: The node does not answer.
+    """
+    try:
+        return access.get_file(path, component=component)
+    except NodeUnreachable:
+        raise
+    except DbaError:
+        return None
+
+
 def read_config(access) -> Optional[str]:
     """The member's option file as it is on the node; None where there is
     none (or no component yet to hold it).
@@ -124,12 +139,8 @@ def read_config(access) -> Optional[str]:
     Raises:
         NodeUnreachable: The node does not answer.
     """
-    try:
-        return access.get_file(CONFIG_FILE, component=cat.MARIADB).decode("utf-8", "replace")
-    except NodeUnreachable:
-        raise
-    except DbaError:
-        return None
+    data = read_file(access, CONFIG_FILE, cat.MARIADB)
+    return None if data is None else data.decode("utf-8", "replace")
 
 
 def define(access) -> bool:
@@ -148,6 +159,9 @@ def configure(access, content: str) -> bool:
 # Written into the data directory once mariadb-install-db succeeded (or a
 # seed was restored there): a data directory without it was never finished.
 INIT_MARKER = f"{DATA_DIR}/.dba-initialized"
+# What mariadb-backup leaves beside a copy: without the marker, a seed that
+# did not finish - a copy of another member, which the next seed makes again.
+_BACKUP_FILES = re.compile(r"backup-my\.cnf|(mariadb_backup|xtrabackup)_\w+")
 # What mariadb-install-db leaves in a data directory (and a bootstrap
 # server beside it), at the top and in mysql/: a directory holding only
 # these - and no marker - holds nothing of anyone's but an unfinished init.
@@ -172,10 +186,27 @@ def mark_initialized(access) -> bool:
     return True
 
 
+def empty_data_dir(access) -> bool:
+    """Empties the data directory, its marker first.
+
+    Raises:
+        DbaError: It could not be emptied.
+    """
+    for argv in (["rm", "-f", INIT_MARKER], ["find", DATA_DIR, "-mindepth", "1", "-not", "-name", "lost+found",
+                                             "-delete"]):
+        result = access.run(argv, as_root=True)
+        if not result.ok:
+            raise DbaError(f"The data directory of `{access.node['name']}` could not be emptied: "
+                           + tail(result.stderr or result.stdout))
+    return True
+
+
 def _left_by_install_db(entries: list) -> Optional[str]:
     """None where a data directory's entries (paths relative to it, two
     levels deep) are only what mariadb-install-db makes; else the first
     that is not."""
+    if any(_BACKUP_FILES.fullmatch(e) for e in entries):
+        return None  # an unfinished seed
     for entry in entries:
         top, _, below = entry.partition("/")
         if not _INSTALL_DB_TOP.fullmatch(top):
@@ -195,8 +226,9 @@ def initialize(access) -> bool:
     * empty: initialized;
     * with a server running on it: it was initialized before the marker
       existed, so it gets the marker;
-    * holding only what an unfinished ``mariadb-install-db`` leaves: wiped
-      and initialized again;
+    * holding only what an unfinished ``mariadb-install-db`` leaves, or an
+      unfinished seed (a copy of another member, with mariadb-backup's
+      files): wiped and initialized again;
     * holding anything else: refused, so that no data is ever lost.
 
     Raises:
@@ -211,7 +243,7 @@ def initialize(access) -> bool:
         return mark_initialized(access)
     listed = access.run(["find", DATA_DIR, "-mindepth", "1", "-maxdepth", "2", "-printf", "%P\\n"], as_root=True)
     if not listed.ok:
-        raise DbaError(f"The data directory of `{node}` cannot be read: " + _tail(listed.stderr))
+        raise DbaError(f"The data directory of `{node}` cannot be read: " + tail(listed.stderr))
     entries = [e for e in listed.stdout.decode("utf-8", "replace").splitlines() if e and e != "lost+found"]
     if entries:
         foreign = _left_by_install_db(entries)
@@ -220,16 +252,13 @@ def initialize(access) -> bool:
                 f"The data directory {DATA_DIR} of `{node}` holds `{foreign}`, which no setup by the engine left, "
                 f"and lacks the marker {INIT_MARKER} of a finished one: deploy does not touch it. Delete the "
                 "deployment with its data to start afresh, or keep the data and look at it first.")
-        wiped = access.run(["find", DATA_DIR, "-mindepth", "1", "-not", "-name", "lost+found", "-delete"],
-                           as_root=True)
-        if not wiped.ok:
-            raise DbaError(f"The unfinished data directory of `{node}` could not be emptied: " + _tail(wiped.stderr))
+        empty_data_dir(access)
     result = access.run_offline(cat.MARIADB, [INSTALL_DB, f"--user={SERVER_USER}",
                                               "--auth-root-authentication-method=socket", "--skip-test-db"],
                                 as_root=True, timeout=INSTALL_SECONDS)
     if not result.ok:
         raise DbaError(f"The data directory of `{node}` could not be initialized: "
-                       + _tail(result.stderr or result.stdout))
+                       + tail(result.stderr or result.stdout))
     return mark_initialized(access)
 
 
@@ -238,6 +267,23 @@ def start(access) -> bool:
     if access.service(cat.MARIADB, "status") == "running":
         return False
     access.service(cat.MARIADB, "start")
+    return True
+
+
+def stop(access) -> bool:
+    """Stops the server for good - also one its service keeps restarting -
+    so that its data directory can be replaced.
+
+    Raises:
+        DbaError: It does not stay stopped.
+    """
+    state = access.service(cat.MARIADB, "status")
+    if state in ("stopped", "missing"):
+        return False
+    access.service(cat.MARIADB, "stop")
+    state = access.service(cat.MARIADB, "status")
+    if state not in ("stopped", "missing"):
+        raise DbaError(f"The server of `{access.node['name']}` did not stop: it is {state}.")
     return True
 
 
@@ -272,7 +318,8 @@ def wait_ready(access, task, seconds: float = READY_SECONDS) -> bool:
         waited += _POLL_SECONDS
 
 
-def _tail(output: bytes, lines: int = 5) -> str:
+def tail(output: bytes, lines: int = 5) -> str:
+    """The last lines of a command's output, on one line."""
     text = (output or b"").decode("utf-8", "replace").strip().splitlines()
     return " / ".join(text[-lines:]) or "no output"
 

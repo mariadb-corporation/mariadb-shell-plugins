@@ -133,7 +133,8 @@ class Nodes:
 
     def without(self, names) -> "Nodes":
         """The same nodes but those named, sharing the access opened."""
-        other = Nodes([n for n in self.nodes if n["name"] not in set(names)], self._factory)
+        names = set(names)
+        other = Nodes([n for n in self.nodes if n["name"] not in names], self._factory)
         other._opened = self._opened
         return other
 
@@ -206,8 +207,9 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         ``not_applied`` entries.
     """
     changes, not_applied = [], []
+    removed = set(removed)
     for node in nodes.nodes:
-        if node["name"] in set(removed) and node.get("set") and cat.MARIADB in (node.get("components") or []):
+        if node["name"] in removed and node.get("set") and cat.MARIADB in (node.get("components") or []):
             changes.append(change("leave", f"{node['name']}/{cat.MARIADB}", node["set"],
                                   "Its node is removed; the set goes on without it.", what="member"))
     nodes = nodes.without(removed)
@@ -261,20 +263,16 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
 
 
 def writers(sets: dict, nodes: Nodes, names) -> list:
-    """Which of the named nodes host a writer of a set: a member whose
-    server answers with ``read_only`` off. Removing one is refused
-    (contract 6.2)."""
-    from dba_plugin.dba_core.lib.cluster import node_sql
-
+    """Which of the named nodes host a writer of a set, as its kind's module
+    tells (an optional ``writers(set_name, nodes, names)``). Removing one is
+    refused (contract 6.2)."""
+    names = set(names)
     found = []
-    for node in nodes.nodes:
-        if (node["name"] in set(names) and node.get("set") in sets
-                and cat.MARIADB in (node.get("components") or [])):
-            try:
-                if node_sql.read_only(nodes.access(node)) is False:
-                    found.append(node["name"])
-            except DbaError:
-                continue
+    for set_name, spec in sets.items():
+        tell = getattr(handler(as_dict(spec).get("kind")), "writers", None)
+        members = [n["name"] for n in nodes.members(set_name) if n["name"] in names]
+        if tell is not None and members:
+            found += tell(set_name, nodes, members)
     return found
 
 

@@ -40,7 +40,6 @@ The replication account's password is kept on the members, in
 from dataclasses import dataclass
 from typing import Optional
 
-from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import node_sql, server
 from dba_plugin.dba_core.lib.general import DbaError
 
@@ -78,13 +77,8 @@ def read_secret(access) -> Optional[str]:
     Raises:
         NodeUnreachable: The node does not answer.
     """
-    try:
-        text = access.get_file(SECRET_FILE).decode("utf-8").strip()
-    except NodeUnreachable:
-        raise
-    except DbaError:
-        return None
-    return text or None
+    data = server.read_file(access, SECRET_FILE)
+    return (data or b"").decode("utf-8", "replace").strip() or None
 
 
 def keep_secret(access, password: str) -> bool:
@@ -92,6 +86,48 @@ def keep_secret(access, password: str) -> bool:
     if read_secret(access) == password:
         return False
     access.put_file(SECRET_FILE, password.encode("utf-8") + b"\n", mode=0o600)
+    return True
+
+
+def host(access) -> str:
+    """Where the other members reach a member: its node's private address."""
+    return access.node["private_address"]
+
+
+def ensure_read_only(access, enabled: bool) -> bool:
+    """Turns ``read_only`` on or off where it is not already."""
+    if node_sql.read_only(access) is enabled:
+        return False
+    node_sql.set_read_only(access, enabled)
+    return True
+
+
+def stop_replicating(access) -> bool:
+    """Makes a member replicate from no one: its replication stopped and
+    forgotten. Answers whether it replicated."""
+    if node_sql.replica_status(access) is None:
+        return False
+    node_sql.stop_replica(access)
+    node_sql.reset_replica(access, forget=True)
+    binlog = node_sql.gtid_positions(access)["binlog_pos"]
+    if binlog:
+        node_sql.set_gtid_slave_pos(access, binlog)   # see _own_history
+    else:
+        node_sql.reset_gtid_slave_pos(access)
+    return True
+
+
+def _own_history(access) -> bool:
+    """Makes a member that replicates from no one count what its binary log
+    holds as applied: ``gtid_slave_pos`` set to ``gtid_binlog_pos``. Else
+    ``gtid_current_pos`` - what mariadb-backup records and a replica asks
+    for - leaves out each domain whose last transaction another server
+    wrote. Answers whether it set anything."""
+    positions = node_sql.gtid_positions(access)
+    binlog = positions["binlog_pos"]
+    if not binlog or set(positions["current_pos"].split(",")) == set(binlog.split(",")):
+        return False
+    node_sql.set_gtid_slave_pos(access, binlog)
     return True
 
 
@@ -104,17 +140,7 @@ def configure_primary(access, repl: Account) -> bool:
     Returns:
         bool: Whether anything changed.
     """
-    changed = False
-    if node_sql.replica_status(access) is not None:
-        node_sql.stop_replica(access)
-        node_sql.reset_replica(access, forget=True)
-        try:
-            node_sql.reset_gtid_slave_pos(access)
-        except node_sql.SqlError as e:
-            # the binary log holds the domain, so gtid_current_pos comes from it
-            if e.code != node_sql.ER_GTID_SLAVE_POS_NO_DOMAIN:
-                raise
-        changed = True
+    changed = stop_replicating(access) or _own_history(access)
     # the account as reconcileReplUserSql (node_sql.ensure_replication_account) makes it
     if not node_sql.account_has_password(access, repl.user, repl.host, repl.password):
         node_sql.ensure_replication_account(access, repl.user, repl.host, repl.password)

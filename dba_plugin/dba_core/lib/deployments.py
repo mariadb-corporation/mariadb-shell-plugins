@@ -540,14 +540,14 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     engine_changes, engine_not_applied = [], []
     if plan is not None and not blocked:
         if _engine_runs(provider):
-            removed = _removed_nodes(plan)
+            removed, sets = _removed_nodes(plan), deployment.sets()
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
-                engine_changes, engine_not_applied = engine_lib.plan(deployment.sets(), handles,
-                                                                     _planned_nodes(document, plan), removed)
+                engine_changes, engine_not_applied = engine_lib.plan(sets, handles, _planned_nodes(document, plan),
+                                                                     removed)
                 blocked += [{"what": "writer", "name": name, "message": (
                     f"`{name}` is a writer and would be removed: move the writer with the switchover action "
                     "first, or name other nodes in `remove_nodes`.")}
-                    for name in engine_lib.writers(deployment.sets(), handles, removed)]
+                    for name in engine_lib.writers(sets, handles, removed)]
         else:
             engine_not_applied = [{"what": "components", "name": deployment.name, "message": ENGINE_NOTE}]
     deployed = (deployment.record or {}).get("design_revision")
@@ -1010,9 +1010,10 @@ def _engine_action(deployment: _Deployment, action: str, set_name, node, options
             raise NotOffered(f"`{action}` is not offered for `{deployment.name}`: the engine does not reach its "
                              f"nodes at {vendor.display_name} yet.")
         set_name, spec = _action_set(deployment, provider, action, set_name, node)
-        if action not in engine_lib.actions(spec.get("kind")):
+        offered = engine_lib.actions(spec.get("kind"))
+        if action not in offered:
             raise NotOffered(f"`{action}` is not offered for sets of the kind `{spec.get('kind')}` yet. Offered: "
-                             f"{quoted(engine_lib.actions(spec.get('kind'))) or 'none'}.")
+                             f"{quoted(offered) or 'none'}.")
     except BaseException:
         vendor.close()
         raise

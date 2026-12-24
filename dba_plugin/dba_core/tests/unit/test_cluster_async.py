@@ -111,11 +111,13 @@ def test_the_seed_streams_from_the_donor_to_the_member_on_its_private_address():
     donor = FakeAccess(fake_node("db-1", private_address="10.0.0.1"))
     member = FakeAccess(fake_node("db-2", private_address="10.0.0.2"))
     member.expect("run", as_root=True, component=None, answer=0,
-                  argv=lambda argv: argv[:3] == ["bash", "-o", "pipefail"]
-                  and "socat -u TCP-LISTEN:4444,reuseaddr,accept-timeout=180,bind=10.0.0.2 STDOUT" in argv[-1]
+                  argv=lambda argv: argv[:9] == ["timeout", "-k", "10", "3600", "bash", "-o", "pipefail", "-c",
+                                                 argv[-1]]
+                  and "socat -u -T 600 TCP-LISTEN:4444,reuseaddr,accept-timeout=180,bind=10.0.0.2 STDOUT" in argv[-1]
                   and "/opt/mariadb/bin/mbstream -x -C /var/lib/mysql" in argv[-1])
     donor.expect("run", as_root=True, component="mariadb", answer=0,
-                 argv=lambda argv: "--backup --stream=mbstream" in argv[-1] and "TCP:10.0.0.2:4444" in argv[-1])
+                 argv=lambda argv: argv[0] == "timeout" and "--backup --stream=mbstream" in argv[-1]
+                 and "TCP:10.0.0.2:4444" in argv[-1])
     assert async_provision.copy(donor, member) is True
     donor.assert_done()
     member.assert_done()
@@ -149,3 +151,20 @@ def test_a_member_starts_from_the_backup_position_or_from_the_start():
     statements = b"".join(call.get("stdin") or b"" for method, call in member.calls if method == "run").decode()
     assert "SET GLOBAL gtid_slave_pos = '0-10-42'" in statements
     assert "MASTER_USE_GTID = current_pos" in statements and "START REPLICA" in statements
+
+
+def test_a_primary_counts_its_binary_log_as_applied():
+    # its last transaction came from another server, and gtid_slave_pos was cleared:
+    # gtid_current_pos, which mariadb-backup records, would miss the domain
+    member = FakeAccess(fake_node("db-1"))
+    server = FakeServer()
+    server.variables.update(gtid_binlog_pos="0-12-9", gtid_binlog_state="0-10-8,0-12-9", gtid_current_pos="",
+                            gtid_slave_pos="")
+    server.stub_on(member)
+    assert async_topology.configure_primary(member, REPL) is True
+    assert server.variables["gtid_slave_pos"] == "0-12-9"
+
+
+def test_the_offered_actions_are_those_the_kind_carries_out():
+    from dba_plugin.dba_core.lib.topology import catalogue as cat, options
+    assert options.KIND_ACTIONS[cat.KIND_ASYNC] == set(engine.actions(cat.KIND_ASYNC))

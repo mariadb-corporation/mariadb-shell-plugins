@@ -261,7 +261,7 @@ def _action(action, path, files, timeout=900, **kwargs) -> dict:
 
 
 def _roles(answer) -> dict:
-    return {m["node"]: (m["role"], m["state"]) for m in answer["sets"]["main"]["members"]}
+    return {m["node"]: (m["role"], m["state"], m.get("detail")) for m in answer["sets"]["main"]["members"]}
 
 
 def _count(path, count) -> None:
@@ -335,6 +335,16 @@ def test_the_engine_runs_an_async_set(opened, run, tmp_path):
     assert result["state"] == "ok", _roles(result)
     assert node_sql.query(access[db[2]], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "3"}]
 
+    # the seeded replica serves the others from their positions once it is the primary
+    result = _action("switchover", path, files, options={"to": db[2]})
+    assert result["sets"]["main"]["writer"] == db[2] and result["state"] == "ok", _roles(result)
+    node_sql.execute(access[db[2]], "INSERT INTO shop.t VALUES (4)")
+    position = node_sql.gtid_positions(access[db[2]])["binlog_pos"]
+    for replica in db[:2]:
+        assert node_sql.wait_for_gtid(access[replica], position, 30), replica
+    result = _action("switchover", path, files, options={"to": db[0]})
+    assert result["sets"]["main"]["writer"] == db[0] and result["state"] == "ok", _roles(result)
+
     # a fourth node joins; the primary's binary logs no longer reach back, so it is seeded
     node_sql.execute(access[db[0]], ["FLUSH BINARY LOGS"])
     newest = node_sql.query(access[db[0]], "SHOW BINARY LOGS")[-1]["Log_name"]
@@ -345,7 +355,7 @@ def test_the_engine_runs_an_async_set(opened, run, tmp_path):
     assert result["state"] == "ok" and result["sets"]["main"]["tolerates"] == 3, _roles(result)
     assert any(s["name"].startswith(f"Copy the data of {db[0]}") for s in result["stages"])
     fourth = provider.access(next(n for n in provider.nodes() if n["name"] == db[3]))
-    assert node_sql.query(fourth, "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "3"}]
+    assert node_sql.query(fourth, "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "4"}]
 
     # and leaves again
     _count(path, 3)
