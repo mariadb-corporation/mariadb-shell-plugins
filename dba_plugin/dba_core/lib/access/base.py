@@ -255,6 +255,13 @@ class NodeAccess:
             raise DbaError("`lines` is a positive number.")
         return self._logs(component, lines=lines)
 
+    def listen_address(self) -> Optional[str]:
+        """The address a server on the node listens on: the node's private
+        address, which its set's members and the deployment's other nodes
+        reach (a VM keeps its public address closed to the servers).
+        Implementations whose node is reached otherwise answer their own."""
+        return self.node.get("private_address")
+
     def close(self) -> None:
         """Lets go of the connection; the access is not used after it."""
 

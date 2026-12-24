@@ -100,6 +100,13 @@ class ContainerAccess(NodeAccess):
         self.engine = engine
         self.labels = dict(labels or {})
 
+    def listen_address(self) -> str:
+        """Every address of the node's network namespace: it is the node's
+        own, reached only by the deployment's network and the ports
+        published on 127.0.0.1, and a server bound to it keeps listening
+        when the engine gives the node another address."""
+        return "0.0.0.0"
+
     def container(self, component=None) -> str:
         """The container of a component on the node; the node container without one."""
         return layout.component_container(self.node["name"], component)

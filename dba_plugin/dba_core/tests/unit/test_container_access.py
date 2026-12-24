@@ -233,3 +233,7 @@ def test_without_a_components_container_the_offline_command_takes_the_node_conta
     docker.commands = lambda container, argv, stdin, user: seen.append(container["HostConfig"]) or (0, b"", b"")
     node.run_offline("mariadb", ["true"])
     assert seen[0]["VolumesFrom"] == ["shop-local-db-1"]
+
+
+def test_a_container_nodes_server_listens_on_every_address_of_its_namespace(node):
+    assert node.listen_address() == "0.0.0.0"

@@ -39,7 +39,7 @@ def one_node(**kwargs) -> FakeNodes:
 
 
 def wanted(server_id: int = 10) -> str:
-    return async_set.member_config(SPEC, one_node().nodes[0], server_id, 1)
+    return async_set.member_config(SPEC, "10.89.0.2", server_id, 1)
 
 
 def no_file(access, times: int = 1) -> None:
@@ -62,7 +62,7 @@ def test_a_members_option_file():
 
 
 def test_a_set_of_several_members_boots_read_only_with_semi_sync_after_sync():
-    content = async_set.member_config(SPEC, one_node().nodes[0], 11, 3)
+    content = async_set.member_config(SPEC, "10.89.0.2", 11, 3)
     for line in ("read_only=ON", "rpl_semi_sync_master_enabled=OFF", "rpl_semi_sync_slave_enabled=ON",
                  "rpl_semi_sync_master_wait_point=AFTER_SYNC", "server_id=11"):
         assert f"\n{line}\n" in content, line

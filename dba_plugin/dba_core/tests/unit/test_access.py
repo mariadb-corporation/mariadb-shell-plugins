@@ -199,3 +199,7 @@ def test_fake_nodes_hand_out_one_access_per_node_and_check_them_all():
         nodes.assert_done()
     assert first.service("mariadb", "status") == "running"
     nodes.assert_done()
+
+
+def test_a_server_listens_on_the_nodes_private_address():
+    assert FakeAccess(fake_node("db-1", private_address="10.0.0.5")).listen_address() == "10.0.0.5"

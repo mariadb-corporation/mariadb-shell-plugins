@@ -293,8 +293,7 @@ def test_deploy_sets_up_a_single_node_and_its_status_is_ok(engine, single, files
     assert component["HostConfig"]["NetworkMode"] == f"container:{node_containers(engine)[SOLO]['Id']}"
     config = component["files"]["/etc/my.cnf"]["data"].decode()
     assert "server_id=10" in config and "innodb_buffer_pool_size=64M" in config
-    assert f"bind_address={node_containers(engine)[SOLO]['NetworkSettings']['Networks']['solo-local']['IPAddress']}" \
-        in config
+    assert "\nbind_address=0.0.0.0\n" in config, "a container node's namespace is its own"
     assert servers[SOLO].initialized and servers[SOLO].variables["read_only"] == "0"
 
     record = the_record(files)

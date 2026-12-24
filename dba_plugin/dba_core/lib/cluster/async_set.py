@@ -61,12 +61,13 @@ def _without_tls(set_name: str, spec: dict) -> list:
         "servers run without certificates.")}]
 
 
-def member_config(spec: dict, node: dict, server_id: int, members: int) -> str:
+def member_config(spec: dict, bind_address, server_id: int, members: int) -> str:
     """The whole option file of one member.
 
     Args:
         spec (dict): The set, as the design has it.
-        node (dict): The member's node.
+        bind_address (str): Where it listens: its node access's
+            ``listen_address()``.
         server_id (int): Its ``server_id``.
         members (int): How many members the set has.
     """
@@ -75,7 +76,7 @@ def member_config(spec: dict, node: dict, server_id: int, members: int) -> str:
         log_basename=server.LOG_BASENAME, server_id=server_id, gtid_strict_mode=True, semi_sync=semi_sync,
         semi_sync_boot_as_replica=semi_sync,
         semi_sync_master_wait_point=SEMI_SYNC_WAIT_POINT if semi_sync else None)
-    return server.config_file(bind_address=node.get("private_address"), member_config=replication,
+    return server.config_file(bind_address=bind_address, member_config=replication,
                               options=as_dict(spec.get("options")))
 
 
@@ -129,7 +130,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             continue
         if state == "missing":
             changes.append(engine_lib.change("install", name, set_name, "Its server is not set up yet."))
-        elif current != member_config(spec, node, ids[node["name"]], count):
+        elif current != member_config(spec, access.listen_address(), ids[node["name"]], count):
             changes.append(engine_lib.change("configure", name, set_name,
                                              "Its configuration differs from what the file asks for: deploy writes it "
                                              "and restarts the server."))
@@ -179,7 +180,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     keep(ids)
     [node] = members
     access = nodes.access(node)
-    _set_up(stages, access, member_config(spec, node, ids[node["name"]], len(members)))
+    _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)))
     stages.run(f"Make {node['name']} the writer of `{set_name}`", lambda: _make_writer(access))
     return _without_tls(set_name, spec)
 
