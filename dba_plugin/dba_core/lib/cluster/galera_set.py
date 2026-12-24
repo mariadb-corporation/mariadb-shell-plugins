@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
-from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import async_set, engine as engine_lib, galera_config, galera_state, node_sql
 from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.cluster.galera_recovery_state import RecoveryStatus, should_skip
@@ -94,6 +94,10 @@ CONTAINER_BIND_ADDRESS = "0.0.0.0"
 # a server without that plugin.
 PC_BOOTSTRAP = "wsrep_provider_pc_bootstrap"
 UNKNOWN_VARIABLE = 1193
+# A member whose option file deploy changed while its server ran: the server
+# still runs the old one until the rolling restart, which a deploy that failed
+# before it finds here (the option file alone no longer differs).
+RESTART_PENDING = f"{server.CONFIG_FILE}.restart"
 
 
 def cluster_name(set_name: str, node: dict) -> str:
@@ -227,7 +231,12 @@ def _grastate(access) -> Optional[galera_state.GaleraState]:
         DbaError: The file cannot be read as a Galera state.
     """
     result = access.run(["cat", GRASTATE], as_root=True)
-    if not result.ok or not result.stdout.strip():
+    if not result.ok:
+        if b"No such file" in result.stderr:
+            return None
+        detail = result.stderr.decode("utf-8", "replace").strip() or f"exit code {result.exit_code}"
+        raise DbaError(f"{GRASTATE} of `{access.node['name']}` cannot be read: {detail}")
+    if not result.stdout.strip():
         return None
     return galera_state.parse_grastate(result.stdout)
 
@@ -307,9 +316,11 @@ def _prepare_join(access) -> None:
 def bootstrap(access, task, content: str, position: Optional[galera_state.Bootstrap] = None) -> bool:
     """Starts a new primary component on a stopped member: its state file
     marked safe to bootstrap (at ``position`` where the recovery found
-    one), ``wsrep_new_cluster`` in its option file until it is synced, then
-    its own option file again - also where the start failed, so that the
-    service never bootstraps again by itself.
+    one), ``wsrep_new_cluster`` in its option file only until its server
+    answers (the server reads it at its start), then its own option file
+    again - also where the start failed, so that the service never
+    bootstraps again by itself; a bootstrap whose option file cannot be put
+    back fails.
 
     Args:
         access (NodeAccess): The member's node.
@@ -318,6 +329,8 @@ def bootstrap(access, task, content: str, position: Optional[galera_state.Bootst
         position (Bootstrap): The position to start from; the state file's
             without one, and none for a set that never ran.
     """
+    if position is not None:
+        position.validate()
     state = _grastate(access)
     if state is None and position is not None:
         # a recovered position without a state file: written, so that the
@@ -328,16 +341,28 @@ def bootstrap(access, task, content: str, position: Optional[galera_state.Bootst
         if not state.safe_to_bootstrap or (uuid, seqno) != (state.uuid, state.seqno):
             _write_grastate(access, galera_state.GaleraState(state.version, uuid, seqno, True))
     _clean_up_sst(access)
-    server.configure(access, bootstrap_config(content))
+    return _start_once(access, task, bootstrap_config(content), content)
+
+
+def _start_once(access, task, once: str, content: str) -> bool:
+    """Starts a stopped member with the option file ``once``, puts its own
+    (``content``) back as soon as its server answers - which has read
+    ``once`` by then - and waits until it is synced. Puts it back also where
+    the start failed; fails where it cannot be put back after a start, so
+    that a deploy that says it succeeded never leaves ``once`` behind for
+    the service's next start."""
+    server.configure(access, once)
     try:
         server.start(access)
-        wait_synced(access, task)
-    finally:
+        server.wait_ready(access, task, SYNC_SECONDS)
+    except BaseException:
         try:
             server.configure(access, content)
         except DbaError:
-            pass  # the error that ended the bootstrap is the one to report; deploy writes it again
-    return True
+            pass  # the error that ended the start is the one to report; deploy writes it again
+        raise
+    server.configure(access, content)
+    return wait_synced(access, task)
 
 
 def join(access, task) -> bool:
@@ -380,12 +405,17 @@ def ensure_sst_account(access) -> bool:
     return True
 
 
-def keep_writer(members: list) -> bool:
-    """Keeps one writer: the member with ``read_only`` off, the first
-    member where none is; ``read_only`` on for every other."""
-    states = vendor_lib.parallel(*[lambda m=m: node_sql.read_only(m.access) for m in members])
+def _read_only(members: list) -> list:
+    return vendor_lib.parallel(*[lambda m=m: node_sql.read_only(m.access) for m in members])
+
+
+def keep_writer(members: list, preferred: Optional[Member] = None) -> bool:
+    """Keeps one writer: the member with ``read_only`` off; where none is,
+    ``preferred`` (the writer before a rolling restart) or else the first
+    member; ``read_only`` on for every other."""
+    states = _read_only(members)
     writers = [m for m, ro in zip(members, states) if ro is False]
-    writer = writers[0] if writers else members[0]
+    writer = writers[0] if writers else preferred or members[0]
     changed = False
     for member, ro in zip(members, states):
         wanted = member is not writer
@@ -407,7 +437,23 @@ def _stop(stages, member: Member, why: str) -> None:
     member.state, member.wsrep = "stopped", None
 
 
-def _reform(stages, set_name: str, survivors: list, stopped: list) -> bool:
+def _recheck(nodes, set_name: str, survey: list) -> None:
+    """Reads every member again right before a bootstrap or ``pc.bootstrap``,
+    which must not act on what changed since deploy looked: a member that
+    started meanwhile (a restart policy, a person) or a primary component
+    that formed again by itself.
+
+    Raises:
+        DbaError: Something changed; deploy again.
+    """
+    for before, now in zip(survey, _survey(nodes, [m.node for m in survey])):
+        if now.primary or now.running != before.running:
+            raise DbaError(f"{before.name} of `{set_name}` changed while deploy prepared to form its primary "
+                           f"component (now {now.state}" + (", in a primary component" if now.primary else "")
+                           + "): nothing was bootstrapped; deploy again to see the set as it is.")
+
+
+def _reform(stages, nodes, set_name: str, survivors: list, stopped: list, survey: list) -> bool:
     """Re-forms the quorum on the most advanced survivor where that is
     safe; False where the set must be recovered as a whole.
 
@@ -436,6 +482,7 @@ def _reform(stages, set_name: str, survivors: list, stopped: list) -> bool:
                            f"running members ({uuid}); deploy does not choose between them.")
         if position.seqno > seqno(best):
             return False
+    _recheck(nodes, set_name, survey)
     stages.run(f"Re-form the quorum of `{set_name}` on {best.name}", lambda: reform_quorum(best.access, stages.task))
     # those of its component are in the primary one now; restarting the others is left to _complete
     for member, wsrep in zip(survivors, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in survivors])):
@@ -448,18 +495,42 @@ def _reform(stages, set_name: str, survivors: list, stopped: list) -> bool:
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.getGaleraState
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.recoverGaleraState
 # operator: cmd/init/galera.go configureGaleraBootstrap
-def _recover(stages, set_name: str, members: list, configs: dict) -> Member:
+def _recover(stages, nodes, set_name: str, members: list, configs: dict, fresh: set) -> Member:
     """Bootstraps a set none of whose members runs: from its first member
     where none has a Galera history, else from the most advanced one. The
-    member it bootstrapped from."""
+    member it bootstrapped from.
+
+    Args:
+        fresh (set): The members whose data directory this deploy
+            initialized: no history there. Any other member without a state
+            file or cache is asked ``--wsrep-recover`` before the set counts
+            as new, so that data the files do not tell of is never
+            overwritten by a new cluster.
+
+    Raises:
+        DbaError: The members are of different cluster states, or one
+            changed meanwhile: a person decides, or deploy again.
+    """
+    names = [m.name for m in members]
+    status = RecoveryStatus()
     states = vendor_lib.parallel(*[lambda m=m: _grastate(m.access) for m in members])
-    if not any(vendor_lib.parallel(*[lambda m=m, s=s: _ran_galera(m.access, s) for m, s in zip(members, states)])):
+
+    def history(member, state):
+        if _ran_galera(member.access, state):
+            return True
+        if member.name in fresh:
+            return False
+        found = _last_position(member.access, state)
+        if found is not None:
+            status.set_recovered(member.name, found)
+        return found is not None
+
+    if not any(vendor_lib.parallel(*[lambda m=m, s=s: history(m, s) for m, s in zip(members, states)])):
         first = members[0]
+        _recheck(nodes, set_name, members)
         stages.run(f"Bootstrap the new cluster `{set_name}` on {first.name}",
                    lambda: bootstrap(first.access, stages.task, configs[first.name]))
         return first
-    names = [m.name for m in members]
-    status = RecoveryStatus()
     for member, state in zip(members, states):
         if state is not None:
             status.set_state(member.name, state)
@@ -474,33 +545,62 @@ def _recover(stages, set_name: str, members: list, configs: dict) -> Member:
         stages.run(f"Recover the last positions of `{set_name}`",
                    lambda: vendor_lib.parallel(*[lambda m=m: recover(m) for m in members]) and True)
         source = status.bootstrap_source(names)
+    _same_history(set_name, names, status)
     member = next(m for m in members if m.name == source.node)
+    _recheck(nodes, set_name, members)
     stages.run(f"Bootstrap `{set_name}` from {source}",
                lambda: bootstrap(member.access, stages.task, configs[member.name], source.bootstrap))
     return member
 
 
-def _form_primary(stages, set_name: str, survey: list, configs: dict) -> None:
+def _same_history(set_name: str, names: list, status: RecoveryStatus) -> None:
+    """Refuses members of different cluster states: the most advanced of
+    one says nothing about the other, and a bootstrap from it would have
+    the others' data overwritten by full state transfers.
+
+    Raises:
+        DbaError: Two cluster states.
+    """
+    found = {}
+    for name in names:
+        for reading in (status.state(name), status.recovered(name)):
+            if reading is not None and not should_skip(reading):
+                found.setdefault(reading.uuid, name)
+    if len(found) > 1:
+        raise DbaError(f"The members of `{set_name}` are of different cluster states ("
+                       + ", ".join(f"{name}: {uuid}" for uuid, name in found.items())
+                       + "); deploy does not choose between them.")
+
+
+def _form_primary(stages, nodes, set_name: str, survey: list, configs: dict, fresh: set) -> None:
     """Makes sure a primary component runs, by the cheapest safe way."""
     if any(m.primary for m in survey):
         return
     unknown = [m.name for m in survey if m.state not in ("running", "stopped", "failed", "missing")]
-    if unknown:
-        raise DbaError(f"No member of `{set_name}` is in a primary component, and the state of "
-                       f"{', '.join(unknown)} cannot be read: deploy does not bootstrap or re-form the set without "
-                       "knowing every member.")
+    silent = [m.name for m in survey if m.running and m.wsrep is None]
+    if unknown or silent:
+        raise DbaError(f"No member of `{set_name}` is in a primary component, and "
+                       + (f"the state of {', '.join(unknown)} cannot be read" if unknown else
+                          f"the server of {', '.join(silent)} runs but does not answer yet")
+                       + ": deploy does not bootstrap or re-form the set without knowing every member. Deploy "
+                         "again once it answers, or stop it.")
+    for member in survey:
+        if member.state == "failed":
+            # a failed container may be restarting by its policy: stopped, so
+            # that no start races the recovery
+            _stop(stages, member, "which failed, so that it does not start again during the recovery")
     running = [m for m in survey if m.running]
-    survivors = [m for m in running if m.wsrep is not None and m.wsrep.on is not False]
+    survivors = [m for m in running if m.wsrep.on is not False]
     for member in running:
         if member not in survivors:
-            _stop(stages, member, "which runs outside a primary component and does not answer")
+            _stop(stages, member, "which runs with Galera off")
     if survivors:
         stopped = [m for m in survey if m not in survivors]
-        if _reform(stages, set_name, survivors, stopped):
+        if _reform(stages, nodes, set_name, survivors, stopped, survey):
             return
         for member in survivors:
             _stop(stages, member, "since a stopped member is further on: the set is recovered from it")
-    _recover(stages, set_name, survey, configs).refresh()
+    _recover(stages, nodes, set_name, survey, configs, fresh).refresh()
 
 
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.restartPods
@@ -546,29 +646,60 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         access = nodes.access(node)
         stages.run(f"Define the server of {node['name']}", lambda: server.define(access))
     survey = _survey(nodes, members)
-    configs, restart = {}, []
+    configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
         content = configs[name] = member_config(set_name, spec, member.node, ids[name], members,
                                                 access.is_container)
-        current = server.read_config(access)
-        written = stages.run(f"Write the configuration of {name}", lambda: server.configure(access, content))
-        if written and member.running and current != bootstrap_config(content):
-            restart.append(member)
-        stages.run(f"Initialize the data directory of {name}", lambda: server.initialize(access))
-    _form_primary(stages, set_name, survey, configs)
-    primary = next(m for m in survey if m.primary)
+        if member.running and server.read_config(access) not in (content, bootstrap_config(content)):
+            _mark_restart(access, True)   # before the write: a deploy that fails after it still restarts
+        stages.run(f"Write the configuration of {name}", lambda: server.configure(access, content))
+        if stages.run(f"Initialize the data directory of {name}", lambda: server.initialize(access)):
+            fresh.add(name)
+    _form_primary(stages, nodes, set_name, survey, configs, fresh)
+    primary = next((m for m in survey if m.primary), None)
+    if primary is None:
+        raise DbaError(f"`{set_name}` was brought up, but no member says it is in a primary component now: "
+                       "deploy again to see the set as it is.")
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
-    # a rolling restart for a new configuration, the writer last
-    pending = [m for m in restart if not m.started]
-    writable = vendor_lib.parallel(*[lambda m=m: node_sql.read_only(m.access) is False for m in pending])
-    readers_first = [m for m, w in sorted(zip(pending, writable), key=lambda pair: pair[1])]
-    for member in readers_first:
-        access = member.access
-        stages.run(f"Restart {member.name} with its new configuration", lambda: rejoin(access, stages.task))
-    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey))
+    _rolling_restart(stages, set_name, survey)
     return _without_tls(set_name, spec)
+
+
+def _restart_pending(access) -> bool:
+    try:
+        return bool(access.get_file(RESTART_PENDING, component=cat.MARIADB).strip())
+    except NodeUnreachable:
+        raise
+    except DbaError:
+        return False   # no mark
+
+
+def _mark_restart(access, pending: bool) -> None:
+    access.put_file(RESTART_PENDING, b"pending\n" if pending else b"", mode=0o644, component=cat.MARIADB)
+
+
+def _rolling_restart(stages, set_name: str, survey: list) -> None:
+    """Restarts the members that run an older option file than theirs, one
+    at a time, readers first and the writer last, which keeps its role."""
+    pending = vendor_lib.parallel(*[lambda m=m: _restart_pending(m.access) for m in survey])
+    for member, marked in zip(survey, pending):
+        if marked and member.started:   # it read its new option file at its start
+            _mark_restart(member.access, False)
+    waiting = [m for m, marked in zip(survey, pending) if marked and not m.started]
+    writable = [ro is False for ro in _read_only(survey)]
+    writer = next((m for m, w in zip(survey, writable) if w), None)
+    for member in sorted(waiting, key=lambda m: m is writer):
+        access = member.access
+
+        def restart():
+            rejoin(access, stages.task)
+            _mark_restart(access, False)
+            return True
+
+        stages.run(f"Restart {member.name} with its new configuration", restart)
+    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, writer))
 
 
 # --- The plan and the status -------------------------------------------------------------------
@@ -599,14 +730,22 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             state = access.service(cat.MARIADB, "status")
             current = server.read_config(access)
             wanted = member_config(set_name, spec, node, ids[node["name"]], everyone, access.is_container)
-        except NodeUnreachable:
+        except (NodeUnreachable, NodeTimeout):
             found.append((node, "unreachable", None))
             continue
         except DbaError as e:
             found.append((node, "invalid", str(e)))
             continue
-        found.append((node, state, None if current in (wanted, bootstrap_config(wanted)) else "differs"))
+        if current not in (wanted, bootstrap_config(wanted)):
+            detail = "differs"
+        elif state == "running" and _restart_pending(access):
+            detail = "pending"
+        else:
+            detail = None
+        found.append((node, state, detail))
     none_runs = not any(state == "running" for _, state, _ in found)
+    no_primary = not none_runs and not any(_in_primary(nodes.access(node)) for node, state, _ in found
+                                           if state == "running")
     for node, state, detail in found:
         name = f"{node['name']}/{cat.MARIADB}"
         if state == "unreachable":
@@ -619,15 +758,28 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         elif detail == "differs":
             reason = ("Its configuration differs from what the file asks for: deploy writes it and restarts the "
                       "member, one at a time.")
+        elif detail == "pending":
+            reason = ("Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the "
+                      "member, one at a time.")
         elif none_runs:
-            reason = ("No member of the set runs: deploy recovers the set, bootstrapping it from the most "
-                      "advanced member.")
+            reason = ("No member of the set runs: deploy bootstraps it - from the most advanced member where the "
+                      "set ran before, else from its first member.")
+        elif no_primary:
+            reason = ("No member runs in a primary component: deploy re-forms the quorum on the most advanced "
+                      "member that runs, or recovers the set from a stopped member that is further on.")
         elif state != "running":
             reason = f"Its server is {state}: deploy starts it, and it joins the set."
         else:
             continue
         changes.append(engine_lib.change("configure", name, set_name, reason))
     return changes, not_applied
+
+
+def _in_primary(access) -> bool:
+    try:
+        return _wsrep(access).view == "primary"
+    except (node_sql.SqlError, NodeUnreachable, NodeTimeout):
+        return False
 
 
 def read(set_name: str, nodes, components: dict) -> dict:
@@ -637,3 +789,4 @@ def read(set_name: str, nodes, components: dict) -> dict:
     readings = async_set.read_members(set_name, nodes, components, kind=cat.KIND_GALERA)
     arbiters = {n["name"]: f"{n['name']}/{cat.GARBD}" for n in nodes.members(set_name, cat.GARBD)}
     return node_sql.set_reading(readings, arbiters=node_sql.arbiter_members(readings, arbiters) if arbiters else None)
+

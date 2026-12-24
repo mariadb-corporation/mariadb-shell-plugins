@@ -151,7 +151,8 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
     calls in the ``mariadb`` component's container, its data directory
     (``test -d``) and ``mariadb-install-db``. A server whose option file
     turns Galera on answers as a synced member of one primary component;
-    ``grastate.dat`` is read and removed on the node's files. Answers the
+    ``grastate.dat`` is read and removed on the node's files, and
+    ``--wsrep-recover`` finds that state. Answers the
     servers by node name, made as the nodes are first asked."""
     servers = {}
 
@@ -183,6 +184,10 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             return 0, b"", b""
         if argv == ["test", "-d", f"{server_lib.DATA_DIR}/mysql"]:
             return (0 if found.initialized else 1), b"", b""
+        if argv[:1] == [server_lib.MARIADBD] and "--wsrep-recover" in argv:
+            # a server that ran is at the one cluster state every fake member shares
+            position = f"{GALERA_UUID}:0" if found.initialized else f"{'0' * 8}-0000-0000-0000-{'0' * 12}:-1"
+            return 0, b"", f"[Note] WSREP: Recovered position: {position}\n".encode()
         if argv[:1] == [server_lib.INSTALL_DB]:
             found.initialized = True
             return 0, b"Installing MariaDB/MySQL system tables\n", b""

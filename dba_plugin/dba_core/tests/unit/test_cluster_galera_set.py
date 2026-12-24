@@ -92,6 +92,9 @@ class SimNode:
         self.safe = False
         self.joins = []
         self.recovered = 0
+        self.restart_mark = b""
+        self.started_with = []   # the option file at each start
+        self.data_uuid = None   # the cluster state its data is of, which --wsrep-recover tells
         for method in ("service", "define_service", "get_file", "put_file", "run", "run_offline", "logs"):
             access.stub(method, answer=getattr(self, f"_{method}"))
 
@@ -121,11 +124,15 @@ class SimNode:
     def _get_file(self, call):
         if call["path"] == server.CONFIG_FILE and self.config is not None and self.service != "missing":
             return self.config
+        if call["path"] == galera_set.RESTART_PENDING and self.restart_mark is not None:
+            return self.restart_mark
         raise DbaError(f"There is no file {call['path']}.")
 
     def _put_file(self, call):
         if call["path"] == server.CONFIG_FILE:
             self.config = call["data"].decode()
+        elif call["path"] == galera_set.RESTART_PENDING:
+            self.restart_mark = call["data"]
         elif call["path"] == galera_set.GRASTATE:
             assert call["owner"] == "mysql:mysql" and call["mode"] == 0o660
             self.grastate = galera_state.parse_grastate(call["data"])
@@ -147,6 +154,10 @@ class SimNode:
             return Result(0 if self.initialized else 1)
         if argv[:2] == ["rm", "-f"]:
             return Result(0)
+        if argv == ["find", server.DATA_DIR, "-mindepth", "1", "-delete"]:
+            assert self.service != "running", "the data of a running server"
+            self.grastate, self.cache, self.initialized, self.data_uuid, self.seqno = None, False, False, None, -1
+            return Result(0)
         raise AssertionError(f"unexpected command {argv}")
 
     def _run_offline(self, call):
@@ -157,7 +168,7 @@ class SimNode:
             return Result(0)
         if "--wsrep-recover" in argv:
             self.recovered += 1
-            uuid = self.grastate.uuid if self.grastate else galera_state.ZERO_UUID
+            uuid = self.grastate.uuid if self.grastate else self.data_uuid or galera_state.ZERO_UUID
             return Result(0, b"", f"[Note] WSREP: Recovered position: {uuid}:{self.seqno}\n".encode())
         raise AssertionError(f"unexpected offline command {argv}")
 
@@ -168,6 +179,7 @@ class SimNode:
 
     def start(self) -> None:
         assert self.initialized
+        self.started_with.append(self.config)
         bootstrap = "wsrep_new_cluster" in (self.config or "")
         if bootstrap:
             if self.grastate is not None and not self.grastate.safe_to_bootstrap:
@@ -187,7 +199,7 @@ class SimNode:
             self.joins.append("ist" if same and self.grastate.seqno >= 0 else "sst")
             self.seqno = self.cluster.seqno
             self.cluster.primary.append(self)
-        self.cache, self.safe = True, False
+        self.cache, self.safe, self.data_uuid = True, False, self.cluster.uuid
         self.grastate = galera_state.GaleraState("2.1", self.cluster.uuid, -1, False)
         self.server.variables["read_only"] = "1"
         self.service = "running"
@@ -220,13 +232,13 @@ class SimNode:
         }
 
 
-def three(container: bool = True, labels=True):
+def three(container: bool = True, labels=True, names=NAMES):
     nodes = FakeNodes([fake_node(name, group="db", index=i, set="main", private_address=f"10.89.0.{i + 1}")
-                       for i, name in enumerate(NAMES, 1)])
+                       for i, name in enumerate(names, 1)])
     for node in nodes.nodes:
         node["labels"] = {"dba_deployment": "dp-1"} if labels else {}
     cluster = Cluster()
-    sims = {name: SimNode(cluster, nodes[name], container) for name in NAMES}
+    sims = {name: SimNode(cluster, nodes[name], container) for name in names}
     return nodes, cluster, sims
 
 
@@ -240,6 +252,12 @@ def stages(outcome, status_=None) -> list:
 
 def ran(outcome) -> list:
     return stages(outcome, "succeeded")
+
+
+def stop_failed(*names) -> list:
+    """The stages that stop failed members before a recovery."""
+    return [f"Stop the server of {n}, which failed, so that it does not start again during the recovery"
+            for n in names]
 
 
 def deployed():
@@ -380,7 +398,7 @@ def test_a_survivor_without_quorum_re_forms_it_and_the_others_join():
     assert built["sets"]["main"]["members"][0]["view"] == "non_primary"
     outcome = deploy(nodes)
     assert ran(outcome) == [
-        f"Re-form the quorum of `main` on {NAMES[0]}",
+        *stop_failed(*NAMES[1:]), f"Re-form the quorum of `main` on {NAMES[0]}",
         f"Start {NAMES[1]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced"]
     assert sims[NAMES[1]].joins[-1] == "ist" and sims[NAMES[2]].joins[-1] == "ist"
     assert read(nodes)["state"] == "ok" and cluster.seqno == 3
@@ -392,7 +410,7 @@ def test_a_server_without_the_provider_plugin_re_forms_the_quorum_by_the_provide
     for name in NAMES[1:]:
         sims[name].access.service("mariadb", "kill")
     outcome = deploy(nodes)
-    assert ran(outcome)[0] == f"Re-form the quorum of `main` on {NAMES[0]}"
+    assert ran(outcome)[2] == f"Re-form the quorum of `main` on {NAMES[0]}"
     assert read(nodes)["state"] == "ok"
 
 
@@ -405,10 +423,11 @@ def test_survivors_are_not_trusted_when_a_stopped_member_is_further_on():
     other.access.service("mariadb", "kill")
     outcome = deploy(nodes)
     assert f"Re-form the quorum of `main` on {NAMES[0]}" not in stages(outcome)
-    assert ran(outcome)[:2] == [
+    assert ran(outcome)[:3] == [
+        *stop_failed(NAMES[2]),
         f"Stop the server of {NAMES[0]}, since a stopped member is further on: the set is recovered from it",
         "Recover the last positions of `main`"]
-    assert ran(outcome)[2] in (f"Bootstrap `main` from node {n} at {cluster.uuid}:4" for n in NAMES[1:])
+    assert ran(outcome)[3] in (f"Bootstrap `main` from node {n} at {cluster.uuid}:4" for n in NAMES[1:])
     assert cluster.seqno == 4 and all(sims[n].seqno == 4 for n in NAMES), "no write was lost"
 
 
@@ -439,7 +458,7 @@ def test_a_set_that_crashed_is_recovered_from_its_most_advanced_member():
     sims[NAMES[2]].access.service("mariadb", "kill")  # NAMES[1] loses quorum alone
     sims[NAMES[1]].access.service("mariadb", "kill")
     outcome = deploy(nodes)
-    assert ran(outcome)[:2] == ["Recover the last positions of `main`",
+    assert ran(outcome)[:5] == [*stop_failed(*NAMES), "Recover the last positions of `main`",
                                 f"Bootstrap `main` from node {NAMES[2]} at {cluster.uuid}:5"]
     grastate = sims[NAMES[2]].grastate
     assert grastate.seqno == -1, "running again"
@@ -491,6 +510,8 @@ def test_a_new_configuration_restarts_the_members_one_by_one_the_writer_last():
         f"Restart {NAMES[1]} with its new configuration", f"Restart {NAMES[2]} with its new configuration",
         f"Restart {NAMES[0]} with its new configuration"]
     assert ran(outcome)[-1] == "Keep one writer in `main`", "the restarted writer booted read-only"
+    assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writer keeps its role"
+    assert all(sims[n].restart_mark == b"" for n in NAMES)
     assert all("128M" in sims[n].config for n in NAMES) and len(cluster.primary) == 3
 
 
@@ -515,4 +536,122 @@ def test_the_plan_of_a_set_in_sync_is_empty_and_says_what_deploy_repairs():
     for name in (NAMES[0], NAMES[2]):
         sims[name].access.service("mariadb", "stop")
     assert {c["reason"] for c in plan()} == {
-        "No member of the set runs: deploy recovers the set, bootstrapping it from the most advanced member."}
+        "No member of the set runs: deploy bootstraps it - from the most advanced member where the set ran before, "
+        "else from its first member."}
+
+
+# --- What the review found ----------------------------------------------------------------
+
+
+def test_a_bootstrap_whose_option_file_cannot_be_put_back_fails():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    source = sims[NAMES[2]]
+    real_put = source._put_file
+
+    def put(call):
+        if call["path"] == server.CONFIG_FILE and "wsrep_new_cluster" in (source.config or "") \
+                and "wsrep_new_cluster" not in call["data"].decode():
+            raise DbaError("the engine went away")
+        return real_put(call)
+    source.access.stub("put_file", answer=put)
+    with pytest.raises(DbaError, match="the engine went away"):
+        deploy(nodes)
+    source.access.stub("put_file", answer=real_put)
+    outcome = deploy(nodes)   # the next deploy writes the option file again
+    assert "wsrep_new_cluster" not in source.config and read(nodes)["state"] == "ok"
+    assert f"Write the configuration of {NAMES[2]}" in ran(outcome)
+
+
+def test_a_member_that_starts_while_deploy_prepares_stops_the_bootstrap(monkeypatch):
+    nodes, cluster, sims = deployed()
+    cluster.commit(2)
+    for name in NAMES:
+        sims[name].access.service("mariadb", "kill")
+    real = galera_set._recover_position
+
+    def recover(access):
+        found = real(access)
+        late = sims[NAMES[1]]
+        if access is late.access:   # its restart policy brought it back, and it formed a component
+            late.service, cluster.primary = "running", [late]
+        return found
+    monkeypatch.setattr(galera_set, "_recover_position", recover)
+    with pytest.raises(DbaError, match="changed while deploy prepared"):
+        deploy(nodes)
+    assert cluster.primary == [sims[NAMES[1]]], "nothing was bootstrapped next to it"
+
+
+def test_a_new_configuration_left_by_a_failed_deploy_is_still_restarted():
+    nodes, cluster, sims = deployed()
+    new = {"main": {**SPEC, "options": {"innodb_buffer_pool_size": "128M"}}}
+    sims[NAMES[2]].access.service("mariadb", "kill")
+    broken = sims[NAMES[2]]
+    real_start = broken.start
+
+    def failing():
+        broken.service = "failed"
+    broken.start = failing
+    with pytest.raises(DbaError):
+        engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
+    broken.start = real_start
+    changes = engine.plan(new, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert {c["name"] for c in changes if "older configuration" in c["reason"]} == {
+        f"{n}/mariadb" for n in NAMES[:2]}
+    outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
+    assert [s for s in ran(outcome) if s.startswith("Restart")] == [
+        f"Restart {NAMES[1]} with its new configuration", f"Restart {NAMES[0]} with its new configuration"]
+    assert all(sims[n].restart_mark == b"" for n in NAMES)
+
+
+def test_a_recovery_over_members_of_different_cluster_states_is_left_to_a_person():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    sims[NAMES[1]].grastate = galera_state.GaleraState("2.1", next(_UUIDS), 9, False)
+    with pytest.raises(DbaError, match="different cluster states"):
+        deploy(nodes)
+    assert not cluster.primary
+
+
+def test_members_without_state_files_are_asked_before_a_new_cluster_overwrites_them():
+    nodes, cluster, sims = deployed()
+    cluster.commit(4)
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+        sims[name].grastate, sims[name].cache = None, False   # removed by hand
+    uuid = cluster.uuid
+    outcome = deploy(nodes)
+    assert "Bootstrap the new cluster `main`" not in " ".join(ran(outcome))
+    assert cluster.uuid == uuid and cluster.seqno == 4, "the data kept its cluster state"
+
+
+def test_a_running_member_that_does_not_answer_stops_a_recovery():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    sims[NAMES[0]].server.up = False
+    with pytest.raises(DbaError, match="shop-local-db-1 runs but does not answer yet"):
+        deploy(nodes)
+    assert sims[NAMES[0]].service == "running", "not stopped"
+
+
+def test_the_plan_says_that_deploy_re_forms_a_lost_quorum():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    changes = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert {c["reason"] for c in changes} == {
+        "No member runs in a primary component: deploy re-forms the quorum on the most advanced member that runs, "
+        "or recovers the set from a stopped member that is further on."}
+    assert len(changes) == 3
+
+
+def test_an_unreadable_state_file_is_an_error_not_a_new_member():
+    nodes, cluster, sims = deployed()
+    access = sims[NAMES[0]].access
+    access.stub("run", answer=lambda call: Result(1, b"", b"cat: grastate.dat: Permission denied"))
+    with pytest.raises(DbaError, match="cannot be read: cat: grastate.dat: Permission denied"):
+        galera_set._grastate(access)
+
