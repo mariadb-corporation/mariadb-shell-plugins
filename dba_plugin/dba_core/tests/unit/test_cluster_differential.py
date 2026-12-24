@@ -177,6 +177,12 @@ def ip(r) -> str:
     return r.choice(IP_EDGES)
 
 
+def edge(r, valid: list, invalid: list, share: float = 0.08):
+    """Mostly a valid value, so that answers are compared and not only
+    refusals; now and then an invalid one."""
+    return r.choice(invalid) if r.random() < share else r.choice(valid)
+
+
 def number(r) -> str:
     return r.choice(NUMBERS) if r.random() < 0.5 else str(r.randint(0, 99))
 
@@ -271,6 +277,19 @@ def _grastate_line(r) -> str:
     ])()
 
 
+def _grastate(r) -> str:
+    """A whole state file, now and then with a line changed, added or dropped."""
+    file = ["# GALERA saved state", "version: 2.1", "uuid: " + edge(r, UUIDS[:3], UUIDS[3:], 0.2),
+            "seqno: " + edge(r, ["-1", "0", "5", str(r.randint(0, 10**9))], SEQNOS, 0.2),
+            "safe_to_bootstrap: " + edge(r, ["0", "1"], ["2", "+1", "", "x"], 0.1)]
+    if r.random() < 0.3:
+        file.insert(r.randint(0, len(file)), spaced(r, _grastate_line(r)))
+    if r.random() < 0.1:
+        file.pop(r.randrange(len(file)))
+    end = edge(r, ["\n", "\r\n"], LINE_ENDS, 0.15)
+    return end.join(spaced(r, line) if r.random() < 0.2 else line for line in file) + r.choice(["", end])
+
+
 def _recovered_line(r) -> str:
     seqno = r.choice([
         lambda: r.choice(SEQNOS),
@@ -292,8 +311,8 @@ def _kv_text(r) -> str:
 
 
 def _provider_text(r) -> str:
-    parts = [spaced(r, r.choice([f"k{r.randint(0, 3)}={r.choice(['1', 'x', '', 'tcp://0.0.0.0:4567'])}",
-                                 _kv_text(r), "", " "])) for _ in range(r.randint(1, 4))]
+    parts = [spaced(r, edge(r, [f"k{r.randint(0, 3)}={r.choice(['1', 'x', '', 'tcp://0.0.0.0:4567'])}"],
+                            [_kv_text(r), "", " "], 0.15)) for _ in range(r.randint(1, 4))]
     return ";".join(parts)
 
 
@@ -317,23 +336,24 @@ def _galera_config_args(r) -> dict:
     tls = r.random() < 0.5
 
     def path(name):
-        return r.choice([f"/etc/pki/{name}.pem"] * 8 + ["", "relative.pem", "/a;b.pem", '/a"b.pem'])
+        return edge(r, [f"/etc/pki/{name}.pem"], ["", "relative.pem", "/a;b.pem", '/a"b.pem'], 0.03)
 
     return {
         "name": r.choice(["db", "mariadb-galera", "x1"]), "namespace": r.choice(["default", "ns-1"]),
         "replicas": replicas, "pod_index": r.randint(0, max(replicas - 1, 0)),
-        "pod_ip": ip(r) if r.random() < 0.3 else r.choice([_ipv4(r), _ipv6(r)]),
-        "lib_path": r.choice(["/usr/lib/galera/libgalera_smm.so"] * 6 + ["libgalera.so", "/with space/x.so", ""]),
-        "threads": r.choice([1, 1, 2, 8, 0, -1]),
-        "sst": r.choice(["mariabackup"] * 4 + ["rsync"] * 2 + ["mysqldump", ""]),
-        "root_password": r.choice(["", "secret", "s3cr:t", 'with"quote', "back\\slash", "new\nline", "semi;colon",
-                                   "ünï"]),
-        "provider_options": r.choice([None, None, {}, {"gcache.size": "1G"}, {"pc.weight": "2", "evs.k": "v"},
-                                      {"socket.ssl": "true"}, {"ist.recv_addr": "1.2.3.4:1"}, {"evs.x": "a;b"},
-                                      {"bad key": "1"}, {"k": ""}, {"k": 'a"b'}]),
+        "pod_ip": ip(r) if r.random() < 0.15 else r.choice([_ipv4(r), _ipv6(r)]),
+        "lib_path": edge(r, ["/usr/lib/galera/libgalera_smm.so", "/opt/mariadb/lib/libgalera_smm.so"],
+                         ["libgalera.so", "/with space/x.so", ""], 0.04),
+        "threads": edge(r, [1, 1, 2, 8], [0, -1], 0.04),
+        "sst": edge(r, ["mariabackup", "mariabackup", "rsync"], ["mysqldump", ""], 0.05),
+        "root_password": edge(r, ["", "secret", "s3cr:t", "semi;colon", "ünï", "a b"],
+                              ['with"quote', "back\\slash", "new\nline"], 0.05),
+        "provider_options": edge(r, [None, None, {}, {"gcache.size": "1G"}, {"pc.weight": "2", "evs.k": "v"}],
+                                 [{"socket.ssl": "true"}, {"ist.recv_addr": "1.2.3.4:1"}, {"evs.x": "a;b"},
+                                  {"bad key": "1"}, {"k": ""}, {"k": 'a"b'}], 0.06),
         "tls": tls, "tls_required": r.random() < 0.5, "tls_sst": r.random() < 0.5,
         "ca": path("ca"), "server_cert": path("cert"), "server_key": path("key"),
-        "client_cert": r.choice([path("client-cert"), ""]), "client_key": r.choice([path("client-key"), ""]),
+        "client_cert": edge(r, [path("client-cert")], [""], 0.2), "client_key": edge(r, [path("client-key")], [""], 0.2),
     }
 
 
@@ -358,19 +378,19 @@ def _pod_name(r) -> str:
 
 
 def _replication_args(r) -> dict:
-    name = r.choice(["db", "db", "shop-db", "-db", "db.x"])
+    name = edge(r, ["db", "shop-db", "db_1"], ["-db", "db.x"])
     values = {
-        "start": r.choice([None, None, 0, 1, 10, -5, 2**32 - 1, 2**32]),
+        "start": edge(r, [None, None, 0, 1, 10, 2**32 - 3], [-5, 2**32]),
         "gtid_strict_mode": r.choice([None, True, False]),
-        "gtid_domain_id": r.choice([None, None, 0, 1, 7, -1, 2**32 - 1, 2**32]),
+        "gtid_domain_id": edge(r, [None, None, 0, 1, 7, 2**32 - 1], [-1, 2**32]),
         "semi_sync": r.choice([None, True, True, False]),
         "semi_sync_boot_as_replica": r.choice([None, True, False]),
-        "semi_sync_master_timeout": r.choice([None, 0, 10000, -1, 2**33]),
+        "semi_sync_master_timeout": edge(r, [None, 0, 10000, 2**32 - 1], [-1, 2**33]),
         "semi_sync_master_wait_point": r.choice([None, "AFTER_SYNC", "AFTER_COMMIT"]),
         "semi_sync_master_wait_no_slave": r.choice([None, True, False]),
-        "sync_binlog": r.choice([None, 0, 1, -1, 2**32]),
+        "sync_binlog": edge(r, [None, 0, 1, 2**32 - 1], [-1, 2**32]),
     }
-    return {"name": name, "pod": f"{name}-{r.choice([0, 1, 2, 4294967290])}", **values}
+    return {"name": name, "pod": f"{name}-{edge(r, [0, 1, 2], [4294967290])}", **values}
 
 
 def _env(a: dict) -> dict:
@@ -403,20 +423,23 @@ def _replication_port(a: dict):
     return outcome(config)
 
 
+def _replica_position(r):
+    """A position as a replica reports it: one GTID per domain, now and then none or junk."""
+    return r.choice([
+        lambda: f"0-1-{r.randint(0, 8)}",
+        lambda: f"1-1-{r.randint(0, 3)},0-1-{r.randint(0, 8)}",
+        lambda: f"0-1-{r.randint(0, 8)},2-1-1",
+        lambda: r.choice([None, "", "junk", "1-1-5"]),
+    ])()
+
+
 def _replica(r, name: str) -> dict:
     def flag():
         return r.choice([True] * 6 + [False, None])
 
-    def pos():
-        return r.choice([
-            lambda: f"0-1-{r.randint(0, 8)}",
-            lambda: f"1-1-{r.randint(0, 3)},0-1-{r.randint(0, 8)}",
-            lambda: f"0-1-{r.randint(0, 8)},2-1-1",
-            lambda: r.choice([None, "", "junk", "1-1-5"]),
-        ])()
-    current = pos()
+    current = _replica_position(r)
     return {"name": name, "ready": flag(), "io_running": flag(), "sql_running": flag(),
-            "domain": r.choice([0] * 6 + [1, None]), "io_pos": current if r.random() < 0.6 else pos(),
+            "domain": r.choice([0] * 6 + [1, None]), "io_pos": current if r.random() < 0.6 else _replica_position(r),
             "current_pos": current}
 
 
@@ -484,9 +507,7 @@ CASES = {
             *[[as_gtid(g) for g in lst] for lst in a["lists"]])])),
 
     # pkg/galera/recovery/recovery.go
-    "grastate_unmarshal": Case(lambda r: {"text": lines(r, [_grastate_line] * 3 + [lambda r: "\n".join(
-                                   ["version: 2.1", "uuid: " + r.choice(UUIDS), "seqno: " + r.choice(SEQNOS),
-                                    "safe_to_bootstrap: " + r.choice(["0", "1"])])])},
+    "grastate_unmarshal": Case(lambda r: {"text": lines(r, [_grastate_line]) if r.random() < 0.3 else _grastate(r)},
                                lambda a: outcome(lambda: reading_json(galera_state.parse_grastate(
                                    a["text"].encode("utf-8"))))),
     "grastate_marshal": Case(lambda r: {**random_reading(r, "state"), "uuid": r.choice(UUIDS),
@@ -530,8 +551,9 @@ CASES = {
 
     # pkg/controller/replication/relay_log.go, failover.go
     "has_relay_log_events": Case(
-        lambda r: {"io_pos": None if r.random() < 0.05 else position(r),
-                   "current_pos": None if r.random() < 0.05 else position(r), "domain": r.randint(0, 2)},
+        lambda r: {"io_pos": _replica_position(r) if r.random() < 0.7 else position(r),
+                   "current_pos": _replica_position(r) if r.random() < 0.7 else position(r),
+                   "domain": r.choice([0, 0, 1, 2])},
         lambda a: outcome(async_failover.has_relay_log_events, a["io_pos"], a["current_pos"], a["domain"])),
     "furthest_advanced": Case(
         lambda r: {"candidates": [{"name": f"db-{i}", "gtid": None if r.random() < 0.1 else
@@ -625,6 +647,14 @@ def _config_file_refusal(a: dict) -> bool:
             or (a["tls"] and not all(files[:3])))
 
 
+def _replication_refusal(a: dict) -> bool:
+    start = replication_config.SERVER_ID_START if a["start"] is None else a["start"]
+    in_range = [v for v in (a["gtid_domain_id"], a["semi_sync_master_timeout"], a["sync_binlog"]) if v is not None]
+    return (start < 0 or not 1 <= start + int(a["pod"].rsplit("-", 1)[1]) <= 2**32 - 1
+            or any(not 0 <= v <= 2**32 - 1 for v in in_range)
+            or not replication_config._BASENAME.fullmatch(a["name"]))
+
+
 DEVIATIONS = [
     Deviation("gtid_parse_for_domain", _SINGLE_DOMAIN,
               lambda a, go, port: _single_other_domain(a["raw"], a["domain"]) and port_refuses(go, port)),
@@ -667,10 +697,12 @@ DEVIATIONS = [
               and ("-" not in a["name"] or a["name"].rsplit("-", 1)[1][:1] in "+-")),
     Deviation("server_id", "Node names end in -<digits> (see pod_index), and a server id is 1 to 2^32-1 "
               "from a start of at least 0; upstream adds whatever it gets.",
-              lambda a, go, port: port_refuses(go, port)),
+              lambda a, go, port: port_refuses(go, port) and (
+                  failed(outcome(replication_config.node_index, a["pod"])) or a["start"] < 0
+                  or not 1 <= go["ok"] <= 2**32 - 1)),
     Deviation("replication_config", f"{_TYPED} A server id is 1 to 2^32-1, gtid_domain_id, the timeout and "
               "sync_binlog 0 to 2^32-1, the log base name letters, digits, `-` and `_`.",
-              lambda a, go, port: port_refuses(go, port)),
+              lambda a, go, port: port_refuses(go, port) and _replication_refusal(a)),
 ]
 
 
