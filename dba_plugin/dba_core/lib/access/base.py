@@ -212,9 +212,10 @@ class NodeAccess:
         """Starts, stops, restarts or kills a component's service, or reads its state.
 
         ``kill`` ends the service at once, without a clean shutdown
-        (SIGKILL: on containers the engine's kill, on VMs ``systemctl kill
-        -s KILL``), and its service manager does not start it again: it
-        simulates a failure until a ``start``.
+        (SIGKILL: on containers the engine's kill, which its restart policy
+        leaves alone; on VMs ``systemctl kill -s KILL``, where the unit must
+        not restart on failure), and it stays down until a ``start``: a
+        simulated failure.
 
         Returns:
             For ``status`` a component state of :data:`COMPONENT_STATES`;

@@ -49,7 +49,6 @@ from dba_plugin.dba_core.lib.cluster import engine as engine_lib, node_sql, serv
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
-ACTIONS = ("start", "stop", "restart", "kill")
 HOOK_CHECK = "check_node_command"
 HOOK_REMOVE_MEMBER = "remove_member"
 HOOK_REBUILD_MEMBER = "rebuild_member"
@@ -61,8 +60,19 @@ _DONE = {"start": "running", "stop": "stopped"}
 def hook(kind, name: str):
     """A kind module's optional hook; None where the kind has no module or
     the module not the hook."""
-    module = engine_lib.handler(kind)
-    return getattr(module, name, None) if module is not None else None
+    return getattr(engine_lib.handler(kind), name, None)
+
+
+def hosted(node: dict, component: str) -> None:
+    """Refuses a component the node does not host.
+
+    Raises:
+        DbaError: The node does not host ``component``.
+    """
+    found = list(node.get("components") or [])
+    if component not in found:
+        raise DbaError(f"`{node['name']}` hosts no `{component}`. It hosts: "
+                       + (", ".join(f"`{c}`" for c in found) or "nothing") + ".")
 
 
 def components(node: dict, action: str, component: Optional[str] = None) -> list:
@@ -72,34 +82,44 @@ def components(node: dict, action: str, component: Optional[str] = None) -> list
     Raises:
         DbaError: The node does not host ``component``.
     """
-    hosted = list(node.get("components") or [])
     if component is not None:
-        if component not in hosted:
-            raise DbaError(f"`{node['name']}` hosts no `{component}`. It hosts: "
-                           + (", ".join(f"`{c}`" for c in hosted) or "nothing") + ".")
+        hosted(node, component)
         return [component]
-    first = sorted(hosted, key=lambda c: c != cat.MARIADB)
+    names = list(node.get("components") or [])
+    first = sorted(names, key=lambda c: c != cat.MARIADB)
     return first if action in ("start", "restart") else list(reversed(first))
 
 
-def _writer(access) -> Optional[bool]:
-    """Whether a member is its set's writer; None where it cannot be read."""
+def may_be_writer(access) -> bool:
+    """Whether a member is, or may be, its set's writer: its ``read_only``
+    is off, or it cannot be read while its server runs (fails closed)."""
     try:
-        return node_sql.read_only(access) is False
+        writable = node_sql.read_only(access)
     except (node_sql.SqlError, NodeUnreachable):
-        return None
+        writable = None
+    if writable is not None:
+        return writable is False
+    try:
+        return access.service(cat.MARIADB, "status") == "running"
+    except (DbaError, NodeUnreachable):
+        return False  # a node that does not answer runs no writer anyone reaches
+
+
+def _writer_refusal(node: dict, set_name: str, what: str) -> str:
+    return (f"`{node['name']}` is, or may be, the writer of `{set_name}`: switch the writer over to another member "
+            f"first, then {what}.")
 
 
 def default_check(action: str, set_name: str, node: dict, nodes) -> Optional[str]:
     """The refusal of a node command where the kind's module has none of
     its own: stopping or restarting the writer of a set with other members,
     which a switchover moves first. A set of one member can stop its writer:
-    no other member could take over."""
+    no other member could take over. (Every Galera member has ``read_only``
+    off, so a Galera module brings its own ``check_node_command``.)"""
     if action not in ("stop", "restart") or len(nodes.members(set_name)) < 2:
         return None
-    if _writer(nodes.access(node)):
-        return (f"`{node['name']}` is the writer of `{set_name}`: switch the writer over to another member first, "
-                f"then {action} it.")
+    if may_be_writer(nodes.access(node)):
+        return _writer_refusal(node, set_name, f"{action} it")
     return None
 
 
@@ -125,9 +145,7 @@ def _service_step(access, action: str, component: str):
         state = access.service(component, "status")
         if state == "missing":
             raise DbaError(f"`{component}` is not set up on `{access.node['name']}`: deploy sets it up.")
-        if action == "kill" and state != "running":
-            return False
-        if _DONE.get(action) == state:
+        if state == _DONE.get(action) or (action == "kill" and state != "running"):
             return False
         access.service(component, action)
         return True
@@ -145,13 +163,10 @@ def run(stages, action: str, node: dict, component: Optional[str], nodes) -> lis
         component (str): The one component; every one of the node's without.
         nodes (Nodes): The deployment's nodes.
     """
-    if action not in ACTIONS:
-        raise DbaError(f"A node command is one of {', '.join(ACTIONS)}, not {action!r}.")
     access = nodes.access(node)
     touched = components(node, action, component)
-    verb = {"start": "Start", "stop": "Stop", "restart": "Restart", "kill": "Kill"}[action]
     for name in touched:
-        stages.run(f"{verb} {name} on {node['name']}", _service_step(access, action, name))
+        stages.run(f"{action.capitalize()} {name} on {node['name']}", _service_step(access, action, name))
         if name == cat.MARIADB and action in ("start", "restart"):
             stages.run(f"Wait until the server of {node['name']} answers",
                        lambda: server.wait_ready(access, stages.task))
@@ -161,16 +176,20 @@ def run(stages, action: str, node: dict, component: Optional[str], nodes) -> lis
 # --- Members leaving and rebuilt -----------------------------------------------------
 
 
-def removal_refusal(set_name: str, spec: dict, node: dict, nodes) -> Optional[str]:
-    """Why a member cannot be removed by deploy's ``remove_nodes``; None
-    where its kind's module takes it out of the set (``remove_member``)."""
-    if [n["name"] for n in nodes.members(set_name)] == [node["name"]]:
-        return (f"`{node['name']}` is the only member and so the writer of `{set_name}`: removing it would leave the "
-                "set without a writer. Add a member and switch over first, or delete the deployment.")
+def removal_refusal(set_name: str, spec: dict, node: dict, nodes, removed=()) -> Optional[str]:
+    """Why a member cannot be removed by deploy's ``remove_nodes``, with the
+    nodes ``removed`` with it; None where its kind's module takes it out of
+    the set (``remove_member``). Never the last members, never the writer
+    (contract 7.1)."""
+    if not [n for n in nodes.members(set_name) if n["name"] not in set(removed) | {node["name"]}]:
+        return (f"Removing `{node['name']}` would leave `{set_name}` without members, and so without a writer. "
+                "Add a member and switch over first, or delete the deployment.")
     kind = as_dict(spec).get("kind")
     if hook(kind, HOOK_REMOVE_MEMBER) is None:
         return (f"Removing a member of a `{kind}` set is not available in this version yet: `{node['name']}` "
                 f"stays in `{set_name}`.")
+    if may_be_writer(nodes.access(node)):
+        return _writer_refusal(node, set_name, "remove it")
     return None
 
 
@@ -203,7 +222,7 @@ def plan_removal(sets: dict, nodes, removed: list) -> tuple:
     """
     changes, blocked = [], []
     for set_name, spec, node in removed_members(sets, nodes, removed):
-        refused = removal_refusal(set_name, spec, node, nodes)
+        refused = removal_refusal(set_name, spec, node, nodes, removed)
         if refused:
             blocked.append({"what": "member", "name": f"{node['name']}/{cat.MARIADB}", "message": refused})
         else:
@@ -220,7 +239,7 @@ def remove_members(stages, sets: dict, nodes, removed: list) -> None:
         DbaError: A member cannot be removed; nothing is deleted.
     """
     for set_name, spec, node in removed_members(sets, nodes, removed):
-        refused = removal_refusal(set_name, spec, node, nodes)
+        refused = removal_refusal(set_name, spec, node, nodes, removed)
         if refused:
             raise DbaError(refused)
         hook(spec.get("kind"), HOOK_REMOVE_MEMBER)(stages, set_name, spec, node, nodes)

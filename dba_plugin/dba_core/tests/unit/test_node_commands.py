@@ -24,10 +24,11 @@ import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments
+from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
 from dba_plugin.dba_core.lib.cluster import async_set, commands, engine as engine_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
-from dba_plugin.dba_core.lib.policy import PolicyRefusal
+from dba_plugin.dba_core.lib.policy import ALLOW, Decision, Policy, PolicyRefusal
 from dba_plugin.dba_core.lib.provider import CAP_FIREWALLS, CAP_HOST_SPREADING, CAP_NODE_ACCESS, CAP_VOLUMES
 from dba_plugin.dba_core.lib.topology import document as doc_lib, needs, options
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -150,7 +151,7 @@ def test_stopping_the_writer_of_a_set_with_other_members_is_refused():
     FakeServer(read_only="1").stub_on(nodes["shop-local-db-2"])
     handles = engine_lib.Nodes(nodes.nodes, nodes.access)
     sets = {"main": {"kind": "async"}}
-    with pytest.raises(DbaError, match="`shop-local-db-1` is the writer of `main`: switch the writer over"):
+    with pytest.raises(DbaError, match="`shop-local-db-1` is, or may be, the writer of `main`: switch the writer over"):
         commands.check("stop", handles.node("shop-local-db-1"), None, sets, handles)
     with pytest.raises(DbaError, match="then restart it"):
         commands.check("restart", handles.node("shop-local-db-1"), "mariadb", sets, handles)
@@ -224,12 +225,13 @@ def test_the_only_member_is_never_removed():
     handles = engine_lib.Nodes(nodes.nodes, nodes.access)
     changes, blocked = commands.plan_removal({"main": {"kind": "async"}}, handles, ["shop-local-db-1"])
     assert changes == [] and blocked == [{"what": "member", "name": "shop-local-db-1/mariadb", "message": (
-        "`shop-local-db-1` is the only member and so the writer of `main`: removing it would leave the set "
-        "without a writer. Add a member and switch over first, or delete the deployment.")}]
+        "Removing `shop-local-db-1` would leave `main` without members, and so without a writer. Add a member and "
+        "switch over first, or delete the deployment.")}]
 
 
 def test_removing_a_member_needs_its_kinds_hook(monkeypatch):
     nodes = two_members()
+    FakeServer(read_only="1").stub_on(nodes["shop-local-db-2"])
     handles = engine_lib.Nodes(nodes.nodes, nodes.access)
     sets = {"main": {"kind": "async"}}
     changes, blocked = commands.plan_removal(sets, handles, ["shop-local-db-2"])
@@ -248,6 +250,24 @@ def test_removing_a_member_needs_its_kinds_hook(monkeypatch):
                                           "reason": "Its node is removed: the member leaves the set first."}]
     commands.remove_members(engine_lib.Stages(FakeTask()), sets, handles, ["shop-local-db-2"])
     assert left == [("main", "shop-local-db-2")]
+
+    FakeServer().stub_on(nodes["shop-local-db-1"])
+    _, blocked = commands.plan_removal(sets, handles, ["shop-local-db-1"])
+    assert blocked[0]["message"].startswith("`shop-local-db-1` is, or may be, the writer of `main`: switch")
+    _, blocked = commands.plan_removal(sets, handles, ["shop-local-db-1", "shop-local-db-2"])
+    assert all("would leave `main` without members" in b["message"] for b in blocked) and len(blocked) == 2
+
+
+def test_a_writer_that_cannot_be_read_is_taken_for_one():
+    nodes = two_members()
+    access = nodes["shop-local-db-1"]
+    access.stub("run", answer=Result(1, b"", b"ERROR 1045 (28000): denied\n"))
+    access.stub("service", component="mariadb", action="status", answer="running")
+    handles = engine_lib.Nodes(nodes.nodes, nodes.access)
+    with pytest.raises(DbaError, match="is, or may be, the writer"):
+        commands.check("stop", handles.node("shop-local-db-1"), None, {"main": {"kind": "async"}}, handles)
+    access.stub("service", component="mariadb", action="status", answer="stopped")
+    commands.check("stop", handles.node("shop-local-db-1"), None, {"main": {"kind": "async"}}, handles)
 
 
 def test_rebuild_needs_its_kinds_hook_and_another_member(monkeypatch):
@@ -344,14 +364,19 @@ def test_an_agents_rebuild_needs_the_confirmation_and_is_asked(engine, single, f
     monkeypatch.setattr(async_set, "rebuild_member", lambda *args: None, raising=False)
     with pytest.raises(DbaError, match=f'To rebuild `{SOLO}`, pass `confirm`: "{SOLO}". Its data is wiped'):
         deployments.change_deployment("rebuild", single, "local", node=SOLO, caller=AN_AGENT, store=files)
+    with pytest.raises(DbaError, match=f"`{SOLO}` is the only member of `main`: there is no member to seed it from"):
+        deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
+                                      ask=lambda message: pytest.fail("refused before asking"), store=files)
+
+    _members(single, 2)
+    deploy(single, files)
     asked = []
     with pytest.raises(PolicyRefusal, match="did not confirm it"):
         deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
                                       ask=lambda message: asked.append(message) and False, store=files)
     assert asked == [f"An agent asks for the `rebuild` of `{SOLO}` in `solo/local`, which wipes its data. Allow it?"]
-    with pytest.raises(DbaError, match=f"`{SOLO}` is the only member of `main`: there is no member to seed it from"):
-        deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
-                                      ask=lambda message: True, store=files)
+    history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
+    assert [r["action"] for r in history] == ["deploy", "deploy"], "nothing ran"
 
 
 def test_the_logs_of_a_component(engine, single, files):
@@ -390,3 +415,26 @@ def test_removing_a_member_by_name_goes_through_its_kind(engine, single, files, 
     result = deploy(single, files)
     assert left == ["solo-local-db-2"] and result["stages"][0]["name"] == "Take solo-local-db-2 out of main"
     assert "solo-local-db-2" not in node_containers(engine)
+
+
+def test_the_policy_sees_the_nodes_set_and_group_also_by_id(engine, single, files):
+    serve(engine)
+    deploy(single, files)
+    seen = []
+
+    class Recording(Policy):
+        def check(self, request):
+            seen.append((request.action, request.action_class, request.labels.get("dba_set"),
+                         request.labels.get("dba_group")))
+            return Decision(ALLOW)
+
+    deployment_id = the_record(files)["deployment_id"]
+    snapshot = ended(deployments.change_deployment("stop", deployment_id=deployment_id, node=SOLO, store=files,
+                                                   policy=Recording()))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert seen == [("stop", "operate", "main", "db")]
+    with pytest.raises(DbaError, match="`set` and `node` name different sets"):
+        deployments.change_deployment("stop", single, "local", set_name="other", node=SOLO, store=files)
+    with pytest.raises(DbaError, match="`lines` must be a whole number from 1 to 10000"):
+        deployments.get_deployment(single, "local", detail="logs", component=f"{SOLO}/mariadb", lines=10 ** 6,
+                                   store=files)

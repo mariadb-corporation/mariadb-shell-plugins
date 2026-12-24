@@ -40,6 +40,7 @@ without them the default policy and this machine's file store are used.
 # cSpell:ignore mysqlsh MariaDB
 
 import contextlib
+import dataclasses
 import getpass
 import hashlib
 import json
@@ -48,6 +49,7 @@ import secrets
 import socket
 import threading
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
@@ -68,6 +70,7 @@ DETAILS_DEPLOYMENT = ("status", "plan", "resources", "history", "logs")
 EDIT_ACTIONS = ("create", "edit", "set")
 DEFAULT_NODES = 3
 DEFAULT_LOG_LINES = 200
+MOST_LOG_LINES = 10000
 DEFAULT_HISTORY = 50
 # What the shell's claims and the task metadata call a deployment.
 DEPLOYMENT_OBJECT = "deployments"
@@ -637,7 +640,7 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
     if detail == "logs":
         if not isinstance(component, str) or "/" not in component:
             raise DbaError("`logs` needs the `component` instance id, such as `shop-test-db-1/mariadb`.")
-        lines = _whole(DEFAULT_LOG_LINES if lines is None else lines, "lines")
+        lines = _whole(DEFAULT_LOG_LINES if lines is None else lines, "lines", most=MOST_LOG_LINES)
         if not deployed:
             raise DbaError(f"`{deployment.name}` is not deployed, so it has no logs.")
         _refuse(deployment, detail, needs.DETAIL)
@@ -672,32 +675,32 @@ def _logs(deployment: _Deployment, component: str, lines: int, context) -> dict:
     _refuse(deployment, "logs", needs.DETAIL, capabilities=_capabilities(provider))
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
         node = handles.node(node_name)
-        commands_lib.components(node, "logs", part)
+        commands_lib.hosted(node, part)
         text = handles.access(node).logs(part, lines=lines)
     return {"component": component, "lines": text.splitlines()[-lines:]}
 
 
-def _scope_text(scopes) -> str:
-    return " or ".join("the deployment" if scope == options_lib.SCOPE_DEPLOYMENT else f"a {scope}"
-                       for scope in scopes)
-
-
+@dataclasses.dataclass
 class _Scope:
     """What a call of dba.change_deployment is about: its scope, the set
     and its kind where known, the node and the component."""
 
-    def __init__(self, scope, set_name=None, kind=None, node=None, component=None):
-        self.scope = scope
-        self.set_name = set_name
-        self.kind = kind
-        self.node = node
-        self.component = component
+    scope: str
+    set_name: Optional[str] = None
+    kind: Optional[str] = None
+    node: Optional[str] = None
+    component: Optional[str] = None
 
     def as_dict(self) -> dict:
         """The scope as the history keeps it."""
-        return {key: value for key, value in (("set", self.set_name), ("node", self.node),
-                                              ("component", f"{self.node}/{self.component}" if self.component
-                                               else None)) if value}
+        scope = {}
+        if self.set_name:
+            scope["set"] = self.set_name
+        if self.node:
+            scope["node"] = self.node
+        if self.component:
+            scope["component"] = f"{self.node}/{self.component}"
+        return scope
 
 
 def _scope(deployment: _Deployment, action: str, set_name, node, component) -> _Scope:
@@ -730,9 +733,9 @@ def _scope(deployment: _Deployment, action: str, set_name, node, component) -> _
     elif options_lib.SCOPE_SET in spec["scopes"]:
         raise DbaError(f"Name the database set `{action}` applies to with `set`.")
     else:
-        raise DbaError(f"`{action}` applies to {_scope_text(spec['scopes'])}; name it.")
+        raise DbaError(f"`{action}` applies to {needs.scope_text(spec['scopes'])}; name it.")
     if scope not in spec["scopes"]:
-        raise DbaError(f"`{action}` applies to {_scope_text(spec['scopes'])}, not to a {scope}.")
+        raise DbaError(f"`{action}` applies to {needs.scope_text(spec['scopes'])}, not to a {scope}.")
 
     if named is not None:
         prefix = f"{deployment.topology}-{deployment.target}-"
@@ -741,7 +744,10 @@ def _scope(deployment: _Deployment, action: str, set_name, node, component) -> _
                            f"`{named}` is none of them.")
         if deployment.document is not None:
             group = named[len(prefix):].rpartition("-")[0]
-            set_name = as_dict(as_dict(as_dict(deployment.document.get("design")).get("groups")).get(group)).get("set")
+            of_node = as_dict(as_dict(as_dict(deployment.document.get("design")).get("groups")).get(group)).get("set")
+            if set_name is not None and set_name != of_node:
+                raise DbaError(f"`set` and `{scope}` name different sets: `{set_name}` and `{named}`'s. Name one.")
+            set_name = of_node
     kind = None
     if set_name is not None and deployment.document is not None:
         if set_name not in sets:
@@ -750,7 +756,7 @@ def _scope(deployment: _Deployment, action: str, set_name, node, component) -> _
         if kind in cat.KINDS and kind not in spec["kinds"]:
             raise DbaError(f"`{action}` applies to {quoted(spec['kinds'])} sets, and `{set_name}` is `{kind}`.")
     elif deployment.document is None:
-        kinds = set(as_dict((deployment.record or {}).get("sets")).values())
+        kinds = {as_dict(spec).get("kind") for spec in _set_kinds(deployment).values()}
         kind = next(iter(kinds)) if len(kinds) == 1 else None
     return _Scope(scope, set_name, kind, named, part)
 
@@ -991,28 +997,30 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
     if donor is not None and not isinstance(donor, str):
         raise DbaError("`donor` is the name of the member to seed from.")
     what = f"`{node_name}/{scope.component}`" if scope.component else f"`{node_name}`"
+    deployment_id = deployment.deployment_id
+    sets = _set_kinds(deployment)
+    # what can be refused is refused before anyone is asked: read with the
+    # shared vendor, then the task's own is opened
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment_id)
+    with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+        node = handles.node(node_name)
+        # the node's own set, as the provisioner labelled it
+        scope.set_name = node.get("set")
+        _refuse(deployment, action, kind=as_dict(sets.get(node.get("set"))).get("kind"),
+                capabilities=_capabilities(provider))
+        if action == "rebuild":
+            commands_lib.rebuild_check(sets, node, handles, donor)
+        else:
+            commands_lib.check(action, node, scope.component, sets, handles)
+    lock = store.get_lock(deployment_id)
+    if _operation(lock) and options.get("break_lock") is not True:
+        raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
     policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
-                          labels=deployment.labels(dba_set=scope.set_name), ask=ask,
+                          labels=deployment.labels(dba_set=node.get("set"), dba_group=node.get("group")), ask=ask,
                           subject=f"`{action}` of {what} in `{deployment.name}`"
                                   + (", which wipes its data" if row.policy == policy_lib.CLASS_DESTROY else ""))
     vendor = _open_vendor(deployment, context)
-    deployment_id = deployment.deployment_id
-    try:
-        provider = _provider(vendor, deployment_id)
-        _refuse(deployment, action, capabilities=_capabilities(provider))
-        sets = _set_kinds(deployment)
-        with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
-            node = handles.node(node_name)
-            # the node's own set, as the provisioner labelled it
-            _refuse(deployment, action, kind=as_dict(sets.get(node.get("set"))).get("kind"),
-                    capabilities=_capabilities(provider))
-            if action == "rebuild":
-                commands_lib.rebuild_check(sets, node, handles, donor)
-            else:
-                commands_lib.check(action, node, scope.component, sets, handles)
-    except BaseException:
-        vendor.close()
-        raise
+    provider = _provider(vendor, deployment_id)
     revision = (deployment.record or {}).get("design_revision")
 
     def work(task):
@@ -1028,7 +1036,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
         status = _status(deployment, deployment_id, provider, None, revision)
         done = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed",
                 "rebuild": "rebuilt"}[action]
-        summary = f"{what[0].upper()}{what[1:]} is {done}; `{deployment.name}` is {status['state']}."
+        summary = f"{what} is {done}; `{deployment.name}` is {status['state']}."
         return {**status, "summary": summary, "stages": stages.records}
 
     return _run_locked(action, f"{action.capitalize()} {what.strip('`')} of {deployment.name}", deployment_id,
