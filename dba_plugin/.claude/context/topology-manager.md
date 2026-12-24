@@ -270,6 +270,35 @@ files, commits or PRs.
     module with markers needs its `PORTMAP.json` entry.
     `tools/operator_port/check.py [--checkout] [--from] [--to] [--diff]
     [--no-fetch]` (repo root) reports what changed upstream since the pin.
+  - Differential test (2026-12-24): `tests/unit/test_cluster_differential.py`
+    runs 34 ported functions and their Go originals
+    (`tools/operator_port/differential`: `main.go` reads JSON vectors on
+    stdin; `overlay/*.go.txt` reach unexported functions via `go build
+    -overlay`; `build.py` points a copy of `go.mod` at the checkout, which
+    stays untouched) on 3000 inputs each (galera config file 2000; edges
+    plus random, seed 20261224). Run: `cd dba_plugin/dba_core &&
+    MARIADB_OPERATOR_DIR=<checkout at the pin> mariadb-shell --py -f
+    run_tests.py --go -k differential` (Go on PATH, `GO`, or
+    `/usr/local/go/bin/go`; default checkout `../mariadb-operator`; skipped
+    without either, fails on a checkout at another commit). Run it after
+    every upstream sync (README there, check.py's notes).
+  - Its `DEVIATIONS` table (each difference accepted only for the inputs a
+    row names): lone GTID of another domain not taken (parse_for_domain,
+    relay log, promotion); canonical UUIDs only; IPv4-mapped IPv6 in
+    brackets and `::` (upstream bug: To4() writes it unbracketed); empty
+    provider option parts skipped (upstream fails on a trailing `;`);
+    update_config checks the address first (upstream writes it unchecked);
+    Galera file: typed inputs, values breaking the file, engine provider
+    options, no mysqldump refused, client cert/key default to the node's
+    (upstream writes empty tcert/tkey); node names `-<digits>`, server id
+    1..2^32-1 and start >= 0; replication options' ranges and log base
+    name; Gtid.diff past 2^63-1 (upstream bug: int overflow). Not compared:
+    `BootstrapSource.__str__` (own format), `server_ids` (no upstream).
+  - Port bugs it found, fixed "as the operator does" (`lib/cluster/go_text.py`
+    has Go's TrimSpace, Fields, ScanLines, Atoi): Python's
+    strip/split/splitlines took \x1c-\x1f, \v, \f, \x85, \u2028 as space or
+    line breaks; a lone GTID was trimmed; seqno and node index had no
+    64-bit bound; an IPv6 zone (`fe80::1%eth0`) passed as an address.
 - `api_keys.download_key_registered()` is False until the commercial key
   exists; the key will live in the secret store beside the vendors' keys.
 
@@ -295,7 +324,8 @@ files, commits or PRs.
   functions; stub index and download, no network). The real download is
   `mcp_plugin`'s e2e `test_a_sandbox_really_runs_a_downloaded_server`
   (`run_tests.py --e2e`). `tests/unit/test_cluster_*.py`: the upstream Go
-  tests as tables, plus `test_cluster_port_map.py`.
+  tests as tables, plus `test_cluster_port_map.py` and
+  `test_cluster_differential.py` (`--go`, marker `go`).
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Next steps
