@@ -790,3 +790,140 @@ def read(set_name: str, nodes, components: dict) -> dict:
     arbiters = {n["name"]: f"{n['name']}/{cat.GARBD}" for n in nodes.members(set_name, cat.GARBD)}
     return node_sql.set_reading(readings, arbiters=node_sql.arbiter_members(readings, arbiters) if arbiters else None)
 
+
+# --- Node commands (contract 7.1; dba/node-commands looks these hooks up) ----------------------
+#
+# A Galera set has no writer to switch over before a member stops: what a stop
+# must not take is the primary component's majority. The votes are the members
+# in the primary view - donors and joiners included - and its arbiters
+# (contract 6.1), counted against the set's members and arbiters as designed.
+
+
+@dataclass
+class _Votes:
+    total: int      # the set's members and arbiters, as designed
+    primary: int    # the votes in the primary component now (wsrep_cluster_size)
+    online: list    # the database members synced in it
+    member: Optional[Member]  # the node's member, as read
+
+
+def _votes(set_name: str, node: dict, nodes) -> _Votes:
+    members = nodes.members(set_name)
+    total = len(members) + len(nodes.members(set_name, cat.GARBD))
+
+    def one(n):
+        access = nodes.access(n)
+        try:
+            return Member(n, access, "running", _wsrep(access))
+        except (node_sql.SqlError, NodeUnreachable, NodeTimeout):
+            return Member(n, access, "unknown")
+
+    survey = vendor_lib.parallel(*[lambda n=n: one(n) for n in members])
+    in_primary = [m for m in survey if m.primary]
+    sizes = [m.wsrep.cluster_size for m in in_primary if m.wsrep.cluster_size]
+    return _Votes(total, max(sizes) if sizes else len(in_primary), [m for m in survey if m.synced],
+                  next((m for m in survey if m.name == node["name"]), None))
+
+
+def _leave_refusal(what: str, set_name: str, node: dict, votes: _Votes, total: Optional[int] = None) -> Optional[str]:
+    """Why taking ``node`` out of the primary component would be refused:
+    fewer than a majority of ``total`` votes left in it, or no database
+    member online. None where it is not in the primary component."""
+    if votes.member is None or not votes.member.primary:
+        return None
+    total = votes.total if total is None else total
+    left = votes.primary - 1
+    if 2 * left <= total:
+        return (f"To {what} `{node['name']}` would leave the primary component of `{set_name}` with {left} of {total} "
+                "votes, no majority: start or add a member first.")
+    if not [m for m in votes.online if m.name != node["name"]]:
+        return (f"`{node['name']}` is the last online database member of `{set_name}`: start another member, and "
+                f"wait until it is synced, before you {what} it.")
+    return None
+
+
+def check_node_command(action: str, set_name: str, *args) -> Optional[str]:
+    """The refusal of a node command on a Galera member (``commands.check``):
+    a ``stop`` or ``restart`` that would leave the primary component without
+    a majority of the set's votes, or without an online database member.
+    ``start`` and ``kill`` (a failure, on purpose) are always allowed.
+
+    Args:
+        action (str): ``start``, ``stop``, ``restart`` or ``kill``.
+        set_name (str): The member's set.
+        *args: ``node, nodes`` - or ``spec, node, nodes``: the set's spec
+            is not needed, and both orders of the hook's callers are taken.
+    """
+    node, nodes = args[-2:]
+    if action not in ("stop", "restart"):
+        return None
+    return _leave_refusal(action, set_name, node, _votes(set_name, node, nodes))
+
+
+def remove_member(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
+    """A member leaves its set before its node is deleted: its server stops
+    cleanly, so that it leaves the cluster gracefully and the others keep
+    their primary component; the others' cluster address loses it at the
+    next deploy, which restarts them one at a time.
+
+    Raises:
+        DbaError: Fewer than three votes would remain, or the primary
+            component would lose its majority.
+    """
+    votes = _votes(set_name, node, nodes)
+    if votes.total - 1 < 3:
+        raise DbaError(f"Removing `{node['name']}` would leave `{set_name}` with {votes.total - 1} votes; a Galera "
+                       "set keeps at least three: add a member first.")
+    refused = _leave_refusal("remove", set_name, node, votes, votes.total - 1)
+    if refused:
+        raise DbaError(refused)
+    access = nodes.access(node)
+
+    def leave():
+        if access.service(cat.MARIADB, "status") != "running":
+            return False
+        access.service(cat.MARIADB, "stop")
+        return True
+
+    stages.run(f"Stop the server of {node['name']}, which leaves `{set_name}`", leave)
+
+
+def rebuild_member(stages, set_name: str, spec: dict, node: dict, nodes, donor: Optional[str]) -> None:
+    """Wipes a member's data and lets it join again by a full state
+    transfer (``mariabackup``) from ``donor`` - one Galera chooses without -
+    waiting until it is synced. The caller confirmed the destruction.
+
+    Raises:
+        DbaError: Its stop would cost the primary component its majority or
+            its last online member, or the donor is not online.
+    """
+    votes = _votes(set_name, node, nodes)
+    refused = _leave_refusal("rebuild", set_name, node, votes)
+    if refused:
+        raise DbaError(refused)
+    if not [m for m in votes.online if m.name != node["name"]]:
+        raise DbaError(f"No other member of `{set_name}` is online to give `{node['name']}` its data.")
+    if donor is not None and donor not in [m.name for m in votes.online]:
+        raise DbaError(f"The donor `{donor}` is not online in the primary component of `{set_name}`: choose an "
+                       "online member, or none.")
+    access, name = nodes.access(node), node["name"]
+    content = server.read_config(access)
+    if not content:
+        raise DbaError(f"`{name}` has no option file: deploy sets it up first.")
+    stages.run(f"Stop the server of {name}", lambda: access.service(cat.MARIADB, "stop") and True)
+
+    def wipe():
+        result = access.run(["find", server.DATA_DIR, "-mindepth", "1", "-delete"], as_root=True)
+        if not result.ok:
+            raise DbaError(f"The data directory of `{name}` could not be emptied: "
+                           + (result.stderr or result.stdout).decode("utf-8", "replace").strip())
+        return True
+
+    stages.run(f"Remove the data of {name}", wipe)
+    stages.run(f"Initialize the data directory of {name}", lambda: server.initialize(access))
+    once = content + (f'\n[galera]\nwsrep_sst_donor="{donor}"\n' if donor else "")
+    stages.run(f"Start {name} and wait until it is synced, by a full state transfer"
+               + (f" from {donor}" if donor else ""), lambda: _start_once(access, stages.task, once, content))
+    stages.run(f"Keep one writer in `{set_name}`",
+               lambda: keep_writer([m for m in _survey(nodes, nodes.members(set_name)) if m.synced]))
+

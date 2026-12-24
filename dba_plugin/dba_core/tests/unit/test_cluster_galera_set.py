@@ -655,3 +655,74 @@ def test_an_unreadable_state_file_is_an_error_not_a_new_member():
     with pytest.raises(DbaError, match="cannot be read: cat: grastate.dat: Permission denied"):
         galera_set._grastate(access)
 
+
+# --- Node commands ----------------------------------------------------------------------------
+
+
+def engine_nodes(nodes):
+    return engine.Nodes(nodes.nodes, nodes.access)
+
+
+def node_of(nodes, name: str) -> dict:
+    return next(n for n in nodes.nodes if n["name"] == name)
+
+
+@pytest.mark.parametrize("with_spec", [False, True])
+def test_a_stop_is_refused_where_the_primary_component_would_lose_its_majority(with_spec):
+    nodes, cluster, sims = deployed()
+    on = engine_nodes(nodes)
+
+    def check(action, name):
+        args = (SPEC, node_of(nodes, name), on) if with_spec else (node_of(nodes, name), on)
+        return galera_set.check_node_command(action, "main", *args)
+
+    assert check("stop", NAMES[0]) is None and check("restart", NAMES[1]) is None
+    sims[NAMES[0]].access.service("mariadb", "stop")
+    assert check("stop", NAMES[1]) == (
+        "To stop `shop-local-db-2` would leave the primary component of `main` with 1 of 3 votes, no majority: "
+        "start or add a member first.")
+    assert check("restart", NAMES[2]).startswith("To restart `shop-local-db-3`")
+    assert check("kill", NAMES[1]) is None and check("start", NAMES[0]) is None
+    assert check("stop", NAMES[0]) is None, "a stopped member takes nothing from the component"
+
+
+def test_removing_a_member_stops_it_cleanly_and_keeps_three_votes():
+    names = [*NAMES, "shop-local-db-4"]
+    nodes, cluster, sims = three(names=names)
+    deploy(nodes)
+    on = engine_nodes(nodes)
+    outcome_stages = engine.Stages(FakeTask())
+    galera_set.remove_member(outcome_stages, "main", SPEC, node_of(nodes, names[3]), on)
+    assert sims[names[3]].service == "stopped" and len(cluster.primary) == 3
+    with pytest.raises(DbaError, match="leave `main` with 2 votes; a Galera set keeps at least three"):
+        galera_set.remove_member(outcome_stages, "main", SPEC, node_of(nodes, NAMES[2]),
+                                 engine.Nodes(nodes.nodes[:3], nodes.access))
+
+
+def test_a_rebuilt_member_joins_by_a_full_transfer_from_its_donor():
+    nodes, cluster, sims = deployed()
+    cluster.commit(6)
+    on = engine_nodes(nodes)
+    stages_ = engine.Stages(FakeTask())
+    galera_set.rebuild_member(stages_, "main", SPEC, node_of(nodes, NAMES[1]), on, NAMES[2])
+    rebuilt = sims[NAMES[1]]
+    assert rebuilt.joins[-1] == "sst" and rebuilt.seqno == 6
+    assert 'wsrep_sst_donor="shop-local-db-3"' in rebuilt.started_with[-1]
+    assert "wsrep_sst_donor" not in rebuilt.config, "the donor is for that start only"
+    assert [s["name"] for s in stages_.records if s["status"] == "succeeded"] == [
+        f"Stop the server of {NAMES[1]}", f"Remove the data of {NAMES[1]}",
+        f"Initialize the data directory of {NAMES[1]}",
+        f"Start {NAMES[1]} and wait until it is synced, by a full state transfer from {NAMES[2]}"]
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_rebuild_that_would_cost_the_quorum_or_has_no_online_donor_is_refused():
+    nodes, cluster, sims = deployed()
+    on = engine_nodes(nodes)
+    sims[NAMES[2]].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match="with 1 of 3 votes"):
+        galera_set.rebuild_member(engine.Stages(FakeTask()), "main", SPEC, node_of(nodes, NAMES[1]), on, None)
+    sims[NAMES[2]].access.service("mariadb", "start")
+    with pytest.raises(DbaError, match="The donor `nobody` is not online"):
+        galera_set.rebuild_member(engine.Stages(FakeTask()), "main", SPEC, node_of(nodes, NAMES[1]), on, "nobody")
+    assert sims[NAMES[1]].service == "running", "nothing was touched"
