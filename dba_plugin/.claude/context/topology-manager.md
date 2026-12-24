@@ -398,7 +398,19 @@ files, commits or PRs.
     `ln` (exclusive) or `mv -T`, a stopped container gets the archive in
     place (owner by number); run_offline = one-off container with
     VolumesFrom, no network, refused only while the component's own
-    container runs.
+    container runs; get_file raises `FileMissing`. start =
+    `EngineClient.start_exec` (stdin attached, the connection held as an
+    `ExecSession`) of `setsid -w sh -c 'echo "dba-pid:$$" >&2; exec "$@"'`:
+    the marker line is taken out of stderr, cancel kills the group with
+    the shell's `kill -9 "-<pid>"` (images without procps have no kill
+    program; dash's kill takes no `--`); output moves while a thread
+    waits, polls or reads, no thread of its own. Over TLS `close_stdin`
+    is refused: input given at start goes through a file
+    (`_reading_file`). put_local_file = a thread streaming a tar
+    (`streamed_file_tar`, Content-Length known) to `.dba-put-<hex>` in
+    the target folder, then the same placement as put_file (`_placed`);
+    a running container only. Live-checked on colima
+    (`test_commands_stream_and_files_copy_into_a_container`).
   - Containers are a vendor (`vendor_container`, `api_key_required =
     False`, types containers/volumes/networking in feature set
     `Containers`) plus `ContainerProvider(NodeProvider)` named by the
@@ -531,7 +543,12 @@ files, commits or PRs.
   each kept for its own PR). New streams (the engine on containers, Galera,
   node commands, `SshAccess`) branch from it. Its own commits: the
   `node_sql.py` entry in `operator/PORTMAP.json` (markers one function per
-  line, standing alone), contract 10.1 recorded as verified.
+  line, standing alone), contract 10.1 recorded as verified;
+  `dba/ssh-access` merged on 2026-12-24 (decisions a-d: servers unpacked
+  to `<version>-<sha12>`, the CA key under `/etc/mariadb-dba/ca/`,
+  `activating`/`deactivating` stay `unknown`, host keys stored in the
+  record by the engine), then `ContainerAccess` streaming (`start`,
+  `put_local_file`).
 - Live test vendor for engine work: the user's Proxmox VE cluster first
   (free; tokens under vendor `proxmox`, projects `default` (limited, pool
   `dba`, fixed address range), `status` (read-only), `admin` (setup only);
@@ -547,14 +564,13 @@ files, commits or PRs.
    (decided 2026-12-24), so later sessions are strict; the engine chooses
    between the store's lock and `NodeLock` in `_run_locked` (the node lock
    for VM and Proxmox targets, the store's on containers, contract 10.2).
-1. (b) The engine on containers (phase 3): single node, then async
+1. The engine on containers (phase 3): single node, then async
    replication, on `ContainerAccess` and the cluster modules; the
    component containers it creates join the node container's namespace.
    Open: a node container replaced for new ports loses the namespace its
-   components joined; the TLS stdin path and Windows named pipes; the
-   preflight memory figures. A helper mapping node names to `FakeAccess`
+   components joined; Windows named pipes; the preflight memory figures. A helper mapping node names to `FakeAccess`
    comes with the first engine test.
-1. (c) `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
+2. `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
    `dba`, node lock raced by two processes, install step with the 11.8
    package and its unit; deleted after). This Mac reaches the cluster only
    through a VPN (`utun9`) that routes the Proxmox hosts but not new guest
@@ -562,22 +578,21 @@ files, commits or PRs.
    as jump host, `~/.ssh/id_rsa`). The engine will need the same: a target
    setting for a jump host (`private_nodes` is still reserved). Never touch
    CTs 9101-9103 or templates 210/1212.
-2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
+3. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
    `_require_provisioned`.
-3. With the engine: run `vm_install.install_server` with the package
+4. With the engine: run `vm_install.install_server` with the package
    `fetch_package` keeps (the node's architecture from `uname -m` or its
    size), write the config and data folder, and move the REST Daemon's
-   download next to it in phase 6. `ContainerAccess` (container-backend
-   branch) needs `_start` and `_put_local_file` at the merge.
+   download next to it in phase 6.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs
    `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
    start, or a node restarted after a crash takes a full state transfer
    instead of an incremental one; Debian's container template has no `sudo`
    (the SSH bootstrap installs it).
-4. With the engine: `node_sql.read_member` / `set_reading` fill
+5. With the engine: `node_sql.read_member` / `set_reading` fill
    `status.build`'s `readings`, the failover candidate count comes from
    `cluster/async_failover.py` (using `ReplicaStatus.gtid_io_pos`,
    `gtid_current_pos` and `gtid_positions()["domain_id"]`), and
@@ -588,7 +603,7 @@ files, commits or PRs.
    lowest free one; the engine passes the ids read from the nodes plus
    those remembered for nodes that did not answer, so it must remember
    them (record or labels).
-5. Engine defaults decided 2026-12-23: a node binds to its private address
+6. Engine defaults decided 2026-12-23: a node binds to its private address
    (on containers, the deployment network), not upstream's
    `bind_address=*`; async sets default to semi-sync with `AFTER_SYNC` and
    `semi_sync_boot_as_replica=True` (the port keeps upstream's False as the
@@ -596,25 +611,25 @@ files, commits or PRs.
    switchover and failover are actions only. To be discussed with the user:
    the licence questions (the operator's MIT notice in the shell's
    third-party notices).
-6. To verify in phase 4: a `mariabackup` state transfer as root without
+7. To verify in phase 4: a `mariabackup` state transfer as root without
    `wsrep_sst_auth`; `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
    node certificates with both serverAuth and clientAuth (one certificate
    serves both sides of the state transfer); `SST_PRIVILEGES` in a full
    state transfer under that account (only checked with `mariadb-backup
    --galera-info`); the SST account is `'user'@'localhost'` and
    `wsrep_sst_auth` reads back as `********`.
-7. Open points: contract section 12. The three decisions of section 10
+8. Open points: contract section 12. The three decisions of section 10
    (engine SQL through the node's client with `--xml`, the node lock, TLS
    with a deployment-internal authority whose key stays on the nodes) were
    agreed on 2026-12-23; build against them.
-8. Planned: an optional performance run (sysbench OLTP) offered after a
+9. Planned: an optional performance run (sysbench OLTP) offered after a
    successful deployment, results kept in the operation history
    (analysis section 11, phase 5).
-9. Proxmox VE private layout (analysis 7.1), with the management node
+10. Proxmox VE private layout (analysis 7.1), with the management node
    (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
    Workbench LXC template, the management node as NAT gateway and jump
    host; first a live check that an unprivileged container can forward and
    masquerade (risk 36). Open for review: an opt-in letting that node hold
    the limited token (risk 38).
-10. Run engine work live on the Proxmox VE cluster first (see the index's
+11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
