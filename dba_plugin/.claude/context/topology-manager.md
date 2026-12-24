@@ -847,6 +847,26 @@ files, commits or PRs.
 
 ## Next steps
 
+-1. The night run's own decisions (2026-12-23/24) were reviewed with the
+   user on 2026-12-24 and stand as described in this file, except five
+   changes, each its own branch off `dba/topology-integration`:
+   (a) VM units restart after a crash (`Restart=on-abnormal`); the `kill`
+   action stops the unit right after the kill, cancelling the pending
+   restart. (b) Settings MariaDB can change at runtime (semi-sync on a
+   member-count change) go in with `SET GLOBAL` plus the file, no restart.
+   (c) Contract 10.3 next: the deployment's certificate authority, and the
+   replica seed moves onto TLS; until then deploy refuses seeding on VMs.
+   (d) Host keys made when a node is created (cloud-init on Hetzner and
+   UpCloud, the bootstrap step on Proxmox), public keys in the project
+   file's deployment entry and checked from every machine; trust on first
+   use only for nodes the tool did not create. (e) The deployment id is a
+   UUID made when `edit_topology` creates the target and stored in the
+   file (`deployments` entry); names and labels use `dp-` + its first 12
+   hex digits; a new or copied target gets a fresh id, a file holding one
+   id twice is refused, a deploy is refused when the vendor holds objects
+   of that id under other topology/target names; local container
+   deployments keep a random id in this machine's record;
+   `new_deployment_id`'s derived hash goes away.
 0. Done (branch `dba/engine-vm`): host keys in the record and the node
    lock in `_run_locked` (see SshAccess and the node lock above).
 1. The engine on containers (phases 3 and 4): single node, async
