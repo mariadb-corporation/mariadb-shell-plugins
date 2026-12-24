@@ -21,7 +21,7 @@ too. It locks out every machine that reaches the node, a colleague's too.
 :class:`NodeLock` answers the lock methods of :class:`~..store.Store`
 (``get_lock``, ``take_lock``, ``update_lock``, ``release_lock``), so that an
 operation takes, renews and releases it as it does the store's. Which node
-holds it is :func:`lock_node`'s choice.
+holds it: the first of :func:`lock_nodes` that answers.
 """
 
 # cSpell:ignore MariaDB
@@ -52,20 +52,6 @@ def lock_nodes(nodes: list, sets: list, monitoring_groups=()) -> list:
         found += sorted((node for node in nodes if wanted(node) and node not in found),
                         key=lambda node: (str(node["group"]), node["index"] or 0))
     return found
-
-
-def lock_node(nodes: list, sets: list, monitoring_groups=()) -> Optional[dict]:
-    """The node that holds the lock, of those that answer: the first of
-    :func:`lock_nodes`; None where no such node is ready.
-
-    Args:
-        nodes (list): The deployment's nodes that answer, as
-            :meth:`NodeProvider.nodes` answers them.
-        sets (list): The design's set names, the first first.
-        monitoring_groups: The groups hosting ``monitoring``.
-    """
-    found = lock_nodes(nodes, sets, monitoring_groups)
-    return found[0] if found else None
 
 
 class NodeLock:

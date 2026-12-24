@@ -494,10 +494,7 @@ class NodeProvider:
         jump = jump if jump is not None else login.jump
         if jump is not None and not jump.get("host_key"):
             jump = {**jump, "host_key": login.jump_host_keys.get(jump_name(jump))}
-        on_host_key = None
-        if login.keep is not None:
-            def on_host_key(host, key, name=node["name"]):
-                login.keep(name, host, key)
+        on_host_key = functools.partial(login.keep, node["name"]) if login.keep is not None else None
         login_user = self.login_user()
         return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
                          key_file=find_key_file(public_keys), jump=jump,

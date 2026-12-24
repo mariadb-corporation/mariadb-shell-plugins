@@ -391,9 +391,9 @@ def test_one_of_two_callers_racing_for_an_expired_node_lock_wins(tmp_path):
 def test_the_lock_node_is_the_monitoring_group_first_then_the_first_set():
     nodes = [{"name": n, "group": g, "index": i, "set": s} for n, g, i, s in (
         ("db-2", "db", 2, "main"), ("db-1", "db", 1, "main"), ("mgmt-1", "mgmt", 1, None))]
-    assert node_lock.lock_node(nodes, ["main"], ["mgmt"])["name"] == "mgmt-1"
-    assert node_lock.lock_node(nodes, ["main"])["name"] == "db-1"
-    assert node_lock.lock_node(nodes, []) is None
+    assert node_lock.lock_nodes(nodes, ["main"], ["mgmt"])[0]["name"] == "mgmt-1"
+    assert node_lock.lock_nodes(nodes, ["main"])[0]["name"] == "db-1"
+    assert node_lock.lock_nodes(nodes, []) == []
     assert [n["name"] for n in node_lock.lock_nodes(nodes, ["main"], ["mgmt"])] == ["mgmt-1", "db-1", "db-2"], \
         "the next one answering is tried where one does not"
 

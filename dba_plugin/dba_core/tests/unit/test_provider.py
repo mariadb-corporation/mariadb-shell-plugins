@@ -21,7 +21,8 @@ memory (:mod:`..fake_cloud`)."""
 import pytest
 
 from dba_plugin.dba_core.lib import provider as provider_lib
-from dba_plugin.dba_core.lib.access.ssh import SshAccess
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged, SshAccess
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.provider import NodeProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -585,8 +586,6 @@ class _Answering:
 
 
 def test_a_new_vm_is_waited_for_until_it_lets_node_access_in():
-    from dba_plugin.dba_core.lib.access.base import NodeUnreachable
-    from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged
     task = FakeTask()
     access = _Answering({"name": "shop-test-db-1"}, refusals=2, error=AuthenticationFailed("no user dba yet"))
     assert NodeProvider._wait_for_access(access, task) is False and access.tries == 3 and task.slept == 2
@@ -600,7 +599,6 @@ def test_a_new_vm_is_waited_for_until_it_lets_node_access_in():
 
 
 def test_the_node_lock_is_on_the_first_node_that_lets_node_access_in(monkeypatch):
-    from dba_plugin.dba_core.lib.access.base import NodeUnreachable
     provider = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),)))
     deployed(provider.vendor)
     nodes = provider.nodes()
