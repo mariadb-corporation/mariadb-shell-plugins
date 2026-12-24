@@ -211,21 +211,26 @@ files, commits or PRs.
   node, `mv -T` or `ln -T` for exclusive -> exit 17 = FileExists).
   `get_file` falls back to `sudo cat`. Services: units
   `dba-<component>.service`; status via `systemctl show` as root (without
-  D-Bus only root reaches systemd); logs via `journalctl`; `run_offline`
+  D-Bus only root reaches systemd; `activating`/`deactivating` stay
+  `unknown` there - decided 2026-12-24, the engine's readers say more, e.g.
+  a Galera joiner); logs via `journalctl`; `run_offline`
   refuses while the component runs. Shell errors -> `NodeUnreachable`
   (54600, 54601, 54604, 54606), `NodeTimeout` (54605),
   `AuthenticationFailed`, `HostKeyChanged`, `FileExists`, `FileMissing`,
   `PermissionDenied`, `DbaError`. `NodeProvider.access(node, public_keys=,
   host_key=, jump=)` answers it (bootstrap user from the vendor's
   `login_user` where `user_data` is not a VM field; after the rebase onto
-  main use `NodeProvider.login_user()`).
+  main use `NodeProvider.login_user()`; done in the rebase).
 - **VM install step** (`lib/vm_install.py`, A 6.5 and 7; stages the engine
   calls, each skipped where done): `upload_package` (package from
   `fetch_package` to `/var/lib/mariadb-dba/packages/`, skipped when the
   node's sha256 matches, progress to the task, cancel through
   `task.set_canceller`, checked after), `unpack_server`
-  (`/opt/mariadb-dba/server/<version>`, top folder stripped, root-owned, no
-  setuid, marker `.dba-package-sha256`), `select_server` (`current`
+  (`/opt/mariadb-dba/server/<version>-<sha12>`, decided 2026-12-24: one
+  folder per package, so a package rebuilt for a version never replaces a
+  folder a running server uses; a folder of that name holding another
+  package is refused, never removed; top folder stripped, root-owned, no
+  setuid, marker `.dba-package-sha256`), `select_server(folder)` (`current`
   symlink, one rename), `install_os_packages` (socat, iproute2, rsync,
   openssl; dpkg-query first, apt via `start` with the task's cancel),
   `ensure_service_user` (`mysql`), `install_unit` (`mariadbd_unit()`:
@@ -233,7 +238,10 @@ files, commits or PRs.
   mysql, RuntimeDirectory `mariadb-dba`, 900 s start/stop, SendSIGKILL=no,
   Restart=on-abnormal; written only when changed, then daemon-reload);
   `install_server` runs them all. The config and the data folder are the
-  engine's.
+  engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
+  systemd notification). `/var/lib/mariadb-dba` is `dba`'s (0700); the TLS
+  authority's key (10.3) goes root-only to `/etc/mariadb-dba/ca/` (0700
+  root), never there (decided 2026-12-24).
 - **Provisioner** (`lib/provider.py`, contract 9.2): one `NodeProvider`
   over the vendor contract; capabilities (`firewalls`, `host_spreading`,
   `volumes`, `ssh_key_store`) are read from the types a vendor creates and
@@ -368,6 +376,9 @@ files, commits or PRs.
 
 ## Next steps
 
+0. With the engine: when `SshAccess.host_key_is_new` (or the jump
+   host's), store `host_key` / `jump_host_key` in the deployment record
+   (decided 2026-12-24), so later sessions are strict.
 1. Run `--proxmox` once this branch is on main's `vendor_proxmox` (never
    touch CTs 9101-9103 or templates 210/1212). A helper mapping node names
    to `FakeAccess` comes with the first engine test; the engine chooses

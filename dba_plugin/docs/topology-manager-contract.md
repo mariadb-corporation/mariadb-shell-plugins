@@ -947,7 +947,9 @@ certificate authority.
 
 - **The authority** is the one of A 8, created at the first deploy. Its key
   is kept on the nodes, readable by root only, on the node that holds the
-  lock file. A colleague who can reach the nodes over SSH can therefore
+  lock file, under `/etc/mariadb-dba/ca/` (a folder of mode 0700 owned by
+  root), never under `/var/lib/mariadb-dba`, which the admin user `dba`
+  owns for the lock, staging and packages. A colleague who can reach the nodes over SSH can therefore
   add a node, which matches "SSH access is the root of trust" (A 13,
   risk 5). It is not stored in the project file or on the user's machine.
 - **Certificates** are issued per node, with the node name and its private

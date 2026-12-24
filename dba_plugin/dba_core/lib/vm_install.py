@@ -20,9 +20,11 @@ to repeat - a stage finds its work done and skips it.
 1. :func:`upload_package` - the server package :func:`~.server_packages.fetch_package`
    keeps on this machine, copied to :data:`PACKAGES_DIR` with progress, and
    checked on the node against this machine's SHA-256.
-2. :func:`unpack_server` - unpacked to ``/opt/mariadb-dba/server/<version>``,
-   marked with the package's checksum; :func:`select_server` points
-   ``current`` at a version, which the unit runs.
+2. :func:`unpack_server` - unpacked to
+   ``/opt/mariadb-dba/server/<version>-<first 12 of its SHA-256>``, so a
+   package rebuilt for the same version never replaces a folder a running
+   server uses; :func:`select_server` points ``current`` at one, which the
+   unit runs.
 3. :func:`install_os_packages` - what the Galera state transfer calls:
    ``socat``, ``iproute2`` (``ss``), ``rsync`` and ``openssl``, from Debian.
 4. :func:`ensure_service_user` - the system user ``mysql`` the server runs as.
@@ -53,13 +55,16 @@ STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
 SERVICE_USER = "mysql"
 OS_PACKAGES_TIMEOUT = 1800
 
-# Unpacks a package as root: $1 the package, $2 the versioned folder, $3 its
-# checksum. Skipped where the folder holds that package already; otherwise
-# unpacked beside it (the build's top folder dropped, owned by root, no
-# setuid or setgid bits), marked, and moved into place.
+# Unpacks a package as root: $1 the package, $2 its folder (named by version
+# and checksum), $3 its checksum. Skipped where the folder holds that package
+# already; a folder of that name holding anything else is left alone and
+# refused (exit 3), since a server may run from it. Otherwise unpacked beside
+# it (the build's top folder dropped, owned by root, no setuid or setgid
+# bits), marked, and moved into place.
 _UNPACK = r"""set -eu
 package=$1 target=$2 sha=$3
 if [ "$(cat -- "$target/.dba-package-sha256" 2>/dev/null)" = "$sha" ]; then echo kept; exit 0; fi
+if [ -e "$target" ]; then echo "$target holds another package" >&2; exit 3; fi
 parent=$(dirname -- "$target")
 mkdir -p -- "$parent"
 tmp=$(mktemp -d -- "$parent/.unpack.XXXXXXXX")
@@ -69,12 +74,11 @@ find "$tmp" -perm /6000 -exec chmod ug-s {} +
 chmod 0755 "$tmp"
 test -x "$tmp/bin/mariadbd"
 printf '%s' "$sha" > "$tmp/.dba-package-sha256"
-rm -rf -- "$target"
 mv -T -- "$tmp" "$target"
 echo unpacked
 """
 
-# Points current at a version, in one rename: $1 the server root, $2 the version.
+# Points current at a server folder, in one rename: $1 the server root, $2 the folder's name.
 _SELECT = r"""set -eu
 ln -sfnT -- "$2" "$1/.current.new"
 mv -fT -- "$1/.current.new" "$1/current"
@@ -104,7 +108,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 User={user}
 Group={user}
 ExecStart={server_dir}/bin/mariadbd --defaults-file={config_path}
@@ -196,30 +200,52 @@ def upload_package(access: NodeAccess, local_path: str, *, task=None, sha256: Op
     return remote
 
 
-def server_dir(version: str) -> str:
-    """Where a version is unpacked."""
+def server_dir(version: str, sha256: str) -> str:
+    """Where a package is unpacked: named by its version and the first 12
+    hex digits of its SHA-256.
+
+    Args:
+        version (str): The server version.
+        sha256 (str): The package's SHA-256, in hex.
+    """
     if not isinstance(version, str) or not version or "/" in version or version.startswith("."):
         raise DbaError(f"{version!r} is no server version.")
-    return f"{SERVER_ROOT}/{version}"
+    if not isinstance(sha256, str) or len(sha256) < 12 or any(c not in "0123456789abcdef" for c in sha256.lower()):
+        raise DbaError(f"{sha256!r} is no SHA-256 of a package.")
+    return f"{SERVER_ROOT}/{version}-{sha256.lower()[:12]}"
 
 
 def unpack_server(access: NodeAccess, package: str, version: str, sha256: str) -> str:
-    """Unpacks a package copied to the node into its versioned folder,
-    unless that holds it already.
+    """Unpacks a package copied to the node into its own folder
+    (:func:`server_dir`), unless that holds it already.
+
+    Args:
+        access (NodeAccess): The node.
+        package (str): The package's path on the node.
+        version (str): The server version.
+        sha256 (str): The package's SHA-256.
 
     Returns:
         The folder.
     """
-    target = server_dir(version)
+    target = server_dir(version, sha256)
     _root(access, ["sh", "-c", _UNPACK, "sh", package, target, sha256], f"Unpacking MariaDB {version}",
           timeout=600)
     return target
 
 
-def select_server(access: NodeAccess, version: str) -> None:
-    """Points :data:`CURRENT_SERVER`, which the unit runs, at a version."""
-    server_dir(version)
-    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, version], f"Selecting MariaDB {version}")
+def select_server(access: NodeAccess, folder: str) -> None:
+    """Points :data:`CURRENT_SERVER`, which the unit runs, at a server
+    folder :func:`unpack_server` made.
+
+    Args:
+        access (NodeAccess): The node.
+        folder (str): The folder.
+    """
+    parent, name = os.path.split(folder)
+    if parent != SERVER_ROOT or not name or name.startswith(".") or name == "current":
+        raise DbaError(f"{folder!r} is no server folder.")
+    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name], f"Selecting the server {name}")
 
 
 def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *, task=None) -> bool:
@@ -284,6 +310,6 @@ def install_server(access: NodeAccess, local_package: str, version: str, *, task
     folder = unpack_server(access, package, version, sha256)
     install_os_packages(access, task=task)
     ensure_service_user(access)
-    select_server(access, version)
+    select_server(access, folder)
     install_unit(access)
     return folder

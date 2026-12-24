@@ -419,26 +419,43 @@ def test_a_cancelled_copy_is_reported(tmp_path):
         vm_install.upload_package(access, local)
 
 
+SHA = "0123456789abcdef" * 4
+
+
 def test_unpack_select_user_and_unit(tmp_path):
     unit = vm_install.mariadbd_unit().encode()
     access = (FakeAccess()
               .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-3:] == [
-                  "/p.tar.gz", "/opt/mariadb-dba/server/11.8.5", "abc"], as_root=True, answer="kept")
-              .expect("run", argv=lambda argv: argv[-2:] == ["/opt/mariadb-dba/server", "11.8.5"], as_root=True)
+                  "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA], as_root=True, answer="kept")
+              .expect("run", argv=lambda argv: argv[-2:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}"],
+                      as_root=True)
               .expect("run", argv=lambda argv: argv[-1] == "mysql", as_root=True)
               .expect("run", argv=["cat", "--", "/etc/systemd/system/dba-mariadb.service"], answer=1)
               .expect("put_file", path="/etc/systemd/system/dba-mariadb.service", data=unit, owner="root:root",
                       mode=0o644)
               .expect("run", argv=["systemctl", "daemon-reload"], as_root=True)
               .expect("run", argv=["cat", "--", "/etc/systemd/system/dba-mariadb.service"], answer=unit))
-    assert vm_install.unpack_server(access, "/p.tar.gz", "11.8.5", "abc") == "/opt/mariadb-dba/server/11.8.5"
-    vm_install.select_server(access, "11.8.5")
+    folder = vm_install.unpack_server(access, "/p.tar.gz", "11.8.5", SHA)
+    assert folder == f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", "a folder per package, not per version"
+    vm_install.select_server(access, folder)
     vm_install.ensure_service_user(access)
     assert vm_install.install_unit(access)
     assert not vm_install.install_unit(access), "an unchanged unit is left alone"
     access.assert_done()
     with pytest.raises(DbaError, match="no server version"):
-        vm_install.server_dir("../etc")
+        vm_install.server_dir("../etc", SHA)
+    with pytest.raises(DbaError, match="no SHA-256"):
+        vm_install.server_dir("11.8.5", "abc")
+    for folder in ("/etc", "/opt/mariadb-dba/server/current", "/opt/mariadb-dba/server/../x"):
+        with pytest.raises(DbaError, match="no server folder"):
+            vm_install.select_server(access, folder)
+
+
+def test_a_folder_holding_another_package_is_refused_not_replaced():
+    access = FakeAccess().expect("run", as_root=True, answer=Result(3, b"", b"holds another package"))
+    with pytest.raises(DbaError, match="holds another package"):
+        vm_install.unpack_server(access, "/p.tar.gz", "11.8.5", SHA)
+    assert "rm -rf -- \"$target\"" not in vm_install._UNPACK, "a folder a server may run from is never removed"
 
 
 def test_the_os_packages_are_installed_only_where_missing():
