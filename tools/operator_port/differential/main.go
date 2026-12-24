@@ -333,8 +333,8 @@ var handlers = map[string]handler{
 }
 
 // galeraConfigFile renders ConfigFile.Marshal for a Galera MariaDB `name`
-// in `namespace` and its Pod `pod_index`; it answers the file and the
-// members' addresses it wrote, for the port to be given the same.
+// in `namespace` and its Pod `pod_index`; the members are the Pods'
+// addresses, <name>-<i>.<name>-internal.<namespace>.svc.cluster.local.
 func galeraConfigFile(args json.RawMessage) (any, error) {
 	a := decode[struct {
 		Name, Namespace string
@@ -370,14 +370,7 @@ func galeraConfigFile(args json.RawMessage) (any, error) {
 		TLSClientCertPath: a.ClientCert, TLSClientKeyPath: a.ClientKey,
 	}
 	text, err := galeraconfig.NewConfigFile(mdb, discard).Marshal(env)
-	if err != nil {
-		return nil, err
-	}
-	members := make([]string, a.Replicas)
-	for i := range members {
-		members[i] = statefulset.PodFQDNWithService(mdb.ObjectMeta, i, mdb.InternalServiceKey().Name)
-	}
-	return map[string]any{"file": string(text), "members": members, "node_name": env.PodName}, nil
+	return string(text), err
 }
 
 // promotionCandidate is FurthestAdvancedReplica on what was read from the
