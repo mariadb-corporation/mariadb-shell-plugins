@@ -30,10 +30,8 @@ from dba_plugin.dba_core.lib.topology.document import FORMAT
 
 # --- Actions -------------------------------------------------------------------
 
-SCOPE_DEPLOYMENT = "deployment"
-SCOPE_SET = "set"
-SCOPE_NODE = "node"
-SCOPE_COMPONENT = "component"
+SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE, SCOPE_COMPONENT = (
+    needs.SCOPE_DEPLOYMENT, needs.SCOPE_SET, needs.SCOPE_NODE, needs.SCOPE_COMPONENT)
 
 _EVERY_SCOPE = (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE, SCOPE_COMPONENT)
 
@@ -105,7 +103,6 @@ ACTIONS = {
 COMMON_OPTIONS = {"break_lock": "Take over the deployment's lock from whoever holds it."}
 
 
-
 def offered_actions(kind=None, vendor=None, capabilities=None, file=None) -> list:
     """The actions offered on a set of a kind, on a target of a vendor
     whose provisioner has ``capabilities`` (:data:`needs.NEEDS`); with
@@ -125,6 +122,16 @@ def _fields(fields: dict) -> dict:
     each with its key, position and the defaults filled in."""
     return {key: {"key": key, "position": position, **sf.DEFAULTS, "group": "general", **details}
             for position, (key, details) in enumerate(fields.items(), 1)}
+
+
+def _action(name: str, action: dict) -> dict:
+    """An action as the options answer it: ``available`` where this version
+    carries it out for a set of some kind somewhere."""
+    row = needs.need(name)
+    return {"scopes": list(action["scopes"]), "class": row.policy, "kinds": list(action["kinds"]),
+            "options": {**action["options"], **COMMON_OPTIONS}, "does": action["does"],
+            "available": any(needs.refusal(name, kind=kind) is None for kind in action["kinds"]),
+            "available_scopes": list(row.scopes)}
 
 
 def options(download_key: bool = False, versions=None) -> dict:
@@ -179,17 +186,6 @@ def options(download_key: bool = False, versions=None) -> dict:
             }
             for name, vendor in cat.VENDORS.items()
         },
-        "actions": {
-            name: {
-                "scopes": list(action["scopes"]),
-                "class": needs.need(name).policy,
-                "kinds": list(action["kinds"]),
-                "options": {**action["options"], **COMMON_OPTIONS},
-                "does": action["does"],
-                "available": needs.refusal(name) is None,
-                "available_scopes": list(needs.need(name).scopes),
-            }
-            for name, action in ACTIONS.items()
-        },
+        "actions": {name: _action(name, action) for name, action in ACTIONS.items()},
         "edits": edits.ops(),
     }

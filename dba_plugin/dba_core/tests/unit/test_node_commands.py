@@ -126,7 +126,8 @@ def test_the_offered_actions_read_the_table():
     assert answer["kinds"]["async"]["actions"] == ["deploy", *NODE_COMMANDS]
     assert answer["kinds"]["galera"]["actions"] == ["deploy"]
     assert answer["actions"]["kill"]["available_scopes"] == ["node", "component"]
-    assert answer["actions"]["rebuild"]["class"] == "destroy" and answer["actions"]["rebuild"]["available"]
+    assert answer["actions"]["rebuild"]["class"] == "destroy"
+    assert not answer["actions"]["rebuild"]["available"], "no kind rebuilds a member yet"
     assert not answer["actions"]["switchover"]["available"]
 
 
