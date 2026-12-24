@@ -59,6 +59,7 @@ component answers ``SHOW`` and ``information_schema`` but refuses tables
 # cSpell:ignore MariaDB mariabackup wsrep gtid GTIDs xsi semi sst repl Galera
 # cSpell:ignore unix_socket varchar Synced Desynced garbd
 
+import hashlib
 import re
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
@@ -121,6 +122,8 @@ ER_MASTER_CONNECTION_NOT_EXISTS = 1617   # no replica connection of that name
 ER_NONEXISTING_GRANT = 1141
 # operator: pkg/sql/error.go SQLUnknownSystemVariable
 ER_UNKNOWN_SYSTEM_VARIABLE = 1193
+# operator: pkg/sql/error.go IsGtidSlavePosNoValueForDomain
+ER_GTID_SLAVE_POS_NO_DOMAIN = 1948       # gtid_slave_pos cleared while the binary log has the domain
 ER_UNKNOWN_TABLE = 1109                  # an information_schema table of a plugin not loaded
 ER_UNKNOWN_COM_ERROR = 1047              # a Galera node not in the primary component refuses tables
 
@@ -1009,7 +1012,46 @@ def reset_replica(access, connection: str = "", *, forget: bool = True, **kwargs
     execute(access, f"RESET REPLICA{_connection(connection)}{' ALL' if forget else ''}", **kwargs)
 
 
+def binary_logs_complete(access, **kwargs) -> bool:
+    """Whether the server's binary logs still hold every transaction since
+    it was set up: the first one starts at an empty GTID position, so a
+    replica set up from an empty server can replicate everything from it.
+
+    Args:
+        access (NodeAccess): The node.
+        **kwargs: ``client``, ``timeout`` as for :func:`execute`.
+    """
+    logs = query(access, "SHOW BINARY LOGS", **kwargs)
+    if not logs:
+        return False
+    first = logs[0].get("Log_name")
+    rows = query(access, f"SELECT BINLOG_GTID_POS({literal(first)}, 4) AS position", **kwargs)
+    return bool(rows) and rows[0].get("position") == ""
+
+
 # --- Accounts ---------------------------------------------------------------------------
+
+def native_password_hash(password: str) -> str:
+    """The ``mysql_native_password`` hash of a password, as the server keeps it."""
+    return "*" + hashlib.sha1(hashlib.sha1(password.encode("utf-8")).digest()).hexdigest().upper()
+
+
+def account_has_password(access, user: str, host: str, password: str, **kwargs) -> bool:
+    """Whether an account exists and logs in with this password - compared
+    by its hash, so the password never reaches the node.
+
+    Args:
+        access (NodeAccess): The node.
+        user (str): The user.
+        host (str): Its host.
+        password (str): The password.
+        **kwargs: ``client``, ``timeout`` as for :func:`execute`.
+    """
+    account(user, host)
+    rows = query(access, "SELECT JSON_VALUE(Priv, '$.authentication_string') AS hash FROM mysql.global_priv "
+                         f"WHERE User = {literal(user)} AND Host = {literal(host)}", **kwargs)
+    return bool(rows) and rows[0].get("hash") == native_password_hash(password)
+
 
 #: What a replica's account needs on the primary.
 REPLICATION_PRIVILEGES = ("REPLICATION SLAVE",)

@@ -682,3 +682,21 @@ def test_values():
     assert [ns.as_bool(v) for v in ("ON", "yes", "1", "OFF", "No", "0", "", None, "maybe")] == [
         True, True, True, False, False, False, None, None, None]
     assert [ns.as_int(v) for v in ("3", " -1 ", "", None, "x")] == [3, -1, None, None, None]
+
+
+def test_an_account_password_is_compared_by_its_hash():
+    assert ns.native_password_hash("secret") == "*14E65567ABDB5135D0CFD9A70B3032C179A49EE7"
+    statement = ("SELECT JSON_VALUE(Priv, '$.authentication_string') AS hash FROM mysql.global_priv "
+                 "WHERE User = 'repl' AND Host = '%'")
+    access = node("db-1", xml(statement, {"hash": "*14E65567ABDB5135D0CFD9A70B3032C179A49EE7"}))
+    assert ns.account_has_password(access, "repl", "%", "secret") is True
+    assert b"secret" not in access.calls[0][1]["stdin"], "the password never reaches the node"
+    assert ns.account_has_password(node("db-1", xml(statement)), "repl", "%", "secret") is False
+
+
+def test_whether_the_binary_logs_reach_back_to_an_empty_server():
+    logs = xml("SHOW BINARY LOGS", {"Log_name": "mariadb-bin.000003", "File_size": "330"})
+    start = "SELECT BINLOG_GTID_POS('mariadb-bin.000003', 4) AS position"
+    assert ns.binary_logs_complete(node("db-1", logs, xml(start, {"position": ""}))) is True
+    assert ns.binary_logs_complete(node("db-1", logs, xml(start, {"position": "0-10-7"}))) is False
+    assert ns.binary_logs_complete(node("db-1", xml("SHOW BINARY LOGS"))) is False

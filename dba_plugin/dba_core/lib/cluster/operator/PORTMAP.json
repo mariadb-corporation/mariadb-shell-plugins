@@ -155,7 +155,8 @@
         "SQLConnectionNotExists",
         "SQLNonexistingGrant",
         "SQLUnknownSystemVariable",
-        "IgnoreNonExistingGrant"
+        "IgnoreNonExistingGrant",
+        "IsGtidSlavePosNoValueForDomain"
       ],
       "pkg/sql/sql.go": [
         "parseBool",
