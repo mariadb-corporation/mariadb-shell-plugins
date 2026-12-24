@@ -547,6 +547,79 @@ def test_node_access_is_ssh_as_the_admin_user(tmp_path, monkeypatch):
     assert access.bootstrap_user is None, "cloud-init creates the admin user"
 
 
+def test_node_access_logs_in_as_the_login_says_and_hands_back_new_host_keys():
+    kept = []
+    login = provider_lib.Login(public_keys=(ssh_key(),), jump={"host": "192.0.2.1", "port": 22, "user": "root"},
+                               host_keys={"shop-test-db-1": "SHA256:kept"},
+                               jump_host_keys={"192.0.2.1:22": "SHA256:jump"},
+                               keep=lambda node, host, key: kept.append((node, host, key)))
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, login)
+    assert "node_access" in provider.capabilities(), "the design's keys log in"
+    deployed(provider.vendor)
+    first, second = provider.nodes()[:2]
+    access = provider.access(first)
+    assert access.host_key == "SHA256:kept" and access.public_keys == [ssh_key()]
+    assert access.jump == {"host": "192.0.2.1", "port": 22, "user": "root", "host_key": "SHA256:jump"}
+    other = provider.access(second)
+    assert other.host_key is None, "accepted on first contact"
+    other._kept(None, "SHA256:new")
+    assert kept == [(second["name"], None, "SHA256:new")]
+    assert "node_access" not in NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login()).capabilities(), \
+        "without a key of the design nothing logs in"
+
+
+class _Answering:
+    """Node access that lets in or not, counting its tries."""
+
+    def __init__(self, node, refusals=0, error=None):
+        self.node, self.refusals, self.error, self.tries, self.closed = node, refusals, error, 0, False
+
+    def connect(self):
+        self.tries += 1
+        if self.tries <= self.refusals:
+            raise self.error
+        return "SHA256:node"
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_new_vm_is_waited_for_until_it_lets_node_access_in():
+    from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+    from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged
+    task = FakeTask()
+    access = _Answering({"name": "shop-test-db-1"}, refusals=2, error=AuthenticationFailed("no user dba yet"))
+    assert NodeProvider._wait_for_access(access, task) is False and access.tries == 3 and task.slept == 2
+    gone = _Answering({"name": "shop-test-db-1"}, refusals=1000, error=NodeUnreachable("no route"))
+    with pytest.raises(DbaError, match="did not let node access in within 300 seconds: no route"):
+        NodeProvider._wait_for_access(gone, task)
+    changed = _Answering({"name": "shop-test-db-1"}, refusals=1, error=HostKeyChanged("another key"))
+    with pytest.raises(HostKeyChanged):
+        NodeProvider._wait_for_access(changed, task)
+    assert changed.tries == 1, "a changed host key is never waited out"
+
+
+def test_the_node_lock_is_on_the_first_node_that_lets_node_access_in(monkeypatch):
+    from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),)))
+    deployed(provider.vendor)
+    nodes = provider.nodes()
+    tried = []
+
+    def access(node, **kwargs):
+        tried.append(node["name"])
+        return _Answering(node, refusals=1 if node["name"] == "shop-test-mgmt-1" else 0,
+                          error=NodeUnreachable("down"))
+    monkeypatch.setattr(provider, "access", access)
+    lock = provider.node_lock(nodes, ["main"])
+    assert tried == ["shop-test-mgmt-1", "shop-test-db-1"], "monitoring's group first, then the set's"
+    assert lock.node_name == "shop-test-db-1"
+    for node in nodes:
+        node["state"] = "starting"
+    assert provider.node_lock(nodes, ["main"]) is None, "no ready node: the store keeps the lock"
+    assert NodeProvider(fake_vendor(), DEPLOYMENT).node_lock(nodes, ["main"]) is None, "no node access"
+
+
 def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():
     vendor = fake_vendor()
     provider = deployed(vendor)

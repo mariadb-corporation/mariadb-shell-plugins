@@ -54,9 +54,10 @@ from typing import Optional
 from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib import server_packages
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib
 from dba_plugin.dba_core.lib import store as store_lib
-from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted
+from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
 from dba_plugin.dba_core.lib.policy import Caller
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -402,10 +403,110 @@ def _open_vendor(deployment: _Deployment, context, shared: bool = False):
     return opened(deployment.vendor, deployment.project, context, **({"endpoint": endpoint} if endpoint else {}))
 
 
-def _provider(vendor, deployment_id: str):
+# Host keys are kept in the record one at a time: node access may meet
+# several nodes for the first time side by side.
+_HOST_KEYS = threading.Lock()
+
+
+def _provider(vendor, deployment_id: str, deployment: "_Deployment" = None, store=None):
     """The provisioner of a deployment: the vendor's own where it names
-    one (containers), else the one over the VMs of the vendor contract."""
-    return (getattr(vendor, "node_provider", None) or provider_lib.NodeProvider)(vendor, deployment_id)
+    one (containers), else the one over the VMs of the vendor contract,
+    logging in to the nodes as :func:`_login` says."""
+    login = _login(deployment, deployment_id, store) if deployment is not None and store is not None else None
+    return (getattr(vendor, "node_provider", None) or provider_lib.NodeProvider)(vendor, deployment_id, login)
+
+
+def _jump(text):
+    """The target's ``jump_host`` as node access takes it; None without one."""
+    found = ssh_host(text)
+    if found is None:
+        return None
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Login:
+    """How node access logs in to a deployment's VMs: the design's public
+    keys and the target's jump host - from the file, else from the record -
+    and the host keys this machine's record keeps (contract 9.1).
+
+    A host key met for the first time is kept in the record at once, so
+    that every later session requires it; where this machine has no record
+    of the deployment yet, it is required for the rest of the call only.
+    """
+    record = (store.get_record(deployment_id) if deployment_id else None) or {}
+    if deployment.document is not None:
+        public_keys = tuple(as_dict(as_dict(deployment.document.get("design")).get("ssh_keys")).values())
+        jump = _jump(deployment.spec.get("jump_host"))
+    else:
+        known = record or deployment.record or {}
+        public_keys = tuple(known.get("ssh_keys") or ())
+        jump = _jump(known.get("jump_host"))
+    login = provider_lib.Login(public_keys=public_keys, jump=jump, host_keys=dict(as_dict(record.get("host_keys"))),
+                               jump_host_keys=dict(as_dict(record.get("jump_host_keys"))))
+
+    def keep(node, host, key):
+        field, name = ("jump_host_keys", host) if host else ("host_keys", node)
+        with _HOST_KEYS:
+            kept = getattr(login, field)
+            if name in kept:
+                return  # the first key met is the one required
+            kept[name] = key
+            current = store.get_record(deployment_id) if deployment_id else None
+            if current is not None:
+                store.put_record(deployment_id, {**current, field: {**as_dict(current.get(field)), name: key}})
+
+    return dataclasses.replace(login, keep=keep)
+
+
+def _forget_host_keys(store, deployment_id: str, names) -> None:
+    """Drops the kept host keys of nodes - created, replaced or deleted by
+    a deploy, or named by its ``forget_host_keys`` - and of jump hosts
+    (``host:port``) from the record, so that the next contact accepts the
+    key it meets."""
+    names = set(names)
+    with _HOST_KEYS:
+        current = store.get_record(deployment_id)
+        if current is None:
+            return
+        changed = {field: {name: key for name, key in as_dict(current.get(field)).items() if name not in names}
+                   for field in ("host_keys", "jump_host_keys")}
+        if any(changed[field] != as_dict(current.get(field)) for field in changed):
+            store.put_record(deployment_id, {**current, **changed})
+
+
+def _locks(provider, store, deployment: "_Deployment", nodes=None):
+    """Where the deployment's lock is kept (contract 10.2): on a node, where
+    the provisioner reaches the VMs and one of them lets node access in
+    (:meth:`NodeProvider.node_lock`); else - containers, a first deploy
+    with no node yet, no node answering - in the store."""
+    try:
+        found = provider.node_lock(provider.nodes() if nodes is None else nodes, list(_set_kinds(deployment)))
+    except NotOffered:
+        found = None
+    return found or store
+
+
+def _close_locks(locks) -> None:
+    close = getattr(locks, "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - closing must not hide what went before
+            pass
+
+
+def _read_lock(provider, store, deployment: "_Deployment", nodes=None):
+    """The deployment's lock, wherever it is kept; None where the node
+    holding it does not answer now."""
+    if deployment.deployment_id is None:
+        return None
+    locks = _locks(provider, store, deployment, nodes)
+    try:
+        return locks.get_lock(deployment.deployment_id)
+    except NodeUnreachable:
+        return None
+    finally:
+        _close_locks(locks)
 
 
 def _capabilities(provider) -> frozenset:
@@ -500,7 +601,8 @@ def _set_kinds(deployment: _Deployment, record=None) -> dict:
     return {name: {"kind": kind} for name, kind in as_dict((record or deployment.record or {}).get("sets")).items()}
 
 
-def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_revision, record=None) -> dict:
+def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_revision, record=None,
+            nodes=None) -> dict:
     """A deployment's status: its nodes as the provisioner reads them, with
     what the design puts on them, and - where the engine runs on them - the
     sets and components it reads from the nodes; elsewhere those are
@@ -509,7 +611,7 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
     file_revision, counts = ((doc_lib.design_revision(document, deployment.target),
                               doc_lib.group_counts(document, deployment.target))
                              if document is not None else (None, None))
-    nodes = provider.nodes()
+    nodes = provider.nodes() if nodes is None else nodes
     capabilities = _capabilities(provider)
     engine = provider_lib.CAP_NODE_ACCESS in capabilities
     readings = None
@@ -554,7 +656,7 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     findings = _validate(document)
     blocked = [{"what": "validation", "path": f["path"], "message": f["message"]}
                for f in validation.blocking(findings, target)]
-    lock = None if ignore_lock or deployment.deployment_id is None else store.get_lock(deployment.deployment_id)
+    lock = None if ignore_lock else _read_lock(provider, store, deployment)
     if _operation(lock):
         blocked.append({"what": "lock", "message": f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}"})
     plan = None if blocked else provider.plan(document, target, remove_nodes)
@@ -643,7 +745,7 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
         if not deployed:
             raise DbaError(f"`{deployment.name}` is not deployed, so it has no logs.")
         _refuse(deployment, detail, needs.DETAIL)
-        return {**base, **_logs(deployment, component, lines, context)}
+        return {**base, **_logs(deployment, component, lines, context, store)}
     if detail == "plan":
         if deployment.document is None:
             raise DbaError("The plan compares the project file with what exists; name the file with "
@@ -651,7 +753,7 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
         _refuse(deployment, detail, needs.DETAIL)
         vendor = _open_vendor(deployment, context, shared=True)
         # a target not deployed is planned against what its kept volumes left
-        return _plan(deployment, _provider(vendor, _deployment_id(deployment, vendor)), store)[0]
+        return _plan(deployment, _provider(vendor, _deployment_id(deployment, vendor), deployment, store), store)[0]
     if not deployed:
         if detail == "resources":
             return {**base, "resources": {}}
@@ -660,17 +762,18 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
                                        store_lib.timestamp())
     _refuse(deployment, detail, needs.DETAIL)
     vendor = _open_vendor(deployment, context, shared=True)
-    provider = _provider(vendor, deployment.deployment_id)
+    provider = _provider(vendor, deployment.deployment_id, deployment, store)
     if detail == "resources":
         return {**base, "resources": provider.resources()}
-    return _status(deployment, deployment.deployment_id, provider, store.get_lock(deployment.deployment_id),
-                   deployment.record.get("design_revision"))
+    nodes = provider.nodes()
+    return _status(deployment, deployment.deployment_id, provider, _read_lock(provider, store, deployment, nodes),
+                   deployment.record.get("design_revision"), nodes=nodes)
 
 
-def _logs(deployment: _Deployment, component: str, lines: int, context) -> dict:
+def _logs(deployment: _Deployment, component: str, lines: int, context, store) -> dict:
     """The last lines of a component's log, read on its node."""
     node_name, _, part = component.partition("/")
-    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id)
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
     _refuse(deployment, "logs", needs.DETAIL, capabilities=_capabilities(provider))
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
         node = handles.node(node_name)
@@ -761,7 +864,8 @@ def _scope(deployment: _Deployment, action: str, set_name, node, component) -> _
 
 
 def _lock(store, deployment_id: str, caller, action: str, break_lock: bool) -> tuple:
-    """Takes the deployment's lock; returns it and the lock it replaced."""
+    """Takes the deployment's lock - in ``store``, the store or a
+    :class:`NodeLock` - and returns it and the lock it replaced."""
     caller = caller or Caller()
     lock = {"token": secrets.token_hex(8), "holder": f"{caller.user or getpass.getuser()}@{socket.gethostname()}",
             "kind": caller.kind, "action": action, "task_id": None, "started": store_lib.timestamp(),
@@ -795,31 +899,50 @@ def _renewing(store, deployment_id: str, token: str):
 
 
 def _run_locked(action: str, title: str, deployment_id: str, vendor, project, store, caller, owner, work, *,
-                break_lock: bool = False, finish=None, scope=None) -> dict:
+                break_lock: bool = False, finish=None, scope=None, locks=None) -> dict:
     """Takes the deployment's lock and starts a task ``<action>_deployment``
     running ``work(task)`` under it, with a history record; the lock goes
     when the task ends.
 
     ``work`` returns the task's result, whose ``summary`` the history keeps.
     ``finish()`` runs once the history says the work succeeded. ``scope``
-    is what the history names as the operation's scope.
+    is what the history names as the operation's scope. ``locks`` is where
+    the lock is kept (:func:`_locks`): the store without it.
     """
+    locks = locks or store
     try:
-        lock, replaced = _lock(store, deployment_id, caller, action, break_lock)
+        lock, replaced = _lock(locks, deployment_id, caller, action, break_lock)
     except BaseException:
+        _close_locks(locks)
         vendor.close()  # the task that would own it never starts
         raise
     token = lock["token"]
+
+    def release(task=None):
+        try:
+            locks.release_lock(deployment_id, token)
+        except DbaError as e:
+            if locks is store:
+                raise
+            # a node gone - deleted, or not answering - keeps it until it runs out
+            if task is not None and action != "delete":
+                task.message(f"The lock on `{locks.node_name}` could not be released ({e}); it runs out "
+                             f"{int(LOCK_LIFETIME.total_seconds() // 60)} minutes after its last renewal.",
+                             "warning")
+        finally:
+            _close_locks(locks)
 
     def run(task, claim):
         record = {"action": action, "scope": dict(scope or {}), "caller": _lock_caller(lock), "started": store_lib.timestamp(),
                   "finished": None, "status": "running", "summary": None, "task_id": task.id}
         if replaced is not None:
             record["lock_taken_over"] = {key: replaced.get(key) for key in ("holder", "action", "task_id", "started")}
+        if locks is not store:
+            record["lock_node"] = locks.node_name
         try:
             history = store.append_history(deployment_id, record)
             try:
-                with _renewing(store, deployment_id, token):
+                with _renewing(locks, deployment_id, token):
                     result = work(task)
             except BaseException as e:
                 cancelled = isinstance(e, operations.task_manager.TaskCancelled)
@@ -839,16 +962,16 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
                     raise
             return result
         finally:
-            store.release_lock(deployment_id, token)
+            release(task)
 
     try:
         started = operations.start_task(f"{action}_deployment", title, owner, vendor, project, DEPLOYMENT_OBJECT,
                                         deployment_id, run)
     except BaseException:
-        store.release_lock(deployment_id, token)
+        release()
         raise
     try:
-        store.update_lock(deployment_id, token, {"task_id": started["task_id"]})
+        locks.update_lock(deployment_id, token, {"task_id": started["task_id"]})
     except DbaError:
         pass  # the task runs, and holds the lock, whether or not the lock names it
     return started
@@ -864,7 +987,18 @@ def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
             "topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
             "project": deployment.project, "topology_path": deployment.topology_path,
             "design_revision": (deployment.record or {}).get("design_revision"),
-            "created": store_lib.timestamp(), **({"endpoint": endpoint} if endpoint else {})})
+            "created": store_lib.timestamp(), **({"endpoint": endpoint} if endpoint else {}),
+            **_access_settings(deployment)})
+
+
+def _access_settings(deployment: _Deployment) -> dict:
+    """What the record keeps of how node access logs in, so that the
+    deployment is reached by its id alone: the design's public keys and
+    the target's jump host."""
+    if deployment.document is None or cat.is_local(deployment.vendor):
+        return {}
+    keys = list(as_dict(as_dict(deployment.document.get("design")).get("ssh_keys")).values())
+    return {"ssh_keys": keys, "jump_host": deployment.spec.get("jump_host")}
 
 
 def _write_file_entry(path: str, target: str, entry, only_if_id=None) -> None:
@@ -905,11 +1039,17 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     if remove_nodes is not None and (not isinstance(remove_nodes, list)
                                      or not all(isinstance(n, str) for n in remove_nodes)):
         raise DbaError("`remove_nodes` is a list of node names.")
+    forget = options.get("forget_host_keys")
+    if forget is not None and (not isinstance(forget, list) or not all(isinstance(n, str) for n in forget)):
+        raise DbaError("`forget_host_keys` is a list of node names and jump hosts (`host:port`).")
     break_lock = options.get("break_lock") is True
     vendor = _open_vendor(deployment, context)
+    locks = None
     try:
         deployment_id = _deployment_id(deployment, vendor)
-        provider = _provider(vendor, deployment_id)
+        if forget:
+            _forget_host_keys(store, deployment_id, forget)
+        provider = _provider(vendor, deployment_id, deployment, store)
         answer, plan = _plan(deployment, provider, store, remove_nodes, ignore_lock=True)
         if answer["blocked"]:
             raise DbaError(f"`{deployment.name}` cannot be deployed: "
@@ -919,7 +1059,10 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                               labels=deployment.labels(dba_deployment=deployment_id), ask=ask,
                               billed=plan.billed)
         _remember(store, deployment, deployment_id)
+        # a first deploy keeps the store's lock: there is no node to hold it yet
+        locks = _locks(provider, store, deployment)
     except BaseException:
+        _close_locks(locks)
         vendor.close()
         raise
     revision = answer["design_revision"]["file"]
@@ -942,12 +1085,20 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
                 commands_lib.remove_members(leaving, deployment.sets(), handles, removed)
             stages += leaving.records
+        # a node made again, or gone, has a new host key, or none
+        renewed = [change.node for change in plan.changes if change.node and change.node == change.name
+                   and change.op in (provider_lib.OP_CREATE, provider_lib.OP_REPLACE, provider_lib.OP_DELETE)]
+        if renewed and provider.login is not None:
+            _forget_host_keys(store, deployment_id, renewed)
+            for name in renewed:
+                provider.login.host_keys.pop(name, None)
         provider.apply(plan.changes, task)
         if engine:
             stages += _engine_deploy(task, store, deployment, deployment_id, provider)
         store.put_record(deployment_id, {**store.get_record(deployment_id), "design_revision": revision,
                                          "sets": {name: as_dict(spec).get("kind")
-                                                  for name, spec in deployment.sets().items()}})
+                                                  for name, spec in deployment.sets().items()},
+                                         **_access_settings(deployment)})
         # the file names the deployment once one is made: until then this
         # machine's record, and the labels at the vendor, find it. A local
         # deployment - containers - is this machine's alone.
@@ -964,7 +1115,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     # same id and may run with it, its history kept through it. Deploying
     # again completes the target; delete_deployment removes it.
     return _run_locked("deploy", f"Deploy {deployment.name} to {vendor.display_name}", deployment_id, vendor,
-                       deployment.project, store, caller, owner, work, break_lock=break_lock)
+                       deployment.project, store, caller, owner, work, break_lock=break_lock, locks=locks)
 
 
 def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, provider) -> list:
@@ -974,13 +1125,15 @@ def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, pro
     def remember(server_ids):
         store.put_record(deployment_id, {**store.get_record(deployment_id), "server_ids": server_ids})
 
+    prepared = engine_lib.Stages(task)
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+        not_applied = provider.prepare(task, prepared, deployment.sets(), handles)
         outcome = engine_lib.deploy(task, deployment.sets(), handles,
                                     remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
                                     remember=remember)
-    for entry in outcome.not_applied:
+    for entry in [*not_applied, *outcome.not_applied]:
         task.message(entry["message"], "warning")
-    return outcome.stages
+    return prepared.records + outcome.stages
 
 
 def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: dict, confirm, caller, policy,
@@ -1000,8 +1153,9 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
     sets = _set_kinds(deployment)
     # what can be refused is refused before anyone is asked: read with the
     # shared vendor, then the task's own is opened
-    provider = _provider(_open_vendor(deployment, context, shared=True), deployment_id)
-    with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment_id, deployment, store)
+    nodes = provider.nodes()
+    with engine_lib.Nodes(nodes, provider.access) as handles:
         node = handles.node(node_name)
         # the node's own set, as the provisioner labelled it
         scope.set_name = node.get("set")
@@ -1011,7 +1165,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
             commands_lib.rebuild_check(sets, node, handles, donor)
         else:
             commands_lib.check(action, node, scope.component, sets, handles)
-    lock = store.get_lock(deployment_id)
+    lock = _read_lock(provider, store, deployment, nodes)
     if _operation(lock) and options.get("break_lock") is not True:
         raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
     policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
@@ -1019,7 +1173,12 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
                           subject=f"`{action}` of {what} in `{deployment.name}`"
                                   + (", which wipes its data" if row.policy == policy_lib.CLASS_DESTROY else ""))
     vendor = _open_vendor(deployment, context)
-    provider = _provider(vendor, deployment_id)
+    provider = _provider(vendor, deployment_id, deployment, store)
+    try:
+        locks = _locks(provider, store, deployment)
+    except BaseException:
+        vendor.close()
+        raise
     revision = (deployment.record or {}).get("design_revision")
 
     def work(task):
@@ -1040,7 +1199,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
 
     return _run_locked(action, f"{action.capitalize()} {what.strip('`')} of {deployment.name}", deployment_id,
                        vendor, deployment.project, store, caller, owner, work,
-                       break_lock=options.get("break_lock") is True, scope=scope.as_dict())
+                       break_lock=options.get("break_lock") is True, scope=scope.as_dict(), locks=locks)
 
 
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
@@ -1121,18 +1280,21 @@ def _engine_action(deployment: _Deployment, action: str, scope: _Scope, options:
     spec = as_dict(sets.get(set_name))
     scope.set_name = set_name
     vendor = _open_vendor(deployment, context)
+    locks = None
     try:
-        provider = _provider(vendor, deployment.deployment_id)
+        provider = _provider(vendor, deployment.deployment_id, deployment, store)
         _refuse(deployment, action, kind=spec.get("kind"), capabilities=_capabilities(provider))
         if set_name not in sets:
             raise DbaError(f"`{deployment.name}` has no database set `{set_name}`.")
-        lock = store.get_lock(deployment.deployment_id)
+        lock = _read_lock(provider, store, deployment)
         if _operation(lock) and options.get("break_lock") is not True:
             raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
         policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
                               labels=deployment.labels(dba_set=set_name), ask=ask,
                               subject=f"`{action}` of `{set_name}` in `{deployment.name}`")
+        locks = _locks(provider, store, deployment)
     except BaseException:
+        _close_locks(locks)
         vendor.close()
         raise
     deployment_id = deployment.deployment_id
@@ -1147,7 +1309,7 @@ def _engine_action(deployment: _Deployment, action: str, scope: _Scope, options:
 
     return _run_locked(action, f"{action.capitalize()} `{set_name}` of {deployment.name}", deployment_id, vendor,
                        deployment.project, store, caller, owner, work, break_lock=options.get("break_lock") is True,
-                       scope=scope.as_dict())
+                       scope=scope.as_dict(), locks=locks)
 
 
 def delete_deployment(topology_path=None, target=None, deployment_id=None, *, confirm=None,
@@ -1202,12 +1364,16 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
                           "delete", labels=deployment.labels(), ask=ask)
     deployment_id = deployment.deployment_id
     vendor = _open_vendor(deployment, context)
+    locks = None
     try:
         _remember(store, deployment, deployment_id)
+        provider = _provider(vendor, deployment_id, deployment, store)
+        # held on a node the delete deletes: its release fails, and the lock goes with the node
+        locks = _locks(provider, store, deployment)
     except BaseException:
+        _close_locks(locks)
         vendor.close()
         raise
-    provider = _provider(vendor, deployment_id)
 
     def work(task):
         kept = provider.destroy(task, keep_volumes=not delete_data)
@@ -1222,4 +1388,4 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
         store.delete_record(deployment_id)
 
     return _run_locked("delete", f"Delete {deployment.name} at {vendor.display_name}", deployment_id, vendor,
-                       project, store, caller, owner, work, finish=finish)
+                       project, store, caller, owner, work, finish=finish, locks=locks)

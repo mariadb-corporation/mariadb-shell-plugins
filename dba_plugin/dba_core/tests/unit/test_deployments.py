@@ -25,11 +25,14 @@ import time
 import pytest
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib import deployments, operations, provider as provider_lib, store as store_lib
+from dba_plugin.dba_core.lib.access.base import FileMissing, Result
+from dba_plugin.dba_core.lib.access.fake import FakeAccess
+from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.policy import BilledRefusal, DefaultPolicy
 from dba_plugin.dba_core.lib.topology import document as doc_lib
-from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop
+from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop, ssh_key
 from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended as ended
 
 @pytest.fixture
@@ -44,6 +47,45 @@ def cloud(monkeypatch):
     for task in task_manager.list_tasks():
         task.cancel()
     task_manager.clear()
+
+
+class _Vms:
+    """Node access to the fake cloud's VMs, as the engine meets them before
+    anything runs on them - each node's :class:`FakeAccess` answers that its
+    server is missing - with the install step and the engine's deploy
+    recorded in place of what they do, and the store keeping the lock."""
+
+    def __init__(self):
+        self.accesses = {}
+        self.prepared = []
+        self.deployed = []
+        self.logins = []
+
+    def access(self, provider, node, **kwargs):
+        self.logins.append(provider.login)
+        if node["name"] not in self.accesses:
+            self.accesses[node["name"]] = (
+                FakeAccess(node).stub("service", answer="missing").stub("get_file", raises=FileMissing("none"))
+                .stub("run", answer=Result(1, b"", b"ERROR 2002 (HY000): Can't connect to local server")))
+        return self.accesses[node["name"]]
+
+    def prepare(self, provider, task, stages, sets, nodes):
+        self.prepared.append(sorted(n["name"] for name in sets for n in nodes.members(name)))
+        return []
+
+    def deploy(self, task, sets, nodes, remembered=None, remember=None):
+        self.deployed.append(sorted(sets))
+        return engine_lib.Outcome()
+
+
+@pytest.fixture(autouse=True)
+def vms(monkeypatch):
+    fake = _Vms()
+    monkeypatch.setattr(provider_lib.NodeProvider, "access", lambda provider, node, **kw: fake.access(provider, node))
+    monkeypatch.setattr(provider_lib.NodeProvider, "prepare", lambda provider, *args: fake.prepare(provider, *args))
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda self, nodes, sets: None)
+    monkeypatch.setattr(engine_lib, "deploy", fake.deploy)
+    return fake
 
 
 @pytest.fixture
@@ -81,7 +123,9 @@ def test_the_plan_of_a_target_not_deployed_is_everything_to_create(cloud, projec
     assert [c["what"] for c in plan["changes"]][:4] == ["network", "firewall", "placement_group", "ssh_key"]
     assert {c["name"]: c.get("price_hint") for c in plan["changes"] if c["what"] == "vm"} == {
         "shop-test-db-1": "cx32", "shop-test-db-2": "cx32", "shop-test-mgmt-1": "cx22", "shop-test-proxy-1": "cx22"}
-    assert plan["not_applied"][-1]["what"] == "components", "the engine's part is said to be missing"
+    assert ("install", "component", "shop-test-db-1/mariadb") in {
+        (c["op"], c["what"], c["name"]) for c in plan["changes"]}, "the engine's part follows the provisioner's"
+    assert "components" not in [n["what"] for n in plan["not_applied"]], "the engine runs on VMs"
     assert cloud.created == [], "a plan changes nothing"
 
 
@@ -99,11 +143,16 @@ def test_validation_errors_block_the_plan(cloud, project, files):
 # --- Deploy ----------------------------------------------------------------------------
 
 
-def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, files):
+def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, files, vms):
     result = deploy(project, files)
-    assert len(result["nodes"]) == 4 and result["state"] == "unknown" and result["findings"] == []
-    assert "has 4 nodes at Fake Cloud" in result["summary"] and "topology engine" in result["summary"]
+    assert len(result["nodes"]) == 4 and result["findings"] == []
+    assert result["state"] == "degraded", "the fake nodes say their servers are missing"
+    assert "has 4 nodes at Fake Cloud; it is degraded." in result["summary"]
+    assert vms.prepared == [["shop-test-db-1", "shop-test-db-2"]] and vms.deployed == [["main"]], \
+        "the install step runs on the database nodes before the engine"
     record = the_record(files)
+    assert record["ssh_keys"] == [ssh_key()] and record["jump_host"] is None, \
+        "the record tells how to log in to the nodes without the file"
     revision = doc_lib.design_revision(doc_lib.load(project), "test")
     assert record["design_revision"] == revision and record["topology_path"] == project
     assert doc_lib.load(project)["deployments"]["test"] == {
@@ -115,7 +164,8 @@ def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, fil
 
     assert deployments.get_topology(project, store=files)["targets"]["test"]["in_sync"] is True
     plan = deployments.get_deployment(project, "test", detail="plan", store=files)
-    assert plan["changes"] == [] and plan["in_sync"] is True and plan["action_class"] == "change"
+    assert [c["what"] for c in plan["changes"]] == ["component", "component"] and plan["action_class"] == "change", \
+        "the vendor objects are there; the fake nodes still say their servers are missing"
 
 
 def test_the_status_and_resources_of_a_deployment_are_read_by_id_too(cloud, project, files):
@@ -127,8 +177,8 @@ def test_the_status_and_resources_of_a_deployment_are_read_by_id_too(cloud, proj
     node = next(n for n in status["nodes"] if n["name"] == "shop-test-mgmt-1")
     assert node["public_address"] and node["private_address"]
     assert node["components"] == [
-        {"id": "shop-test-mgmt-1/monitoring", "component": "monitoring", "state": "unknown"},
-        {"id": "shop-test-mgmt-1/garbd", "component": "garbd", "state": "unknown"}]
+        {"id": "shop-test-mgmt-1/monitoring", "component": "monitoring", "state": "missing"},
+        {"id": "shop-test-mgmt-1/garbd", "component": "garbd", "state": "missing"}]
     resources = deployments.get_deployment(deployment_id=deployment_id, detail="resources", store=files)
     assert sorted(resources["resources"]) == ["firewalls", "networking", "placement_groups", "ssh_keys", "vms",
                                               "volumes"]
@@ -142,8 +192,7 @@ def test_a_node_gone_missing_degrades_the_status(cloud, project, files):
     assert status["state"] == "degraded"
     assert [f["message"] for f in status["findings"]] == [
         "The group `db` has 1 of 2 nodes. Deploy to create the others."]
-    assert status["sets"]["main"]["state"] == "unknown"
-    assert status["sets"]["main"]["summary"] == deployments.ENGINE_SET_SUMMARY
+    assert status["sets"]["main"]["state"] == "unknown", "no member answers"
 
 
 def test_an_agent_may_not_create_billed_objects_unless_allowed(cloud, project, files):
@@ -290,19 +339,121 @@ def test_the_lock_is_renewed_while_an_operation_runs(files, monkeypatch):
             time.sleep(0.01)
 
 
-# --- Node commands on a target without node access --------------------------------------
+# --- The engine on VMs ---------------------------------------------------------------------
 
 
-def test_node_commands_wait_for_node_access_on_vms(cloud, project, files):
+def test_a_vm_target_offers_the_node_commands_and_logs(cloud, project, files):
     deploy(project, files)
-    for node in ("shop-test-db-1", "shop-test-proxy-1"):
-        with pytest.raises(NotOffered, match="`stop` is not offered for `shop/test`: it is not available in this "
-                                             "version yet: it needs node access to the nodes, which a later version "
-                                             r"brings to this target. Offered: `deploy`."):
-            deployments.change_deployment("stop", project, "test", node=node, store=files)
-    with pytest.raises(NotOffered, match="The logs of `shop/test` is not offered: it is not available"):
-        deployments.get_deployment(project, "test", detail="logs", component="shop-test-db-1/mariadb", store=files)
     status = deployments.get_deployment(project, "test", store=files)
-    assert status["sets"]["main"]["actions"] == ["deploy"]
-    assert [r["action"] for r in files.list_history(the_record(files)["deployment_id"])] == ["deploy"], \
-        "a refused action leaves no history"
+    assert status["sets"]["main"]["actions"] == ["deploy", "start", "stop", "restart", "kill", "rebuild"]
+    with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`: .*for `galera` sets yet"):
+        deployments.change_deployment("switchover", project, "test", store=files)
+
+
+def test_the_login_comes_from_the_file_else_from_the_record(cloud, project, files, vms):
+    document = doc_lib.load(project)
+    document["targets"]["test"]["jump_host"] = "root@192.0.2.1:2222"
+    doc_lib.save(project, document)
+    deploy(project, files)
+    record = the_record(files)
+    assert record["jump_host"] == "root@192.0.2.1:2222"
+    login = vms.logins[-1]
+    assert login.public_keys == (ssh_key(),) and login.jump == {"host": "192.0.2.1", "port": 2222, "user": "root"}
+    vms.logins.clear()
+    deployments.get_deployment(deployment_id=record["deployment_id"], store=files)
+    assert vms.logins[-1].jump == {"host": "192.0.2.1", "port": 2222, "user": "root"}, "by id, from the record"
+    assert vms.logins[-1].public_keys == (ssh_key(),)
+
+
+def test_a_jump_host_is_validated(cloud, project, files):
+    document = doc_lib.load(project)
+    document["targets"]["test"]["jump_host"] = "root@bad host"
+    doc_lib.save(project, document)
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert [b["what"] for b in plan["blocked"]] == ["validation"]
+    assert "must be an SSH host" in plan["blocked"][0]["message"]
+
+
+def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, project, files, vms):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    deployment = deployments._find(files, project, "test")
+    login = deployments._login(deployment, deployment_id, files)
+    login.keep("shop-test-db-1", None, "SHA256:one")
+    login.keep("shop-test-db-1", None, "SHA256:other")
+    login.keep("shop-test-db-2", "192.0.2.1:22", "SHA256:jump")
+    record = the_record(files)
+    assert record["host_keys"] == {"shop-test-db-1": "SHA256:one"}, "the first key met is kept, never replaced"
+    assert record["jump_host_keys"] == {"192.0.2.1:22": "SHA256:jump"}
+    assert deployments._login(deployment, deployment_id, files).host_keys == {"shop-test-db-1": "SHA256:one"}
+
+    document = doc_lib.load(project)
+    document["targets"]["test"]["groups"]["db"]["size"] = "cx42"   # both db nodes are made again
+    doc_lib.save(project, document)
+    deploy(project, files, caller=None)
+    assert the_record(files)["host_keys"] == {}, "a node made again has a new host key"
+    deploy(project, files, options={"forget_host_keys": ["192.0.2.1:22"]})
+    assert the_record(files)["jump_host_keys"] == {}
+    with pytest.raises(DbaError, match="`forget_host_keys` is a list"):
+        deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
+
+
+class _NodeLock(store_lib.FileStore):
+    """A lock kept on a node, here in a file of the test."""
+
+    node_name = "shop-test-db-1"
+
+    def __init__(self, path, fail_release=False):
+        super().__init__(path)
+        self.closed = False
+        self.fail_release = fail_release
+
+    def release_lock(self, deployment_id, token):
+        if self.fail_release:
+            raise DbaError("the node is gone")
+        super().release_lock(deployment_id, token)
+
+    def close(self):
+        self.closed = True
+
+
+def test_vm_operations_hold_the_lock_on_a_node_once_there_are_nodes(cloud, project, files, monkeypatch, tmp_path):
+    taken = []
+
+    def node_lock(provider, nodes, sets):
+        if not nodes:
+            return None
+        taken.append(_NodeLock(str(tmp_path / "node" / "deployments.json")))
+        return taken[-1]
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", node_lock)
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    [first] = files.list_history(deployment_id)
+    assert "lock_node" not in first, "a first deploy keeps the store's lock: there is no node yet"
+    taken.clear()
+    deploy(project, files)
+    lock = taken[-1]
+    latest = files.list_history(deployment_id)[0]
+    assert latest["lock_node"] == "shop-test-db-1" and lock.closed
+    assert lock.get_lock(deployment_id) is None, "released on the node"
+    assert files.get_lock(deployment_id) is None
+
+    lock.take_lock(deployment_id, {"token": "t", "holder": "ben@laptop", "kind": "person", "action": "restart",
+                                   "started": "2027-01-12T08:59:10Z", "expires": "2999-01-01T00:00:00Z"})
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets: lock)
+    status = deployments.get_deployment(project, "test", store=files)
+    assert status["state"] == "changing" and status["operation"]["caller"]["user"] == "ben@laptop", \
+        "the node's lock is the one read"
+    with pytest.raises(store_lib.LockHeld, match="ben@laptop runs `restart`"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+
+
+def test_a_lock_on_a_node_the_delete_deletes_goes_with_it(cloud, project, files, monkeypatch, tmp_path):
+    deploy(project, files)
+    lock = _NodeLock(str(tmp_path / "node" / "deployments.json"), fail_release=True)
+    monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets: lock)
+    answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
+                                           store=files)
+    snapshot = ended(answer)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert not [m for m in snapshot["messages"] if m["level"] == "warning"] and lock.closed

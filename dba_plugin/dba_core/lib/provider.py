@@ -60,8 +60,8 @@ from dataclasses import dataclass, field, replace
 from typing import Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
-from dba_plugin.dba_core.lib.access.base import NodeAccess
-from dba_plugin.dba_core.lib.access.ssh import SshAccess, find_key_file
+from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeUnreachable
+from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, SshAccess, find_key_file, jump_name
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, key_material, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -200,10 +200,45 @@ class _Offer:
     spread_by_location: bool     # hosts are spread by location, without placement groups
 
 
+@dataclass(frozen=True)
+class Login:
+    """How node access logs in to a deployment's VMs, and the host keys
+    kept for them (contract sections 9.1 and 10.2).
+
+    Args:
+        public_keys (tuple): The design's public keys: the private key of
+            one of them in ``~/.ssh`` logs in, else the SSH agent's keys.
+        jump (dict): A jump host to connect through (the target's
+            ``jump_host``): ``host``, ``port`` and ``user``; None for none.
+        host_keys (dict): The host keys kept, by node name.
+        jump_host_keys (dict): The host keys kept, by jump host (``host:port``).
+        keep: Called with ``(node, host, key)`` when a host key is accepted
+            on first contact: ``host`` None for the node itself, else the
+            jump host; the caller keeps it, so that later sessions require it.
+    """
+
+    public_keys: tuple = ()
+    jump: Optional[dict] = None
+    host_keys: dict = field(default_factory=dict)
+    jump_host_keys: dict = field(default_factory=dict)
+    keep: Optional[object] = None
+
+
+# How long a new VM may take to let node access in after its vendor says it
+# is ready: sshd starting, cloud-init creating the admin user.
+SSH_READY_SECONDS = 300
+_SSH_POLL_SECONDS = 5
+
+
 def node_index(name) -> Optional[int]:
     """The index a node name ends in, or None."""
     found = _INDEX.search(str(name or ""))
     return int(found.group(1)) if found else None
+
+
+def monitoring_groups(nodes: list) -> list:
+    """The groups whose nodes host ``monitoring``."""
+    return sorted({str(node.get("group")) for node in nodes if cat.MONITORING in (node.get("components") or [])})
 
 
 def singular(object_type: str) -> str:
@@ -310,11 +345,12 @@ class NodeProvider:
         deployment_id (str): The deployment's id, its ``dba_deployment`` label.
     """
 
-    def __init__(self, vendor, deployment_id: str):
+    def __init__(self, vendor, deployment_id: str, login: Optional[Login] = None):
         if not isinstance(deployment_id, str) or not deployment_id:
             raise DbaError("A deployment needs its id.")
         self.vendor = vendor
         self.deployment_id = deployment_id
+        self.login = login
 
     # --- What the vendor can do -------------------------------------------------
 
@@ -348,12 +384,19 @@ class NodeProvider:
 
     def capabilities(self) -> frozenset:
         """What the vendor offers a deployment: ``firewalls``,
-        ``host_spreading``, ``volumes`` and ``ssh_key_store``.
+        ``host_spreading``, ``volumes`` and ``ssh_key_store``; and
+        ``node_access`` where the provisioner was given a :class:`Login`
+        with the design's public keys, so that :meth:`access` can log in
+        (whether this machine holds one of their private keys, or its SSH
+        agent does, is found at the first contact).
 
         Raises:
             NotOffered: The vendor creates no VMs.
         """
-        return self._offer().capabilities
+        found = self._offer().capabilities
+        if self.login is not None and self.login.public_keys:
+            found |= {CAP_NODE_ACCESS}
+        return found
 
     # --- What exists ------------------------------------------------------------------
 
@@ -422,10 +465,12 @@ class NodeProvider:
             return ADMIN_USER
         return self.vendor.login_user or ADMIN_USER
 
-    def access(self, node: Node, *, public_keys=(), host_key: Optional[str] = None,
+    def access(self, node: Node, *, public_keys=None, host_key: Optional[str] = None,
                jump: Optional[dict] = None) -> NodeAccess:
         """Node access to a node over SSH, as the admin user
-        (:data:`ADMIN_USER`). The session opens at the first call.
+        (:data:`ADMIN_USER`). The session opens at the first call. What is
+        not given comes from the provisioner's :class:`Login`, whose
+        ``keep`` is told the host keys accepted on first contact.
 
         Args:
             node (Node): The node.
@@ -444,10 +489,109 @@ class NodeProvider:
         Raises:
             NodeUnreachable: The node has no address yet.
         """
+        login = self.login or Login()
+        public_keys = list(login.public_keys if public_keys is None else public_keys)
+        jump = jump if jump is not None else login.jump
+        if jump is not None and not jump.get("host_key"):
+            jump = {**jump, "host_key": login.jump_host_keys.get(jump_name(jump))}
+        on_host_key = None
+        if login.keep is not None:
+            def on_host_key(host, key, name=node["name"]):
+                login.keep(name, host, key)
         login_user = self.login_user()
-        return SshAccess(node, user=ADMIN_USER, host_key=host_key, key_file=find_key_file(public_keys),
-                         jump=jump, bootstrap_user=None if login_user == ADMIN_USER else login_user,
-                         public_keys=public_keys)
+        return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
+                         key_file=find_key_file(public_keys), jump=jump,
+                         bootstrap_user=None if login_user == ADMIN_USER else login_user,
+                         public_keys=public_keys, on_host_key=on_host_key)
+
+    # --- The engine's part on VMs -------------------------------------------------------
+
+    def prepare(self, task, stages, sets: dict, nodes) -> list:
+        """What a VM needs before the engine sets up its components: node
+        access once it lets one in, and on each database member the server
+        of its set's version (:func:`.vm_install.ensure_server`, run as a
+        stage per node). Containers have it in their image.
+
+        Args:
+            task: The task the work runs in: its cancel stops the copy.
+            stages (Stages): Where the stages run.
+            sets (dict): The design's sets, by name.
+            nodes (Nodes): The deployment's nodes, with their access.
+
+        Returns:
+            list: ``not_applied`` entries: nodes that run another server.
+
+        Raises:
+            DbaError: A node does not let node access in, or a stage failed.
+        """
+        from dba_plugin.dba_core.lib import vm_install
+        from dba_plugin.dba_core.lib.cluster import engine
+
+        not_applied = []
+        for set_name, spec in sets.items():
+            version = as_dict(spec).get("version")
+            if engine.handler(as_dict(spec).get("kind")) is None:
+                continue  # the engine sets up nothing on its nodes
+            for node in nodes.members(set_name):
+                access = nodes.access(node)
+                stages.run(f"Wait until {node['name']} lets node access in",
+                           lambda access=access: self._wait_for_access(access, task))
+
+                def install(access=access):
+                    changed, note = vm_install.ensure_server(access, str(version), task=task)
+                    if note:
+                        not_applied.append(_not_applied("server", access.node["name"], note))
+                    return changed
+                stages.run(f"Install the server on {node['name']}", install)
+        return not_applied
+
+    @staticmethod
+    def _wait_for_access(access, task) -> bool:
+        """Waits until a node lets node access in: a new VM's sshd may not
+        run yet, and cloud-init may not have made the admin user. A host key
+        that changed is never waited out."""
+        waited = 0
+        while True:
+            try:
+                access.connect()
+                return False
+            except (NodeUnreachable, AuthenticationFailed) as e:
+                if waited >= SSH_READY_SECONDS:
+                    raise DbaError(f"`{access.node['name']}` did not let node access in within "
+                                   f"{SSH_READY_SECONDS} seconds: {e}") from e
+            task.sleep(_SSH_POLL_SECONDS)
+            waited += _SSH_POLL_SECONDS
+
+    def node_lock(self, nodes: list, sets) -> Optional[object]:
+        """The deployment lock on a node (contract 10.2): on the lowest index
+        of the group hosting ``monitoring``, then of the groups of the first
+        set, of the ready nodes that let node access in, tried in that
+        order; None where none does, or there is no node access - the
+        store's lock is the deployment's then.
+
+        Args:
+            nodes (list): The deployment's nodes.
+            sets: The design's set names, the first first.
+
+        Returns:
+            NodeLock: With its own access, which the caller closes.
+
+        Raises:
+            HostKeyChanged: A node answered with another host key.
+        """
+        from dba_plugin.dba_core.lib.access import node_lock
+
+        if CAP_NODE_ACCESS not in self.capabilities():
+            return None
+        ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY]
+        for node in node_lock.lock_nodes(ready, list(sets), monitoring_groups(ready)):
+            try:
+                access = self.access(node)
+                access.connect()
+            except (NodeUnreachable, AuthenticationFailed):
+                continue
+            return node_lock.NodeLock(access)
+        return None
 
     # --- The plan -----------------------------------------------------------------------
 

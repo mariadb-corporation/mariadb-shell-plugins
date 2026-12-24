@@ -341,6 +341,15 @@ class ContainerProvider(provider_lib.NodeProvider):
             private_address=addresses["private"], public_address=addresses["public"], state=obj["state"],
             labels=labels)
 
+    def prepare(self, task, stages, sets: dict, nodes) -> list:
+        """Nothing: the node image holds the server."""
+        return []
+
+    def node_lock(self, nodes: list, sets) -> None:
+        """None: the store keeps a container deployment's lock, since the
+        deployment belongs to one machine (contract section 10.2)."""
+        return None
+
     def access(self, node) -> ContainerAccess:
         """Node access to a container node, over the engine's API."""
         labels = {key: value for key, value in node["labels"].items()

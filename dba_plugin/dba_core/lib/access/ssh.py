@@ -102,6 +102,11 @@ def unit_name(component: str) -> str:
     return f"dba-{component}.service"
 
 
+def jump_name(jump: dict) -> str:
+    """A jump host as the deployment record keeps its key: ``host:port``."""
+    return f"{jump['host']}:{jump.get('port') or 22}"
+
+
 def find_key_file(public_keys, folder: Optional[str] = None) -> Optional[str]:
     """The private key file of this machine that belongs to one of the
     design's public keys: ``<name>`` next to a ``<name>.pub`` in ``~/.ssh``
@@ -136,8 +141,10 @@ def mapped_error(error: BaseException, where: str) -> BaseException:
     if code == SSH_COMMAND_TIMEOUT:
         return NodeTimeout(text)
     if code == SSH_HOST_KEY_CHANGED:
-        return HostKeyChanged(f"{text} If the node was replaced, forget its kept host key; otherwise "
-                              "someone may be in between.")
+        return HostKeyChanged(f"{text} The host key is not the one kept when the host was first reached, so "
+                              "nothing was sent to it: someone may be in between. If the host was replaced or "
+                              "reinstalled, deploy with the option `forget_host_keys` naming it (a node by its "
+                              "name, a jump host as `host:port`).")
     if code == SSH_AUTH_FAILED:
         return AuthenticationFailed(text)
     if code == SSH_EXISTS:
@@ -227,6 +234,9 @@ class SshAccess(NodeAccess):
             it cannot log in.
         public_keys (list): The design's public keys, for the admin user
             that ``bootstrap_user`` creates.
+        on_host_key: Called with ``(host, key)`` when a host key is accepted
+            on first contact - ``host`` None for the node, else the jump
+            host as ``host:port`` - so that the caller keeps it.
         open_session: Opens a shell SSH session from its options;
             ``mysqlsh.open_ssh_session`` without one (tests give a fake).
 
@@ -241,7 +251,8 @@ class SshAccess(NodeAccess):
 
     def __init__(self, node: dict, *, user: str, address: Optional[str] = None, port: int = 22,
                  host_key: Optional[str] = None, key_file: Optional[str] = None, jump: Optional[dict] = None,
-                 bootstrap_user: Optional[str] = None, public_keys=(), open_session: Optional[Callable] = None):
+                 bootstrap_user: Optional[str] = None, public_keys=(), on_host_key: Optional[Callable] = None,
+                 open_session: Optional[Callable] = None):
         super().__init__(node)
         self.address = address or node.get("public_address") or node.get("private_address")
         if not self.address:
@@ -255,6 +266,7 @@ class SshAccess(NodeAccess):
         self.jump_host_key = (jump or {}).get("host_key")
         self.bootstrap_user = bootstrap_user if bootstrap_user != user else None
         self.public_keys = list(public_keys or ())
+        self._on_host_key = on_host_key
         self._open_session = open_session or _open_ssh_session
         self._session = None
         self._session_lock = threading.Lock()
@@ -292,11 +304,18 @@ class SshAccess(NodeAccess):
             session = self._open_session(self._options(user))
         except Exception as e:  # noqa: BLE001 - mapped, or raised as it is
             raise mapped_error(e, f"Connecting to the node `{self.name}` ({self.address}) as {user}") from e
-        if not self.host_key:
-            self.host_key, self.host_key_is_new = session.host_key, True
         if self.jump and not self.jump_host_key:
             self.jump_host_key = session.jump_host_key
+            self._kept(jump_name(self.jump), self.jump_host_key)
+        if not self.host_key:
+            self.host_key, self.host_key_is_new = session.host_key, True
+            self._kept(None, self.host_key)
         return session
+
+    def _kept(self, host: Optional[str], key: Optional[str]) -> None:
+        """Hands a host key accepted on first contact to the caller."""
+        if self._on_host_key is not None and key:
+            self._on_host_key(host, key)
 
     def connect(self) -> str:
         """Opens the session, where it is not open, and answers the node's
@@ -477,6 +496,12 @@ class SshAccess(NodeAccess):
             ["systemctl", action, "--", unit]
         result = self._root(argv, f"`systemctl {action}` of {unit}")
         return _text(result.stdout + result.stderr)
+
+    def _define_service(self, component, argv, *, user) -> bool:
+        # the unit's text and its install are the VM install step's
+        from dba_plugin.dba_core.lib import vm_install
+
+        return vm_install.define_service(self, component, argv, user)
 
     def _logs(self, component, *, lines) -> str:
         result = self._root(["journalctl", "--unit", unit_name(component), "--lines", str(lines), "--no-pager",
