@@ -29,11 +29,11 @@ furthest one (:mod:`.galera_recovery_state`). Both kinds of reading have a
 
 # cSpell:ignore MariaDB grastate seqno wsrep mariadbd
 
-import re
 import uuid as uuid_lib
 from dataclasses import dataclass
 from typing import Optional
 
+from dba_plugin.dba_core.lib.cluster.go_text import atoi, scan_lines, trim_space
 from dba_plugin.dba_core.lib.general import DbaError
 
 # The state file in a Galera node's data directory.
@@ -44,7 +44,6 @@ ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 BOOTSTRAP_CONFIG = '[galera]\nwsrep_new_cluster="ON"'
 
 _RECOVERED = "WSREP: Recovered position: "
-_INTEGER = re.compile(r"[+-]?[0-9]+")
 
 
 def _uuid(value: str, what: str) -> str:
@@ -58,10 +57,10 @@ def _uuid(value: str, what: str) -> str:
 
 
 def _integer(value: str, what: str) -> int:
-    # strconv.Atoi: an optional sign and ASCII digits.
-    if not _INTEGER.fullmatch(value):
-        raise DbaError(f"{what} has no valid {value!r}: a whole number was expected.")
-    return int(value)
+    try:
+        return atoi(value)
+    except ValueError:
+        raise DbaError(f"{what} has no valid {value!r}: a whole number of 64 bits was expected.") from None
 
 
 # operator: pkg/galera/recovery/recovery.go GaleraState.Compare
@@ -130,11 +129,11 @@ def parse_grastate(data: bytes) -> GaleraState:
             safe_to_bootstrap is missing.
     """
     values = {}
-    for line in data.decode("utf-8", "replace").splitlines():
+    for line in scan_lines(data.decode("utf-8", "replace")):
         parts = line.split(":")
         if len(parts) != 2:
             continue
-        key, value = parts[0].strip(), parts[1].strip()
+        key, value = trim_space(parts[0]), trim_space(parts[1])
         if key == "version":
             values[key] = value
         elif key == "uuid":
@@ -195,7 +194,7 @@ def _recovered_seqno(raw: str) -> int:
         return _integer(raw, "The recovered position's sequence number")
     for part in raw.split(","):
         try:
-            return _integer(part.strip(), "")
+            return _integer(trim_space(part), "")
         except DbaError:
             continue
     raise DbaError(f"The recovered position has no sequence number: {raw!r}.")
@@ -214,14 +213,15 @@ def parse_recovered_position(text: str) -> Bootstrap:
             not valid.
     """
     found: Optional[Bootstrap] = None
-    for line in text.splitlines():
+    for line in scan_lines(text):
         parts = line.split(_RECOVERED)
         if len(parts) != 2:
             continue
         parts = parts[1].split(":")
         if len(parts) != 2:
             continue
-        found = Bootstrap(_uuid(parts[0].strip(), "The recovered position"), _recovered_seqno(parts[1].strip()))
+        found = Bootstrap(_uuid(trim_space(parts[0]), "The recovered position"),
+                          _recovered_seqno(trim_space(parts[1])))
     if found is None:
         raise DbaError("The server's recovery did not report a position.")
     return found

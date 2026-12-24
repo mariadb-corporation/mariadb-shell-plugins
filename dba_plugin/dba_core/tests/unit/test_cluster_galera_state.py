@@ -85,6 +85,14 @@ def test_state_file_written(state, expected):
     # Not upstream: safe_to_bootstrap is 0 or 1, and a number has no spaces inside.
     (f"version: 2.1\nuuid: {UUID}\nseqno: 1\nsafe_to_bootstrap: 2", None),
     (f"version: 2.1\nuuid: {UUID}\nseqno: 1 0\nsafe_to_bootstrap: 1", None),
+    # As upstream: lines end at \n (\r\n too) only, Go's white space is trimmed, numbers have 64 bits.
+    (f"version: 2.1\r\nuuid: {UUID}\r\nseqno:\u3000-0\x85\r\nsafe_to_bootstrap: +1\r\n",
+     GaleraState("2.1", UUID, 0, True)),
+    (f"version: 2.1\x1cuuid: {UUID}\nseqno: 1\nsafe_to_bootstrap: 1", None),
+    (f"version: 2.1\nuuid: {UUID}\nseqno: 1\nsafe_to_bootstrap: 1\vseqno: 2", None),
+    (f"version: 2.1\nuuid: {UUID}\nseqno: 9223372036854775808\nsafe_to_bootstrap: 1", None),
+    (f"version: 2.1\nuuid: {UUID}\nseqno: -9223372036854775808\nsafe_to_bootstrap: 1",
+     GaleraState("2.1", UUID, -2**63, True)),
 ])
 def test_state_file_read(data, expected):
     if expected is None:
@@ -135,6 +143,11 @@ def test_bootstrap_validate(bootstrap, valid):
      + recovered("808ffebd-a7f3-11f0-b6b4-b3b81fce961b:48452,201-2001-48431", _GALERA_START)
      + recovered("808ffebd-a7f3-11f0-b6b4-b3b81fce961c:48453,201-2001-48431", _GALERA_START),
      Bootstrap("808ffebd-a7f3-11f0-b6b4-b3b81fce961c", 48453)),
+    # As upstream: lines end at \n only, and a sequence number has 64 bits.
+    (recovered(f"{UUID}:1").replace("\n", "\x1c") + recovered(f"{UUID}:2").replace("\n", "\u2028"), None),
+    (recovered(f"{UUID}:1") + recovered(f"{UUID}:2").replace("\n", "\r\n"), Bootstrap(UUID, 2)),
+    (recovered(f"{UUID}:9223372036854775808"), None),
+    (recovered(f"{UUID}:9223372036854775808,5"), Bootstrap(UUID, 5)),
 ])
 def test_recovered_position(text, expected):
     if expected is None:
