@@ -64,12 +64,28 @@ files, commits or PRs.
   the target's `fixed_while_deployed` settings; a series never goes back.
   `add_set`/`remove_set`/`add_link`/`remove_link` are reserved.
 - **Options and actions** (`lib/topology/options.py`): `ACTIONS` (scopes,
-  policy class, kinds, options) is the action table of
+  kinds, options, what it does) is the action table of
   `dba.change_deployment`; `COMMON_OPTIONS` adds `break_lock`.
-  `AVAILABLE_ACTIONS` is empty, so every action is refused through
-  `offered_actions` with the message a target that cannot do it will give.
   `options()` is `dba.get_topology`'s `detail: "options"`; fields have the
-  `dba.get_vendor_object_settings_info` shape (key, position, defaults).
+  `dba.get_vendor_object_settings_info` shape (key, position, defaults);
+  each action has `class`, `available` (offered for a set of some kind
+  somewhere) and `available_scopes`.
+- **What each action and detail needs** (`lib/topology/needs.py`): one
+  table `NEEDS`, keyed `(ACTION|DETAIL|TOOL, name)` (the tool row is
+  `delete_deployment`), rows `Need(target, engine, policy, scopes, file,
+  confirm, deployed)`: `target` = `PROVISION` (not a managed service) plus
+  provisioner capabilities (`node_access`, ...), `engine` = None,
+  `ENGINE_KIND` (a module for the set's kind) or a hook name, `policy` the
+  class, `scopes` those this version carries out (none = not built),
+  `confirm` = `CONFIRM_NODE`. `needs.refusal(name, what, vendor=, kind=,
+  capabilities=, scope=)` judges only what is given, in this order:
+  vendor (managed -> "not supported by this target"), not built, missing
+  capability (`COMING` = node_access -> "not available yet", else not
+  supported), scope, engine for the kind (not yet). `options.offered_actions
+  (kind, vendor, capabilities, file)`, the status's per-set `actions`
+  (`status.build(capabilities=)`), `deployments._refuse` (both tools and the
+  delete) read it; messages: "`<action>` is not offered for `<name>`: it is
+  not available in this version yet: ... Offered: ...".
 - **Policy** (`lib/policy.py`): action classes read/operate/change/
   provision/destroy live here. `check_call(policy, caller, tool, class,
   action, labels=, billed=, subject=, ask=)` (a person and `DefaultPolicy`
@@ -111,9 +127,10 @@ files, commits or PRs.
     "components come with the engine" entry), `resources`, `status`
     (`_status` gathers the document's parts, the lock's operation and
     `provider.nodes()` for the status builder, and sets each set's summary to
-    `ENGINE_SET_SUMMARY`), `history`. Reads use `operations.shared_vendor`.
-    Logs, the list at a vendor and every other target stay `NotOffered`.
-  - `deploy` (the only action offered: `options.PROVISIONER_ACTIONS`): plan,
+    `ENGINE_SET_SUMMARY`), `history`, `logs` (where node access exists:
+    `{component, lines}`, at most 10000). Reads use
+    `operations.shared_vendor`. The list at a vendor stays `NotOffered`.
+  - `deploy`: plan,
     refuse `blocked`, policy again with `billed`, `_remember` the record,
     then `_run_locked` -> a task that plans again under the lock (refuses if
     the changes differ), applies, writes `design_revision` to the record and
@@ -134,6 +151,37 @@ files, commits or PRs.
     `cancelled`, `lock_taken_over` when it broke one), a renewal thread
     (`_renewing`, once a minute), lock released in `finally`; the task kind
     is `<action>_deployment`, claimed on `("deployments", id)`.
+- **Node commands** (`lib/cluster/commands.py`, `deployments._node_action`,
+  contract 7.1): `start`, `stop`, `restart`, `kill` of a node or one
+  component (`node` / `component` arguments), each a task
+  `<action>_deployment` under the lock with history (`scope`: set, node,
+  component) and stages; the result is the status after it plus `summary`.
+  They act on the components' services (`NodeAccess.service`), never on the
+  VM or node container: server first up, last down, `wait_ready` after a
+  server's start/restart; a service already where the command leaves it is
+  `skipped`; `kill` = SIGKILL (containers: engine kill, which the restart
+  policy leaves alone). Before anyone is asked (shared vendor): the node
+  (by name), its set's kind as labelled, capabilities, the writer check,
+  the lock; then the policy (labels `dba_set`/`dba_group` of the node), then
+  the task's own vendor; the writer check runs again under the lock.
+  Writer check (`default_check`, a kind may replace it with
+  `check_node_command(action, set_name, node, nodes)`): stop/restart of the
+  writer of a set with other members is refused ("switch over first"); a
+  one-member set may stop its writer; `may_be_writer` fails closed (read_only
+  unreadable while the server runs = writer). Galera needs its own check
+  (every member has read_only off). `rebuild`: class `destroy` (wipes data;
+  analysis 17.2), `confirm` = the node, an agent's is asked; runs the kind's
+  `rebuild_member(stages, set_name, spec, node, nodes, donor)`; refused
+  "not available yet" while the kind has none (none has). Removing members
+  by name: `deploy` with `remove_nodes`; where the engine runs the kind the
+  plan has a `leave` per member and blocks the last members, the writer
+  (`may_be_writer`) and a kind without `remove_member(stages, set_name,
+  spec, node, nodes)` (none has); the task runs the hooks before
+  `provider.apply`. Kinds the engine does not run are removed as before.
+  Hooks are optional module attributes looked up by `commands.hook`, so
+  `engine.py` is unchanged. Tests: `tests/unit/test_node_commands.py`;
+  live `run_tests.py --containers -k test_node_commands_on_a_single_node`
+  (publishes nothing).
 - **Status builder** (`lib/topology/status.py`, contract 6.1): pure, no
   vendor or node; the provisioner's caller and the engine both hand it what
   they read. `build(..., nodes, group_counts, sets, readings)`: readings are
@@ -154,7 +202,9 @@ files, commits or PRs.
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
   `options.offered_actions(kind, vendor)`, the same `change_deployment`
   refuses with, and none for a set whose kind is not one of `cat.KINDS`
-  (its state is `unknown`). `not_deployed` shares the answer skeleton `_answer`.
+  (its state is `unknown`); it reads `needs` with the provisioner's
+  capabilities, and without the file leaves out what needs it (deploy).
+  `not_deployed` shares the answer skeleton `_answer`.
 - **Lock** (`Store.get/take/update/release_lock`, contract 10.2): the file
   store keeps `locks/<id>.lock` next to its records, `token`-owned, 15
   minutes, `break_lock` takes it over. It locks this machine only, also
@@ -451,7 +501,7 @@ files, commits or PRs.
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
-  `options.py`, `status.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
+  `options.py`, `needs.py`, `status.py`; `lib/cluster/commands.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
   `lib/provider.py`; `lib/access/base.py`, `fake.py`; `lib/cluster/`
@@ -504,10 +554,14 @@ files, commits or PRs.
 1. (b) `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
-2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
-   one table of what each action and detail needs (provisioner or engine)
-   in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
-   `_require_provisioned`.
+2. The live checks of the provider above (UpCloud, Hetzner).
+2. (b) Node commands, what the kind streams add (built 2026-12-24, to
+   review): `remove_member` and `rebuild_member` hooks for async and
+   Galera, Galera's `check_node_command`; then `start`/`stop`/`restart` of
+   a set and the deployment (rolling, with switchover), which flip their
+   `scopes` in `needs.NEEDS`. Open: a host policy that asks on `change`
+   asks twice per deploy (change first, then the plan's class); systemd
+   units on VMs must not restart on failure, or `kill` is undone.
 3. With the engine: install a set's server from `fetch_package` (the
    node's architecture follows from its size), and move the REST Daemon's
    download next to it in phase 6.

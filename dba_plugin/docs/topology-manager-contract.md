@@ -504,7 +504,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `topology_path`, `target` | The deployment. `deploy` and `upgrade` need the file; the other actions also take `deployment_id` |
 | `set`, `node`, `component` | The scope. `set` may be left out while there is one set |
 | `options` | The action's options, section 7.1 |
-| `confirm` | For a forced choice: the name of the node chosen |
+| `confirm` | For a forced choice, and for `rebuild`: the name of the node chosen |
 
 ### 7.1 Actions
 
@@ -518,7 +518,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `stop` | deployment, set, node, component | operate | all | — | Stops in the right order. Stopping the writer alone is refused; switch over first |
 | `restart` | deployment, set, node, component | operate | all | — | Rolling: readers first, then a switchover, then the old writer |
 | `kill` | node, component | operate | all | — | Ends it without a clean shutdown, to simulate a failure |
-| `rebuild` | node | change | all | `donor` | Wipes a database node's data and seeds it again |
+| `rebuild` | node | destroy | all | `donor` | Wipes a database node's data and seeds it again; needs `confirm` with the node's name |
 | `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to a newer version of the set's package source |
 | `backup` | set | operate | all | `bucket`, `endpoint`, `prefix` | Shell dump from a reader to an S3 endpoint |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
@@ -533,6 +533,15 @@ result is the status of section 6.1 as it is after the operation, plus
   its first task message what it will create and delete.
 - **`remove_nodes`** must name exactly as many nodes of the group as the
   count went down by, and never the writer.
+- **Node commands** act on the node's component services, never on the
+  VM or node container: `start` and `restart` wait until a server answers,
+  `kill` ends a service with SIGKILL and it stays down until `start`.
+  `rebuild` deletes a member's data, so it is `destroy` (analysis 17.2):
+  an agent's is put to the user. What a target, the engine and this
+  version can do is one table (`topology/needs.py`); a refusal says
+  whether it is "not available in this version yet" or "not supported by
+  this target", and what can be refused is refused before the user is
+  asked.
 - **Every stage is safe to repeat.** A cancelled or failed operation leaves
   the deployment in a state the same action, run again, completes.
 
@@ -1005,7 +1014,16 @@ Container targets are provisioned too (phase 3 start): the container
 vendor, a `ContainerProvider`, `ContainerAccess`, the node image and the
 preflight; their deployments stay on the machine that made them.
 
-Not yet: the other actions, the logs and the set states (the engine);
+Node commands (phase 3, built on containers): `start`, `stop`, `restart`
+and `kill` of a node or a component, as tasks under the lock with history
+and stages, the status after each; `rebuild` and removing a member by name
+are wired to the hooks of a kind's engine module, which no kind has yet, so
+they are refused as not available yet. The logs of a component are read
+where node access exists. The table of what each action and detail needs
+replaces the "not available yet" placeholders of item 7.
+
+Not yet: switchover, failover, recover, upgrade, backup and
+set_collection; start, stop and restart of a set or the deployment;
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.
