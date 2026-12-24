@@ -610,8 +610,17 @@ def _set_kinds(deployment: _Deployment, record=None) -> dict:
     return {name: {"kind": kind} for name, kind in as_dict((record or deployment.record or {}).get("sets")).items()}
 
 
+def _endpoints(store, deployment_id: str) -> list:
+    """What clients reach: the certificates of the authorities the
+    deployment's nodes trust, as a file of this machine (contract 10.3)."""
+    record = store.get_record(deployment_id) if store is not None else None
+    trusted = (record or {}).get("ca_certificates")
+    path = store.keep_trusted(deployment_id, trusted) if trusted else None
+    return [{"component": cat.MARIADB, "purpose": "ca_certificate", "path": path}] if path else []
+
+
 def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_revision, record=None,
-            nodes=None) -> dict:
+            nodes=None, store=None) -> dict:
     """A deployment's status: its nodes as the provisioner reads them, with
     what the design puts on them, and - where the engine runs on them - the
     sets and components it reads from the nodes; elsewhere those are
@@ -635,6 +644,7 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
     for name, entry in answer["sets"].items():
         if not engine or engine_lib.handler(entry["kind"]) is None:
             entry["summary"] = ENGINE_SET_SUMMARY
+    answer["endpoints"] += _endpoints(store, deployment_id)
     return answer
 
 
@@ -776,7 +786,7 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
         return {**base, "resources": provider.resources()}
     nodes = provider.nodes()
     return _status(deployment, deployment.deployment_id, provider, _read_lock(provider, store, deployment, nodes),
-                   deployment.record.get("design_revision"), nodes=nodes)
+                   deployment.record.get("design_revision"), nodes=nodes, store=store)
 
 
 def _logs(deployment: _Deployment, component: str, lines: int, context, store) -> dict:
@@ -1117,7 +1127,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         # deployment - containers - is this machine's alone.
         if not cat.is_local(deployment.vendor):
             _write_file_entry(deployment.topology_path, deployment.target, {**entry, "design_revision": revision})
-        status = _status(deployment, deployment_id, provider, None, revision)
+        status = _status(deployment, deployment_id, provider, None, revision, store=store)
         nodes = len(status["nodes"])
         summary = f"`{deployment.name}` has {nodes} node{'s' if nodes != 1 else ''} at {vendor.display_name}"
         summary += (f"; it is {status['state']}." if engine else ". " + ENGINE_NOTE)
@@ -1144,6 +1154,9 @@ def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, pro
         outcome = engine_lib.deploy(task, deployment.sets(), handles,
                                     remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
                                     remember=remember)
+    if outcome.trusted:
+        # public: the authorities' certificates, for clients (contract 10.3)
+        store.put_record(deployment_id, {**store.get_record(deployment_id), "ca_certificates": outcome.trusted})
     for entry in [*not_applied, *outcome.not_applied]:
         task.message(entry["message"], "warning")
     return prepared.records + outcome.stages
@@ -1204,7 +1217,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
                 # checked again under the lock: the writer may have moved meanwhile
                 commands_lib.check(action, node, scope.component, sets, handles)
                 commands_lib.run(stages, action, node, scope.component, handles)
-        status = _status(deployment, deployment_id, provider, None, revision)
+        status = _status(deployment, deployment_id, provider, None, revision, store=store)
         done = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed",
                 "rebuild": "rebuilt"}[action]
         summary = f"{what} is {done}; `{deployment.name}` is {status['state']}."
@@ -1317,7 +1330,8 @@ def _engine_action(deployment: _Deployment, action: str, scope: _Scope, options:
         with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
             outcome = engine_lib.act(task, action, set_name, spec, handles, options=action_options,
                                      confirm=confirm)
-        status = _status(deployment, deployment_id, provider, None, deployment.record.get("design_revision"))
+        status = _status(deployment, deployment_id, provider, None, deployment.record.get("design_revision"),
+                         store=store)
         return {**status, "summary": outcome.summary, "stages": outcome.stages}
 
     return _run_locked(action, f"{action.capitalize()} `{set_name}` of {deployment.name}", deployment_id, vendor,

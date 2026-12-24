@@ -344,12 +344,12 @@ def test_a_single_member_set_states():
     assert status.set_state("async", two, 0)[:2] == ("no_tolerance", 0)
 
 
-def test_tls_is_said_to_come_later():
+def test_a_new_member_of_a_set_with_tls_gets_a_certificate():
     nodes = FakeNodes([])
-    _, not_applied = engine.plan({"main": {**SPEC, "tls": "on"}}, engine.Nodes([], nodes.access), [
+    changes, not_applied = engine.plan({"main": {**SPEC, "tls": "on"}}, engine.Nodes([], nodes.access), [
         {"name": NODE, "group": "db", "set": "main", "components": ["mariadb"]}])
-    assert [(n["what"], n["name"]) for n in not_applied] == [("tls", "main")]
-    assert "asks for TLS `on`, which comes with a later version" in not_applied[0]["message"]
+    assert ("issue", "certificate", NODE) in [(c["op"], c["what"], c["name"]) for c in changes]
+    assert not_applied == []
 
 
 # --- The data directory ------------------------------------------------------------------

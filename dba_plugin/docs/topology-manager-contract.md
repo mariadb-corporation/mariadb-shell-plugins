@@ -1025,14 +1025,17 @@ certificate authority.
 | `required` | As `on` | Encrypted | Must use TLS (`require_secure_transport`) |
 
 - **The authority** is the one of A 8, created at the first deploy. Its key
-  is kept on the nodes, readable by root only, on the node that holds the
-  lock file, under `/etc/mariadb-dba/ca/` (a folder of mode 0700 owned by
+  is kept on the nodes, readable by root only, on the first database node
+  (by set, group and index) that answers at the first deploy, under `/etc/mariadb-dba/ca/` (a folder of mode 0700 owned by
   root), never under `/var/lib/mariadb-dba`, which the admin user `dba`
   owns for the lock, staging and packages. A colleague who can reach the nodes over SSH can therefore
   add a node, which matches "SSH access is the root of trust" (A 13,
   risk 5). It is not stored in the project file or on the user's machine.
 - **Certificates** are issued per node, with the node name and its private
-  address as names, valid for one year. `deploy` renews one that expires
+  address as names (its public address too, and `localhost` on a
+  container), for both server and client use, valid for one year. The
+  node makes its key and a signing request; the authority's node signs it,
+  so no key leaves its node. `deploy` renews one that expires
   within 30 days and reports it in the plan.
 - **Clients** get the authority's certificate through
   `dba.get_deployment`'s `endpoints`, as a file path, never the key.
@@ -1153,7 +1156,9 @@ The status reads the sets from the nodes (section 6.1: each member's role,
 state and view, `tolerates` and the failover candidates included), so set
 states are built on these targets; the history keeps each operation's
 `stages`. A count that went down takes the members out (`leave`), never the
-writer. TLS (section 10.3) is still `not_applied`.
+writer. TLS (section 10.3) is built: the authority, the node certificates
+and their renewal, the server, replication, Galera and state transfer
+settings, and the async seed over TLS.
 
 Not yet: recover, upgrade, backup and set_collection; start, stop and
 restart of a set or the deployment; the engine on VMs (`SshAccess`);

@@ -102,21 +102,24 @@ def options_section(options: dict) -> str:
     return "[mariadb]\n" + "\n".join(lines) + "\n" if lines else ""
 
 
-def config_file(*, bind_address: Optional[str], member_config: str, options: Optional[dict] = None) -> str:
+def config_file(*, bind_address: Optional[str], member_config: str, options: Optional[dict] = None,
+                tls_lines: Optional[list] = None) -> str:
     """The whole option file of a member: where the server and the client
-    find each other, where the server lives and listens, the member's part
-    of its set (:mod:`.replication_config`, :mod:`.galera_config`) and the
-    set's own ``options``.
+    find each other, where the server lives and listens, its certificates,
+    the member's part of its set (:mod:`.replication_config`,
+    :mod:`.galera_config`) and the set's own ``options``.
 
     Args:
         bind_address (str): The node's private address; every address
             without one.
         member_config (str): The member's configuration, an option file.
         options (dict): The set's ``options``.
+        tls_lines (list): The server's TLS options (:func:`.tls.server_lines`).
     """
     server = ["[mariadb]", f"basedir={SERVER_HOME}", f"datadir={DATA_DIR}", f"socket={SOCKET}", f"port={PORT}"]
     if bind_address:
         server.append(f"bind_address={bind_address}")
+    server += tls_lines or []
     return (_HEADER + f"[client-server]\nsocket={SOCKET}\nport={PORT}\n\n" + "\n".join(server) + "\n\n"
             + member_config + ("\n" + options_section(options) if options else ""))
 

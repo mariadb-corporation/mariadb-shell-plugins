@@ -1066,6 +1066,24 @@ def account_has_password(access, user: str, host: str, password: str, **kwargs) 
     return bool(rows) and rows[0].get("hash") == native_password_hash(password)
 
 
+def account_requires_ssl(access, user: str, host: str, **kwargs) -> Optional[bool]:
+    """Whether an account logs in only over TLS (``REQUIRE SSL`` or more);
+    None where there is no such account.
+
+    Args:
+        access (NodeAccess): The node.
+        user (str): The user.
+        host (str): Its host.
+        **kwargs: ``client``, ``timeout`` as for :func:`execute`.
+    """
+    account(user, host)
+    rows = query(access, "SELECT JSON_VALUE(Priv, '$.ssl_type') AS ssl_type FROM mysql.global_priv "
+                         f"WHERE User = {literal(user)} AND Host = {literal(host)}", **kwargs)
+    if not rows:
+        return None
+    return (rows[0].get("ssl_type") or "0") not in ("0", "")
+
+
 #: What a replica's account needs on the primary.
 REPLICATION_PRIVILEGES = ("REPLICATION SLAVE",)
 #: What the ``mariabackup`` state transfer's account needs on the donor

@@ -46,7 +46,7 @@ from typing import Optional
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import async_failover, async_provision, async_switchover, async_topology
-from dba_plugin.dba_core.lib.cluster import engine as engine_lib, node_sql, replication_config, server
+from dba_plugin.dba_core.lib.cluster import engine as engine_lib, node_sql, replication_config, server, tls as tls_lib
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -56,16 +56,6 @@ SEMI_SYNC_WAIT_POINT = "AFTER_SYNC"
 # primary side on the writer alone (async_topology), so a change in the
 # file needs nothing on a running server.
 BOOT_ONLY = frozenset({"read_only", "rpl_semi_sync_master_enabled"})
-
-
-def _without_tls(set_name: str, spec: dict) -> list:
-    """The ``not_applied`` entry of a set asking for TLS (contract 10.3),
-    which this version does not set up yet."""
-    if (spec.get("tls") or "on") == "off":
-        return []
-    return [{"what": "tls", "name": set_name, "message": (
-        f"The set `{set_name}` asks for TLS `{spec.get('tls') or 'on'}`, which comes with a later version: its "
-        "servers run without certificates.")}]
 
 
 def _no_writer(set_name: str) -> dict:
@@ -98,7 +88,7 @@ def member_config(spec: dict, bind_address, server_id: int, members: int) -> str
     # every member's binary log holds the set's history (async_topology)
     replication += "log_slave_updates=ON\n"
     return server.config_file(bind_address=bind_address, member_config=replication,
-                              options=as_dict(spec.get("options")))
+                              options=as_dict(spec.get("options")), tls_lines=tls_lib.server_lines(tls_lib.mode(spec)))
 
 
 def server_ids(names: list, nodes, remembered: dict) -> dict:
@@ -130,7 +120,6 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     names = {n["name"] for n in members}
     created = [n for n in new if n["name"] not in names]
     count = len(members) + len(created)
-    not_applied = _without_tls(set_name, spec) if count else []
     changes = []
     for n in new:
         changes.append(engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
@@ -143,7 +132,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
-        return changes, not_applied
+        return changes, []
     ids = server_ids([n["name"] for n in kept], nodes, {})
     for node in kept:
         name = f"{node['name']}/{cat.MARIADB}"
@@ -161,7 +150,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             changes.append(engine_lib.change("configure", name, set_name, _differs(state, current, wanted)))
         elif state != "running":
             changes.append(engine_lib.change("configure", name, set_name, f"Its server is {state}: deploy starts it."))
-    return changes, not_applied
+    return changes, []
 
 
 def _differs(state: str, current: Optional[str], wanted: str) -> str:
@@ -186,7 +175,7 @@ def _online_options(access, content: str) -> Optional[dict]:
     return {} if current == content else server.online_options(current, content, BOOT_ONLY)
 
 
-def _set_up(stages, access, content: str) -> None:
+def _set_up(stages, access, content: str, tls: bool = False) -> None:
     """Sets up one member's server, stage by stage. A server that runs an
     older option file is restarted, unless every option that differs is
     one it takes at run time (:func:`.server.online_options`): those are
@@ -194,6 +183,8 @@ def _set_up(stages, access, content: str) -> None:
     the file still differing and sets them again."""
     node = access.node["name"]
     stages.run(f"Define the server of {node}", lambda: server.define(access))
+    if tls and access.is_container:
+        stages.run(f"Copy the TLS files of {node} to its server", lambda: tls_lib.copy_to_server(access))
     online = _online_options(access, content)
     if online:
         stages.run(f"Set the changed options on the running server of {node}",
@@ -318,7 +309,7 @@ def _join(stages, set_name: str, nodes, name: str, reading, writer: str, repl, r
     elif complete():
         stages.run(step, lambda: async_topology.configure_replica(access, host, repl, reset_gtid_slave_pos=True))
     else:
-        position = async_provision.seed(stages, nodes.access(writer), access)
+        position = async_provision.seed(stages, nodes.access(writer), access, tls=repl.ssl is not None)
         stages.run(step, lambda: async_topology.configure_replica(
             access, host, repl, gtid_slave_pos=position or None, reset_gtid_slave_pos=not position))
     return None
@@ -356,10 +347,13 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     names = [n["name"] for n in members]
     ids = server_ids(names, nodes, remembered)
     keep(ids)
-    not_applied = _without_tls(set_name, spec)
+    not_applied = []
+    tls = tls_lib.enabled(spec)
+    if tls:
+        tls_lib.ensure(stages, nodes, members, tls_lib.reload_server)
     if len(members) == 1:
         access = nodes.access(names[0])
-        _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1))
+        _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1), tls)
         # a member left alone by a scale down may still replicate from a removed one
         # and semi-sync's primary side goes off with no one to acknowledge (BOOT_ONLY)
         stages.run(f"Make {names[0]} the writer of `{set_name}`", lambda: async_topology.stop_replicating(access)
@@ -369,7 +363,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     for node in members:
         access = nodes.access(node)
         try:
-            _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)))
+            _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)), tls)
         except DbaError as e:
             failed[node["name"]] = e
     readings = _read(nodes, names)
@@ -379,7 +373,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
             raise _failures(set_name, failed)
         return not_applied + [_no_writer(set_name)]
     password, renewed = _password(nodes, names, writer)
-    repl = async_topology.account(password)
+    repl = async_topology.account(password, tls_lib.mode(spec))
     primary = nodes.access(writer)
     stages.run(f"Configure {writer} as the primary of `{set_name}`",
                lambda: async_topology.configure_primary(primary, repl))
@@ -462,9 +456,9 @@ def _writer_answering(set_name: str, names: list, readings: dict) -> Optional[st
     return _writers(set_name, names, readings, "Deploy says how to settle it.")
 
 
-def _repl_account(nodes, names: list, writer: Optional[str]):
+def _repl_account(nodes, names: list, writer: Optional[str], spec: dict):
     password, _ = _password(nodes, names, writer)
-    return async_topology.account(password)
+    return async_topology.account(password, tls_lib.mode(spec))
 
 
 def _member(set_name: str, names: list, name: Optional[str], what: str) -> Optional[str]:
@@ -508,7 +502,7 @@ def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confir
         raise DbaError(f"The set `{set_name}` has no writer to move: deploy makes the primary the writer again, or "
                        "promote a replica with the failover action where it is gone.")
     password, _ = _password(nodes, names, writer)
-    repl = async_topology.account(password)
+    repl = async_topology.account(password, tls_lib.mode(spec))
     host = _host(nodes, writer)
     replicas = [n for n in names if n != writer]
     lagging = [n for n in replicas if async_topology.replica_problem(readings[n].replica, host, repl) is not None]
@@ -567,7 +561,7 @@ def failover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=
     others = [n for n in names if n != to and _answered(readings[n])
               and (readings[n].replica is not None or n in back or _promoting_facts(readings[n]))]
     password, _ = _password(nodes, names, to)
-    repl = async_topology.account(password)
+    repl = async_topology.account(password, tls_lib.mode(spec))
     async_switchover.failover(stages, to, {n: nodes.access(n) for n in names}, others, repl)
     stages.run(f"Keep the replication account on the members of `{set_name}`",
                lambda: _keep_secret(nodes, [to, *others], password))
@@ -578,7 +572,7 @@ def failover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=
                f"{'it' if len(left) == 1 else 'them'}." if left else ""))
 
 
-def _rebuild(stages, set_name: str, nodes, node: str, donor: Optional[str]) -> str:
+def _rebuild(stages, set_name: str, spec: dict, nodes, node: str, donor: Optional[str]) -> str:
     """Wipes a replica's data, seeds it from ``donor`` - an online replica,
     else the writer - and points it at the writer."""
     names = [n["name"] for n in nodes.members(set_name)]
@@ -599,9 +593,9 @@ def _rebuild(stages, set_name: str, nodes, node: str, donor: Optional[str]) -> s
         donor = online[0] if online else writer
     elif not _answered(readings[donor]):
         raise DbaError(f"The donor `{donor}` does not answer.")
-    repl = _repl_account(nodes, names, writer)
+    repl = _repl_account(nodes, names, writer, spec)
     access = nodes.access(node)
-    position = async_provision.seed(stages, nodes.access(donor), access)
+    position = async_provision.seed(stages, nodes.access(donor), access, tls=repl.ssl is not None)
     stages.run(f"Keep the replication account on {node}", lambda: async_topology.keep_secret(access, repl.password))
     stages.run(f"Point {node} at {writer}", lambda: async_topology.configure_replica(
         access, _host(nodes, writer), repl, gtid_slave_pos=position or None, reset_gtid_slave_pos=not position))
@@ -636,4 +630,4 @@ def remove_member(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
 def rebuild_member(stages, set_name: str, spec: dict, node: dict, nodes, donor: Optional[str]) -> None:
     """Wipes a replica's data and seeds it again from ``donor`` (an online
     replica, else the writer, without it)."""
-    _rebuild(stages, set_name, nodes, node["name"], donor)
+    _rebuild(stages, set_name, spec, nodes, node["name"], donor)
