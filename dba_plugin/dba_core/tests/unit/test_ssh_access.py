@@ -135,9 +135,11 @@ def test_a_failed_host_key_install_says_why(tmp_path):
     shell.refuse("dba", 54602)
     access = SshAccess(NODE, user="dba", open_session=shell, bootstrap_user="root", public_keys=["k"],
                        on_host_key_made=lambda key: None)
+    made = []
+    access._on_host_key_made = made.append
     with pytest.raises(DbaError, match="host key of `shop-test-db-1` could not be installed: read-only"):
         access.connect()
-    assert shell.sessions[0].closed
+    assert shell.sessions[0].closed and made == [], "a key the node may not serve is not kept"
 
 
 def test_host_keys_met_first_are_handed_to_the_caller(tmp_path):

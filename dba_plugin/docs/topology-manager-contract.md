@@ -721,8 +721,9 @@ class Transfer:         # poll, wait(timeout), cancel
   pair on this machine for each node it creates - in its cloud-init user
   data (`ssh_keys`, Hetzner and UpCloud), or in the bootstrap above - and
   keeps its public key in the file's `deployments.<target>.host_keys` by
-  node (and a copy in the record, `made_host_keys`, for calls by id)
-  before the node gets the private key, which is kept nowhere: not in a
+  node (and a copy in the record, `made_host_keys`, for calls by id) -
+  before the VM is created with it, or once the bootstrap installed it -
+  while the private key is kept nowhere: not in a
   file, record, answer, task message or log. The record keeps
   `host_keys` (keys met first) by node and `jump_host_keys` by
   `host:port` once first met, and a different key met for a host refuses

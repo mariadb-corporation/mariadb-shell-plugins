@@ -504,7 +504,8 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
 def _making_host_keys(provider, store, deployment: "_Deployment", deployment_id: str) -> None:
     """Has the provisioner of a deploy, from now on, make a host key pair
     for each node it creates; its public key goes into the file's entry and
-    the record (:func:`_keep_made_host_key`) before the node gets it. Only
+    the record (:func:`_keep_made_host_key`) - in cloud-init user data
+    before the node gets it, in a bootstrap once it installed it. Only
     under the lock - never while planning - and not on a local vendor."""
     login = provider.login
     if login is None or cat.is_local(deployment.vendor):
@@ -521,7 +522,7 @@ def _keep_made_host_key(store, deployment: "_Deployment", deployment_id: str, lo
                         public_key: str) -> None:
     """Keeps the public key of a host key pair made for a node - in the
     file's entry of the target, and a copy in the record for calls by id -
-    in place of any it had, before the node gets the private key."""
+    in place of any it had."""
     with _HOST_KEYS:
         login.host_keys[node] = host_keys_lib.fingerprint(public_key)
         current = store.get_record(deployment_id)

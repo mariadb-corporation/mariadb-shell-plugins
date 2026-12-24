@@ -267,8 +267,8 @@ class SshAccess(NodeAccess):
             on first contact - ``host`` None for the node, else the jump
             host as ``host:port`` - so that the caller keeps it.
         on_host_key_made: Called with the public key of a host key pair
-            the bootstrap made and installs on the node, before it does;
-            the caller keeps it. Without it the bootstrap leaves the node's
+            the bootstrap made and installed on the node, once it did; the
+            caller keeps it. Without it the bootstrap leaves the node's
             host keys alone.
         open_session: Opens a shell SSH session from its options;
             ``mysqlsh.open_ssh_session`` without one (tests give a fake).
@@ -405,12 +405,14 @@ class SshAccess(NodeAccess):
                 raise DbaError(f"The admin user {self.user} could not be created on `{self.name}`: "
                                f"{_text(answer['stderr'])}")
             if pair is not None:
-                self._on_host_key_made(pair.public)
                 answer = login.run(["sh", "-c", _HOST_KEY, "sh", pair.public],
                                    {"stdin": pair.private.encode(), "timeout": 120})
                 if answer["exitCode"] != 0:
                     raise DbaError(f"The host key of `{self.name}` could not be installed: "
                                    f"{_text(answer['stderr'])}")
+                # kept once the node has it: kept before, a failed install
+                # would leave a key the node never serves, refusing it for good
+                self._on_host_key_made(pair.public)
                 self.host_key = host_keys.fingerprint(pair.public)
         except DbaError:
             raise
