@@ -24,9 +24,8 @@ sections 4 and 7.1), so that neither hard-codes it.
 # cSpell:ignore mysqlsh MariaDB
 
 from dba_plugin.dba_core.lib import settings_fields as sf
-from dba_plugin.dba_core.lib.policy import CLASS_CHANGE, CLASS_OPERATE
 from dba_plugin.dba_core.lib.topology import catalogue as cat
-from dba_plugin.dba_core.lib.topology import edits
+from dba_plugin.dba_core.lib.topology import edits, needs
 from dba_plugin.dba_core.lib.topology.document import FORMAT
 
 # --- Actions -------------------------------------------------------------------
@@ -38,65 +37,64 @@ SCOPE_COMPONENT = "component"
 
 _EVERY_SCOPE = (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE, SCOPE_COMPONENT)
 
-# Each action: the scopes it applies to, its policy class, the set kinds it
-# applies to, and its options with what each means. ``deploy`` is of the class
-# change until its plan shows it creates or deletes billed objects; then it
-# is provision.
+# Each action: the scopes it applies to, the set kinds it applies to, and its
+# options with what each means. What it needs, its policy class and the
+# scopes this version carries it out for are its row in needs.NEEDS.
 ACTIONS = {
     "deploy": {
-        "scopes": (SCOPE_DEPLOYMENT,), "class": CLASS_CHANGE, "kinds": cat.KINDS,
+        "scopes": (SCOPE_DEPLOYMENT,), "kinds": cat.KINDS,
         "options": {"remove_nodes": "The node names to remove where a group's count went down."},
         "does": "Completes the plan: creates, changes and deletes what the file asks for.",
     },
     "switchover": {
-        "scopes": (SCOPE_SET,), "class": CLASS_OPERATE, "kinds": cat.KINDS,
+        "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
         "options": {"to": "The node to move the writer to; the best candidate without it."},
         "does": "Moves the writer while all members are up.",
     },
     "failover": {
-        "scopes": (SCOPE_SET,), "class": CLASS_OPERATE, "kinds": (cat.KIND_ASYNC,),
+        "scopes": (SCOPE_SET,), "kinds": (cat.KIND_ASYNC,),
         "options": {"to": "The replica to promote; a forced choice needs `confirm`."},
         "does": "Promotes a replica when the primary is gone.",
     },
     "recover": {
-        "scopes": (SCOPE_SET,), "class": CLASS_OPERATE, "kinds": (cat.KIND_GALERA,),
+        "scopes": (SCOPE_SET,), "kinds": (cat.KIND_GALERA,),
         "options": {"from": "The node to bootstrap from, with `confirm`.",
                     "method": "auto, quorum or full."},
         "does": "Restores a set without quorum, or after a full stop.",
     },
     "start": {
-        "scopes": _EVERY_SCOPE, "class": CLASS_OPERATE, "kinds": cat.KINDS, "options": {},
+        "scopes": _EVERY_SCOPE, "kinds": cat.KINDS, "options": {},
         "does": "Starts in the right order.",
     },
     "stop": {
-        "scopes": _EVERY_SCOPE, "class": CLASS_OPERATE, "kinds": cat.KINDS, "options": {},
+        "scopes": _EVERY_SCOPE, "kinds": cat.KINDS, "options": {},
         "does": "Stops in the right order; the writer alone only after a switchover.",
     },
     "restart": {
-        "scopes": _EVERY_SCOPE, "class": CLASS_OPERATE, "kinds": cat.KINDS, "options": {},
+        "scopes": _EVERY_SCOPE, "kinds": cat.KINDS, "options": {},
         "does": "Restarts rolling: readers first, then a switchover, then the old writer.",
     },
     "kill": {
-        "scopes": (SCOPE_NODE, SCOPE_COMPONENT), "class": CLASS_OPERATE, "kinds": cat.KINDS, "options": {},
+        "scopes": (SCOPE_NODE, SCOPE_COMPONENT), "kinds": cat.KINDS, "options": {},
         "does": "Ends a node or component without a clean shutdown, to simulate a failure.",
     },
     "rebuild": {
-        "scopes": (SCOPE_NODE,), "class": CLASS_CHANGE, "kinds": cat.KINDS,
+        "scopes": (SCOPE_NODE,), "kinds": cat.KINDS,
         "options": {"donor": "The node to seed from."},
         "does": "Wipes a database node's data and seeds it again.",
     },
     "upgrade": {
-        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET), "class": CLASS_CHANGE, "kinds": cat.KINDS,
+        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET), "kinds": cat.KINDS,
         "options": {"version": "The version to upgrade to; the newest of the set's series without it."},
         "does": "Upgrades rolling, to a newer version from the set's package source.",
     },
     "backup": {
-        "scopes": (SCOPE_SET,), "class": CLASS_OPERATE, "kinds": cat.KINDS,
+        "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
         "options": {"bucket": "The S3 bucket.", "endpoint": "The S3 endpoint.", "prefix": "The key prefix."},
         "does": "Dumps the set from a reader to an S3 endpoint.",
     },
     "set_collection": {
-        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE), "class": CLASS_OPERATE, "kinds": cat.KINDS,
+        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE), "kinds": cat.KINDS,
         "options": {"interval": "Seconds between collections.", "duration": "Seconds until the design's value applies again.",
                     "collectors": "The collectors to run meanwhile."},
         "does": "Changes the agents' collection for a time.",
@@ -106,24 +104,17 @@ ACTIONS = {
 # An option every action takes: taking over a lock someone else holds.
 COMMON_OPTIONS = {"break_lock": "Take over the deployment's lock from whoever holds it."}
 
-# The actions this version can carry out. Each phase adds what it delivers;
-# until then an action is refused as not offered, with the same message a
-# target that cannot do it gives.
-AVAILABLE_ACTIONS = frozenset()
-# The actions the provisioner does without the engine, on a target whose
-# nodes it creates: deploy creates, changes and deletes the vendor objects.
-PROVISIONER_ACTIONS = frozenset({"deploy"})
 
 
-def offered_actions(kind=None, vendor=None) -> list:
-    """The actions this version offers on a set of a kind, on a target of a
-    vendor; every one it offers where neither is given."""
-    if cat.is_managed(vendor):
-        return []
+def offered_actions(kind=None, vendor=None, capabilities=None, file=None) -> list:
+    """The actions offered on a set of a kind, on a target of a vendor
+    whose provisioner has ``capabilities`` (:data:`needs.NEEDS`); with
+    ``file`` False not those that work only from the project file. What is
+    not given is not judged: without any, every action this version
+    carries out somewhere."""
     return [name for name, action in ACTIONS.items()
-            if (name in AVAILABLE_ACTIONS
-                or (name in PROVISIONER_ACTIONS and (vendor is None or cat.can_provision(vendor))))
-            and (kind is None or kind in action["kinds"])]
+            if (kind is None or kind in action["kinds"]) and (file is not False or not needs.need(name).file)
+            and needs.refusal(name, vendor=vendor, kind=kind, capabilities=capabilities) is None]
 
 
 # --- The options answer --------------------------------------------------------
@@ -191,11 +182,12 @@ def options(download_key: bool = False, versions=None) -> dict:
         "actions": {
             name: {
                 "scopes": list(action["scopes"]),
-                "class": action["class"],
+                "class": needs.need(name).policy,
                 "kinds": list(action["kinds"]),
                 "options": {**action["options"], **COMMON_OPTIONS},
                 "does": action["does"],
-                "available": name in AVAILABLE_ACTIONS or name in PROVISIONER_ACTIONS,
+                "available": needs.refusal(name) is None,
+                "available_scopes": list(needs.need(name).scopes),
             }
             for name, action in ACTIONS.items()
         },

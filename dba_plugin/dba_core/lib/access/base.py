@@ -211,6 +211,11 @@ class NodeAccess:
     def service(self, component: str, action: str) -> str:
         """Starts, stops, restarts or kills a component's service, or reads its state.
 
+        ``kill`` ends the service at once, without a clean shutdown
+        (SIGKILL: on containers the engine's kill, on VMs ``systemctl kill
+        -s KILL``), and its service manager does not start it again: it
+        simulates a failure until a ``start``.
+
         Returns:
             For ``status`` a component state of :data:`COMPONENT_STATES`;
             otherwise what the service manager said.

@@ -639,7 +639,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
                 sets, members, nodes and components; plan: what deploy would
                 create, change and delete; resources: everything at the
                 vendor carrying its label; history: the operations run;
-                logs: a component's log.
+                logs: the last lines of a component's log.
             component: logs: the component instance id, such as
                 shop-test-db-1/mariadb.
             lines: logs: how many lines, 200 by default.
@@ -671,12 +671,16 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
     ) -> dict:
         """Starts an action on a deployment, one of its database sets, a node or a component, as a background task.
 
-        Actions: deploy (create, change and delete what the file asks for),
-        switchover, failover, recover, start, stop, restart, kill, rebuild,
-        upgrade, backup and set_collection. dba.get_topology with detail
-        options lists each with its scopes, options and whether this version
-        offers it yet; dba.get_deployment's status lists those a set offers.
-        One operation runs per deployment at a time.
+        Actions: deploy (create, change and delete what the file asks for;
+        remove_nodes names the nodes to remove where a count went down),
+        switchover, failover, recover, start, stop, restart, kill (ends a
+        node's or component's service without a clean shutdown, to simulate
+        a failure), rebuild (wipes a member's data and seeds it again; an
+        agent's is put to the user), upgrade, backup and set_collection.
+        dba.get_topology with detail options lists each with its scopes,
+        options and whether this version offers it yet; dba.get_deployment's
+        status lists those a set offers. One operation runs per deployment
+        at a time.
 
         Args:
             action: The action.
@@ -689,7 +693,8 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
             component: The component instance id, such as
                 shop-test-db-2/mariadb.
             options: The action's options, such as {"to": "shop-test-db-2"}.
-            confirm: For a forced choice: the name of the node chosen.
+            confirm: For a forced choice, and for rebuild: the name of the
+                node chosen.
 
         Returns:
             The task_id and status of the task. Follow it with task.get; its
