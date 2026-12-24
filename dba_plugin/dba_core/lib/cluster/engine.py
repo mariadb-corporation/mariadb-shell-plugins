@@ -33,9 +33,9 @@ VMs and the scripted access of the tests are the same to it.
   takes: each set's members and each component's state, read from the
   nodes.
 
-What a set of a kind needs is the kind's module (:data:`KINDS`): ``async``
-is :mod:`.async_set`. A set whose kind has none is left alone, and the plan
-says so.
+What a set of a kind needs is the kind's module (:func:`handler`): ``async``
+is :mod:`.async_set`, ``galera`` :mod:`.galera_set`. A set whose kind has
+none is left alone, and the plan says so.
 
 The writer is the one member with ``read_only`` off (analysis 4.3); the
 engine reads roles from the nodes, never from a record.
@@ -154,9 +154,9 @@ class Outcome:
 
 
 def _kinds():
-    from dba_plugin.dba_core.lib.cluster import async_set
+    from dba_plugin.dba_core.lib.cluster import async_set, galera_set
 
-    return {cat.KIND_ASYNC: async_set}
+    return {cat.KIND_ASYNC: async_set, cat.KIND_GALERA: galera_set}
 
 
 def handler(kind):
