@@ -25,6 +25,8 @@ cause and its fix; the plan reports them as ``blocked``.
 
 # cSpell:ignore mysqlsh MariaDB colima podman
 
+import socket
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -54,6 +56,34 @@ class Engine:
     platform: Optional[str]
     memory: Optional[int]
     problems: list = field(default_factory=list)
+
+
+_LOOPBACK = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def is_local(endpoint) -> bool:
+    """Whether an engine runs on this machine - over a Unix socket, a named
+    pipe or a loopback address - so that what it publishes on 127.0.0.1
+    meets this machine's own programs there."""
+    if endpoint.scheme in ("unix", "npipe"):
+        return True
+    host = urllib.parse.urlsplit(endpoint.url).hostname or ""
+    return host in _LOOPBACK
+
+
+def host_port_held(port: int) -> bool:
+    """Whether a program on this machine listens on, or holds, a port of
+    127.0.0.1: one that answers there, or one the port cannot be bound for."""
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            return True
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
 
 
 def _problem(message: str) -> dict:

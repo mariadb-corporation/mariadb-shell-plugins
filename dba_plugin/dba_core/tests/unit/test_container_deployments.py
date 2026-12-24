@@ -28,6 +28,7 @@ from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
+from dba_plugin.dba_core.tests.fake_server import serve
 from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended as ended
 from dba_plugin.vendor_container.vendor import ContainerEngine
 
@@ -119,6 +120,48 @@ def test_mariadb_is_published_from_3310_without_a_publish_setting(project):
     assert container_provider._host_ports(document, "local", nodes)[0] == {}
 
 
+def test_a_node_keeps_the_host_port_it_is_published_on(project):
+    document = doc_lib.load(project)
+    del document["targets"]["local"]["publish"]
+    nodes = [(f"shop-local-db-{i}", ["mariadb"]) for i in (1, 2, 3)]
+    # db-2 was shifted to 3312 while a program held 3311, db-3 to 3313
+    current = {"shop-local-db-2": {"3306": 3312}, "shop-local-db-3": {"3306": 3313}}
+    ports, _, not_applied = container_provider._host_ports(document, "local", nodes, None, current)
+    assert ports == {"shop-local-db-1": {"3306": 3310}, "shop-local-db-2": {"3306": 3312},
+                     "shop-local-db-3": {"3306": 3313}}
+    assert [e["name"] for e in not_applied] == ["shop-local-db-2/mariadb", "shop-local-db-3/mariadb"]
+    assert "stays on the host port 3312" in not_applied[0]["message"]
+
+
+def test_a_port_a_program_of_this_machine_holds_is_passed_over(engine, project, files):
+    engine.held_ports = {13306, 13308}
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["blocked"] == []
+    notes = [n["message"] for n in plan["not_applied"] if n["what"] == "publish"]
+    assert notes == ["The host port 13306 is held by a program on this machine: `mariadb` of shop-local-db-1 is "
+                     "published on 13307.",
+                     "The host port 13307 is taken by `mariadb` of shop-local-db-1: `mariadb` of shop-local-db-2 "
+                     "is published on 13309.",
+                     "The host port 13308 is held by a program on this machine: `mariadb` of shop-local-db-3 is "
+                     "published on 13310."]
+    deploy(project, files)
+    assert [c["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"]
+            for c in sorted(node_containers(engine).values(), key=lambda c: c["Name"])] == ["13307", "13309", "13310"]
+    # its own ports are the deployment's, not a program's: the next plan keeps them
+    engine.held_ports |= {13307, 13309, 13310}
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True
+
+
+def test_a_remote_engine_is_not_asked_about_this_machines_ports(project):
+    from dba_plugin.dba_core.lib.container import preflight
+    from dba_plugin.dba_core.lib.container.engine import Endpoint
+
+    assert preflight.is_local(Endpoint("unix:///var/run/docker.sock", "default"))
+    assert preflight.is_local(Endpoint("tcp://127.0.0.1:2375", "setting"))
+    assert not preflight.is_local(Endpoint("tcp://docker.example.com:2376", "setting"))
+
+
 def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project, files):
     document = doc_lib.load(project)
     document["design"]["groups"]["proxy"] = {"components": ["rest_daemon"], "count": 1}
@@ -191,7 +234,7 @@ def test_scaling_down_keeps_the_data_volume(engine, project, files):
     _count(project, 3)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
     assert [(c["op"], c["what"], c["name"]) for c in plan["changes"]] == [
-        ("delete", "container", "shop-local-db-4")]
+        ("delete", "container", "shop-local-db-4"), ("leave", "member", "shop-local-db-4/mariadb")]
     assert any(n["what"] == "volume" and n["name"] == "shop-local-db-4-data" for n in plan["not_applied"])
     deploy(project, files)
     assert sorted(node_containers(engine)) == NODES
@@ -225,6 +268,84 @@ def test_the_endpoint_of_the_target_opens_the_vendor_and_is_remembered(engine, p
     deploy(project, files)
     assert opened == [{"url": "unix:///fake/docker.sock"}]
     assert the_record(files)["endpoint"] == {"url": "unix:///fake/docker.sock"}
+
+
+# --- The engine on a container target ---------------------------------------------------
+
+
+@pytest.fixture
+def single(tmp_path):
+    """An async topology of one database node on the local engine."""
+    folder = tmp_path / "solo"
+    folder.mkdir()
+    path = str(folder / "solo.topology.json")
+    document = doc_lib.new_document("solo", "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    doc_lib.save(path, document)
+    return path
+
+
+SOLO = "solo-local-db-1"
+
+
+def test_the_plan_of_a_single_node_installs_its_server(engine, single, files):
+    plan = deployments.get_deployment(single, "local", detail="plan", store=files)
+    assert plan["changes"][-1] == {"op": "install", "what": "component", "name": f"{SOLO}/mariadb",
+                                   "billed": False, "set": "main", "reason": "A new member: deploy sets up its server."}
+    assert not any(n["what"] == "components" for n in plan["not_applied"]), "the engine sets up the components"
+
+
+def test_deploy_sets_up_a_single_node_and_its_status_is_ok(engine, single, files):
+    servers = serve(engine)
+    result = deploy(single, files)
+    assert result["state"] == "ok", result
+    assert result["summary"] == "`solo/local` has 1 node at Container engine; it is ok."
+    component = node_containers(engine)[f"{SOLO}-mariadb"]
+    assert component["State"]["Status"] == "running"
+    assert component["Config"]["Cmd"] == ["/opt/mariadb/bin/mariadbd"] and component["Config"]["User"] == "mysql"
+    assert component["HostConfig"]["NetworkMode"] == f"container:{node_containers(engine)[SOLO]['Id']}"
+    config = component["files"]["/etc/my.cnf"]["data"].decode()
+    assert "server_id=10" in config and "innodb_buffer_pool_size=64M" in config
+    assert "\nbind_address=0.0.0.0\n" in config, "a container node's namespace is its own"
+    assert servers[SOLO].initialized and servers[SOLO].variables["read_only"] == "0"
+
+    record = the_record(files)
+    assert record["server_ids"] == {"main": {SOLO: 10}} and record["sets"] == {"main": "async"}
+    [history] = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
+    assert [s["status"] for s in history["stages"]][:4] == ["succeeded"] * 4
+
+    status = deployments.get_deployment(deployment_id=record["deployment_id"], store=files)
+    assert status["state"] == "ok" and status["sets"]["main"]["writer"] == SOLO
+    assert status["sets"]["main"]["version"] == "11.8.10"
+    assert status["nodes"][0]["components"] == [{"id": f"{SOLO}/mariadb", "component": "mariadb",
+                                                 "state": "running"}]
+    plan = deployments.get_deployment(single, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True
+
+
+def test_deploying_a_single_node_again_completes_what_is_missing(engine, single, files):
+    servers = serve(engine)
+    deploy(single, files)
+    again = deploy(single, files)
+    assert {s["status"] for s in again["stages"]} == {"skipped"}
+
+    engine.by_name(f"{SOLO}-mariadb")["State"].update(Status="exited", ExitCode=137)
+    status = deployments.get_deployment(single, "local", store=files)
+    assert status["state"] == "down" and status["sets"]["main"]["members"][0]["state"] == "offline"
+    plan = deployments.get_deployment(single, "local", detail="plan", store=files)
+    assert [(c["op"], c["reason"]) for c in plan["changes"]] == [
+        ("configure", "Its server is failed: deploy starts it.")]
+    deploy(single, files)
+    assert deployments.get_deployment(single, "local", store=files)["state"] == "ok"
+    assert servers[SOLO].initialized
+
+
+def test_a_deleted_single_node_leaves_nothing_but_its_data_volume(engine, single, files):
+    serve(engine)
+    deploy(single, files)
+    snapshot = ended(deployments.delete_deployment(single, "local", confirm="solo/local", store=files))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 1
 
 
 def test_node_access_to_a_container_node(engine, project, files):

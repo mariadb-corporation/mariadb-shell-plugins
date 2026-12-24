@@ -49,7 +49,7 @@ the plan's ``blocked``. The deployment lock stays in the store
 from dba_plugin.dba_core.lib import object_types as types, provider as provider_lib
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.container import images, layout, preflight
-from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
+from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 
@@ -70,13 +70,18 @@ class ContainerChange(provider_lib.Change):
         return answer
 
 
-def _host_ports(document: dict, target: str, nodes: list) -> tuple:
+def _host_ports(document: dict, target: str, nodes: list, held=None, current=None) -> tuple:
     """The host ports the target's ``publish`` maps to the nodes, and what
     it asks for that cannot be published yet.
 
     The nodes hosting a component get its port one after the other: the
     first ``publish.<component>``, the next one more, and so on; a target
-    naming no ``publish`` gets :data:`catalogue.DEFAULT_PUBLISH`.
+    naming no ``publish`` gets :data:`catalogue.DEFAULT_PUBLISH`. A port
+    ``held(port)`` says a program of this machine holds is passed over for
+    the next free one, and the plan says so. A node keeps the port its
+    container publishes already (``current``, ``{node: {container port:
+    host port}}``) where that is still free to it, so that a port given up
+    later does not move it - and restart its server.
 
     Returns:
         tuple: ``{node: {container port: host port}}``, ``{host port: what}``
@@ -91,9 +96,27 @@ def _host_ports(document: dict, target: str, nodes: list) -> tuple:
             not_applied.append({"what": "publish", "name": component, "message": (
                 f"`{component}` is not published: its port comes with the component.")})
             continue
+        candidate = port
         for offset, node in enumerate(hosting):
-            by_node.setdefault(node, {})[str(inner)] = port + offset
-            used[port + offset] = f"`{component}` of {node}"
+            wanted = port + offset
+            kept = as_dict(as_dict(current).get(node)).get(str(inner))
+            if is_int(kept) and kept >= port and kept not in used:
+                candidate = kept
+            else:
+                kept = None
+                candidate = max(candidate, wanted)
+                while candidate in used or (held is not None and held(candidate)):
+                    candidate += 1
+            if kept is not None and kept != wanted:
+                not_applied.append({"what": "publish", "name": f"{node}/{component}", "message": (
+                    f"`{component}` of {node} stays on the host port {kept}, where it was published before.")})
+            elif candidate != wanted:
+                why = (f"is taken by {used[wanted]}" if wanted in used else "is held by a program on this machine")
+                not_applied.append({"what": "publish", "name": f"{node}/{component}", "message": (
+                    f"The host port {wanted} {why}: `{component}` of {node} is published on {candidate}.")})
+            by_node.setdefault(node, {})[str(inner)] = candidate
+            used[candidate] = f"`{component}` of {node}"
+            candidate += 1
     return by_node, used, not_applied
 
 
@@ -112,9 +135,10 @@ class ContainerProvider(provider_lib.NodeProvider):
         return self.vendor.engine
 
     def capabilities(self) -> frozenset:
-        """Data volumes that outlive a node's containers; no firewall, no
-        spreading across hosts and no SSH keys on one machine's engine."""
-        return frozenset({provider_lib.CAP_VOLUMES})
+        """Data volumes that outlive a node's containers and node access over
+        the engine's API; no firewall, no spreading across hosts and no SSH
+        keys on one machine's engine."""
+        return frozenset({provider_lib.CAP_VOLUMES, provider_lib.CAP_NODE_ACCESS})
 
     # --- The plan -----------------------------------------------------------------------
 
@@ -145,7 +169,9 @@ class ContainerProvider(provider_lib.NodeProvider):
             raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
 
         nodes = self._wanted_nodes(document, target, node_containers, remove_nodes)
-        ports, used, not_applied = _host_ports(document, target, [(n["node"], n["components"]) for n in nodes])
+        current = {obj["name"]: (obj.get("properties") or {}).get("ports") or {} for obj in node_containers}
+        ports, used, not_applied = _host_ports(document, target, [(n["node"], n["components"]) for n in nodes],
+                                               self._held(containers), current)
         engine = preflight.check(
             self.engine, server_nodes=sum(1 for n in nodes if cat.MARIADB in n["components"]),
             other_nodes=sum(1 for n in nodes if cat.MARIADB not in n["components"]), ports=used,
@@ -167,6 +193,15 @@ class ContainerProvider(provider_lib.NodeProvider):
         wanted = self._wanted(document, target, prefix, nodes, ports, image)
         changes += self._diff_containers(wanted, existing, {n["node"] for n in nodes}, not_applied)
         return provider_lib.Plan(changes, not_applied, blocked)
+
+    def _held(self, containers: list):
+        """Whether a program of this machine holds a host port - asked only
+        of an engine on this machine, and never of a port the deployment's
+        own containers publish (the engine holds those for them)."""
+        if not preflight.is_local(self.engine.endpoint):
+            return None
+        own = {port for obj in containers for port in ((obj.get("properties") or {}).get("ports") or {}).values()}
+        return lambda port: port not in own and preflight.host_port_held(port)
 
     @staticmethod
     def _version(document: dict) -> str:

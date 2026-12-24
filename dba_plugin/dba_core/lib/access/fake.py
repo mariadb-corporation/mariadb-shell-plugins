@@ -42,6 +42,13 @@ of one node's calls is fixed, that across nodes running side by side is not.
 answer to say what the command prints and how it ends, or that it runs
 until cancelled; a :class:`Result` (or exit code, or stdout) for ``start``
 is a command that prints it and ends.
+:class:`FakeNodes` holds one per node, by name, and hands them out as a
+provisioner's ``access(node)`` does::
+
+    nodes = FakeNodes([fake_node("shop-local-db-1", group="db", index=1, set="main")])
+    nodes["shop-local-db-1"].expect("service", component="mariadb", action="status", answer="running")
+    ...                     # the code under test, given nodes.nodes and nodes.access
+    nodes.assert_done()
 """
 
 # cSpell:ignore MariaDB
@@ -57,7 +64,8 @@ from dba_plugin.dba_core.lib.access.base import CAPABILITIES, NodeAccess, Result
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.provider import Node
 
-METHODS = ("run", "run_offline", "put_file", "get_file", "service", "logs", "start", "put_local_file")
+METHODS = ("run", "run_offline", "put_file", "get_file", "service", "logs", "start", "put_local_file",
+           "define_service")
 
 
 class UnexpectedCall(AssertionError):
@@ -91,9 +99,26 @@ class Expected:
         return f"{self.method}({', '.join(f'{k}={v!r}' for k, v in self.match.items())})"
 
 
+def fake_node(name: str, *, group: Optional[str] = None, index: Optional[int] = None, set: Optional[str] = None,
+              components=None, private_address: Optional[str] = None, state: str = "ready") -> Node:
+    """A node as a provisioner's ``nodes()`` answers it.
+
+    Args:
+        name (str): Its name.
+        group (str): Its group.
+        index (int): Its index in the group.
+        set (str): Its database set.
+        components (list): What it hosts; ``mariadb`` where it has a set.
+        private_address (str): Its private address.
+        state (str): Its state at the vendor.
+    """
+    components = list(components if components is not None else (["mariadb"] if set else []))
+    return Node(name=name, id=name, group=group, index=index, set=set, components=components,
+                private_address=private_address, public_address=None, state=state, labels={})
+
+
 def _node(name: str) -> Node:
-    return Node(name=name, id=name, group=None, index=None, set=None, components=[], private_address=None,
-                public_address=None, state="ready", labels={})
+    return fake_node(name)
 
 
 class FakeAccess(NodeAccess):
@@ -129,8 +154,8 @@ class FakeAccess(NodeAccess):
                 bytes or str for ``get_file``; str for ``service`` and
                 ``logs``; a :class:`FakeCommand` or what ``run`` takes for
                 ``start``; a :class:`FakeTransfer` (a done one without)
-                for ``put_local_file``. Or a callable taking the call's
-                arguments.
+                for ``put_local_file``; a bool for ``define_service``. Or a
+                callable taking the call's arguments.
             raises (BaseException): Raised in place of an answer.
             **match: The arguments the call must have, each a value or a
                 predicate taking the value.
@@ -217,6 +242,9 @@ class FakeAccess(NodeAccess):
                                                  "owner": owner, "component": component, "exclusive": exclusive},
                               lambda answer: answer or FakeTransfer())
         return transfer._started(os.path.getsize(local_path), on_progress)
+
+    def _define_service(self, component, argv, *, user) -> bool:
+        return self._take("define_service", {"component": component, "argv": argv, "user": user}, bool)
 
 
 class FakeCommand(RunningCommand):
@@ -339,6 +367,45 @@ class FakeTransfer(Transfer):
         if self.state == "running":
             self.state = "cancelled"
         self._ended.set()
+
+
+class FakeNodes:
+    """A :class:`FakeAccess` per node, by the node's name.
+
+    Args:
+        nodes (list): The nodes, as :func:`fake_node` makes them, or their names.
+
+    Attributes:
+        nodes (list): The nodes, as a provisioner's ``nodes()`` answers them.
+    """
+
+    def __init__(self, nodes):
+        self.nodes = [node if isinstance(node, dict) else fake_node(node) for node in nodes]
+        self._by_name = {node["name"]: FakeAccess(node) for node in self.nodes}
+
+    def __getitem__(self, name: str) -> FakeAccess:
+        return self._by_name[name]
+
+    def access(self, node: dict) -> FakeAccess:
+        """The node's access, as a provisioner's ``access(node)`` answers it."""
+        return self._by_name[node["name"]]
+
+    def stub(self, method: str, **kwargs) -> "FakeNodes":
+        """A standing answer on every node (:meth:`FakeAccess.stub`)."""
+        for access in self._by_name.values():
+            access.stub(method, **kwargs)
+        return self
+
+    def assert_done(self) -> None:
+        """Fails unless every node's scripted calls were made and no other."""
+        problems = []
+        for name, access in self._by_name.items():
+            try:
+                access.assert_done()
+            except AssertionError as e:
+                problems.append(f"{name}: {e}")
+        if problems:
+            raise AssertionError("; ".join(problems))
 
 
 def _expected(method: str, match: dict, answer, raises) -> Expected:

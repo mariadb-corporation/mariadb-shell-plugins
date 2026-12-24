@@ -1,0 +1,359 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""A MariaDB server as the engine's SQL meets it, for the engine's tests.
+
+:class:`FakeServer` answers what :mod:`...lib.cluster.node_sql` sends the
+``mariadb`` client on a node, as the client would: ``SELECT`` of global
+variables and constants, ``SET GLOBAL``, ``SHOW REPLICA STATUS``, in the
+client's ``--xml`` form; a statement it does not know is a syntax error,
+and a server that is down answers as the client does without one. It
+plugs into a :class:`FakeAccess` (:meth:`FakeServer.expect_on`,
+:meth:`FakeServer.stub_on`) and into the fake container engine
+(:func:`serve`), where it also stands for the data directory a node's
+``mariadb-install-db`` initializes.
+
+Servers that :func:`serve` gives the nodes also replicate from each other,
+in one GTID domain: ``CHANGE MASTER``, ``START``/``STOP``/``RESET
+REPLICA``, the replication account, and a replica that copies its
+primary's position whenever it is asked - so an engine's bootstrap,
+switchover, failover and seed can run against them.
+"""
+
+# cSpell:ignore MariaDB mariadbd gtid xsi
+
+import re
+
+from dba_plugin.dba_core.lib.access.base import Result
+from dba_plugin.dba_core.lib.cluster import node_sql, server as server_lib
+
+_SELECTED = re.compile(r"(@@global\.(\w+)|\d+)\s+AS\s+`?(\w+)`?", re.IGNORECASE)
+_SET_GLOBAL = re.compile(r"SET GLOBAL (\w+) = '?([^']*)'?$", re.IGNORECASE)
+_OPTION = re.compile(r"MASTER_(\w+) = ('(?:[^'\\]|\\.)*'|\w+)")
+_ACCOUNT = re.compile(r"(CREATE USER IF NOT EXISTS|ALTER USER) '([^']*)'@'([^']*)'.*?PASSWORD\('((?:[^'\\]|\\.)*)'\)",
+                      re.IGNORECASE)
+_HASH_OF = re.compile(r"FROM mysql\.global_priv WHERE User = '([^']*)' AND Host = '([^']*)'")
+_GTID_WAIT = re.compile(r"MASTER_GTID_WAIT\('([^']*)'")
+_BINLOG_GTID_POS = re.compile(r"BINLOG_GTID_POS\(")
+NO_SERVER = b"ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)\n"
+
+
+def xml(statement: str, rows) -> str:
+    body = "".join("\n  <row>\n" + "".join(
+        f'\t<field name="{k}" xsi:nil="true" />\n' if v is None else f'\t<field name="{k}">{v}</field>\n'
+        for k, v in row.items()) + "  </row>\n" for row in rows)
+    return (f'<?xml version="1.0"?>\n\n<resultset statement="{statement}" '
+            f'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">{body}</resultset>\n')
+
+
+class FakeServer:
+    """One server.
+
+    Args:
+        version (str): What ``@@version`` answers.
+        **variables: Global variables to set, by name.
+
+    Attributes:
+        up (bool): Whether it answers.
+        variables (dict): Its global variables, as text.
+        replica (dict): Its ``SHOW REPLICA STATUS`` row; None where it
+            replicates from no one.
+        statements (list): Every statement it was sent.
+        initialized (bool): Whether its data directory has system tables.
+        data (list): The entries of its data directory, two levels deep.
+    """
+
+    def __init__(self, version: str = "11.8.10-MariaDB", **variables):
+        self.up = True
+        self.initialized = False
+        self.data = []
+        self.replica = None
+        self.master = None          # the CHANGE MASTER options, by lower-case name
+        self.replicating = False
+        self.io_pos = ""            # what the replica last received
+        self.users = {}             # (user, host) -> password hash
+        self.binlog_start = ""      # BINLOG_GTID_POS of the first binary log
+        self.resolve = lambda host: None   # a primary's address -> its FakeServer, while it answers
+        self.statements = []
+        self.variables = {"version": version, "read_only": "0", "server_id": "1", "gtid_domain_id": "0",
+                          "gtid_strict_mode": "1", "gtid_current_pos": "", "gtid_binlog_pos": "",
+                          "gtid_binlog_state": "", "gtid_slave_pos": "", "rpl_semi_sync_master_enabled": "0"}
+        self.variables.update({k: str(v) for k, v in variables.items()})
+
+    def run(self, stdin: bytes) -> tuple:
+        """The client's exit code, stdout and stderr for what it read."""
+        if not self.up:
+            return 1, b"", NO_SERVER
+        out = []
+        statements = [s for s in stdin.decode("utf-8").split(";\n") if s.strip()]
+        for line, statement in enumerate(statements, 1):
+            self.statements.append(statement)
+            answer = self._answer(statement)
+            if answer is False:
+                return 1, "".join(out).encode(), (
+                    f"ERROR 1064 (42000) at line {line}: You have an error in your SQL syntax\n").encode()
+            if answer is not None:
+                out.append(answer)
+        return 0, "".join(out).encode(), b""
+
+    def _answer(self, statement: str):
+        text = statement.strip()
+        upper = text.upper()
+        if upper.startswith("SET SESSION SQL_MODE"):
+            return None
+        found = _SET_GLOBAL.match(text)
+        if found:
+            name, value = found.group(1).lower(), found.group(2)
+            self.variables[name] = {"ON": "1", "OFF": "0"}.get(value.upper(), value)
+            if name == "gtid_binlog_state":   # a new binary log starting from it
+                self.variables["gtid_binlog_pos"] = self.binlog_start = value
+            return None
+        if upper == "RESET MASTER":
+            self.variables.update(gtid_binlog_pos="", gtid_binlog_state="")
+            self.binlog_start = ""
+            return None
+        if upper == "SHOW REPLICA STATUS":
+            self.sync()
+            row = self.replica if self.replica is not None else self.replica_row()
+            return xml(text, [row] if row else [])
+        replication = self._replication(text, upper)
+        if replication is not None:
+            return replication
+        if upper.startswith("SELECT ") and "GTID" in upper and "@@GLOBAL" in upper:
+            self.sync()
+        if upper.startswith("SELECT "):
+            row = {}
+            for whole, variable, alias in _SELECTED.findall(text):
+                row[alias] = self.variables.get(variable.lower()) if variable else whole
+            return xml(text, [row]) if row else False
+        return False
+
+    # --- replication ---------------------------------------------------------------
+
+    @staticmethod
+    def seq(position: str) -> int:
+        """The sequence number of a domain-0 position; 0 for none."""
+        return int(position.rsplit("-", 1)[1]) if position else 0
+
+    def write(self) -> None:
+        """A transaction of its own: logged under its server id."""
+        position = f"0-{self.variables['server_id']}-{max(self.seq(self.variables['gtid_current_pos']), self.seq(self.variables['gtid_binlog_pos'])) + 1}"
+        self.variables.update(gtid_binlog_pos=position, gtid_current_pos=position, gtid_binlog_state=position)
+
+    def _primary(self):
+        """The primary it replicates from and why it cannot: (server, errno)."""
+        primary = self.resolve(self.master["host"])
+        if primary is None:
+            return None, 2003
+        if primary.users.get((self.master["user"], "%")) != node_sql.native_password_hash(self.master["password"]):
+            return primary, 1045
+        if self.seq(self.variables["gtid_current_pos"]) > self.seq(primary.variables["gtid_binlog_pos"]):
+            return primary, 1236
+        return primary, 0
+
+    def sync(self) -> None:
+        """A replica applies what its primary logged since it last looked."""
+        if self.master is None or not self.replicating:
+            return
+        primary, errno = self._primary()
+        if errno == 0:
+            self.io_pos = primary.variables["gtid_binlog_pos"]
+        if errno == 0 and self.seq(primary.variables["gtid_binlog_pos"]) > self.seq(self.variables["gtid_current_pos"]):
+            position = primary.variables["gtid_binlog_pos"]
+            self.variables.update(gtid_current_pos=position, gtid_slave_pos=position, gtid_binlog_pos=position,
+                                  gtid_binlog_state=position)
+            self.users.update(primary.users)
+
+    def replica_row(self):
+        if self.master is None:
+            return None
+        primary, errno = self._primary() if self.replicating else (None, 0)
+        io = "No" if not self.replicating or errno == 1236 else "Connecting" if errno else "Yes"
+        errors = {2003: "error connecting to master", 1045: "Access denied for user",
+                  1236: "Got fatal error 1236 from master when reading data from binary log"}
+        return {"Slave_IO_Running": io, "Slave_SQL_Running": "Yes" if self.replicating else "No",
+                "Last_IO_Errno": str(errno), "Last_IO_Error": errors.get(errno, ""), "Last_SQL_Errno": "0",
+                "Last_SQL_Error": "", "Seconds_Behind_Master": "0" if io == "Yes" else None,
+                "Master_Host": self.master["host"], "Master_Port": self.master.get("port", "3306"),
+                "Master_User": self.master["user"], "Using_Gtid": self.master.get("use_gtid", "Current_Pos"),
+                "Gtid_IO_Pos": self.io_pos or self.variables["gtid_current_pos"],
+                "Slave_SQL_Running_State": "Slave has read all relay log"}
+
+    def boot(self, config: str) -> None:
+        """What a (re)started server takes from its option file."""
+        found = re.search(r"^server_id=(\d+)$", config, re.MULTILINE)
+        if found:
+            self.variables["server_id"] = found.group(1)
+        self.variables["read_only"] = "1" if "\nread_only=ON\n" in config else "0"
+        self.variables["rpl_semi_sync_master_enabled"] = "0" if "rpl_semi_sync_master_enabled=OFF" in config else (
+            "1" if "rpl_semi_sync_master_enabled=ON" in config else "0")
+        self.replicating = self.master is not None
+
+    def _replication(self, text: str, upper: str):
+        if upper in ("STOP REPLICA", "STOP ALL REPLICAS"):
+            self.sync()
+            self.replicating = False
+            return ""
+        if upper == "START REPLICA":
+            if self.master is None:
+                return False
+            self.replicating = True
+            return ""
+        if upper == "RESET REPLICA ALL":
+            self.master, self.replicating = None, False
+            return ""
+        if upper.startswith("CHANGE MASTER"):
+            options = {k.lower(): v.strip("'") for k, v in _OPTION.findall(text)}
+            if options.pop("demote_to_slave", None) == "1":
+                if self.seq(self.variables["gtid_binlog_pos"]) > self.seq(self.variables["gtid_slave_pos"]):
+                    self.variables["gtid_slave_pos"] = self.variables["gtid_binlog_pos"]
+            options["use_gtid"] = {"slave_pos": "Slave_Pos", "current_pos": "Current_Pos"}.get(
+                options.get("use_gtid"), "Current_Pos")
+            self.master = options
+            return ""
+        found = _ACCOUNT.match(text)
+        if found:
+            key = (found.group(2), found.group(3))
+            if found.group(1).upper().startswith("ALTER") or key not in self.users:
+                self.users[key] = node_sql.native_password_hash(found.group(4).replace("\\'", "'"))
+            self.write()
+            return ""
+        if upper.startswith("GRANT "):
+            self.write()
+            return ""
+        found = _HASH_OF.search(text)
+        if found:
+            hashed = self.users.get((found.group(1), found.group(2)))
+            return xml(text, [{"hash": hashed}] if hashed else [])
+        if upper == "SHOW BINARY LOGS":
+            return xml(text, [{"Log_name": "mariadb-bin.000001", "File_size": "330"}])
+        if _BINLOG_GTID_POS.search(text):
+            return xml(text, [{"position": self.binlog_start}])
+        found = _GTID_WAIT.search(text)
+        if found:
+            self.sync()
+            done = self.seq(self.variables["gtid_current_pos"]) >= self.seq(found.group(1))
+            return xml(text, [{"waited": "0" if done else "-1"}])
+        return None
+
+    def answer(self, call: dict) -> Result:
+        """A :class:`FakeAccess` answer: the client's run on this server."""
+        code, out, err = self.run(call.get("stdin") or b"")
+        return Result(code, out, err)
+
+    def stub_on(self, access) -> "FakeServer":
+        """Answers every client call on the node's access from now on."""
+        access.stub("run", argv=node_sql.LOCAL.argv(), component="mariadb", as_root=True, answer=self.answer)
+        return self
+
+
+# What mariadb-install-db leaves in a data directory, as find lists it.
+INSTALLED = ("aria_log.00000001", "aria_log_control", "ibdata1", "ib_logfile0", "ib_buffer_pool", "mysql",
+             "mysql/db.MAD", "mysql/innodb_table_stats.ibd", "mysql/gtid_slave_pos.ibd", "performance_schema",
+             "sys", "sys/sys_config.ibd")
+
+
+def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
+    """Gives every node of the fake container engine a server: its client
+    calls in the ``mariadb`` component's container, its data directory
+    (``find``) and ``mariadb-install-db``, and a ``mariadb-backup`` seed
+    from another node's server; its marker is a file of the node's
+    container. The servers reach each other by their nodes' addresses.
+    Answers the servers by node name, made as the nodes are first asked."""
+    servers = {}
+    booted = {}
+    seeds = {}
+
+    def node_of(container) -> str:
+        name = container["Name"].lstrip("/").removesuffix("-mariadb")
+        return re.sub(r"-mariadb-offline-[0-9a-f]+$", "", name)
+
+    def component(name):
+        return docker.by_name(f"{name}-mariadb") if hasattr(docker, "by_name") else None
+
+    def answering(name) -> bool:
+        details = component(name)
+        found = servers.get(name)
+        return bool(details and details["State"]["Status"] == "running" and found and found.initialized and found.up)
+
+    def resolve(host):
+        for details in docker.containers.values():
+            name = details["Name"].lstrip("/")
+            networks = (details.get("NetworkSettings") or {}).get("Networks") or {}
+            if any(n.get("IPAddress") == host for n in networks.values()) and answering(name):
+                return servers[name]
+        return None
+
+    def of(container) -> FakeServer:
+        name = node_of(container)
+        if name not in servers:
+            servers[name] = FakeServer(version)
+            servers[name].resolve = resolve
+        return servers[name]
+
+    def data_files(container) -> dict:
+        return docker.by_name(node_of(container))["files"]
+
+    def commands(container, argv, stdin, user):
+        found = of(container)
+        if argv[:1] == ["timeout"]:   # a bounded pipeline: what it runs
+            argv = argv[argv.index("bash"):]
+        if argv[:1] == ["mariadb"]:
+            if container["State"]["Status"] != "running" or not found.initialized:
+                return 1, b"", NO_SERVER
+            starts = container["State"].get("Starts", 0)
+            if booted.get(node_of(container)) != starts:
+                booted[node_of(container)] = starts
+                found.boot((container["files"].get(server_lib.CONFIG_FILE) or {}).get("data", b"").decode())
+            return found.run(stdin or b"")
+        if argv[:2] == ["find", server_lib.DATA_DIR] and "-printf" in argv:
+            return 0, "".join(f"{entry}\n" for entry in found.data).encode(), b""
+        if argv[:2] == ["find", server_lib.DATA_DIR] and "-delete" in argv:
+            found.data, found.initialized = [], False
+            files = data_files(container)
+            for path in [p for p in files if p.startswith(server_lib.DATA_DIR + "/")]:
+                del files[path]
+            return 0, b"", b""
+        if argv[:1] == [server_lib.INSTALL_DB]:
+            found.initialized = True
+            found.data = list(INSTALLED)
+            return 0, b"Installing MariaDB/MySQL system tables\n", b""
+        if argv[:2] == ["chown", "-R"]:
+            return 0, b"", b""
+        if argv[:3] == ["bash", "-o", "pipefail"]:
+            script = argv[-1]
+            if "--backup" in script:   # the donor sends to the address it names
+                address = re.search(r"TCP:([0-9.]+):", script).group(1)
+                seeds[address] = found
+                return 0, b"", b""
+            return 0, b"", b""         # the member receives
+        if argv[:1] == [f"{server_lib.SERVER_HOME}/bin/mariadb-backup"] and "--prepare" in argv:
+            networks = (docker.by_name(node_of(container)).get("NetworkSettings") or {}).get("Networks") or {}
+            donor = next((seeds.pop(n["IPAddress"]) for n in networks.values() if n.get("IPAddress") in seeds), None)
+            if donor is None:
+                return 1, b"", b"mariadb-backup: no backup in /var/lib/mysql\n"
+            found.initialized, found.data = True, list(INSTALLED)
+            found.users = dict(donor.users)
+            position = donor.variables["gtid_binlog_pos"]
+            found.variables.update(gtid_current_pos=position, gtid_slave_pos=position, gtid_binlog_pos="",
+                                   gtid_binlog_state="")
+            found.master, found.replicating = None, False
+            data_files(container)[f"{server_lib.DATA_DIR}/mariadb_backup_binlog_info"] = {
+                "data": f"mariadb-bin.000001\t330\t{position}\n".encode(), "mode": 0o640, "uid": 0, "gid": 0}
+            return 0, b"completed OK!\n", b""
+        return None
+
+    docker.commands = commands
+    return servers

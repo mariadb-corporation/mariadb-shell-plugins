@@ -150,6 +150,7 @@ class FakeDocker:
         self.refuse_start = set()
         self.processes = {}
         self.archive_gate = None
+        self.held_ports = set()
         self._ids = itertools.count(1)
         self._pids = itertools.count(100)
 
@@ -369,7 +370,7 @@ class FakeDocker:
                 return self._error(500, "driver failed programming external connectivity: port is already allocated")
             if state["Status"] == "running":
                 return self._json(None, 304)
-            state.update(Status="running", Running=True, ExitCode=0)
+            state.update(Status="running", Running=True, ExitCode=0, Starts=state.get("Starts", 0) + 1)
         elif action == "stop":
             if state["Status"] != "running":
                 return self._json(None, 304)
@@ -379,7 +380,7 @@ class FakeDocker:
                 return self._error(409, f"Container {name} is not running")
             state.update(Status="exited", Running=False, ExitCode=137)
         else:
-            state.update(Status="running", Running=True, ExitCode=0)
+            state.update(Status="running", Running=True, ExitCode=0, Starts=state.get("Starts", 0) + 1)
         import httpx2
 
         return httpx2.Response(204)
@@ -557,6 +558,8 @@ class FakeDocker:
         import httpx2
 
         details = self._container(name)
+        if details is None:
+            return self._error(404, f"No such container: {name}")
         found = details["files"].get(params["path"])
         if found is None:
             return self._error(404, f"Could not find the file {params['path']} in container {name}")
@@ -611,6 +614,11 @@ def docker(monkeypatch):
 
     fake = FakeDocker()
     monkeypatch.setattr(engine_lib, "_transport_factory", lambda endpoint: httpx2.MockTransport(fake.handle))
+    # no port of the machine running the tests is held for the fake engine;
+    # a test names those that are in held_ports
+    from dba_plugin.dba_core.lib.container import preflight
+
+    monkeypatch.setattr(preflight, "host_port_held", lambda port: port in fake.held_ports)
     monkeypatch.setenv("DOCKER_HOST", f"unix://{FAKE_SOCKET}")
     yield fake
 

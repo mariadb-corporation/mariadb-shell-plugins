@@ -73,7 +73,9 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     tolerates ``floor((votes - 1) / 2)`` failures; its summary counts a
     member as online only inside the primary view. Async: the set accepts
     writes while its writer is online, and tolerates one failure per replica
-    that passes the failover candidate check - ``failover_candidates``.
+    that passes the failover candidate check - ``failover_candidates``. A
+    set of one member is ``ok`` while it is online: it tolerates no
+    failure, as its design asks.
     """
     if kind not in cat.KINDS or not members or any(m["state"] == "unknown" for m in members):
         return "unknown", None, _NOT_READ
@@ -92,6 +94,9 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
         if up:
             return "no_quorum", 0, f"{up} of {_members(total)} are up, and none accepts writes."
         return "unavailable", 0, "No member is up."
+    if total == 1 and complete:
+        # a set designed with one member: nothing can take over, by design
+        return "ok", 0, "Its one member is online; the set has no other member to take over."
     if kind == cat.KIND_GALERA:
         tolerates = (len(votes) - 1) // 2
     elif is_int(failover_candidates):

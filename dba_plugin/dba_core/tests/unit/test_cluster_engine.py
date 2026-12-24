@@ -1,0 +1,361 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""Tests for the engine on scripted nodes: a set of one member set up stage
+by stage and again, its server ids, its plan and its status readings."""
+
+# cSpell:ignore MariaDB mariadbd
+
+import pytest
+
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
+from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+from dba_plugin.dba_core.lib.cluster import async_set, engine, server
+from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.topology import status
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
+from dba_plugin.dba_core.tests.fake_server import FakeServer
+
+NODE = "shop-local-db-1"
+SPEC = {"kind": "async", "version": "11.8", "tls": "off", "options": {"innodb_buffer_pool_size": "64M"}}
+SETS = {"main": SPEC}
+CONFIG = "/etc/my.cnf"
+
+
+def one_node(**kwargs) -> FakeNodes:
+    return FakeNodes([fake_node(NODE, group="db", index=1, set="main", private_address="10.89.0.2", **kwargs)])
+
+
+def wanted(server_id: int = 10) -> str:
+    return async_set.member_config(SPEC, "10.89.0.2", server_id, 1)
+
+
+def no_file(access, times: int = 1) -> None:
+    for _ in range(times):
+        access.expect("get_file", path=CONFIG, component="mariadb", raises=DbaError(f"There is no file {CONFIG}."))
+
+
+# --- The configuration ---------------------------------------------------------------
+
+
+def test_a_members_option_file():
+    content = wanted()
+    assert content.startswith("# Written by the dba plugin's topology engine")
+    assert "[client-server]\nsocket=/run/mysqld/mysqld.sock\nport=3306\n" in content
+    for line in ("basedir=/opt/mariadb", "datadir=/var/lib/mysql", "bind_address=10.89.0.2", "log_bin",
+                 "log_basename=mariadb", "gtid_strict_mode", "server_id=10", "innodb_buffer_pool_size=64M"):
+        assert f"\n{line}\n" in content, line
+    assert "rpl_semi_sync" not in content and "read_only" not in content, "one member: no semi-sync, writable"
+    assert server.server_id_of(content) == 10
+
+
+def test_a_set_of_several_members_boots_read_only_with_semi_sync_after_sync():
+    content = async_set.member_config(SPEC, "10.89.0.2", 11, 3)
+    for line in ("read_only=ON", "rpl_semi_sync_master_enabled=OFF", "rpl_semi_sync_slave_enabled=ON",
+                 "rpl_semi_sync_master_wait_point=AFTER_SYNC", "server_id=11"):
+        assert f"\n{line}\n" in content, line
+
+
+@pytest.mark.parametrize("options, message", [
+    ({"bad name": 1}, "no server option name"), ({"init_connect": "a\nb"}, "line break")])
+def test_options_that_would_break_the_file_are_refused(options, message):
+    with pytest.raises(DbaError, match=message):
+        server.options_section(options)
+
+
+def test_boolean_options_are_on_and_off():
+    assert server.options_section({"b": False, "a": True}) == "[mariadb]\na=ON\nb=OFF\n"
+
+
+# --- Deploy --------------------------------------------------------------------------
+
+MARKED = ["test", "-e", server.INIT_MARKER]
+LISTED = ["find", server.DATA_DIR, "-mindepth", "1", "-maxdepth", "2", "-printf", "%P\\n"]
+WIPED = ["find", server.DATA_DIR, "-mindepth", "1", "-not", "-name", "lost+found", "-delete"]
+INSTALL = [server.INSTALL_DB, "--user=mysql", "--auth-root-authentication-method=socket", "--skip-test-db"]
+
+
+def expect_initialize(access, *, listed=b"", wiped=False):
+    """The calls that initialize a data directory without the marker."""
+    access.expect("run", argv=MARKED, component=None, answer=1)
+    access.expect("service", component="mariadb", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, component=None, as_root=True, answer=listed or Result(0))
+    if wiped:
+        access.expect("run", argv=["rm", "-f", server.INIT_MARKER], component=None, as_root=True, answer=0)
+        access.expect("run", argv=WIPED, component=None, as_root=True, answer=0)
+    access.expect("run_offline", component="mariadb", as_root=True, answer=0, argv=INSTALL)
+    access.expect("put_file", path=server.INIT_MARKER, component=None, owner="mysql")
+
+
+def test_a_single_member_is_set_up_stage_by_stage():
+    nodes = one_node()
+    access = nodes[NODE]
+    db = FakeServer(read_only=1).stub_on(access)
+    no_file(access)  # its server id: none yet
+    access.expect("define_service", component="mariadb", argv=[server.MARIADBD], user="mysql", answer=True)
+    no_file(access)
+    access.expect("put_file", path=CONFIG, component="mariadb", mode=0o644, data=wanted().encode())
+    expect_initialize(access)
+    access.expect("service", component="mariadb", action="status", answer="stopped")
+    access.expect("service", component="mariadb", action="start", answer="started")
+    remembered = []
+    outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access), remember=remembered.append)
+    nodes.assert_done()
+    assert outcome.server_ids == {"main": {NODE: 10}} and remembered == [{"main": {NODE: 10}}]
+    assert outcome.not_applied == []
+    assert [(s["name"], s["status"]) for s in outcome.stages] == [
+        (f"Define the server of {NODE}", "succeeded"), (f"Write the configuration of {NODE}", "succeeded"),
+        (f"Initialize the data directory of {NODE}", "succeeded"), (f"Start the server of {NODE}", "succeeded"),
+        (f"Wait until the server of {NODE} answers", "skipped"),
+        (f"Make {NODE} the writer of `main`", "succeeded")]
+    assert db.variables["read_only"] == "0"
+
+
+def test_deploying_again_finds_everything_done():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
+    access.expect("define_service", answer=False)
+    access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
+    access.expect("run", argv=MARKED, answer=0)
+    access.expect("service", action="status", answer="running")
+    outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert {s["status"] for s in outcome.stages} == {"skipped"}
+
+
+def test_a_new_configuration_restarts_a_running_server():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    old = wanted().replace("innodb_buffer_pool_size=64M", "innodb_buffer_pool_size=32M")
+    access.expect("get_file", path=CONFIG, answer=old)
+    access.expect("define_service", answer=False)
+    access.expect("get_file", path=CONFIG, answer=old)
+    access.expect("put_file", path=CONFIG, data=wanted().encode())
+    access.expect("run", argv=MARKED, answer=0)
+    access.expect("service", action="status", answer="running")
+    access.expect("service", action="restart", answer="restarted")
+    outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert f"Restart the server of {NODE} with its new configuration" in [s["name"] for s in outcome.stages]
+
+
+def test_a_server_id_a_member_holds_or_was_given_is_kept():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("get_file", path=CONFIG, answer=wanted(17))
+    assert async_set.server_ids([NODE], engine.Nodes(nodes.nodes, nodes.access), {NODE: 12}) == {NODE: 17}
+    access.expect("get_file", path=CONFIG, raises=NodeUnreachable("gone"))
+    assert async_set.server_ids([NODE], engine.Nodes(nodes.nodes, nodes.access), {NODE: 12}) == {NODE: 12}
+    nodes.assert_done()
+
+
+def test_the_ids_are_remembered_before_a_stage_fails():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("get_file", path=CONFIG, raises=NodeUnreachable("gone"))
+    access.expect("define_service", raises=NodeUnreachable("gone"))
+    remembered = []
+    with pytest.raises(NodeUnreachable):
+        engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access), remembered={"main": {NODE: 12}},
+                      remember=remembered.append)
+    assert remembered == [{"main": {NODE: 12}}]
+
+
+def test_a_server_that_fails_to_start_is_reported_with_its_log():
+    nodes = one_node()
+    access = nodes[NODE]
+    db = FakeServer().stub_on(access)
+    db.up = False
+    access.stub("service", component="mariadb", action="status", answer="failed")
+    access.stub("logs", component="mariadb", answer="[ERROR] mariadbd: Can't create/write to file\n")
+    with pytest.raises(DbaError, match=f"`{NODE}` is not ready: its server is failed. Its log ends: "
+                                       r"\[ERROR\] mariadbd: Can't create"):
+        server.wait_ready(access, FakeTask())
+
+
+def test_a_server_that_does_not_answer_in_time_is_reported():
+    nodes = one_node()
+    access = nodes[NODE]
+    db = FakeServer().stub_on(access)
+    db.up = False
+    access.stub("service", action="status", answer="running")
+    access.stub("logs", answer="")
+    task = FakeTask()
+    with pytest.raises(DbaError, match="did not answer within 3 seconds"):
+        server.wait_ready(access, task, seconds=3)
+    assert task.slept == 3
+
+
+def test_sets_this_version_does_not_set_up_are_left_alone():
+    nodes = FakeNodes([fake_node(f"shop-local-db-{i}", group="db", index=i, set="other") for i in (1, 2)])
+    outcome = engine.deploy(FakeTask(), {"main": SPEC, "other": {"kind": "galera"}},
+                            engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert [entry["message"].split(":")[0] for entry in outcome.not_applied] == [
+        "Sets of the kind `galera` are not configured by this version yet"]
+
+
+# --- The plan ------------------------------------------------------------------------
+
+
+def test_the_plan_of_a_new_member_installs_its_server():
+    nodes = FakeNodes([])
+    changes, not_applied = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [
+        {"name": NODE, "group": "db", "set": "main", "components": ["mariadb"]}])
+    assert changes == [{"op": "install", "what": "component", "name": f"{NODE}/mariadb", "billed": False,
+                        "set": "main", "reason": "A new member: deploy sets up its server."}]
+    assert not_applied == []
+
+
+@pytest.mark.parametrize("state, config, expected", [
+    ("running", wanted(), []),
+    ("stopped", wanted(), [("configure", "Its server is stopped: deploy starts it.")]),
+    ("running", wanted().replace("64M", "32M"), [("configure", "Its configuration differs from what the file "
+                                                               "asks for: deploy writes it and restarts the server.")]),
+    ("missing", None, [("install", "Its server is not set up yet.")]),
+])
+def test_the_plan_of_a_member_compares_its_server(state, config, expected):
+    nodes = one_node()
+    access = nodes[NODE]
+    access.stub("get_file", path=CONFIG, **({"answer": config} if config else {"raises": DbaError("no file")}))
+    access.expect("service", action="status", answer=state)
+    changes, _ = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])
+    nodes.assert_done()
+    assert [(c["op"], c["reason"]) for c in changes] == expected
+
+
+def test_the_plan_says_a_set_of_another_kind_is_not_set_up():
+    nodes = FakeNodes([])
+    _, not_applied = engine.plan({"main": {"kind": "galera"}}, engine.Nodes([], nodes.access), [])
+    assert not_applied == [engine.not_configured("main", "galera")]
+
+
+# --- Reading the status ----------------------------------------------------------------
+
+
+def test_a_running_single_member_reads_ok():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer(gtid_current_pos="0-10-5").stub_on(access)
+    access.expect("service", component="mariadb", action="status", answer="running")
+    readings = engine.read({"main": {"kind": "async"}}, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert readings["components"] == {f"{NODE}/mariadb": "running"}
+    reading = readings["sets"]["main"]
+    assert reading["kind"] == "async" and reading["version"] == "11.8.10" and reading["failover_candidates"] == 0
+    [member] = reading["members"]
+    assert (member["role"], member["state"], member["position"]) == ("writer", "online", "0-10-5")
+    built = status.build(deployment_id="dp-1", name="shop/local", vendor="container", vendor_name="Containers",
+                         deployed_revision="r", file_revision="r", read_at="now", operation=None,
+                         nodes=nodes.nodes, sets=SETS, readings=readings)
+    assert built["state"] == "ok" and built["sets"]["main"]["state"] == "ok"
+    assert built["sets"]["main"]["writer"] == NODE and built["sets"]["main"]["tolerates"] == 0
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"answer": "stopped"}, ("offline", "Its server is stopped.")),
+    ({"answer": "missing"}, ("offline", "Its server is not set up.")),
+    ({"raises": NodeUnreachable("gone")}, ("unknown", "Its server's state could not be read.")),
+])
+def test_a_member_whose_server_does_not_run_is_read_without_asking_it(answer, expected):
+    nodes = one_node()
+    nodes[NODE].expect("service", component="mariadb", action="status", **answer)
+    readings = engine.read({"main": {"kind": "async"}}, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    [member] = readings["sets"]["main"]["members"]
+    assert (member["state"], member["detail"]) == expected
+
+
+def test_a_member_whose_server_is_down_while_its_service_runs_is_offline():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access).up = False
+    access.expect("service", action="status", answer="running")
+    readings = engine.read({"main": {"kind": "async"}}, engine.Nodes(nodes.nodes, nodes.access))
+    assert readings["sets"]["main"]["members"][0]["state"] == "offline"
+
+
+def test_a_single_member_set_states():
+    online = [{"node": NODE, "role": "writer", "state": "online"}]
+    assert status.set_state("async", online, 0)[:2] == ("ok", 0)
+    assert status.set_state("async", [{"node": NODE, "role": "reader", "state": "offline"}], 0)[0] == "unavailable"
+    two = online + [{"node": "b", "role": "reader", "state": "online"}]
+    assert status.set_state("async", two, 0)[:2] == ("no_tolerance", 0)
+
+
+def test_tls_is_said_to_come_later():
+    nodes = FakeNodes([])
+    _, not_applied = engine.plan({"main": {**SPEC, "tls": "on"}}, engine.Nodes([], nodes.access), [
+        {"name": NODE, "group": "db", "set": "main", "components": ["mariadb"]}])
+    assert [(n["what"], n["name"]) for n in not_applied] == [("tls", "main")]
+    assert "asks for TLS `on`, which comes with a later version" in not_applied[0]["message"]
+
+
+# --- The data directory ------------------------------------------------------------------
+
+
+def test_an_unfinished_data_directory_is_wiped_and_initialized_again():
+    nodes = one_node()
+    access = nodes[NODE]
+    expect_initialize(access, wiped=True,
+                      listed=b"ibdata1\nib_logfile0\naria_log_control\nmysql\nmysql/db.MAD\n"
+                             b"mysql/gtid_slave_pos.ibd\nsys\nsys/sys_config.ibd\nmariadb.pid\nlost+found\n")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
+def test_an_unfinished_seed_is_wiped_and_initialized_again():
+    nodes = one_node()
+    access = nodes[NODE]
+    expect_initialize(access, wiped=True,
+                      listed=b"ibdata1\nmysql\nmysql/db.MAD\nshop\nshop/orders.ibd\nbackup-my.cnf\n"
+                             b"mariadb_backup_checkpoints\n")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
+@pytest.mark.parametrize("foreign", [b"shop\n", b"mysql\nmysql/orders.ibd\n", b"sys\nsys/t.ibd\n",
+                                     b"backup.xb\n"])
+def test_a_data_directory_with_other_data_and_no_marker_is_refused(foreign):
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, answer=1)
+    access.expect("service", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, answer=b"ibdata1\nmysql\n" + foreign)
+    with pytest.raises(DbaError, match="which no setup by the engine left"):
+        server.initialize(access)
+    nodes.assert_done()
+
+
+def test_a_running_server_without_the_marker_gets_it():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    access.expect("run", argv=MARKED, answer=1)
+    access.expect("service", action="status", answer="running")
+    access.expect("put_file", path=server.INIT_MARKER, owner="mysql")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
+def test_a_marked_data_directory_is_left_alone():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, answer=0)
+    assert server.initialize(access) is False
+    nodes.assert_done()

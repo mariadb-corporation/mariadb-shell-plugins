@@ -117,8 +117,10 @@ SET_MEMBERS = tuple(name for name, component in COMPONENTS.items() if component.
 # The kinds and components a deployment can be built with today. Each phase
 # adds what it delivers; validation warns about the others (not_available),
 # so that an editor shows them as coming and an agent does not plan with them.
-AVAILABLE_KINDS = frozenset()
-AVAILABLE_COMPONENTS = frozenset()
+# The engine sets up async sets on containers (a set of one member so far)
+# and their MariaDB servers.
+AVAILABLE_KINDS = frozenset({KIND_ASYNC})
+AVAILABLE_COMPONENTS = frozenset({MARIADB})
 
 # --- Targets -------------------------------------------------------------------
 
@@ -199,6 +201,7 @@ VENDORS = {
         "image": "debian:13-slim",
         "target_endpoint": True,
         "local": True,
+        "engine": True,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "debian-13"},
@@ -225,7 +228,7 @@ VENDORS = {
 # data), which sets.<set>.options must leave alone. Spelled with
 # underscores; a dash in a given option counts as one.
 ENGINE_OPTIONS = frozenset({
-    "bind_address", "binlog_format", "datadir", "default_storage_engine",
+    "basedir", "bind_address", "binlog_format", "datadir", "default_storage_engine",
     "gtid_domain_id", "gtid_strict_mode", "innodb_autoinc_lock_mode",
     "log_basename", "log_bin", "log_replica_updates", "log_slave_updates",
     "port", "read_only", "require_secure_transport", "server_id", "socket",
@@ -267,6 +270,12 @@ def can_provision(vendor) -> bool:
 def target_endpoint(vendor) -> bool:
     """Whether a target's ``endpoint`` setting is where its vendor is."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("target_endpoint"))
+
+
+def engine_runs(vendor) -> bool:
+    """Whether the engine reaches a target's nodes, so that it runs the
+    actions of sets on them: containers; VMs once SSH access exists."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("engine"))
 
 
 def is_local(vendor) -> bool:

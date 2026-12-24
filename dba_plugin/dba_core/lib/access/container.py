@@ -25,6 +25,12 @@ container a call works in, the node container without one.
 * ``run_offline`` runs a one-off container of the component's image on its
   volumes - the component's container must be stopped - as the operator's
   recovery job does: ``mariadbd --wsrep-recover`` on a stopped server's data.
+  It is given the component's configuration (:data:`layout.CONFIG_FILES`)
+  from the component's container, so it reads the options the component
+  runs with.
+* ``define_service`` creates the component's container from the node
+  container's image - joining its network namespace and its volumes - to
+  run the command as its main process; it is not started.
 * ``put_file`` copies the file into the container under a temporary name
   and moves it into place, or, ``exclusive``, hard-links it into place,
   which fails where a file is there (the node lock of section 10.2); a
@@ -53,8 +59,8 @@ import time
 from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.access.base import (
-    CAP_GET_FILE, CAP_LOGS, CAP_PUT_FILE, CAP_PUT_LOCAL_FILE, CAP_RUN_OFFLINE, CAP_SERVICE, CAP_START, FileExists,
-    FileMissing, NodeAccess, NodeTimeout, NodeUnreachable, Result, RunningCommand, Transfer)
+    CAP_DEFINE_SERVICE, CAP_GET_FILE, CAP_LOGS, CAP_PUT_FILE, CAP_PUT_LOCAL_FILE, CAP_RUN_OFFLINE, CAP_SERVICE,
+    CAP_START, FileExists, FileMissing, NodeAccess, NodeTimeout, NodeUnreachable, Result, RunningCommand, Transfer)
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.general import DbaError
 
@@ -109,7 +115,8 @@ class ContainerAccess(NodeAccess):
     """
 
     capabilities = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_START,
-                              CAP_PUT_LOCAL_FILE})
+                              CAP_PUT_LOCAL_FILE, CAP_DEFINE_SERVICE})
+    is_container = True
 
     def __init__(self, node: dict, engine, labels: Optional[dict] = None):
         super().__init__(node)
@@ -161,10 +168,13 @@ class ContainerAccess(NodeAccess):
         if component_state(details) == "running":
             raise DbaError(f"`{component}` runs on `{self.node['name']}`: stop it before a command runs on its "
                            "data.")
+        files = []
         if details is None:
             # no container of the component yet: the node container's
             # volumes, which nothing of the component uses while it runs
             container, details = self.container(), self._details(self.container())
+        else:
+            files = self._config_files(container)
         if details is None:
             raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
         body = {
@@ -180,10 +190,57 @@ class ContainerAccess(NodeAccess):
         started = time.monotonic()
         try:
             code, out, err = self.engine.run_once(name, {k: v for k, v in body.items() if v is not None},
-                                                  stdin=stdin, timeout=timeout)
+                                                  stdin=stdin, timeout=timeout, files=files)
         except engine_lib.EngineError as e:
             raise self._failed(e, name) from e
         return Result(code, out, err, time.monotonic() - started)
+
+    def _config_files(self, container: str) -> list:
+        """The component's configuration in its container, as ``(folder,
+        archive)`` pairs for a one-off container; those it lacks are left out."""
+        files = []
+        for path in layout.CONFIG_FILES:
+            try:
+                archive = self.engine.get_archive(container, path)
+            except engine_lib.EngineError as e:
+                raise self._failed(e, container) from e
+            if archive is not None:
+                files.append((posixpath.dirname(path), archive))
+        return files
+
+    def _define_service(self, component, argv, *, user) -> bool:
+        """The component's container: the node container's image, in its
+        network namespace and with its volumes, running ``argv`` as its main
+        process. One made otherwise - another command, user or image, or
+        joined to a node container that was replaced since - is removed and
+        made again."""
+        name, node_name = self.container(component), self.container()
+        node = self._details(node_name)
+        if node is None:
+            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
+        image = (node.get("Config") or {}).get("Image")
+        current = self._details(name)
+        if current is not None:
+            config = current.get("Config") or {}
+            joined = (current.get("HostConfig") or {}).get("NetworkMode")
+            if (config.get("Cmd") == argv and (config.get("User") or None) == user and config.get("Image") == image
+                    and joined in (f"container:{node['Id']}", f"container:{node_name}")):
+                return False
+            try:
+                self.engine.remove_container(name, force=True)
+            except engine_lib.EngineError as e:
+                raise self._failed(e, name) from e
+        body = {"Image": image, "Cmd": list(argv),
+                "Labels": {**self.labels, layout.LABEL_COMPONENT: component},
+                "HostConfig": {"NetworkMode": f"container:{node['Id']}", "VolumesFrom": [node_name], "Init": True,
+                               "RestartPolicy": {"Name": "unless-stopped"}}}
+        if user is not None:
+            body["User"] = user
+        try:
+            self.engine.create_container(name, body)
+        except engine_lib.EngineError as e:
+            raise self._failed(e, name) from e
+        return True
 
     def _put_file(self, path, data, *, mode, owner, component, exclusive) -> None:
         container = self.container(component)

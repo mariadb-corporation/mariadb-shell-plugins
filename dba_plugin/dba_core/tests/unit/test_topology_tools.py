@@ -162,7 +162,8 @@ def test_the_options_say_what_is_offered_yet():
     assert answer["package_sources"]["enterprise"] == {"needs_download_key": True, "usable": False,
                                                       "versions": []}
     assert answer["package_sources"]["community"]["versions"] == []
-    assert answer["actions"]["switchover"]["available"] is False
+    assert answer["actions"]["switchover"]["available"] is True
+    assert answer["actions"]["recover"]["available"] is False
     assert answer["actions"]["failover"]["kinds"] == ["async"]
     assert "break_lock" in answer["actions"]["deploy"]["options"]
     assert answer["edits"]["add_set"] == {"reserved": True}

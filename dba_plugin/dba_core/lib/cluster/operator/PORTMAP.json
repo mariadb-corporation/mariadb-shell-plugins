@@ -63,6 +63,80 @@
     },
     "pkg/sql/sql.go": {
       "why": "The connection code (DSN, TLS, connect), creating and dropping databases, the MaxScale configuration and FLUSH TABLES WITH READ LOCK (released when the one-shot client exits) are not the engine's SQL on a node; IsReplicationPrimaryReplica serves replication between clusters, which version 1 of the topology file does not have."
+    },
+    "pkg/controller/replication/switchover.go": {
+      "functions": [
+        "isSwitchoverStale",
+        "shouldReconcileSwitchover",
+        "ReplicationReconciler.lockPrimaryWithReadLock",
+        "ReplicationReconciler.waitSync",
+        "ReplicationReconciler.configureReplicaOpts",
+        "ReplicationReconciler.currentPrimaryReady"
+      ],
+      "why": "A switchover is an action a person or agent starts, not a reconcile of a requested primary, so there is no stale or pending request to detect; the engine reads the writer from the nodes. Each of the engine's SQL calls is its own client session, which would drop FLUSH TABLES WITH READ LOCK at once: read_only stops the writes. Every member logs what it applies (log_slave_updates), so replicas are pointed at the new primary at their own position, not at the tip of its binary log (configureReplicaOpts). waitSync's two branches are the switchover and failover functions."
+    },
+    "pkg/controller/replication/topology.go": {
+      "functions": [
+        "WithGtidSlavePos",
+        "WithResetGtidSlavePos",
+        "WithChangeMasterOpts",
+        "NewTopologyManager",
+        "TopologyManager.TopologyForMariaDB",
+        "newSingleClusterTopology",
+        "newMultiClusterTopology",
+        "multiClusterTopology.ConfigurePrimary",
+        "multiClusterTopology.ConfigureReplica",
+        "multiClusterTopology.configurePrimaryReplica",
+        "multiClusterTopology.configurePrimaryReplicaConnection",
+        "multiClusterTopology.configureSecondaryReplica"
+      ],
+      "why": "The option builders are keyword arguments; multi-cluster replication between clusters is not in version 1 of the topology file."
+    },
+    "pkg/controller/replication/semi_sync.go": {
+      "functions": [
+        "ReplicationReconciler.reconcileSemiSyncWhenReplicasAvailable",
+        "ReplicationReconciler.ReconcileSemiSyncWhenReplicasAvailable"
+      ],
+      "why": "The engine arms semi-sync at the end of each deploy and action, once the replicas point at the primary, not on a reconcile loop."
+    },
+    "pkg/controller/replication/controller.go": {
+      "functions": [
+        "WithRefResolver",
+        "WithSecretReconciler",
+        "WithServiceReconciler",
+        "NewReplicationReconciler",
+        "ReconcileRequest.Close",
+        "ReplicationReconciler.NewReconcileRequest",
+        "ReplicationReconciler.Reconcile",
+        "ReplicationReconciler.reconcileReplication",
+        "ReplicationReconciler.shouldReconcileReplication",
+        "WithForceReplicaConfiguration",
+        "WithVolumeSnapshotKey",
+        "WithPrimaryPodIndex",
+        "ReplicationReconciler.ReconcileReplicationInPod",
+        "ReplicationReconciler.getReplicaOpts",
+        "ReplicationReconciler.patchStatus",
+        "shouldWaitForPrimaryRole",
+        "shouldSkipPrimaryReconciliation"
+      ],
+      "why": "The Kubernetes reconcile loop and its status roles: async_set.deploy configures the members in one pass, reading the roles from the nodes, and a seeded member's GTID comes from its backup, not from an agent or a volume snapshot."
+    },
+    "internal/controller/mariadb_controller_replica_recovery.go": {
+      "functions": [
+        "shouldReconcileReplicaRecovery",
+        "MariaDBReconciler.reconcileReplicaRecovery",
+        "MariaDBReconciler.reconcileReplicaRecoveryError",
+        "MariaDBReconciler.reconcileJobReplicaRecovery",
+        "MariaDBReconciler.reconcileSnapshotReplicaRecovery",
+        "MariaDBReconciler.isPodInitializing",
+        "MariaDBReconciler.ensurePodInitializing",
+        "MariaDBReconciler.reconcileAndWaitForRecoveryJob",
+        "MariaDBReconciler.setReplicaRecoveredAndCleanup",
+        "MariaDBReconciler.resetReplicaRecovery",
+        "getReplicasToRecover",
+        "isRecoverableError"
+      ],
+      "why": "Recovery is not automatic: a broken replica (I/O error 1236 or an SQL error) is reported, and the rebuild action, started by a person or an agent, seeds it. The seed streams a mariadb-backup from a donor member over the private network instead of a PhysicalBackup job or a volume snapshot."
     }
   },
   "ports": {
@@ -155,7 +229,8 @@
         "SQLConnectionNotExists",
         "SQLNonexistingGrant",
         "SQLUnknownSystemVariable",
-        "IgnoreNonExistingGrant"
+        "IgnoreNonExistingGrant",
+        "IsGtidSlavePosNoValueForDomain"
       ],
       "pkg/sql/sql.go": [
         "parseBool",
@@ -261,9 +336,47 @@
         "TestServerIDStartIndex",
         "TestServerID"
       ]
+    },
+    "lib/cluster/async_topology.py": {
+      "pkg/controller/replication/topology.go": [
+        "singleClusterTopology.ConfigurePrimary",
+        "singleClusterTopology.ConfigureReplica",
+        "singleClusterTopology.changeMaster",
+        "demoteToSlaveSupported"
+      ],
+      "pkg/controller/replication/semi_sync.go": [
+        "ReplicationReconciler.reconcileSemiSync",
+        "ReplicationReconciler.reconcileSemiSyncInPod"
+      ],
+      "pkg/controller/replication/controller.go": [
+        "ReplicationReconciler.replicationPodIndexes"
+      ]
+    },
+    "lib/cluster/async_switchover.py": {
+      "pkg/controller/replication/switchover.go": [
+        "ReplicationReconciler.reconcileSwitchover",
+        "ReplicationReconciler.reconcileStaleSwitchover",
+        "ReplicationReconciler.setPrimaryReadOnly",
+        "ReplicationReconciler.waitForReplicaSync",
+        "ReplicationReconciler.waitForNewPrimarySync",
+        "ReplicationReconciler.configureNewPrimary",
+        "ReplicationReconciler.connectReplicasToNewPrimary",
+        "ReplicationReconciler.changePrimaryToReplica"
+      ],
+      "pkg/controller/replication/semi_sync.go": [
+        "ReplicationReconciler.reconcileSemiSyncSwitchover",
+        "ReplicationReconciler.disableNewPrimaryReadOnly"
+      ]
+    },
+    "lib/cluster/async_provision.py": {
+      "internal/controller/mariadb_controller_replica_recovery.go": [
+        "MariaDBReconciler.reconcileReplicasToRecover",
+        "MariaDBReconciler.ensureReplicaRecovered"
+      ]
     }
   },
   "watch": [
+    "internal/controller",
     "pkg/controller/galera",
     "pkg/controller/replication",
     "pkg/galera/config",
