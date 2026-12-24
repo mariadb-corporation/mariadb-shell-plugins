@@ -547,13 +547,21 @@ files, commits or PRs.
    (decided 2026-12-24), so later sessions are strict; the engine chooses
    between the store's lock and `NodeLock` in `_run_locked` (the node lock
    for VM and Proxmox targets, the store's on containers, contract 10.2).
-1. The engine on containers (phase 3): single node, then async
+1. (b) The engine on containers (phase 3): single node, then async
    replication, on `ContainerAccess` and the cluster modules; the
    component containers it creates join the node container's namespace.
    Open: a node container replaced for new ports loses the namespace its
    components joined; the TLS stdin path and Windows named pipes; the
    preflight memory figures. A helper mapping node names to `FakeAccess`
    comes with the first engine test.
+1. (c) `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
+   `dba`, node lock raced by two processes, install step with the 11.8
+   package and its unit; deleted after). This Mac reaches the cluster only
+   through a VPN (`utun9`) that routes the Proxmox hosts but not new guest
+   addresses: run it with `DBA_TEST_PROXMOX_JUMP=root@192.168.10.201` (pve1
+   as jump host, `~/.ssh/id_rsa`). The engine will need the same: a target
+   setting for a jump host (`private_nodes` is still reserved). Never touch
+   CTs 9101-9103 or templates 210/1212.
 2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
    one table of what each action and detail needs (provisioner or engine)
    in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and

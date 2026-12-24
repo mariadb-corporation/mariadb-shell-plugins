@@ -34,7 +34,10 @@
 # machine's container engine (docker CLI): an image, two containers and a
 # network, all labelled dba_test_ssh and removed again; they fetch a server
 # package. --proxmox runs them on a container created at the Proxmox VE
-# cluster of the stored proxmox key, and deletes it again.
+# cluster of the stored proxmox key, and deletes it again; where this
+# machine reaches the cluster's hosts but not its guests (a VPN routing only
+# known hosts), DBA_TEST_PROXMOX_JUMP=root@<a host> (key:
+# DBA_TEST_PROXMOX_JUMP_KEY, default ~/.ssh/id_rsa) goes through a host.
 #
 # MariaDB Cloud's live and deploy tests can take their keys from the user's
 # own secret store instead, as `mcp setup` stores them: the key and
