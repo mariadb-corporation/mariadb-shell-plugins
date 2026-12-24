@@ -41,6 +41,8 @@ from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import node_sql
+from dba_plugin.dba_core.lib.cluster.galera_config import parse_option_line
+from dba_plugin.dba_core.lib.cluster.go_text import scan_lines
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -59,6 +61,17 @@ LOG_BASENAME = "mariadb"
 READY_SECONDS = 180
 INSTALL_SECONDS = 600
 _POLL_SECONDS = 1.0
+
+# The options a running server takes with SET GLOBAL as an option file
+# gives them, so that a deploy changing only these needs no restart
+# (MariaDB 11.8: each is dynamic, with global scope;
+# rpl_semi_sync_slave_enabled acts from the replica's next I/O thread
+# start). Not server_id, log_bin, log_slave_updates or the wsrep options.
+DYNAMIC_OPTIONS = frozenset({
+    "read_only", "rpl_semi_sync_master_enabled", "rpl_semi_sync_slave_enabled", "rpl_semi_sync_master_wait_point",
+    "rpl_semi_sync_master_timeout", "rpl_semi_sync_master_wait_no_slave", "sync_binlog", "gtid_strict_mode"})
+# The option file groups mariadbd reads (and no client).
+_SERVER_GROUPS = frozenset({"mariadb", "mariadbd", "mysqld", "server", "galera"})
 
 _HEADER = "# Written by the dba plugin's topology engine; a deploy writes it again.\n"
 _OPTION = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -112,6 +125,70 @@ def server_id_of(content: Optional[str]) -> Optional[int]:
     """The ``server_id`` an option file gives; None without one."""
     found = _SERVER_ID.findall(content or "")
     return int(found[-1]) if found else None
+
+
+def option_values(content: str) -> dict:
+    """What an option file sets: the server's options (its groups,
+    :data:`_SERVER_GROUPS`, in the order the server reads them) by name -
+    lower case, ``-`` as ``_``, a bare flag ``ON`` - and every other line
+    by ``(group, line)``.
+
+    Raises:
+        DbaError: A line is no option.
+    """
+    values, group = {}, None
+    for line in scan_lines(content):
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1].strip().lower()
+        elif group in _SERVER_GROUPS and not line.startswith("!"):
+            name, value = parse_option_line(line)[:2] if "=" in line else (line, "ON")
+            values[name.lower().replace("-", "_")] = value
+        else:
+            values[(group, line)] = True
+    return values
+
+
+def online_options(current: Optional[str], wanted: str, boot_only=frozenset()) -> Optional[dict]:
+    """The options a server started with the option file ``current`` is
+    given at run time to run as ``wanted`` says: name to value, None for
+    the option's default where ``wanted`` drops it; None where only a
+    restart gets it there.
+
+    Args:
+        current (str): The option file the server read; None for none.
+        wanted (str): The option file it is to run with.
+        boot_only: Options that differ without anything to do: the
+            server's start value, which the engine itself keeps at run time
+            (``read_only``), or one used at the start only
+            (``wsrep_cluster_address``).
+    """
+    if current is None:
+        return None
+    try:
+        old, new = option_values(current), option_values(wanted)
+    except DbaError:
+        return None
+    changed = {}
+    for key in sorted(old.keys() | new.keys(), key=str):
+        if old.get(key) == new.get(key) or key in boot_only:
+            continue
+        if key not in DYNAMIC_OPTIONS:
+            return None
+        changed[key] = new.get(key)
+    return changed
+
+
+def set_online(access, options: dict) -> bool:
+    """Sets :func:`online_options` on the running server in one client
+    call; numbers as numbers, every other value as text."""
+    if not options:
+        return False
+    node_sql.set_globals(access, {name: value if value is None or not value.isdigit() else int(value)
+                                  for name, value in options.items()})
+    return True
 
 
 # --- The steps ---------------------------------------------------------------------------

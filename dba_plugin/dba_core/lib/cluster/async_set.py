@@ -51,6 +51,11 @@ from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 SEMI_SYNC_WAIT_POINT = "AFTER_SYNC"
+# The options whose value in the option file is the start value only: at
+# run time the engine keeps the writer's read_only off and semi-sync's
+# primary side on the writer alone (async_topology), so a change in the
+# file needs nothing on a running server.
+BOOT_ONLY = frozenset({"read_only", "rpl_semi_sync_master_enabled"})
 
 
 def _without_tls(set_name: str, spec: dict) -> list:
@@ -152,23 +157,51 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             continue
         if state == "missing":
             changes.append(engine_lib.change("install", name, set_name, "Its server is not set up yet."))
-        elif current != member_config(spec, access.listen_address(), ids[node["name"]], count):
-            changes.append(engine_lib.change("configure", name, set_name,
-                                             "Its configuration differs from what the file asks for: deploy writes it "
-                                             "and restarts the server."))
+        elif current != (wanted := member_config(spec, access.listen_address(), ids[node["name"]], count)):
+            changes.append(engine_lib.change("configure", name, set_name, _differs(state, current, wanted)))
         elif state != "running":
             changes.append(engine_lib.change("configure", name, set_name, f"Its server is {state}: deploy starts it."))
     return changes, not_applied
 
 
+def _differs(state: str, current: Optional[str], wanted: str) -> str:
+    """The plan's reason for a member whose option file differs."""
+    online = server.online_options(current, wanted, BOOT_ONLY) if state == "running" else None
+    if online:
+        return ("Its configuration differs from what the file asks for in settings the server takes at run time: "
+                "deploy sets them on the running server and writes the file, without a restart.")
+    if online is not None:
+        return ("Its configuration differs from what the file asks for in start values the engine keeps at run "
+                "time itself: deploy writes the file, without a restart.")
+    return "Its configuration differs from what the file asks for: deploy writes it and restarts the server."
+
+
+def _online_options(access, content: str) -> Optional[dict]:
+    """What a member's running server is given at run time for ``content``
+    (:func:`.server.online_options`): empty where its file is as it is;
+    None where its server does not run or only a restart gets it there."""
+    if access.service(cat.MARIADB, "status") != "running":
+        return None
+    current = server.read_config(access)
+    return {} if current == content else server.online_options(current, content, BOOT_ONLY)
+
+
 def _set_up(stages, access, content: str) -> None:
-    """Sets up one member's server, stage by stage."""
+    """Sets up one member's server, stage by stage. A server that runs an
+    older option file is restarted, unless every option that differs is
+    one it takes at run time (:func:`.server.online_options`): those are
+    set before the file is written, so a deploy failing in between finds
+    the file still differing and sets them again."""
     node = access.node["name"]
     stages.run(f"Define the server of {node}", lambda: server.define(access))
+    online = _online_options(access, content)
+    if online:
+        stages.run(f"Set the changed options on the running server of {node}",
+                   lambda: server.set_online(access, online))
     configured = stages.run(f"Write the configuration of {node}", lambda: server.configure(access, content))
     stages.run(f"Initialize the data directory of {node}", lambda: server.initialize(access))
     started = stages.run(f"Start the server of {node}", lambda: server.start(access))
-    if configured and not started:
+    if configured and not started and online is None:
         stages.run(f"Restart the server of {node} with its new configuration", lambda: server.restart(access))
     stages.run(f"Wait until the server of {node} answers", lambda: server.wait_ready(access, stages.task))
 
@@ -328,8 +361,9 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         access = nodes.access(names[0])
         _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1))
         # a member left alone by a scale down may still replicate from a removed one
+        # and semi-sync's primary side goes off with no one to acknowledge (BOOT_ONLY)
         stages.run(f"Make {names[0]} the writer of `{set_name}`", lambda: async_topology.stop_replicating(access)
-                   | async_topology.ensure_read_only(access, False))
+                   | async_topology.arm_semi_sync(access, False) | async_topology.ensure_read_only(access, False))
         return not_applied
     failed = {}   # the members that failed, with what failed
     for node in members:

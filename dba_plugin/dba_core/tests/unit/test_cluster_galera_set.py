@@ -519,6 +519,45 @@ def test_a_new_configuration_restarts_the_members_one_by_one_the_writer_last():
     assert all("128M" in sims[n].config for n in NAMES) and len(cluster.primary) == 3
 
 
+def test_options_a_running_member_takes_at_run_time_are_set_without_a_restart():
+    nodes, cluster, sims = deployed()
+    new = {"main": {**SPEC, "options": {**SPEC.get("options", {}), "sync_binlog": 1}}}
+    plan = engine.plan(new, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert {c["reason"] for c in plan} == {
+        "Its configuration differs from what the file asks for in settings the server takes at run time: deploy "
+        "sets them on the running server and writes the file, without a restart."}
+    outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
+    assert not [s for s in ran(outcome) if s.startswith("Restart")]
+    assert [s for s in ran(outcome) if s.startswith("Set the changed")] == [
+        f"Set the changed options on the running server of {n}" for n in NAMES]
+    assert all(sims[n].server.variables["sync_binlog"] == "1" and "\nsync_binlog=1\n" in sims[n].config
+               for n in NAMES)
+    assert all(sims[n].restart_mark in (b"", None) for n in NAMES) and len(cluster.primary) == 3
+
+
+def test_a_new_member_list_alone_is_written_without_a_restart():
+    nodes, cluster, sims = deployed()
+    old = sims[NAMES[0]].config
+    sims[NAMES[0]].config = old.replace("gcomm://10.89.0.2,10.89.0.3,10.89.0.4", "gcomm://10.89.0.2")
+    plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert [c["reason"] for c in plan] == [
+        "Its configuration differs from what the file asks for in settings read at a start only, such as the "
+        "members to join: deploy writes the file, without a restart."]
+    outcome = deploy(nodes)
+    assert ran(outcome) == [f"Write the configuration of {NAMES[0]}"]
+    assert sims[NAMES[0]].config == old and sims[NAMES[0]].restart_mark in (b"", None)
+
+
+def test_a_restart_an_earlier_deploy_left_is_planned_whatever_else_differs():
+    nodes, _, sims = deployed()
+    sims[NAMES[0]].config = sims[NAMES[0]].config.replace("gcomm://10.89.0.2,", "gcomm://")
+    sims[NAMES[0]].restart_mark = b"pending\n"
+    plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert [c["reason"] for c in plan] == [
+        "Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the member, one "
+        "at a time."]
+
+
 # --- The plan -------------------------------------------------------------------------------
 
 

@@ -96,6 +96,11 @@ UNKNOWN_VARIABLE = 1193
 # still runs the old one until the rolling restart, which a deploy that failed
 # before it finds here (the option file alone no longer differs).
 RESTART_PENDING = f"{server.CONFIG_FILE}.restart"
+# The options whose value in the option file matters at the start only, so
+# that a change in them needs nothing on a running member: the members to
+# join (a running member knows the set's view), the bootstrap flag, and
+# read_only, which keep_writer sets at run time.
+BOOT_ONLY = frozenset({"wsrep_cluster_address", "wsrep_new_cluster", "read_only"})
 
 
 def cluster_name(set_name: str, node: dict) -> str:
@@ -654,8 +659,12 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         access, name = member.access, member.name
         content = configs[name] = member_config(set_name, spec, member.node, ids[name], members,
                                                 access.is_container)
-        if member.running and server.read_config(access) not in (content, bootstrap_config(content)):
+        online = _online_options(access, content) if member.running else {}
+        if online is None:
             _mark_restart(access, True)   # before the write: a deploy that fails after it still restarts
+        elif online:   # before the write too: a deploy that fails between finds the file differing still
+            stages.run(f"Set the changed options on the running server of {name}",
+                       lambda: server.set_online(access, online))
         stages.run(f"Write the configuration of {name}", lambda: server.configure(access, content))
         if stages.run(f"Initialize the data directory of {name}", lambda: server.initialize(access)):
             fresh.add(name)
@@ -668,6 +677,16 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     _complete(stages, set_name, survey)
     _rolling_restart(stages, set_name, survey)
     return _without_tls(set_name, spec)
+
+
+def _online_options(access, content: str) -> Optional[dict]:
+    """What a running member is given at run time for ``content``
+    (:func:`.server.online_options`): empty where its file is as it is,
+    also while it bootstraps; None where only a restart gets it there."""
+    current = server.read_config(access)
+    if current in (content, bootstrap_config(content)):
+        return {}
+    return server.online_options(current, content, BOOT_ONLY)
 
 
 def _restart_pending(access) -> bool:
@@ -740,7 +759,10 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             found.append((node, "invalid", str(e)))
             continue
         if current not in (wanted, bootstrap_config(wanted)):
-            detail = "differs"
+            online = server.online_options(current, wanted, BOOT_ONLY) if state == "running" else None
+            detail = "differs" if online is None else "online" if online else "boot"
+            if online is not None and _restart_pending(access):
+                detail = "pending"   # an earlier deploy's file waits for the rolling restart all the same
         elif state == "running" and _restart_pending(access):
             detail = "pending"
         else:
@@ -761,6 +783,12 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         elif detail == "differs":
             reason = ("Its configuration differs from what the file asks for: deploy writes it and restarts the "
                       "member, one at a time.")
+        elif detail == "online":
+            reason = ("Its configuration differs from what the file asks for in settings the server takes at run "
+                      "time: deploy sets them on the running server and writes the file, without a restart.")
+        elif detail == "boot":
+            reason = ("Its configuration differs from what the file asks for in settings read at a start only, "
+                      "such as the members to join: deploy writes the file, without a restart.")
         elif detail == "pending":
             reason = ("Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the "
                       "member, one at a time.")

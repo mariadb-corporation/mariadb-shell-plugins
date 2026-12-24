@@ -538,6 +538,19 @@ def set_global(access, name: str, value, **kwargs) -> None:
     execute(access, f"SET GLOBAL {_variable(name)} = {_onoff(value)}", **kwargs)
 
 
+def set_globals(access, values: dict, **kwargs) -> None:
+    """Sets global system variables in one client call, in order; a value
+    of None sets a variable's default.
+
+    Args:
+        access (NodeAccess): The node.
+        values (dict): The values by variable, as for :func:`set_global`.
+        **kwargs: ``client``, ``timeout``, ``secrets`` as for :func:`execute`.
+    """
+    execute(access, [f"SET GLOBAL {_variable(name)} = {'DEFAULT' if value is None else _onoff(value)}"
+                     for name, value in values.items()], **kwargs)
+
+
 # operator: pkg/sql/sql.go GetReadOnly
 def read_only(access, **kwargs) -> Optional[bool]:
     """Whether the server refuses writes (``read_only``). The engine keeps

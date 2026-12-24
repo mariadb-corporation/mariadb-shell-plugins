@@ -664,7 +664,28 @@ files, commits or PRs.
     binary log is not empty), GTID strict mode; with more than one member
     semi-sync `AFTER_SYNC` and `semi_sync_boot_as_replica` (every member
     boots read-only, primary side off). Going from one member to several
-    or back changes the configuration, so the servers restart.
+    or back changes only options the server takes at run time (see
+    "Options at run time" below), so the primary runs on; a set left with
+    one member gets semi-sync's primary side turned off.
+  - Options at run time (user decision 2026-12-24 (b), branch
+    `dba/semi-sync-online`): `server.option_values` reads an option file
+    (server groups by option name, `-` as `_`, bare flag `ON`; every other
+    group's line as itself), `server.online_options(current, wanted,
+    boot_only)` gives what differs as name -> value (None: `DEFAULT`) where
+    every difference is in `server.DYNAMIC_OPTIONS` (`read_only`, the five
+    `rpl_semi_sync_master/slave_*` options, `sync_binlog`,
+    `gtid_strict_mode`) or in the kind's `BOOT_ONLY` (skipped), else None
+    (restart). `server.set_online` sends them in one client call
+    (`node_sql.set_globals`). Each kind's `_online_options` reads it for a
+    running member; deploy sets them in a stage "Set the changed options
+    on the running server of X" BEFORE it writes the file (a deploy
+    failing between finds the file still differing and sets them again),
+    and restarts only where it got None. Async `BOOT_ONLY`: `read_only`,
+    `rpl_semi_sync_master_enabled` (start values the engine keeps itself).
+    Galera `BOOT_ONLY`: `wsrep_cluster_address`, `wsrep_new_cluster`,
+    `read_only` - so a new member list is written without the rolling
+    restart (to review); a member with a pending restart mark keeps it.
+    The plan's reason says which of the three happens.
   - Bind (shared with Galera): `NodeAccess.listen_address()`: a VM's
     private address; `0.0.0.0` where `is_container`.
   - Server ids: `replication_config.server_ids`, kept from the option
@@ -732,8 +753,9 @@ files, commits or PRs.
   kept across a rolling restart), on containers `bind_address=0.0.0.0` and
   `gcache.size=32M` (`NodeAccess.is_container`), on VMs the private
   address. Deploy, each stage safe to repeat, no monitor (user decision):
-  define, write configs (a running member whose file changes is marked
-  `/etc/my.cnf.restart` first), initialize; then `_form_primary`: nothing
+  define, write configs (a running member whose file changes in more
+  than run-time and start-only options is marked `/etc/my.cnf.restart`
+  first; run-time ones are set before the write), initialize; then `_form_primary`: nothing
   to do if a member is primary; refuse if a member's state is unknown or a
   running server does not answer; stop failed members (restart policy);
   survivors outside a primary component -> `pc.bootstrap` on the one with
@@ -861,8 +883,10 @@ files, commits or PRs.
    transfer - an `ExecStartPre` doing the recovery is open; a `kill`
    arriving in the 5 s while systemd waits to restart a crashed server
    finds it not running and does nothing, so the server starts again).
-   (b) Settings MariaDB can change at runtime (semi-sync on a
-   member-count change) go in with `SET GLOBAL` plus the file, no restart.
+   (b) done on `dba/semi-sync-online` (see
+   "Options at run time"; to review: the option list, Galera's start-only
+   options, and that a running server that does not answer SQL now fails
+   the member's deploy where a restart used to cover it).
    (c) Contract 10.3 next: the deployment's certificate authority, and the
    replica seed moves onto TLS; until then deploy refuses seeding on VMs.
    (d) Host keys made when a node is created (cloud-init on Hetzner and
@@ -977,6 +1001,6 @@ files, commits or PRs.
    async sets still bind the private address on containers too (Galera
    binds 0.0.0.0); the `recover` action with a forced `from`; garbd; TLS;
    VMs (`run_offline` is containers-only, so recovery there needs
-   `SshAccess`'s equivalent); `rebuild_member` not yet run live; the
-   other members' cluster address keeps a removed member until the next
-   deploy's rolling restart.
+   `SshAccess`'s equivalent); `rebuild_member` not yet run live. (The
+   other members' cluster address is now rewritten at once without a
+   restart, `dba/semi-sync-online`.)
