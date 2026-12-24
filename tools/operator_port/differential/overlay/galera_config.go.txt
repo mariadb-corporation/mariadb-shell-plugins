@@ -1,0 +1,32 @@
+// Added to pkg/galera/config by build.py's overlay, never to the checkout:
+// the differential test's access to the package's unexported functions.
+
+package config
+
+func DiffKvMarshal(key, value string, quoted bool) string {
+	return newKvOption(key, value, quoted).marshal()
+}
+
+func DiffKvUnmarshal(text string) (string, string, bool, error) {
+	var kv kvOption
+	err := kv.unmarshal(text)
+	return kv.key, kv.value, kv.quoted, err
+}
+
+func DiffProviderMarshal(opts map[string]string) string {
+	return newProviderOptions(opts).marshal()
+}
+
+func DiffProviderUnmarshal(text string) (map[string]string, error) {
+	var p providerOptions
+	err := p.unmarshal(text)
+	return p.opts, err
+}
+
+func DiffWrapIPAddress(ip string) (string, error)       { return wrapIPAddress(ip) }
+func DiffThisHostIP(ip string) (string, error)          { return thisHostIP(ip) }
+func DiffSSTReceiveAddress(ip string) (string, error)   { return getSSTReceiveAddress(ip) }
+func DiffGmcastListenAddress(ip string) (string, error) { return getGmcastListenAddress(ip) }
+func DiffISTReceiveAddress(ip string) (string, error)   { return getISTReceiveAddress(ip) }
+
+func DiffUpdatedConfigLine(line, ip string) (string, error) { return getUpdatedConfigLine(line, ip) }
