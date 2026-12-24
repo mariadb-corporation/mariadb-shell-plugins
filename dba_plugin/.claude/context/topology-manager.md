@@ -324,10 +324,14 @@ files, commits or PRs.
   `/opt/mariadb/bin/mariadbd` - the engine's argv from `server.define`, no
   `--defaults-file`: `/etc/my.cnf` is read by default; argv quoted for
   systemd, CR/LF/NUL refused; User mysql,
-  RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no, `Restart=no`
-  (decided 2026-12-24, to review: the engine, not systemd, repairs members
-  - no automatic failover, a deploy starts what is down - and a node
-  command `kill` stays killed); written only when changed, then
+  RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no,
+  `Restart=on-abnormal` with `RestartSec=5s` (`vm_install.RESTART_SEC`;
+  user decision 2026-12-24 (a), branch `dba/vm-restart`: a crashed server
+  starts again; the node command `kill` runs `systemctl kill -s KILL` and
+  `systemctl stop` in one shell command (`ssh._KILL`), the stop cancelling
+  the scheduled restart, no stop where the kill failed); a deploy rewrites
+  a unit still holding `Restart=no` (`server.define` every deploy) and a
+  running server keeps running; written only when changed, then
   daemon-reload); `select_server` also points the engine's `/opt/mariadb`
   at `current`, so the VM layout is the engine's (`/etc/my.cnf`,
   `/run/mysqld`, `/opt/mariadb/bin/mariadbd` for `--wsrep-recover` through
@@ -836,7 +840,8 @@ files, commits or PRs.
   (`access.base`), used by Galera; Galera's `check_node_command` has the
   real signature `(action, set_name, node, nodes)`. `FakeServer.users` is
   one dict `(user, host) -> hash` for both kinds. Then the VM unit got
-  `Restart=no` and the engine's layout (see VM install step).
+  `Restart=on-abnormal` (was `Restart=no`) and the engine's layout (see
+  VM install step).
 - Live test vendor for engine work: the user's Proxmox VE cluster first
   (free; tokens under vendor `proxmox`, projects `default` (limited, pool
   `dba`, fixed address range), `status` (read-only), `admin` (setup only);
@@ -850,9 +855,13 @@ files, commits or PRs.
 -1. The night run's own decisions (2026-12-23/24) were reviewed with the
    user on 2026-12-24 and stand as described in this file, except five
    changes, each its own branch off `dba/topology-integration`:
-   (a) VM units restart after a crash (`Restart=on-abnormal`); the `kill`
-   action stops the unit right after the kill, cancelling the pending
-   restart. (b) Settings MariaDB can change at runtime (semi-sync on a
+   (a) done on `dba/vm-restart` (see the VM install step; to review: the
+   5 s RestartSec, and that a Galera member systemd restarts after a
+   crash runs no `--wsrep-recover` first, so it rejoins by a full state
+   transfer - an `ExecStartPre` doing the recovery is open; a `kill`
+   arriving in the 5 s while systemd waits to restart a crashed server
+   finds it not running and does nothing, so the server starts again).
+   (b) Settings MariaDB can change at runtime (semi-sync on a
    member-count change) go in with `SET GLOBAL` plus the file, no restart.
    (c) Contract 10.3 next: the deployment's certificate authority, and the
    replica seed moves onto TLS; until then deploy refuses seeding on VMs.
@@ -900,8 +909,10 @@ files, commits or PRs.
    to the node login user, same key), host keys kept, the node lock. Live
    on Proxmox through pve1 (`--proxmox`, `test_vm_live.py`): a single
    async LXC (deploy ok, stop/start, redeploy skips the install, delete)
-   in ~2 min, and a Galera set across pve1-3 (ok, kill db-2 -> degraded,
-   deploy rejoins -> ok, delete) in ~4 min. Open: a delete taking the
+   in ~2 min, and a Galera set across pve1-3 (ok, kill db-2 -> degraded and
+   still degraded 15 s later, deploy rejoins -> ok, db-3 crashed with
+   SIGSEGV over SSH -> systemd starts it again -> ok, delete) in ~5 min
+   (2026-12-24, `dba/vm-restart`). Open: a delete taking the
    lock on a node it deletes while a first deploy elsewhere would use the
    store; a set given as a series can install a newer release on a new
    member than the others run (resolve once per set); a by-id call on a
