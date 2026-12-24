@@ -257,6 +257,22 @@ def test_the_deployment_id_is_the_one_the_file_holds(cloud, project, files):
     assert status["deployment_id"] == deployment_id, "found by the label its objects carry, too"
 
 
+def test_a_record_of_another_id_than_the_file_holds_is_not_the_targets(cloud, project, files):
+    deploy(project, files)
+    record = the_record(files)
+    files.put_record("dp-00000001", {**record, "design_revision": "old"})
+    for _ in range(2):   # whichever of the two the store lists first
+        answer = deployments.get_topology(project, store=files)["targets"]["test"]
+        assert answer["deployment_id"] == record["deployment_id"] and answer["in_sync"] is True
+        files.delete_record(record["deployment_id"])
+        files.put_record(record["deployment_id"], record)
+    files.delete_record(record["deployment_id"])
+    document = doc_lib.load(project)
+    document["deployments"]["test"] = {"deployment_id": record["deployment_id"]}
+    doc_lib.save(project, document)
+    assert deployments.get_topology(project, store=files)["targets"]["test"]["deployed"] is False
+
+
 def test_a_file_from_before_the_ids_gets_one_with_its_first_deploy(cloud, project, files):
     doc_lib.save(project, shop())
     assert "test" not in doc_lib.load(project)["deployments"]

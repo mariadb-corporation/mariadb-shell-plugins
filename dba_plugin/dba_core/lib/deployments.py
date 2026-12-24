@@ -114,9 +114,14 @@ def _targets(document: dict) -> dict:
 
 
 def _records(store, path: str) -> dict:
-    """The records of a project file's deployments, by target: this
-    machine's, read once."""
-    return {r.get("target"): r for r in store.list_records() if r.get("topology_path") == path}
+    """The records of a project file's deployments, by target - a list,
+    since a replaced file may leave another deployment's: this machine's,
+    read once."""
+    found = {}
+    for record in store.list_records():
+        if record.get("topology_path") == path:
+            found.setdefault(record.get("target"), []).append(record)
+    return found
 
 
 def _record(document: dict, records: dict, target: str) -> dict | None:
@@ -125,8 +130,9 @@ def _record(document: dict, records: dict, target: str) -> dict | None:
     the file holds is another deployment's (the file was replaced), and not
     the target's."""
     shared = as_dict(document.get("deployments")).get(target)
-    record = records.get(target)
-    if record is not None and as_dict(shared).get("deployment_id") in (None, record.get("deployment_id")):
+    file_id = as_dict(shared).get("deployment_id")
+    record = next((r for r in records.get(target, ()) if file_id in (None, r.get("deployment_id"))), None)
+    if record is not None:
         return record
     return {**shared, "target": target, "topology": document.get("name")} if doc_lib.is_deployed(shared) else None
 
