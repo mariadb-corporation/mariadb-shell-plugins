@@ -77,7 +77,9 @@ _DESIGN_KEYS = ("components", "groups", "links", "sets", "ssh_keys")
 _SET_KEYS = ("kind", "options", "packages", "tls", "version")
 _GROUP_KEYS = ("components", "count", "set")
 _FIGURE_KEYS = ("collapsed", "height", "left", "top", "width")
-_DEPLOYMENT_KEYS = ("deployment_id", "design_revision", "project", "vendor")
+# what a deploy adds to a target's entry, all together
+_DEPLOYED_KEYS = ("design_revision", "project", "vendor")
+_DEPLOYMENT_KEYS = ("deployment_id", *_DEPLOYED_KEYS, "host_keys")
 
 
 def pointer(*parts) -> str:
@@ -506,10 +508,16 @@ class _Checker:
             else:
                 holders.setdefault(deployment_id, []).append(target)
             # the vendor, its project and the revision come together, with the first deploy
-            deployed = set(_DEPLOYMENT_KEYS[1:]) & set(record)
-            for key in (_DEPLOYMENT_KEYS[1:] if deployed else ()):
+            for key in (_DEPLOYED_KEYS if set(_DEPLOYED_KEYS) & set(record) else ()):
                 if not (isinstance(record.get(key), str) and record[key]):
                     self.add("format", pointer(*path, key), f"The deployment record needs `{key}`.")
+            # the public host keys the tool made for the nodes it created, by node
+            keys = self.mapping(record, "host_keys", path, "The host keys", targets=[target])
+            for node, key in keys.items():
+                problem = ssh_key_problem(key)
+                if problem is not None:
+                    self.add("format", pointer(*path, "host_keys", node), f"The host key of `{node}` {problem}.",
+                             targets=[target])
         for targets in holders.values():
             for target in sorted(targets) if len(targets) > 1 else ():
                 self.add("deployment_id_twice", pointer("deployments", target, "deployment_id"),

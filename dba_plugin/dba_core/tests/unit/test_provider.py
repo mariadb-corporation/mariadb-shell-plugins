@@ -18,9 +18,12 @@ memory (:mod:`..fake_cloud`)."""
 
 # cSpell:ignore mysqlsh MariaDB garbd
 
+import json
+
 import pytest
 
 from dba_plugin.dba_core.lib import provider as provider_lib
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged, SshAccess
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
@@ -215,6 +218,45 @@ def test_apply_waits_until_the_vms_created_are_ready():
     assert "Creating the vm shop-test-db-1." in task.messages
     assert "The VM shop-test-db-1 is running." in task.messages
     assert all(obj["state"] == "ready" for obj in vendor.objects["vms"].values())
+
+
+def _cloud_config(user_data: str) -> dict:
+    assert user_data.startswith("#cloud-config\n")
+    return json.loads(user_data[len("#cloud-config\n"):])
+
+
+def test_a_vm_created_gets_a_host_key_made_for_it_in_its_user_data():
+    vendor = fake_vendor()
+    made = []
+
+    def keep(node, public_key):
+        assert not any(settings["name"] == node for _, settings in vendor.created), "kept before the node gets it"
+        made.append((node, public_key))
+
+    provider = NodeProvider(vendor, DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),), made=keep))
+    plan = provider.plan(shop(), "test")
+    assert all("ssh_keys" not in _cloud_config(c.settings["user_data"]) for c in plan.changes
+               if c.object_type == "vms"), "a plan holds no host key"
+    provider.apply(plan.changes, FakeTask())
+    vms = {settings["name"]: _cloud_config(settings["user_data"]) for object_type, settings in vendor.created
+           if object_type == "vms"}
+    assert sorted(vms) == sorted(node for node, _ in made)
+    for node, public_key in made:
+        assert vms[node]["ssh_keys"]["ed25519_public"] == public_key and vms[node]["ssh_deletekeys"] is True
+        assert vms[node]["ssh_keys"]["ed25519_private"].startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
+        assert vms[node]["users"][1]["ssh_authorized_keys"] == [ssh_key()]
+    assert len({key for _, key in made}) == len(made), "each node its own"
+
+    vendor.created.clear()
+    NodeProvider(vendor, DEPLOYMENT).apply(plan.changes, FakeTask())
+    assert vendor.created == [], "nothing is made for a VM that exists"
+
+
+def test_the_user_data_with_a_host_key_stays_small():
+    # Hetzner takes 32 KiB of user data; UpCloud documents no limit we rely on
+    keys = [ssh_key(comment=f"user{n}@example.com", fill=n) for n in range(10)]
+    user_data = provider_lib.with_host_key(provider_lib.cloud_config(keys), host_keys.new_pair())
+    assert len(user_data.encode()) < 4096
 
 
 def test_a_bigger_count_takes_the_lowest_free_index():

@@ -20,11 +20,13 @@ lock, the records and the history. The vendor is the in-memory one of
 
 # cSpell:ignore mysqlsh MariaDB
 
+import json
 import time
 
 import pytest
 from mysqlsh import task_manager
 
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib import deployments, operations, provider as provider_lib, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileMissing, Result
@@ -156,9 +158,11 @@ def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, fil
         "the record tells how to log in to the nodes without the file"
     revision = doc_lib.design_revision(doc_lib.load(project), "test")
     assert record["design_revision"] == revision and record["topology_path"] == project
-    assert doc_lib.load(project)["deployments"]["test"] == {
+    entry = doc_lib.load(project)["deployments"]["test"]
+    assert {key: value for key, value in entry.items() if key != "host_keys"} == {
         "deployment_id": record["deployment_id"], "vendor": "hetzner", "project": "shop-test",
         "design_revision": revision}, "a colleague's shell finds it through the file"
+    assert sorted(entry["host_keys"]) == [n["name"] for n in result["nodes"]], "and the host keys of its nodes"
     assert files.get_lock(record["deployment_id"]) is None, "the lock goes with the task"
     [history] = files.list_history(record["deployment_id"])
     assert (history["action"], history["status"]) == ("deploy", "succeeded") and history["summary"]
@@ -425,8 +429,19 @@ def test_a_jump_host_is_validated(cloud, project, files):
     assert "must be an SSH host" in plan["blocked"][0]["message"]
 
 
+def _as_if_not_made(project, files) -> None:
+    """Forgets the host keys the tool made for the nodes: as if it had not
+    created them, or before it made host keys."""
+    document = doc_lib.load(project)
+    document["deployments"]["test"].pop("host_keys", None)
+    doc_lib.save(project, document)
+    record = the_record(files)
+    files.put_record(record["deployment_id"], {k: v for k, v in record.items() if k != "made_host_keys"})
+
+
 def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, project, files, vms):
     deploy(project, files)
+    _as_if_not_made(project, files)
     deployment_id = the_record(files)["deployment_id"]
     deployment = deployments._find(files, project, "test")
     login = deployments._login(deployment, deployment_id, files)
@@ -452,10 +467,71 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
     assert the_record(files)["host_keys"] and the_record(files)["jump_host_keys"], "a refused deploy forgets nothing"
     deploy(project, files, caller=None)
     assert the_record(files)["host_keys"] == {}, "a node made again has a new host key"
+    assert sorted(the_record(files)["made_host_keys"]) == ["shop-test-db-1", "shop-test-db-2"], \
+        "which the tool made for it"
     deploy(project, files, options={"forget_host_keys": ["192.0.2.1"]})
     assert the_record(files)["jump_host_keys"] == {}, "a jump host named without its port is port 22"
     with pytest.raises(DbaError, match="`forget_host_keys` is a list"):
         deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
+
+
+def _private_keys(settings) -> list:
+    """The host keys a VM's cloud-init user data hands it."""
+    user_data = settings.get("user_data") or ""
+    config = json.loads(user_data[len("#cloud-config\n"):]) if user_data else {}
+    return [config["ssh_keys"]] if "ssh_keys" in config else []
+
+
+def _db_count(project, count) -> None:
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = count
+    doc_lib.save(project, document)
+
+
+def test_the_nodes_get_host_keys_made_here_and_the_file_holds_their_public_keys(cloud, project, files, tmp_path):
+    _db_count(project, 3)
+    result = deploy(project, files)
+    entry = doc_lib.load(project)["deployments"]["test"]
+    made = entry["host_keys"]
+    handed = {settings["name"]: keys for object_type, settings in cloud.created if object_type == "vms"
+              for keys in _private_keys(settings)}
+    assert sorted(handed) == sorted(made) == sorted(n["name"] for n in result["nodes"])
+    for node, keys in handed.items():
+        assert keys["ed25519_public"] == made[node] and made[node].startswith("ssh-ed25519 ")
+        assert keys["ed25519_private"].startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
+    record = the_record(files)
+    assert record["made_host_keys"] == made and record.get("host_keys", {}) == {}
+    stored = json.dumps([doc_lib.load(project), files.list_records(), files.list_history(record["deployment_id"])])
+    assert not any(keys["ed25519_private"] in stored or "PRIVATE KEY" in stored for keys in handed.values()), \
+        "the private keys are kept nowhere"
+
+    # a colleague's machine requires them, never trusting on first use
+    colleague = store_lib.FileStore(str(tmp_path / "colleague" / "deployments.json"))
+    deployment = deployments._find(colleague, project, "test")
+    login = deployments._login(deployment, deployment.deployment_id, colleague)
+    assert login.host_keys == {node: host_keys.fingerprint(key) for node, key in made.items()}
+    # and so does this machine reaching it by its id, through the record's copy
+    by_id = deployments._find(files, deployment_id=record["deployment_id"])
+    assert deployments._login(by_id, record["deployment_id"], files).host_keys == login.host_keys
+
+    # a node removed takes its key with it; a node named in forget_host_keys too
+    _db_count(project, 2)
+    deploy(project, files, options={"remove_nodes": ["shop-test-db-3"], "forget_host_keys": ["shop-test-mgmt-1"]})
+    kept = doc_lib.load(project)["deployments"]["test"]["host_keys"]
+    assert sorted(kept) == ["shop-test-db-1", "shop-test-db-2", "shop-test-proxy-1"]
+    assert sorted(the_record(files)["made_host_keys"]) == sorted(kept)
+
+    deployments_answer = ended(deployments.delete_deployment(project, "test", confirm="shop/test",
+                                                             confirm_project="shop-test", store=files))
+    assert deployments_answer["status"] == task_manager.COMPLETED
+    assert doc_lib.load(project)["deployments"]["test"] == {"deployment_id": record["deployment_id"]}
+
+
+def test_a_planned_deploy_makes_no_host_key(cloud, project, files):
+    deployments.get_deployment(project, "test", detail="plan", store=files)
+    with pytest.raises(BilledRefusal):
+        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files)
+    assert "host_keys" not in doc_lib.load(project)["deployments"]["test"] and cloud.created == []
 
 
 class _NodeLock(store_lib.FileStore):

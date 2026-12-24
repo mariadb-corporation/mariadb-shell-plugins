@@ -25,9 +25,13 @@ from dba_plugin.dba_core.lib import api_keys, operations
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.rest_client import VendorApiError
 from dba_plugin.vendor_upcloud import vendor as upcloud
+from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.provider import cloud_config, with_host_key
 from dba_plugin.vendor_upcloud.vendor import UpCloud
 
 TOKEN = "ucat_01TESTTOKEN"
+# what a node the provisioner creates gets: its admin user and its own host key pair
+USER_DATA = with_host_key(cloud_config(["ssh-ed25519 AAAA anna@example.com"]), host_keys.new_pair())
 SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST dba@test"
 
 SERVER_A = "00000000-0000-4000-8000-00000000000a"
@@ -380,7 +384,7 @@ def test_create_vms(mock_api):
                 "location": "de-fra1",
                 "image": "Ubuntu Server 24.04 LTS (Noble Numbat)",
                 "ssh_keys": [SSH_KEY],
-                "user_data": "#cloud-config\n",
+                "user_data": USER_DATA,
                 "networks": ["galera"],
                 "labels": {"role": "galera"},
                 "vendor_settings": {"timezone": "UTC"},
@@ -394,7 +398,7 @@ def test_create_vms(mock_api):
     assert server["title"] == "Galera Node 1"
     assert server["hostname"] == "galera-node-1"
     assert server["zone"] == "de-fra1" and server["plan"] == "2xCPU-4GB"
-    assert server["metadata"] == "yes" and server["user_data"] == "#cloud-config\n"
+    assert server["metadata"] == "yes" and server["user_data"] == USER_DATA, "with the node's host key pair, as it is"
     assert server["timezone"] == "UTC"
     assert server["labels"] == {
         "label": [{"key": "role", "value": "galera"}, {"key": "dba_project", "value": "shop"}]

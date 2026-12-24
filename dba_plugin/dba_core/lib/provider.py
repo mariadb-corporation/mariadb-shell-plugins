@@ -60,6 +60,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import (AuthenticationFailed, HostKeyChanged, SshAccess, find_key_file,
                                                 jump_name)
@@ -216,6 +217,11 @@ class Login:
         keep: Called with ``(node, host, key)`` when a host key is accepted
             on first contact: ``host`` None for the node itself, else the
             jump host; the caller keeps it, so that later sessions require it.
+        made: Called with ``(node, public_key)`` when the provisioner made
+            a node's host key pair, before the private key goes to the node
+            (:mod:`.access.host_keys`); the caller keeps the public key - in
+            the project file - so that every machine requires it. Without
+            it no host key is made, and the first contact trusts the node's.
     """
 
     public_keys: tuple = ()
@@ -223,6 +229,7 @@ class Login:
     host_keys: dict = field(default_factory=dict)
     jump_host_keys: dict = field(default_factory=dict)
     keep: Optional[Callable] = None
+    made: Optional[Callable] = None
 
 
 # How long a new VM may take to let node access in after its vendor says it
@@ -273,6 +280,9 @@ def _same_rules(current, wanted) -> bool:
     return sorted(map(_rule_key, current or ())) == sorted(map(_rule_key, wanted or ()))
 
 
+_CLOUD_CONFIG = "#cloud-config\n"
+
+
 def cloud_config(public_keys) -> str:
     """The cloud-init user data of every node: the admin user, with the
     design's SSH keys and sudo without a password. Everything else is done
@@ -291,7 +301,17 @@ def cloud_config(public_keys) -> str:
         ],
     }
     # JSON is YAML, so cloud-init reads it as it is
-    return "#cloud-config\n" + json.dumps(config, indent=2) + "\n"
+    return _CLOUD_CONFIG + json.dumps(config, indent=2) + "\n"
+
+
+def with_host_key(user_data: str, pair) -> str:
+    """The user data of :func:`cloud_config` with a node's own host key
+    pair, which cloud-init installs in place of those it would make
+    (``ssh_keys``: it then makes none, and deletes the image's)."""
+    config = json.loads(user_data[len(_CLOUD_CONFIG):])
+    config["ssh_keys"] = {"ed25519_private": pair.private, "ed25519_public": pair.public}
+    config["ssh_deletekeys"] = True
+    return _CLOUD_CONFIG + json.dumps(config, indent=2) + "\n"
 
 
 def firewall_rules(spec: dict) -> list:
@@ -525,10 +545,12 @@ class NodeProvider:
             jump = {**jump, "host_key": login.jump_host_keys.get(jump_name(jump))}
         on_host_key = functools.partial(login.keep, node["name"]) if login.keep is not None else None
         login_user = self.login_user()
+        bootstrap_user = None if login_user == ADMIN_USER else login_user
+        # on a vendor without user data the bootstrap makes the node's host key
+        made = functools.partial(login.made, node["name"]) if login.made is not None and bootstrap_user else None
         return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
-                         key_file=find_key_file(public_keys), jump=jump,
-                         bootstrap_user=None if login_user == ADMIN_USER else login_user,
-                         public_keys=public_keys, on_host_key=on_host_key)
+                         key_file=find_key_file(public_keys), jump=jump, bootstrap_user=bootstrap_user,
+                         public_keys=public_keys, on_host_key=on_host_key, on_host_key_made=made)
 
     # --- The engine's part on VMs -------------------------------------------------------
 
@@ -1083,10 +1105,23 @@ class NodeProvider:
         if change.op in (OP_DELETE, OP_REPLACE) and current is not None:
             self.vendor.delete_found(change.object_type, current)
         if change.op in (OP_CREATE, OP_REPLACE):
-            return self.vendor.create_object(change.object_type, change.settings)
+            return self.vendor.create_object(change.object_type, self._with_host_key(change))
         if change.op in _CHANGES_IN_PLACE:
             self.vendor.update_found(change.object_type, current, change.settings)
         return None
+
+    def _with_host_key(self, change: Change) -> dict:
+        """The create settings of a change; a VM's with a host key pair made
+        for it in its cloud-init user data, its public key handed to the
+        login's ``made`` first. The private key lives in these settings
+        only, which go to the vendor and are dropped."""
+        settings = change.settings
+        made = self.login.made if self.login is not None else None
+        if change.object_type != types.VMS or not settings.get("user_data") or made is None:
+            return settings
+        pair = host_keys.new_pair()
+        made(change.name, pair.public)
+        return {**settings, "user_data": with_host_key(settings["user_data"], pair)}
 
     @staticmethod
     def _step(change: Change) -> tuple:

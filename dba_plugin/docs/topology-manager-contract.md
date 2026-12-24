@@ -67,6 +67,10 @@ write it.
     "test": {
       "deployment_id": "3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b",
       "design_revision": "9b2e41c07a55",
+      "host_keys": {
+        "shop-test-db-1": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        "shop-test-db-2": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBkCgtJ2gpQbwnjSL8Ke6QbXAfUj1b5MgmuMVaKXNPsS"
+      },
       "project": "shop-test",
       "vendor": "hetzner"
     }
@@ -182,7 +186,9 @@ A target holds only what differs per place.
   a deploy of the target succeeded, `deploy` adds `vendor`, `project` and
   `design_revision`, and updates them after each one: an entry with them
   is a deployment, which lets a colleague's shell find it. It is no
-  status. `dba.delete_deployment` takes them out again and keeps the id,
+  status. Each node the tool created has its public SSH host key in
+  `host_keys`, by node name (section 9.1), written as the node is made.
+  `dba.delete_deployment` takes them all out again and keeps the id,
   under which the next deploy finds the volumes a delete kept. A container
   target has no entry here; its id is random, made at its first deploy,
   and its record is in the store (section 9.4).
@@ -697,21 +703,38 @@ class Transfer:         # poll, wait(timeout), cancel
   task's canceller calls.
 - `SshAccess` (VMs) logs in as the admin user `dba` with the private key of
   one of the design's keys, or the SSH agent's, and runs `as_root` commands
-  through `sudo -n`. A node's host key is kept in the deployment record and
-  required; the first contact accepts it and hands it back to be kept.
-  Where a vendor's VMs take no cloud-init user data (Proxmox VE), a login
-  refused to `dba` logs in as the vendor's login user and creates `dba`
-  with the design's keys and sudo. A file the admin user may not write is
+  through `sudo -n`. A node's host key is required: the one the tool made
+  for it, as the project file holds it, else the one the deployment record
+  kept; only a node with neither - one the tool did not create, or made
+  before it made host keys - is trusted on first contact, its key handed
+  back to be kept. Where a vendor's VMs take no cloud-init user data
+  (Proxmox VE), a login refused to `dba` logs in as the vendor's login user
+  and creates `dba` with the design's keys and sudo; during a deploy that
+  bootstrap also installs a host key pair made for the node (its session,
+  to a node just created, is the one that takes the node's own key
+  unchecked). A file the admin user may not write is
   staged in its work folder and moved into place by root with its mode and
   owner. Components are systemd units `dba-<component>.service`;
   `define_service` writes the unit (`Type=exec`, `Restart=no`) and reloads
   systemd, and a service that runs keeps running until its next start.
-  Host keys (built): the record keeps `host_keys` by node and
-  `jump_host_keys` by `host:port` once first met, and a different key met
-  for a host refuses (`HostKeyChanged`), never replaces it; a deploy
-  forgets those of the nodes it creates, replaces or deletes once the
-  provisioner made them, and its option `forget_host_keys` those of hosts
-  replaced outside it, once the deploy is allowed and holds the lock. The record also
+  Host keys (built): a deploy, under its lock, makes an ed25519 host key
+  pair on this machine for each node it creates - in its cloud-init user
+  data (`ssh_keys`, Hetzner and UpCloud), or in the bootstrap above - and
+  keeps its public key in the file's `deployments.<target>.host_keys` by
+  node (and a copy in the record, `made_host_keys`, for calls by id)
+  before the node gets the private key, which is kept nowhere: not in a
+  file, record, answer, task message or log. The record keeps
+  `host_keys` (keys met first) by node and `jump_host_keys` by
+  `host:port` once first met, and a different key met for a host refuses
+  (`HostKeyChanged`), never replaces it; a deploy forgets those of the
+  nodes it replaces or deletes once the provisioner did - but for the keys
+  it made for them - and its option `forget_host_keys` those of hosts
+  replaced outside it, from the file too, once the deploy is allowed and
+  holds the lock. Open: cloud-init user data - the private host key with
+  it - stays readable through the vendor's API to holders of the
+  project's API key (Hetzner, UpCloud); anyone who can read it can already
+  delete or reach the nodes through that API, but not impersonate them to
+  a colleague who has no key. The record also
   keeps the design's public keys and the `jump_host`, so a deployment
   named by its id alone is reached.
 
@@ -793,7 +816,8 @@ class NodeProvider:
   where the vendor stores keys (a key the project holds already is named as
   it is, never stored twice, and never deleted with the deployment); per
   node a VM, created from the vendor's `image` of the catalogue (Debian 13),
-  with cloud-init creating the admin user `dba` with the design's keys; and
+  with cloud-init creating the admin user `dba` with the design's keys and
+  installing the node's host key pair made at its creation; and
   per node of a group with a `volume`, a volume `<node>-data`.
 - `plan` covers vendor objects only. The engine adds the member and
   component changes of section 6.2. A new VM size is a `replace`: the VM is
