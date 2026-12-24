@@ -31,7 +31,11 @@
 #
 # A sync is then one pull request: port the reported changes, translate the
 # changed tests, move the pin in UPSTREAM (and `date`/`describe`), and update
-# PORTMAP.json and the `# operator:` markers.
+# PORTMAP.json and the `# operator:` markers. Then run the differential test
+# against a checkout at the new pin (tools/operator_port/differential/README.md):
+#   MARIADB_OPERATOR_DIR=<checkout> run_tests.py --go -k differential
+# (in dba_plugin/dba_core); a new difference is a port bug to fix or a
+# deliberate departure for its DEVIATIONS table.
 #
 # Usage:
 #   tools/operator_port/check.py [--checkout DIR] [--from REF] [--to REF] [--diff] [--no-fetch]
