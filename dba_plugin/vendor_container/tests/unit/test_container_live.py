@@ -34,6 +34,7 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, object_types as types, operations, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
+from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -111,6 +112,52 @@ def test_the_engine_is_found_and_answers(run):
         assert engine.ping()
         info = engine.info()
         assert info["OSType"] == "linux"
+
+
+def test_commands_stream_and_files_copy_into_a_container(run, tmp_path):
+    """Streaming on the engine itself: output as it comes, input written
+    later, a cancel that kills what the command started, and a local file
+    streamed into place."""
+    name = f"t{secrets.token_hex(3)}-stream"
+    with engine_lib.EngineClient(engine_lib.discover(), labels=run) as engine:
+        engine.create_container(name, {"Image": "debian:13-slim", "Cmd": ["sleep", "infinity"],
+                                       "Labels": dict(run), "HostConfig": {"Init": True}})
+        engine.start(name)
+        node = ContainerAccess({"name": name, "labels": {}}, engine, run)
+
+        seen = []
+        command = node.start(["sh", "-c", "echo one; sleep 0.3; echo two >&2; exit 3"],
+                             on_output=lambda stream, data: seen.append((stream, data)))
+        state = command.wait(30)
+        assert (state["exit_code"], state["cancelled"]) == (3, False)
+        assert seen == [("stdout", b"one\n"), ("stderr", b"two\n")]
+
+        typed = node.start(["sh", "-c", "read line; echo got:$line"])
+        typed.write(b"secret\n")
+        typed.close_stdin()
+        assert typed.wait(30)["exit_code"] == 0 and typed.read_new()["stdout"] == b"got:secret\n"
+
+        hanging = node.start(["sh", "-c", "sleep 300 & sleep 300; echo never"])
+        assert hanging.wait(0.5) is None
+        hanging.cancel()
+        state = hanging.wait(30)
+        assert (state["cancelled"], state["exit_signal"]) == (True, "KILL")
+        left = node.run(["sh", "-c", "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done "
+                                     "| grep -c '^sleep 300' || true"])
+        assert left.stdout.strip() == b"0", "the cancel killed the command's children too"
+
+        local = tmp_path / "package"
+        local.write_bytes(secrets.token_bytes(3 * 1024 * 1024 + 7))
+        progress = []
+        state = node.put_local_file(str(local), "/opt/package", mode=0o640, owner="nobody",
+                                    on_progress=lambda done, total: progress.append(done)).wait(120)
+        assert (state["state"], state["bytes_done"]) == ("done", local.stat().st_size)
+        assert progress[-1] == local.stat().st_size
+        assert node.get_file("/opt/package") == local.read_bytes()
+        listing = node.run(["sh", "-c", "stat -c '%a %U' /opt/package; ls -A /opt"]).stdout.decode()
+        assert listing == "640 nobody\npackage\n", "nothing is left aside"
+        with pytest.raises(FileExists):
+            node.put_local_file(str(local), "/opt/package", exclusive=True).wait(120)
 
 
 def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_path):

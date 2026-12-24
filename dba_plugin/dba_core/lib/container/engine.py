@@ -387,15 +387,21 @@ class _Frames:
         self.out = bytearray()
         self.err = bytearray()
 
-    def feed(self, data: bytes) -> None:
+    def feed(self, data: bytes) -> list:
+        """Takes what arrived; returns the pieces it completed, as
+        ``("stdout" or "stderr", bytes)``."""
         self.pending.extend(data)
+        pieces = []
         while len(self.pending) >= 8:
             size = int.from_bytes(self.pending[4:8], "big")
             if len(self.pending) < 8 + size:
-                return
+                break
             stream = self.pending[0]
-            (self.err if stream == 2 else self.out).extend(self.pending[8:8 + size])
+            chunk = bytes(self.pending[8:8 + size])
+            (self.err if stream == 2 else self.out).extend(chunk)
+            pieces.append(("stderr" if stream == 2 else "stdout", chunk))
             del self.pending[:8 + size]
+        return pieces
 
 
 def json_lines(chunks) -> list:
@@ -828,6 +834,34 @@ class EngineClient:
                                   stdin, timeout)
         return self._exit_code(exec_id), out, err
 
+    def start_exec(self, name: str, argv: list, *, env: Optional[dict] = None,
+                   user: Optional[str] = None) -> "ExecSession":
+        """Starts a command in a running container and hands back its
+        connection, for output read as it comes and input written as it is
+        known; never through a shell.
+
+        Raises:
+            EngineError: The container does not run (409) or is gone (404).
+        """
+        body = {"Cmd": list(argv), "AttachStdin": True, "AttachStdout": True, "AttachStderr": True,
+                "Tty": False, "Env": [f"{key}={value}" for key, value in (env or {}).items()] or None}
+        if user is not None:
+            body["User"] = user
+        exec_id = self.request("POST", f"/containers/{urllib.parse.quote(name, safe='')}/exec",
+                               json_body={key: value for key, value in body.items() if value is not None})["Id"]
+        path = f"/exec/{exec_id}/start"
+        response = self._send("POST", path, json_body={"Detach": False, "Tty": False},
+                              headers={"Connection": "Upgrade", "Upgrade": "tcp"}, stream=True)
+        stream = response.extensions.get("network_stream") if response.status_code == 101 else None
+        if stream is None:
+            try:
+                response.read()
+                self._check(response, "POST", path)
+            finally:
+                response.close()
+            raise EngineError("The container engine did not hand over the connection of the command.")
+        return ExecSession(self, exec_id, response, stream)
+
     def _exit_code(self, exec_id: str) -> int:
         """An exec's exit code, once the engine noticed its end."""
         for _ in range(50):
@@ -930,14 +964,26 @@ class EngineClient:
 
     # --- Files in containers -----------------------------------------------------------
 
-    def put_archive(self, name: str, folder: str, archive: bytes) -> None:
+    def put_archive(self, name: str, folder: str, archive, size: Optional[int] = None,
+                    timeout: Optional[float] = None) -> None:
         """Unpacks a tar archive into a folder of a container, running or not.
+
+        Args:
+            name (str): The container.
+            folder (str): Where it is unpacked.
+            archive: The archive, as bytes or, streamed, an iterator of them.
+            size (int): The bytes of a streamed archive.
+            timeout (float): Seconds between two pieces it may take, in
+                place of the client's.
 
         Raises:
             EngineError: The folder or the container is missing (404).
         """
+        headers = {"Content-Type": "application/x-tar"}
+        if size is not None:
+            headers["Content-Length"] = str(size)
         self.request("PUT", f"/containers/{urllib.parse.quote(name, safe='')}/archive", params={"path": folder},
-                     content=archive, headers={"Content-Type": "application/x-tar"})
+                     content=archive, headers=headers, timeout=timeout)
 
     def get_archive(self, name: str, path: str) -> Optional[bytes]:
         """A file or folder of a container as a tar archive; None where it is not there."""
@@ -1013,6 +1059,104 @@ def single_file_tar(name: str, data: bytes, mode: int = 0o600, uid: int = 0, gid
         info.size, info.mode, info.uid, info.gid, info.mtime = len(data), mode, uid, gid, int(time.time())
         archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
+
+
+class ExecSession:
+    """A command started with :meth:`EngineClient.start_exec`, its
+    connection held open. Not for two threads at once."""
+
+    def __init__(self, client: EngineClient, exec_id: str, response, stream):
+        self.client = client
+        self.exec_id = exec_id
+        self._response = response
+        self._stream = stream
+        self._frames = _Frames()
+        self.ended = False
+
+    def write(self, data: bytes) -> None:
+        """Sends bytes to the command's input."""
+        try:
+            self._stream.write(data)
+        except OSError as e:
+            raise EngineUnreachable(f"The command's input cannot be written: {e}") from e
+
+    def close_stdin(self) -> None:
+        """Ends the command's input, where the connection can say so: a
+        plain socket can, TLS cannot (:meth:`EngineClient._half_closes`)."""
+        if not self.client._half_closes():
+            raise EngineError("Over TLS the container engine cannot end a command's input: give the input "
+                              "when the command starts.")
+        raw = self._stream.get_extra_info("socket")
+        if raw is not None:
+            raw.shutdown(socket.SHUT_WR)
+
+    def read(self, timeout: Optional[float]) -> list:
+        """The output that arrives within ``timeout`` seconds, as
+        ``("stdout" or "stderr", bytes)``: nothing where none came; sets
+        :attr:`ended` once the command's output ended."""
+        import httpcore2
+        import httpx2
+
+        if self.ended:
+            return []
+        try:
+            data = self._stream.read(65536, timeout=timeout)
+        except (httpcore2.ReadTimeout, httpx2.ReadTimeout, socket.timeout):
+            return []
+        except (httpcore2.ReadError, OSError):
+            data = b""
+        if not data:
+            self.ended = True
+            self.close()
+            return []
+        return self._frames.feed(data)
+
+    def exit_code(self) -> int:
+        """The command's exit code, once its output ended."""
+        return self.client._exit_code(self.exec_id)
+
+    def close(self) -> None:
+        """Lets go of the connection."""
+        self._response.close()
+
+
+def streamed_file_tar(name: str, path: str, mode: int, on_chunk: Callable, chunk_size: int = 1024 * 1024) -> tuple:
+    """A tar archive of one file of this machine, read as it is sent.
+
+    Args:
+        name (str): The file's name in the archive.
+        path (str): The file.
+        mode (int): Its permissions.
+        on_chunk: Called with the bytes of the file read so far, before
+            each piece is sent; it may raise to stop the archive.
+        chunk_size (int): The bytes read at a time.
+
+    Returns:
+        tuple: The archive's size and an iterator of its bytes.
+    """
+    import tarfile
+
+    size = os.path.getsize(path)
+    info = tarfile.TarInfo(name)
+    info.size, info.mode, info.mtime = size, mode, int(time.time())
+    header = info.tobuf(format=tarfile.PAX_FORMAT)
+    padding = (-size) % tarfile.BLOCKSIZE
+    trailer = b"\0" * (padding + 2 * tarfile.BLOCKSIZE)
+
+    def pieces():
+        yield header
+        done = 0
+        with open(path, "rb") as source:
+            while done < size:
+                chunk = source.read(min(chunk_size, size - done))
+                if not chunk:
+                    raise EngineError(f"{path} became shorter while it was copied.")
+                done += len(chunk)
+                on_chunk(done)
+                yield chunk
+        yield trailer
+
+    return len(header) + size + len(trailer), pieces()
 
 
 def file_from_tar(archive: bytes) -> Optional[bytes]:
