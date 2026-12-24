@@ -448,6 +448,73 @@ files, commits or PRs.
   (publishes 3310, or the next free port where a server of the user's
   holds it).
 
+- **Async sets on the engine** (phase 3, `async_set.py` with the group B
+  ports `async_topology.py`, `async_switchover.py`, `async_provision.py`;
+  markers and `not_ported` reasons in `operator/PORTMAP.json`):
+  - Every member: `replication_config` plus `log_slave_updates=ON` (every
+    binary log holds the set's history, so replicas are pointed at a new
+    primary at their own position, `MASTER_DEMOTE_TO_SLAVE` where their
+    binary log is not empty), GTID strict mode; with more than one member
+    semi-sync `AFTER_SYNC` and `semi_sync_boot_as_replica` (every member
+    boots read-only, primary side off). Going from one member to several
+    or back changes the configuration, so the servers restart.
+  - Bind (shared with Galera): `NodeAccess.listen_address()`: a VM's
+    private address; `0.0.0.0` where `is_container`.
+  - Server ids: `replication_config.server_ids`, kept from the option
+    files, remembered in `record.server_ids` for nodes that do not answer.
+  - Writer (`writer_of`): the member with `read_only` off; else the one
+    the replicas replicate from once it answers (a restarted primary); else
+    for a new set the one holding transactions, or the first. None (a
+    `not_applied` "no writer: failover") where the primary is gone. Two
+    writers, or several holding transactions with no replication, are
+    refused with what to do.
+  - Replication account `dba_replication@'%'` (mysql_native_password),
+    its password kept on each member in `/var/lib/mysql/.dba-replication`
+    (0600, root), never in a record; checked by hash against the writer's
+    account (`node_sql.account_has_password`); a new one re-points the
+    replicas.
+  - Joining (`_join`, from `replica_problem`): a member holding
+    transactions is demoted onto the writer; a fresh one replicates from an
+    empty start where the writer's binary logs reach back
+    (`node_sql.binary_logs_complete`), else it is seeded; `broken` (1236,
+    SQL errors) is a `not_applied` asking for `rebuild`. A member that
+    fails does not stop the others: the writer is armed again, then deploy
+    fails naming the member.
+  - Seed (`async_provision.seed`): server stopped (also a restarting one),
+    data directory emptied (marker first), the member listens with `socat`
+    on 4444 piping into `mbstream -x`, the donor runs `mariadb-backup
+    --backup --stream=mbstream` into `socat` (both under `timeout`, socat
+    `-T 600`), `--prepare --use-memory=64M`, `chown`, marker, start, and the
+    seeded binary log started at the backup's GTID (`RESET MASTER`,
+    `gtid_binlog_state`), so that made the primary it serves the others and
+    its binary logs do not count as reaching back. A primary counts its
+    binary log as applied (`configure_primary`: `gtid_slave_pos` set to
+    `gtid_binlog_pos`); else `gtid_current_pos`, which mariadb-backup
+    records, misses each domain whose last transaction another server
+    wrote, and a seed from it would start from nothing (found live).
+  - Data directory marker `/var/lib/mysql/.dba-initialized`: without it a
+    directory with a running server is adopted, an empty one initialized,
+    one with only install-db or unfinished-seed leftovers wiped and done
+    again, anything else refused.
+  - Actions (`async_set.ACTIONS`, run by `engine.act`, offered through
+    `options.KIND_ACTIONS` where the catalogue's vendor has `"engine":
+    True`): `switchover` (undone on failure before the new primary takes
+    the writes), `failover` (no automatic failover; refused while a writer
+    answers or the old primary answers again, unless confirmed; relay logs
+    applied first; run again it finishes a half-done promotion), `rebuild`
+    (never the writer; donor an online replica, else the writer).
+  - Scaling: new members `join`; removed ones `leave` (`engine.plan`'s
+    `removed`), the writer never (`engine.writers`, a kind hook).
+  - Hooks for the node commands branch (`commands.hook`): `remove_member`
+    (a replica stops replicating and forgets its primary) and
+    `rebuild_member` (as the rebuild action); `check_node_command` uses
+    the default. `writers(set_name, nodes, names)` serves `engine.writers`.
+  - Tests: `tests/unit/test_container_async.py` (deploy 3, failover and
+    rejoin, switchover and its undo, rebuild, seeded primary, scale,
+    hooks), `test_cluster_async.py`; `FakeServer` models replication,
+    accounts, binary log state and seeds. Live: `run_tests.py --containers
+    -k test_the_engine_runs_an_async_set` (publishes from 3340).
+
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
@@ -495,12 +562,15 @@ files, commits or PRs.
 
 ## Next steps
 
-1. The engine on containers (phase 3): single node, then async
-   replication, on `ContainerAccess` and the cluster modules; the
-   component containers it creates join the node container's namespace.
-   Open: a node container replaced for new ports loses the namespace its
-   components joined; the TLS stdin path and Windows named pipes; the
-   preflight memory figures.
+1. The engine on containers (phase 3): single node and async replication
+   are built (`dba/engine-async`); Galera and the node commands in their
+   own branches. Open: concurrent deployments racing for the same host
+   ports between plan and start; the seed's listener is unauthenticated on
+   the private network (TLS with section 10.3); a legacy data directory
+   without the marker and with user tables in `ibdata1` would be wiped as
+   an unfinished init; the engine on VMs once `SshAccess` lands (nothing in
+   the async modules is container-only); the TLS stdin path and Windows
+   named pipes; the preflight memory figures.
 1. (b) `SshAccess` once libssh remote commands and SFTP (with create-exclusive)
    are in `mariadb-shell`; then the node lock of contract 10.2. A helper
    mapping node names to `FakeAccess` comes with the first engine test.
@@ -517,11 +587,9 @@ files, commits or PRs.
    start, or a node restarted after a crash takes a full state transfer
    instead of an incremental one; Debian's container template has no `sudo`
    (use `runuser`).
-4. With the engine: `node_sql.read_member` / `set_reading` fill
+4. Done for async sets: `node_sql.read_member` / `set_reading` fill
    `status.build`'s `readings`, the failover candidate count comes from
-   `cluster/async_failover.py` (using `ReplicaStatus.gtid_io_pos`,
-   `gtid_current_pos` and `gtid_positions()["domain_id"]`), and
-   `ENGINE_SET_SUMMARY` goes. Server ids (decided 2026-12-23: the
+   `cluster/async_failover.py`. Server ids (decided 2026-12-23: the
    engine numbers a set's members; MariaDB has no UUID server id, only the
    read-only `server_uid` hash): `replication_config.server_ids(members,
    existing)` keeps every id a member holds and gives new members the
@@ -529,8 +597,8 @@ files, commits or PRs.
    those remembered for nodes that did not answer, so it must remember
    them (record or labels).
 5. Engine defaults decided 2026-12-23: a node binds to its private address
-   (on containers, the deployment network), not upstream's
-   `bind_address=*`; async sets default to semi-sync with `AFTER_SYNC` and
+   (refined: on containers `0.0.0.0` of the node's own namespace), not
+   upstream's `bind_address=*`; async sets default to semi-sync with `AFTER_SYNC` and
    `semi_sync_boot_as_replica=True` (the port keeps upstream's False as the
    function default, so the engine passes True); no automatic failover,
    switchover and failover are actions only. To be discussed with the user:

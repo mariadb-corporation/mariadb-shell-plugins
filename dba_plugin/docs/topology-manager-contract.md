@@ -410,6 +410,9 @@ Rules:
   member in the primary view votes (a donor or joiner too). Async:
   the number of replicas that pass the failover candidate check (A 3.1),
   since each stands for one failover a person can trigger.
+- **A set of one member** is `ok` while its member is online: it was
+  designed without a replica, so `tolerates` is 0 without the set being
+  `no_tolerance`.
 - **`view`** is what a Galera member itself reports about the cluster
   (`primary`, `non_primary`, `disconnected`). Members can disagree in a
   partition, so it is per member.
@@ -491,6 +494,12 @@ Records of finished and running operations, newest first (section 9.4):
 `status` is `running`, `succeeded`, `failed` or `cancelled`. A record keeps
 the last messages of the operation, scrubbed as task messages are.
 
+`stages` lists, in order, every stage the engine ran in the operation:
+`name`, `status` (`succeeded` where it changed something, `skipped` where it
+found nothing to do, `failed`) and `seconds`. A deploy run again over a
+deployment in step shows only `skipped` stages. The task's result carries
+the same list.
+
 ## 7. `dba.change_deployment`
 
 Starts a task and answers `{"task_id", "status"}`. The task is followed
@@ -535,6 +544,20 @@ result is the status of section 6.1 as it is after the operation, plus
   count went down by, and never the writer.
 - **Every stage is safe to repeat.** A cancelled or failed operation leaves
   the deployment in a state the same action, run again, completes.
+- **Async sets** (built on containers): nothing moves the writer by itself.
+  `switchover` stops the writes on the primary (`read_only`), waits for the
+  replicas, configures the new primary, points the others (the old primary
+  too) at it, arms semi-sync there and gives it the writes; one that fails
+  or is cancelled before the last step is undone, the old primary taking
+  the writes back. `failover` is refused while a writer answers, and while
+  the primary the replicas replicate from answers again read-only (deploy
+  makes it the writer again) unless `to` names another member and
+  `confirm` repeats it; it lets every replica apply its relay log, then
+  promotes `to` or the furthest advanced candidate; run again, it finishes
+  with a member a failed run had begun to promote. `rebuild` refuses the
+  writer, takes `donor` or an online replica (else the writer), streams a
+  `mariadb-backup` copy to the node, starts its binary log at the copy's
+  GTID position and points it at the writer.
 
 ## 8. `dba.delete_deployment`
 
@@ -596,7 +619,11 @@ class NodeAccess:
                  exclusive: bool = False) -> None: ...   # exclusive: FileExists if it is there
     def get_file(self, path: str, *, component: str | None = None) -> bytes: ...
     def service(self, component: str, action: str) -> str: ...   # start, stop, restart, kill, status
+    def define_service(self, component: str, argv: list[str], *,
+                       user: str | None = None) -> bool: ...   # True where it was (re)made
     def logs(self, component: str, *, lines: int = 200) -> str: ...
+    def listen_address(self) -> str | None: ...   # where the node's servers listen
+    is_container: bool                            # a container on the user's own engine
     def close(self) -> None: ...
 ```
 
@@ -609,6 +636,16 @@ class NodeAccess:
   be run at all, so the engine can tell "the node is gone" from "the
   command failed".
 - `service(component, "status")` answers a component state of section 6.1.
+- `define_service(component, argv, user=...)` makes a component's service
+  run a command, without starting it: on a VM a service unit, on containers
+  the component's container (`<node>-<component>` from the node image,
+  joining the node container's network namespace and volumes). A service
+  defined so already is left alone; one defined otherwise is made again,
+  so its own files are written after it.
+- `listen_address()` is the same for every kind of set: a VM's private
+  address; on containers (`is_container`) every address of the node's own
+  namespace (`0.0.0.0`), reached only by the deployment's network and the
+  ports published on 127.0.0.1.
 - `put_file(..., exclusive=True)` creates a file only where there is none
   (SFTP's create-exclusive), so two callers cannot both take a lock; it
   raises `FileExists` otherwise.
@@ -649,7 +686,7 @@ class Plan:
 
 class NodeProvider:
     def __init__(self, vendor, deployment_id: str): ...
-    def capabilities(self) -> frozenset[str]: ...   # "firewalls", "host_spreading", "volumes", "ssh_key_store"
+    def capabilities(self) -> frozenset[str]: ...   # "firewalls", "host_spreading", "volumes", "ssh_key_store", "node_access"
     def plan(self, document: dict, target: str, remove_nodes=None) -> Plan: ...
     def apply(self, changes: list[Change], task) -> None: ...
     def nodes(self) -> list[Node]: ...
@@ -659,6 +696,9 @@ class NodeProvider:
     def access(self, node: Node) -> NodeAccess: ...
 ```
 
+- `node_access` says that `access()` reaches the nodes, so the engine runs
+  on them: containers now, VMs with `SshAccess`. Without it the plan says
+  that the components come with the engine.
 - It is one class over the vendor contract. It creates, lists and deletes
   only through `Vendor` methods, so Hetzner and UpCloud keep their code.
   It never names a vendor: what a vendor can do is read from the object
@@ -1005,7 +1045,21 @@ Container targets are provisioned too (phase 3 start): the container
 vendor, a `ContainerProvider`, `ContainerAccess`, the node image and the
 preflight; their deployments stay on the machine that made them.
 
-Not yet: the other actions, the logs and the set states (the engine);
+The engine runs on container targets (phase 3, analysis 4.3): `deploy`
+sets up each set's members after the provisioner's `apply` (configuration,
+data directory with its marker, the server as the component's service)
+and, for an async set, its replication: the replication account, a new
+member replicating from an empty start where the primary's binary logs
+reach back that far or else seeded with `mariadb-backup`, semi-sync
+`AFTER_SYNC` on sets of several members, the replicas read-only. The
+status reads the sets from the nodes (section 6.1, `tolerates` and the
+failover candidates included), the history keeps each operation's
+`stages`, and `switchover`, `failover` and `rebuild` are offered on async
+sets (section 7.1). A count that went down takes the members out (`leave`),
+never the writer.
+
+Not yet: the other actions, the logs, Galera sets and the engine on VMs
+(`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.
