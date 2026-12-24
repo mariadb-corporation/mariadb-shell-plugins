@@ -31,11 +31,14 @@ VMs and the scripted access of the tests are the same to it.
   the next;
 * :func:`read` - the readings :func:`dba_plugin.dba_core.lib.topology.status.build`
   takes: each set's members and each component's state, read from the
-  nodes.
+  nodes;
+* :func:`act` - a ``dba.change_deployment`` action on a set or a node
+  (contract 7.1), in stages like deploy.
 
-What a set of a kind needs is the kind's module (:data:`KINDS`): ``async``
-is :mod:`.async_set`. A set whose kind has none is left alone, and the plan
-says so.
+What a set of a kind needs is the kind's module (:func:`handler`): ``async``
+is :mod:`.async_set`. A module has ``plan``, ``deploy`` and ``read``, and
+may have ``ACTIONS``, the actions it carries out by name. A set whose kind
+has none is left alone, and the plan says so.
 
 The writer is the one member with ``read_only`` off (analysis 4.3); the
 engine reads roles from the nodes, never from a record.
@@ -48,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
-from dba_plugin.dba_core.lib.general import DbaError, as_dict
+from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 try:  # the shell's task manager; tests run without it too
@@ -128,6 +131,12 @@ class Nodes:
             self._opened[node["name"]] = self._factory(node)
         return self._opened[node["name"]]
 
+    def without(self, names) -> "Nodes":
+        """The same nodes but those named, sharing the access opened."""
+        other = Nodes([n for n in self.nodes if n["name"] not in set(names)], self._factory)
+        other._opened = self._opened
+        return other
+
     def members(self, set_name: str) -> list:
         """The database members of a set: its nodes hosting ``mariadb``, by
         group and index."""
@@ -145,12 +154,14 @@ class Nodes:
 
 @dataclass
 class Outcome:
-    """What a deploy did on the nodes: its stages, the server ids it gave,
-    by set and node, and what it left alone on purpose."""
+    """What a deploy or an action did on the nodes: its stages, the server
+    ids it gave, by set and node, what it left alone on purpose, and an
+    action's summary."""
 
     stages: list = field(default_factory=list)
     server_ids: dict = field(default_factory=dict)
     not_applied: list = field(default_factory=list)
+    summary: str = ""
 
 
 def _kinds():
@@ -179,7 +190,7 @@ def change(op: str, name: str, set_name: Optional[str], reason: str, what: str =
     return entry
 
 
-def plan(sets: dict, nodes: Nodes, planned: list) -> tuple:
+def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
     """What ``deploy`` would do on the nodes.
 
     Args:
@@ -187,12 +198,19 @@ def plan(sets: dict, nodes: Nodes, planned: list) -> tuple:
         nodes (Nodes): The nodes there are.
         planned (list): The nodes the provisioner's plan creates or makes
             again, each ``{"name", "group", "set", "components"}``.
+        removed: The names of the nodes the provisioner's plan deletes:
+            their members leave their sets.
 
     Returns:
         tuple: The changes (dicts as the plan reports them) and the
         ``not_applied`` entries.
     """
     changes, not_applied = [], []
+    for node in nodes.nodes:
+        if node["name"] in set(removed) and node.get("set") and cat.MARIADB in (node.get("components") or []):
+            changes.append(change("leave", f"{node['name']}/{cat.MARIADB}", node["set"],
+                                  "Its node is removed; the set goes on without it.", what="member"))
+    nodes = nodes.without(removed)
     for set_name, spec in sets.items():
         kind = as_dict(spec).get("kind")
         module = handler(kind)
@@ -240,6 +258,57 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
         outcome.not_applied += module.deploy(stages, set_name, as_dict(spec), nodes,
                                              as_dict(remembered.get(set_name)), keep)
     return outcome
+
+
+def writers(sets: dict, nodes: Nodes, names) -> list:
+    """Which of the named nodes host a writer of a set: a member whose
+    server answers with ``read_only`` off. Removing one is refused
+    (contract 6.2)."""
+    from dba_plugin.dba_core.lib.cluster import node_sql
+
+    found = []
+    for node in nodes.nodes:
+        if (node["name"] in set(names) and node.get("set") in sets
+                and cat.MARIADB in (node.get("components") or [])):
+            try:
+                if node_sql.read_only(nodes.access(node)) is False:
+                    found.append(node["name"])
+            except DbaError:
+                continue
+    return found
+
+
+def actions(kind) -> list:
+    """The actions the engine carries out on sets of a kind."""
+    return sorted(getattr(handler(kind), "ACTIONS", None) or {})
+
+
+def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, node: Optional[str] = None,
+        options: Optional[dict] = None, confirm: Optional[str] = None) -> Outcome:
+    """Carries out a ``dba.change_deployment`` action on a set, or on a node
+    of it, in stages.
+
+    Args:
+        task: The task the work runs in.
+        action (str): The action.
+        set_name (str): The set.
+        spec (dict): The set, as the design has it (``kind`` at least).
+        nodes (Nodes): The deployment's nodes.
+        node (str): The node, for an action on a node.
+        options (dict): The action's options.
+        confirm (str): A forced choice's confirmation.
+
+    Raises:
+        NotOffered: The set's kind has no such action.
+        DbaError: Refused, or a stage failed.
+    """
+    kind = as_dict(spec).get("kind")
+    step = (getattr(handler(kind), "ACTIONS", None) or {}).get(action)
+    if step is None:
+        raise NotOffered(f"`{action}` is not offered for sets of the kind `{kind}`.")
+    stages = Stages(task)
+    summary = step(stages, set_name, as_dict(spec), nodes, node=node, options=as_dict(options), confirm=confirm)
+    return Outcome(stages=stages.records, summary=summary)
 
 
 def component_state(access, component: str) -> str:

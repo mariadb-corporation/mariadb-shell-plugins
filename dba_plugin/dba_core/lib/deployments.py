@@ -518,6 +518,11 @@ def _planned_nodes(document: dict, plan) -> list:
     return list(planned.values())
 
 
+def _removed_nodes(plan) -> list:
+    """The nodes a provisioner's plan deletes."""
+    return [c.node for c in plan.changes if c.node and c.op == provider_lib.OP_DELETE and c.node == c.name]
+
+
 def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lock=False) -> tuple:
     """The plan of a file's target, as ``detail: "plan"`` answers it, and
     the provider's :class:`Plan` - None where something blocks it."""
@@ -535,9 +540,14 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     engine_changes, engine_not_applied = [], []
     if plan is not None and not blocked:
         if _engine_runs(provider):
+            removed = _removed_nodes(plan)
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
                 engine_changes, engine_not_applied = engine_lib.plan(deployment.sets(), handles,
-                                                                     _planned_nodes(document, plan))
+                                                                     _planned_nodes(document, plan), removed)
+                blocked += [{"what": "writer", "name": name, "message": (
+                    f"`{name}` is a writer and would be removed: move the writer with the switchover action "
+                    "first, or name other nodes in `remove_nodes`.")}
+                    for name in engine_lib.writers(deployment.sets(), handles, removed)]
         else:
             engine_not_applied = [{"what": "components", "name": deployment.name, "message": ENGINE_NOTE}]
     deployed = (deployment.record or {}).get("design_revision")
@@ -963,7 +973,62 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
                             "This version offers no actions yet: they come with the topology engine."))
     if action == "deploy":
         return _deploy(deployment, options, caller, policy, ask, store, context, owner)
+    if action in options_lib.AVAILABLE_ACTIONS:
+        return _engine_action(deployment, action, set_name, node, options, confirm, caller, store, context,
+                              owner)
     raise _not_offered(f"`{action}`")
+
+
+def _action_set(deployment: _Deployment, provider, action: str, set_name, node) -> tuple:
+    """The set an engine action works on, with its design (``kind`` at
+    least): the one named, the node's, or the deployment's only one."""
+    sets = _set_kinds(deployment)
+    if node is not None:
+        found = [n for n in provider.nodes() if n["name"] == node]
+        if not found:
+            raise DbaError(f"`{deployment.name}` has no node `{node}`.")
+        set_name = found[0].get("set")
+        if not set_name or cat.MARIADB not in (found[0].get("components") or []):
+            raise DbaError(f"`{node}` is no database member of a set; `{action}` works on those.")
+    elif set_name is None:
+        if len(sets) != 1:
+            raise DbaError(f"Name the database set `{action}` applies to with `set`.")
+        set_name = next(iter(sets))
+    if set_name not in sets:
+        raise DbaError(f"`{deployment.name}` has no database set `{set_name}`.")
+    return set_name, as_dict(sets[set_name])
+
+
+def _engine_action(deployment: _Deployment, action: str, set_name, node, options: dict, confirm, caller, store,
+                   context, owner) -> dict:
+    """An action the engine carries out on a set or a node (contract 7.1),
+    as a task under the deployment's lock."""
+    vendor = _open_vendor(deployment, context)
+    try:
+        provider = _provider(vendor, deployment.deployment_id)
+        if not _engine_runs(provider):
+            raise NotOffered(f"`{action}` is not offered for `{deployment.name}`: the engine does not reach its "
+                             f"nodes at {vendor.display_name} yet.")
+        set_name, spec = _action_set(deployment, provider, action, set_name, node)
+        if action not in engine_lib.actions(spec.get("kind")):
+            raise NotOffered(f"`{action}` is not offered for sets of the kind `{spec.get('kind')}` yet. Offered: "
+                             f"{quoted(engine_lib.actions(spec.get('kind'))) or 'none'}.")
+    except BaseException:
+        vendor.close()
+        raise
+    deployment_id = deployment.deployment_id
+    action_options = {k: v for k, v in options.items() if k not in options_lib.COMMON_OPTIONS}
+
+    def work(task):
+        with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+            outcome = engine_lib.act(task, action, set_name, spec, handles, node=node, options=action_options,
+                                     confirm=confirm)
+        status = _status(deployment, deployment_id, provider, None, deployment.record.get("design_revision"))
+        return {**status, "summary": outcome.summary, "stages": outcome.stages}
+
+    what = f"{node} of {deployment.name}" if node else f"`{set_name}` of {deployment.name}"
+    return _run_locked(action, f"{action.capitalize()} {what}", deployment_id, vendor, deployment.project, store,
+                       caller, owner, work, break_lock=options.get("break_lock") is True)
 
 
 def delete_deployment(topology_path=None, target=None, deployment_id=None, *, confirm=None,

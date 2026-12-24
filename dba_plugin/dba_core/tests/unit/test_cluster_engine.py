@@ -201,12 +201,11 @@ def test_a_server_that_does_not_answer_in_time_is_reported():
 
 
 def test_sets_this_version_does_not_set_up_are_left_alone():
-    nodes = FakeNodes([fake_node(f"shop-local-db-{i}", group="db", index=i, set="main") for i in (1, 2)])
+    nodes = FakeNodes([fake_node(f"shop-local-db-{i}", group="db", index=i, set="other") for i in (1, 2)])
     outcome = engine.deploy(FakeTask(), {"main": SPEC, "other": {"kind": "galera"}},
                             engine.Nodes(nodes.nodes, nodes.access))
     nodes.assert_done()
     assert [entry["message"].split(":")[0] for entry in outcome.not_applied] == [
-        "The set `main` has 2 members, and replication between members comes with a later version",
         "Sets of the kind `galera` are not configured by this version yet"]
 
 

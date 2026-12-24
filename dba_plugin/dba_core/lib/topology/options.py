@@ -109,7 +109,10 @@ COMMON_OPTIONS = {"break_lock": "Take over the deployment's lock from whoever ho
 # The actions this version can carry out. Each phase adds what it delivers;
 # until then an action is refused as not offered, with the same message a
 # target that cannot do it gives.
-AVAILABLE_ACTIONS = frozenset()
+# The engine's actions by set kind (each kind's module in cluster/ carries
+# them out); an action is available where a kind has it.
+KIND_ACTIONS = {cat.KIND_ASYNC: frozenset({"switchover", "failover", "rebuild"})}
+AVAILABLE_ACTIONS = frozenset().union(*KIND_ACTIONS.values())
 # The actions the provisioner does without the engine, on a target whose
 # nodes it creates: deploy creates, changes and deletes the vendor objects.
 PROVISIONER_ACTIONS = frozenset({"deploy"})
@@ -120,8 +123,11 @@ def offered_actions(kind=None, vendor=None) -> list:
     vendor; every one it offers where neither is given."""
     if cat.is_managed(vendor):
         return []
+    available = AVAILABLE_ACTIONS if kind is None else KIND_ACTIONS.get(kind, frozenset())
+    if vendor is not None and not cat.engine_runs(vendor):
+        available = frozenset()
     return [name for name, action in ACTIONS.items()
-            if (name in AVAILABLE_ACTIONS
+            if (name in available
                 or (name in PROVISIONER_ACTIONS and (vendor is None or cat.can_provision(vendor))))
             and (kind is None or kind in action["kinds"])]
 

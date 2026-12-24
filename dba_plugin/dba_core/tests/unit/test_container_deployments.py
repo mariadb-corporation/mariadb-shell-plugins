@@ -221,7 +221,7 @@ def test_scaling_down_keeps_the_data_volume(engine, project, files):
     _count(project, 3)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
     assert [(c["op"], c["what"], c["name"]) for c in plan["changes"]] == [
-        ("delete", "container", "shop-local-db-4")]
+        ("delete", "container", "shop-local-db-4"), ("leave", "member", "shop-local-db-4/mariadb")]
     assert any(n["what"] == "volume" and n["name"] == "shop-local-db-4-data" for n in plan["not_applied"])
     deploy(project, files)
     assert sorted(node_containers(engine)) == NODES

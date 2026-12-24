@@ -335,7 +335,7 @@ class FakeDocker:
                 return self._error(500, "driver failed programming external connectivity: port is already allocated")
             if state["Status"] == "running":
                 return self._json(None, 304)
-            state.update(Status="running", Running=True, ExitCode=0)
+            state.update(Status="running", Running=True, ExitCode=0, Starts=state.get("Starts", 0) + 1)
         elif action == "stop":
             if state["Status"] != "running":
                 return self._json(None, 304)
@@ -345,7 +345,7 @@ class FakeDocker:
                 return self._error(409, f"Container {name} is not running")
             state.update(Status="exited", Running=False, ExitCode=137)
         else:
-            state.update(Status="running", Running=True, ExitCode=0)
+            state.update(Status="running", Running=True, ExitCode=0, Starts=state.get("Starts", 0) + 1)
         import httpx2
 
         return httpx2.Response(204)

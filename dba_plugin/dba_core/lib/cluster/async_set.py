@@ -14,41 +14,42 @@
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
 """An async replication set on its nodes: what :mod:`.engine` runs for a
-set of the kind ``async`` (topology-manager-analysis.md, sections 3.1 and
-4.3).
+set of the kind ``async`` (topology-manager-analysis.md, sections 3.1, 4.3
+and 11; contract section 7.1).
 
 Every member gets the same configuration but its ``server_id``
-(:mod:`.replication_config`): the binary log on, GTID strict mode, and -
-where the set has more than one member - semi-sync with ``AFTER_SYNC``,
-every member booting read-only and with the primary side off
+(:mod:`.replication_config`): the binary log on, every member logging what
+it applies (``log_slave_updates``), GTID strict mode, and - where the set
+has more than one member - semi-sync with ``AFTER_SYNC``, every member
+booting read-only and with the primary side off
 (``semi_sync_boot_as_replica``), so that a restarted old primary never
 takes writes by itself. The engine numbers the members
 (:func:`.replication_config.server_ids`): an id a member's option file
 holds is kept, one remembered for a node that does not answer is kept for
 it, and a new member gets the lowest free one.
 
-The writer is the member with ``read_only`` off; the engine keeps one.
-This version sets up a set of one member: a server that is its own writer.
+The writer is the member with ``read_only`` off; roles are read from the
+nodes (:func:`writer_of`). Deploy keeps one and points every other member
+at it (:mod:`.async_topology`): a new member replicates from an empty
+start where the primary's binary logs reach back that far, else it is
+seeded with ``mariadb-backup`` (:mod:`.async_provision`). Nothing moves the
+writer by itself: ``switchover``, ``failover`` and ``rebuild``
+(:data:`ACTIONS`) are started by a person or an agent.
 """
 
 # cSpell:ignore MariaDB
 
+import secrets
 from typing import Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
-from dba_plugin.dba_core.lib.cluster import async_failover, engine as engine_lib, node_sql
-from dba_plugin.dba_core.lib.cluster import replication_config, server
+from dba_plugin.dba_core.lib.cluster import async_failover, async_provision, async_switchover, async_topology
+from dba_plugin.dba_core.lib.cluster import engine as engine_lib, node_sql, replication_config, server
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 SEMI_SYNC_WAIT_POINT = "AFTER_SYNC"
-
-
-def _replication_later(set_name: str, count: int) -> dict:
-    return {"what": "set", "name": set_name, "message": (
-        f"The set `{set_name}` has {count} members, and replication between members comes with a later version: "
-        "deploy sets up a set of one member only.")}
 
 
 def _without_tls(set_name: str, spec: dict) -> list:
@@ -59,6 +60,18 @@ def _without_tls(set_name: str, spec: dict) -> list:
     return [{"what": "tls", "name": set_name, "message": (
         f"The set `{set_name}` asks for TLS `{spec.get('tls') or 'on'}`, which comes with a later version: its "
         "servers run without certificates.")}]
+
+
+def _no_writer(set_name: str) -> dict:
+    return {"what": "set", "name": set_name, "message": (
+        f"The set `{set_name}` has no writer: its primary does not answer. Deploy points no member at a new "
+        "one; promote a replica with the failover action, or bring the primary back and deploy again.")}
+
+
+def _to_rebuild(set_name: str, node: str, detail) -> dict:
+    return {"what": "member", "name": f"{node}/{cat.MARIADB}", "set": set_name, "message": (
+        f"`{node}` cannot replicate from the primary ({detail or 'its replication failed'}): rebuild it with the "
+        "rebuild action.")}
 
 
 def member_config(spec: dict, bind_address, server_id: int, members: int) -> str:
@@ -76,6 +89,8 @@ def member_config(spec: dict, bind_address, server_id: int, members: int) -> str
         log_basename=server.LOG_BASENAME, server_id=server_id, gtid_strict_mode=True, semi_sync=semi_sync,
         semi_sync_boot_as_replica=semi_sync,
         semi_sync_master_wait_point=SEMI_SYNC_WAIT_POINT if semi_sync else None)
+    # every member's binary log holds the set's history (async_topology)
+    replication += "log_slave_updates=ON\n"
     return server.config_file(bind_address=bind_address, member_config=replication,
                               options=as_dict(spec.get("options")))
 
@@ -103,16 +118,22 @@ def server_ids(names: list, nodes, remembered: dict) -> dict:
 def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     """What deploy would do on the set's members: ``install`` where a
     member's server is not set up, ``configure`` where its option file
-    differs from what the file asks for or its server does not run."""
+    differs from what the file asks for or its server does not run, ``join``
+    for a new member."""
     members = nodes.members(set_name)
     names = {n["name"] for n in members}
     created = [n for n in new if n["name"] not in names]
     count = len(members) + len(created)
-    if count > 1:
-        return [], [_replication_later(set_name, count)]
     not_applied = _without_tls(set_name, spec) if count else []
-    changes = [engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
-                                 "A new member: deploy sets up its server.") for n in new]
+    changes = []
+    for n in new:
+        changes.append(engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
+                                         "A new member: deploy sets up its server."))
+        if count > 1:
+            changes.append(engine_lib.change("join", f"{n['name']}/{cat.MARIADB}", set_name,
+                                             "It replicates from the writer, seeded from a member where the "
+                                             "writer's binary logs do not reach back to an empty server.",
+                                             what="member"))
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
@@ -159,8 +180,117 @@ def _make_writer(access) -> bool:
     return True
 
 
+def _read(nodes, names: list) -> dict:
+    """Each member's :class:`node_sql.MemberReading`, by node name."""
+    return dict(zip(names, vendor_lib.parallel(
+        *[lambda name=name: node_sql.read_member(nodes.access(name), cat.KIND_ASYNC) for name in names])))
+
+
+def _answered(reading) -> bool:
+    return reading.error is None and reading.read_only is not None
+
+
+def _host(nodes, name: str) -> str:
+    """A member's private address, where the other members reach it."""
+    return nodes.node(name)["private_address"]
+
+
+def writer_of(set_name: str, nodes, names: list, readings: dict) -> Optional[str]:
+    """The member that is, or is to be, the writer, read from the members.
+
+    * The member with ``read_only`` off.
+    * Else, where none is: the member the others replicate from, once it
+      answers - a primary that restarted read-only.
+    * Else, where no member replicates at all - a new set - the one member
+      holding transactions, or the first.
+    * None where the members replicate from one that does not answer: the
+      primary is gone, and only a failover names a new one.
+
+    Raises:
+        DbaError: Several members take writes, or several hold
+            transactions in a set where none replicates.
+    """
+    answered = [n for n in names if _answered(readings[n])]
+    writers = [n for n in answered if readings[n].read_only is False]
+    if len(writers) > 1:
+        raise DbaError(f"{' and '.join(f'`{n}`' for n in writers)} of `{set_name}` all take writes. Make all but "
+                       "one read-only (SET GLOBAL read_only = ON), then deploy again.")
+    if writers:
+        return writers[0]
+    sources = {readings[n].replica.master_host for n in answered if readings[n].replica is not None}
+    free = [n for n in answered if readings[n].replica is None]
+    if sources:
+        found = [n for n in free if _host(nodes, n) in sources]
+        return found[0] if len(found) == 1 and len(sources) == 1 else None
+    holding = [n for n in free if (readings[n].gtid or {}).get("binlog_pos")]
+    if len(holding) > 1:
+        raise DbaError(f"{' and '.join(f'`{n}`' for n in holding)} of `{set_name}` all hold transactions and none "
+                       "replicates: the engine cannot tell which is the primary. Make one replicate from the other, "
+                       "or rebuild all but one, then deploy again.")
+    if holding:
+        return holding[0]
+    return free[0] if free and len(answered) == len(names) else None
+
+
+def _password(nodes, names: list, writer: Optional[str]) -> tuple:
+    """The replication account's password the members keep, and whether it
+    is new: one the writer's account has, else a new one."""
+    def kept(name):
+        try:
+            return async_topology.read_secret(nodes.access(name))
+        except DbaError:
+            return None
+
+    found = {p for p in vendor_lib.parallel(*[lambda name=name: kept(name) for name in names]) if p}
+    for password in sorted(found):
+        if writer is None or node_sql.account_has_password(nodes.access(writer), async_topology.REPLICATION_USER,
+                                                            async_topology.REPLICATION_HOST, password):
+            return password, False
+    return secrets.token_urlsafe(24), True
+
+
+def _keep_secret(nodes, names: list, password: str) -> bool:
+    changed = False
+    for name in names:
+        try:
+            changed |= async_topology.keep_secret(nodes.access(name), password)
+        except NodeUnreachable:
+            continue
+    return changed
+
+
+def _join(stages, set_name: str, nodes, name: str, reading, writer: str, repl, renewed: bool,
+          complete) -> Optional[dict]:
+    """Points one member at the writer, as far as it needs: answers its
+    ``not_applied`` entry where it needs a rebuild."""
+    access, host = nodes.access(name), _host(nodes, writer)
+    problem = async_topology.replica_problem(reading.replica, host, repl)
+    if problem is None and renewed:
+        problem = "login"
+    step = f"Point {name} at {writer}"
+    if problem is None:
+        stages.run(step, lambda: False)
+    elif problem == "stopped":
+        stages.run(f"Start the replication of {name}", lambda: node_sql.start_replica(access) or True)
+    elif problem in ("elsewhere", "login"):
+        stages.run(step, lambda: async_topology.configure_replica(access, host, repl))
+    elif problem == "broken":
+        return _to_rebuild(set_name, name, reading.member.get("detail"))
+    elif (reading.gtid or {}).get("binlog_pos") or (reading.gtid or {}).get("slave_pos"):
+        # it holds transactions: a former primary, or a member reset by hand
+        stages.run(step, lambda: async_topology.configure_replica(access, host, repl))
+    elif complete():
+        stages.run(step, lambda: async_topology.configure_replica(access, host, repl, reset_gtid_slave_pos=True))
+    else:
+        position = async_provision.seed(stages, nodes.access(writer), access)
+        stages.run(step, lambda: async_topology.configure_replica(
+            access, host, repl, gtid_slave_pos=position or None, reset_gtid_slave_pos=not position))
+    return None
+
+
 def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> list:
-    """Sets up the set's members; answers its ``not_applied`` entries.
+    """Sets up the set's members and keeps its replication; answers its
+    ``not_applied`` entries.
 
     Args:
         stages (Stages): Where the stages run.
@@ -173,16 +303,42 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     members = nodes.members(set_name)
     if not members:
         return []
-    if len(members) > 1:
-        return [_replication_later(set_name, len(members))]
     names = [n["name"] for n in members]
     ids = server_ids(names, nodes, remembered)
     keep(ids)
-    [node] = members
-    access = nodes.access(node)
-    _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)))
-    stages.run(f"Make {node['name']} the writer of `{set_name}`", lambda: _make_writer(access))
-    return _without_tls(set_name, spec)
+    for node in members:
+        access = nodes.access(node)
+        _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)))
+    not_applied = _without_tls(set_name, spec)
+    if len(members) == 1:
+        stages.run(f"Make {names[0]} the writer of `{set_name}`", lambda: _make_writer(nodes.access(names[0])))
+        return not_applied
+    readings = _read(nodes, names)
+    writer = writer_of(set_name, nodes, names, readings)
+    if writer is None:
+        return not_applied + [_no_writer(set_name)]
+    password, renewed = _password(nodes, names, writer)
+    repl = async_topology.account(password)
+    primary = nodes.access(writer)
+    stages.run(f"Configure {writer} as the primary of `{set_name}`",
+               lambda: async_topology.configure_primary(primary, repl))
+    complete = []
+
+    def reaches_back():
+        if not complete:
+            complete.append(node_sql.binary_logs_complete(primary))
+        return complete[0]
+
+    for name in async_topology.configuration_order(names, writer)[1:]:
+        entry = _join(stages, set_name, nodes, name, readings[name], writer, repl, renewed, reaches_back)
+        if entry:
+            not_applied.append(entry)
+    stages.run(f"Keep the replication account on the members of `{set_name}`",
+               lambda: _keep_secret(nodes, names, password))
+    stages.run(f"Arm semi-sync on {writer}", lambda: async_topology.reconcile_semi_sync(
+        {n: nodes.access(n) for n in names if _answered(readings[n])}, writer))
+    stages.run(f"Make {writer} the writer of `{set_name}`", lambda: _make_writer(primary))
+    return not_applied
 
 
 def _replica_facts(reading) -> Optional[dict]:
@@ -222,3 +378,139 @@ def read(set_name: str, nodes, components: dict) -> dict:
     replicas = [facts for facts in map(_replica_facts, readings) if facts]
     found, _ = async_failover.candidates(replicas)
     return node_sql.set_reading(readings, failover_candidates=len(found))
+
+
+# --- Actions ---------------------------------------------------------------------------
+
+
+def _members_read(set_name: str, nodes) -> tuple:
+    names = [n["name"] for n in nodes.members(set_name)]
+    if len(names) < 2:
+        raise DbaError(f"The set `{set_name}` has {len(names)} member{'s' if len(names) != 1 else ''}: there is no "
+                       "replica to move the writer to.")
+    return names, _read(nodes, names)
+
+
+def _writer_answering(set_name: str, names: list, readings: dict) -> Optional[str]:
+    writers = [n for n in names if _answered(readings[n]) and readings[n].read_only is False]
+    if len(writers) > 1:
+        raise DbaError(f"{' and '.join(f'`{n}`' for n in writers)} of `{set_name}` all take writes; deploy says how "
+                       "to settle it.")
+    return writers[0] if writers else None
+
+
+def _repl_account(nodes, names: list, writer: Optional[str]):
+    password, _ = _password(nodes, names, writer)
+    return async_topology.account(password)
+
+
+def _member(set_name: str, names: list, name, what: str) -> str:
+    if name is None:
+        return None
+    if name not in names:
+        raise DbaError(f"`{what}` names `{name}`, which is no member of `{set_name}`. Its members: "
+                       + ", ".join(f"`{n}`" for n in names) + ".")
+    return name
+
+
+def switchover(stages, set_name: str, spec: dict, nodes, *, node=None, options=None, confirm=None) -> str:
+    """Moves the writer to a replica while every member is up: ``to``, or
+    the furthest advanced failover candidate."""
+    options = as_dict(options)
+    names, readings = _members_read(set_name, nodes)
+    down = [n for n in names if not _answered(readings[n])]
+    if down:
+        raise DbaError(f"A switchover moves the writer with every member up, and {', '.join(f'`{n}`' for n in down)} "
+                       "does not answer. Bring it back, or use failover where the primary is gone.")
+    writer = _writer_answering(set_name, names, readings)
+    if writer is None:
+        raise DbaError(f"The set `{set_name}` has no writer to move; promote a replica with the failover action.")
+    host = _host(nodes, writer)
+    repl = _repl_account(nodes, names, writer)
+    replicas = [n for n in names if n != writer]
+    lagging = [n for n in replicas if async_topology.replica_problem(readings[n].replica, host, repl) is not None]
+    if lagging:
+        raise DbaError(f"{', '.join(f'`{n}`' for n in lagging)} does not replicate from `{writer}`; deploy or rebuild "
+                       "it before a switchover.")
+    to = _member(set_name, names, options.get("to"), "to")
+    if to == writer:
+        raise DbaError(f"`{to}` is the writer of `{set_name}` already.")
+    if to is None:
+        to = async_failover.promotion_candidate([f for f in map(_replica_facts, readings.values()) if f])
+    others = [n for n in replicas if n != to]
+    accesses = {n: nodes.access(n) for n in names}
+    async_switchover.switchover(stages, writer, to, accesses, others, repl, lambda n: _host(nodes, n))
+    return f"The writer of `{set_name}` moved from {writer} to {to}."
+
+
+def failover(stages, set_name: str, spec: dict, nodes, *, node=None, options=None, confirm=None) -> str:
+    """Promotes a replica once the primary is gone: ``to`` where it passes
+    the failover check (or is confirmed), else the furthest advanced
+    candidate. Refused while a writer answers."""
+    options = as_dict(options)
+    names, readings = _members_read(set_name, nodes)
+    writer = _writer_answering(set_name, names, readings)
+    if writer is not None:
+        raise DbaError(f"`{writer}` is the writer of `{set_name}` and answers: move the writer with the switchover "
+                       "action.")
+    facts = [f for f in map(_replica_facts, readings.values()) if f]
+    to = _member(set_name, names, options.get("to"), "to")
+    found, rejected = async_failover.candidates(facts)
+    if to is None:
+        to = async_failover.promotion_candidate(facts)
+    elif to not in {c["node"] for c in found}:
+        why = rejected.get(to) or "It does not answer, or it is not a replica."
+        if confirm != to:
+            raise DbaError(f"`{to}` is no failover candidate: {why} Promoting it may lose transactions; to do it "
+                           f"anyway, pass `confirm`: \"{to}\".")
+        if not _answered(readings[to]):
+            raise DbaError(f"`{to}` does not answer; it cannot become the primary.")
+    others = [n for n in names if n != to and _answered(readings[n]) and readings[n].replica is not None]
+    password, _ = _password(nodes, names, None)
+    repl = async_topology.account(password)
+    accesses = {n: nodes.access(n) for n in names}
+    async_switchover.failover(stages, to, accesses, others, repl, lambda n: _host(nodes, n))
+    stages.run(f"Keep the replication account on the members of `{set_name}`",
+               lambda: _keep_secret(nodes, [to, *others], password))
+    left = [n for n in names if n != to and n not in others]
+    return (f"{to} is the writer of `{set_name}`."
+            + (f" {', '.join(left)} {'is' if len(left) == 1 else 'are'} left out: deploy points "
+               f"{'it' if len(left) == 1 else 'them'} at {to} once back, or rebuild "
+               f"{'it' if len(left) == 1 else 'them'}." if left else ""))
+
+
+def rebuild(stages, set_name: str, spec: dict, nodes, *, node=None, options=None, confirm=None) -> str:
+    """Wipes a replica's data, seeds it from ``donor`` - an online replica,
+    else the writer - and points it at the writer."""
+    options = as_dict(options)
+    names = [n["name"] for n in nodes.members(set_name)]
+    _member(set_name, names, node, "node")
+    readings = _read(nodes, names)
+    writer = _writer_answering(set_name, names, readings)
+    if writer is None:
+        raise DbaError(f"The set `{set_name}` has no writer that answers; a rebuilt member would have none to "
+                       "replicate from. Promote a replica with the failover action first.")
+    if node == writer:
+        raise DbaError(f"`{node}` is the writer of `{set_name}`; move the writer with the switchover action before "
+                       "rebuilding it.")
+    donor = _member(set_name, names, options.get("donor"), "donor")
+    if donor == node:
+        raise DbaError(f"`{node}` cannot be seeded from itself.")
+    if donor is None:
+        online = [n for n in names if n not in (node, writer) and readings[n].member.get("state") == "online"]
+        donor = online[0] if online else writer
+    elif not _answered(readings[donor]):
+        raise DbaError(f"The donor `{donor}` does not answer.")
+    repl = _repl_account(nodes, names, writer)
+    access = nodes.access(node)
+    position = async_provision.seed(stages, nodes.access(donor), access)
+    stages.run(f"Keep the replication account on {node}", lambda: async_topology.keep_secret(access, repl.password))
+    stages.run(f"Point {node} at {writer}", lambda: async_topology.configure_replica(
+        access, _host(nodes, writer), repl, gtid_slave_pos=position or None, reset_gtid_slave_pos=not position))
+    stages.run(f"Wait until {node} replicates", lambda: async_provision.wait_recovered(access))
+    return f"{node} was seeded from {donor} and replicates from {writer}."
+
+
+#: The change_deployment actions on a set of this kind, each
+#: ``f(stages, set_name, spec, nodes, *, node, options, confirm) -> summary``.
+ACTIONS = {"switchover": switchover, "failover": failover, "rebuild": rebuild}

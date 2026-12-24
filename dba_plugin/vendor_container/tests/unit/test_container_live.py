@@ -32,12 +32,13 @@ import secrets
 import pytest
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import deployments, object_types as types, operations, store as store_lib
+from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.cluster import node_sql, server
-from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
+from dba_plugin.dba_core.lib.container import engine as engine_lib
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fixtures import task_ended as ended
 from dba_plugin.vendor_container.vendor import ContainerEngine
 
@@ -127,7 +128,8 @@ def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_pat
 
     plan = deployments.get_deployment(path, "local", detail="plan", store=files)
     assert plan["blocked"] == [], plan["blocked"]
-    assert [c["what"] for c in plan["changes"]][-1] == "container"
+    assert [c["what"] for c in plan["changes"]].count("container") == 2
+    assert [c["op"] for c in plan["changes"] if c["what"] == "member"] == ["join", "join"]
 
     snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
@@ -161,18 +163,10 @@ def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_pat
     assert access.get_file("/tmp/dba-live.txt") == b"second"
     access.put_file("/var/lib/mysql/marker", b"on the data volume", owner="mysql")
 
-    # a component's container in the node's network namespace, as the engine
-    # will create it: the service actions, its logs, and a one-off container
-    image = vendor.engine.container(node["name"])["Config"]["Image"]
-    component = layout.component_container(node["name"], "mariadb")
-    vendor.create_object(types.CONTAINERS, {
-        "name": component, "image": image, "network": f"container:{node['name']}",
-        "volumes": [f"{layout.data_volume(node['name'])}:{layout.DATA_DIR}"],
-        "command": ["sh", "-c", "echo component started; exec sleep infinity"],
-        "labels": {**{k: v for k, v in node["labels"].items() if k.startswith("dba_")},
-                   layout.LABEL_COMPONENT: "mariadb"}})
+    # the engine's component container in the node's network namespace: the
+    # service actions, its logs, and a one-off container on its data
     assert access.service("mariadb", "status") == "running"
-    assert "component started" in access.logs("mariadb", lines=10)
+    assert "ready for connections" in access.logs("mariadb", lines=200)
     assert access.service("mariadb", "stop") == "stopped"
     offline = access.run_offline("mariadb", ["cat", "/var/lib/mysql/marker"])
     assert offline.exit_code == 0 and offline.stdout == b"on the data volume"
@@ -249,6 +243,114 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=600)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert {s["status"] for s in snapshot["result"]["stages"]} == {"skipped"}
+
+    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                   confirm_delete_data=f"{name}/local", store=files),
+                     timeout=300)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        left = {"dba_deployment": deployment_id}
+        assert engine.containers(left) == [] and engine.volumes(left) == [] and engine.networks(left) == []
+    assert files.list_records() == []
+
+
+def _action(action, path, files, timeout=900, **kwargs) -> dict:
+    snapshot = ended(deployments.change_deployment(action, path, "local", store=files, **kwargs), timeout=timeout)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    return snapshot["result"]
+
+
+def _roles(answer) -> dict:
+    return {m["node"]: (m["role"], m["state"]) for m in answer["sets"]["main"]["members"]}
+
+
+def _count(path, count) -> None:
+    document = doc_lib.load(path)
+    document["design"]["groups"]["db"]["count"] = count
+    doc_lib.save(path, document)
+
+
+def test_the_engine_runs_an_async_set(opened, run, tmp_path):
+    """Deploy a primary and two replicas, lose the primary and fail over,
+    take it back, switch over, rebuild a replica, scale up (seeded) and
+    down, and delete: in one go, as on a shared machine."""
+    name = f"a{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=3)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    # away from 3310 on, which other deployments of a shared machine take
+    document["targets"]["local"]["publish"] = {"mariadb": 3340}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3, 4)]
+
+    result = _action("deploy", path, files, timeout=DEPLOY_TIMEOUT)
+    assert result["state"] == "ok", result
+    assert result["sets"]["main"]["writer"] == db[0] and result["sets"]["main"]["tolerates"] == 2
+    [record] = files.list_records()
+    deployment_id = record["deployment_id"]
+    provider = ContainerProvider(opened[-1], deployment_id)
+    access = {n["name"]: provider.access(n) for n in provider.nodes()}
+
+    # a write on the primary reaches the replicas
+    node_sql.execute(access[db[0]], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                     "INSERT INTO shop.t VALUES (1)"])
+    position = node_sql.gtid_positions(access[db[0]])["binlog_pos"]
+    for replica in db[1:3]:
+        assert node_sql.wait_for_gtid(access[replica], position, 30), replica
+        assert node_sql.query(access[replica], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "1"}]
+        assert node_sql.read_only(access[replica]) is True
+    assert node_sql.semi_sync_master_enabled(access[db[0]]) is True
+    again = _action("deploy", path, files)
+    assert {s["status"] for s in again["stages"]} == {"skipped"}, again["stages"]
+
+    # the primary dies: failover promotes the furthest replica
+    access[db[0]].service("mariadb", "kill")
+    status = deployments.get_deployment(path, "local", store=files)
+    assert status["sets"]["main"]["writer"] is None, status["sets"]["main"]
+    result = _action("failover", path, files)
+    new = result["sets"]["main"]["writer"]
+    assert new in db[1:3], result
+    node_sql.execute(access[new], "INSERT INTO shop.t VALUES (2)")
+
+    # the old primary comes back read-only; deploy makes it a replica of the new one
+    access[db[0]].service("mariadb", "start")
+    server.wait_ready(access[db[0]], FakeTask())
+    assert node_sql.read_only(access[db[0]]) is True
+    result = _action("deploy", path, files)
+    assert result["state"] == "ok", _roles(result)
+    position = node_sql.gtid_positions(access[new])["binlog_pos"]
+    assert node_sql.wait_for_gtid(access[db[0]], position, 30)
+    assert node_sql.query(access[db[0]], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "2"}]
+
+    # switch back to the first node
+    result = _action("switchover", path, files, options={"to": db[0]})
+    assert result["sets"]["main"]["writer"] == db[0] and result["state"] == "ok", _roles(result)
+    node_sql.execute(access[db[0]], "INSERT INTO shop.t VALUES (3)")
+
+    # rebuild a replica from another
+    result = _action("rebuild", path, files, node=db[2])
+    assert result["state"] == "ok", _roles(result)
+    assert node_sql.query(access[db[2]], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "3"}]
+
+    # a fourth node joins; the primary's binary logs no longer reach back, so it is seeded
+    node_sql.execute(access[db[0]], ["FLUSH BINARY LOGS"])
+    newest = node_sql.query(access[db[0]], "SHOW BINARY LOGS")[-1]["Log_name"]
+    node_sql.execute(access[db[0]], f"PURGE BINARY LOGS TO '{newest}'")
+    assert node_sql.binary_logs_complete(access[db[0]]) is False
+    _count(path, 4)
+    result = _action("deploy", path, files, timeout=DEPLOY_TIMEOUT)
+    assert result["state"] == "ok" and result["sets"]["main"]["tolerates"] == 3, _roles(result)
+    assert any(s["name"].startswith(f"Copy the data of {db[0]}") for s in result["stages"])
+    fourth = provider.access(next(n for n in provider.nodes() if n["name"] == db[3]))
+    assert node_sql.query(fourth, "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "3"}]
+
+    # and leaves again
+    _count(path, 3)
+    result = _action("deploy", path, files, options={"remove_nodes": [db[3]]})
+    assert result["state"] == "ok" and len(result["sets"]["main"]["members"]) == 3, _roles(result)
 
     snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
                                                    confirm_delete_data=f"{name}/local", store=files),
