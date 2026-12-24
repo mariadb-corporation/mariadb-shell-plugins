@@ -191,14 +191,15 @@ def test_a_switchover_that_cannot_wait_gives_the_writes_back(engine, topology, f
 
 def test_rebuild_seeds_a_replica_from_another(engine, topology, files, deployed):
     servers, _ = deployed
-    result = run("rebuild", topology, files, node=DB[2])
-    assert result["summary"] == f"{DB[2]} was seeded from {DB[1]} and replicates from {DB[0]}."
+    result = run("rebuild", topology, files, node=DB[2], confirm=DB[2])
+    assert result["summary"].startswith(f"`{DB[2]}` is rebuilt")
+    assert f"Copy the data of {DB[1]} to {DB[2]}" in [s["name"] for s in result["stages"]]
     rebuilt = servers[DB[2]]
     assert rebuilt.master["host"] == address(engine, DB[0]) and rebuilt.replicating
     assert engine.files(DB[2])[SECRET]["data"] == engine.files(DB[0])[SECRET]["data"]
     assert "/var/lib/mysql/.dba-initialized" in engine.files(DB[2])
     assert result["state"] == "ok"
-    assert f"`{DB[0]}` is the writer of `main`" in failed("rebuild", topology, files, node=DB[0])
+    assert f"`{DB[0]}` is the writer of `main`" in failed("rebuild", topology, files, node=DB[0], confirm=DB[0])
 
 
 def _count(path, count) -> None:
@@ -233,7 +234,7 @@ def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed
     _count(topology, 2)
     plan = deployments.get_deployment(topology, "local", detail="plan", store=files)
     assert ("leave", "member", f"{DB[2]}/mariadb") in [(c["op"], c["what"], c["name"]) for c in plan["changes"]]
-    with pytest.raises(DbaError, match=f"`{DB[0]}` is a writer and would be removed"):
+    with pytest.raises(DbaError, match=f"`{DB[0]}` is, or may be, the writer of `main`"):
         deployments.change_deployment("deploy", topology, "local", options={"remove_nodes": [DB[0]]}, store=files)
     result = run("deploy", topology, files, options={"remove_nodes": [DB[1]]})
     assert result["state"] == "ok" and sorted(m["node"] for m in result["sets"]["main"]["members"]) == [DB[0], DB[2]]
@@ -292,7 +293,7 @@ def test_a_failover_is_refused_while_the_old_primary_answers_again(engine, topol
 
 def test_a_new_member_is_seeded_where_the_primary_was_seeded_itself(engine, topology, files, deployed):
     servers, _ = deployed
-    run("rebuild", topology, files, node=DB[2])
+    run("rebuild", topology, files, node=DB[2], confirm=DB[2])
     run("switchover", topology, files, options={"to": DB[2]})
     _count(topology, 4)
     result = run("deploy", topology, files)
@@ -338,7 +339,6 @@ def _nodes(files):
 def test_the_hooks_remove_and_rebuild_a_member(engine, topology, files, deployed):
     servers, _ = deployed
     with _nodes(files) as nodes:
-        assert async_set.writers("main", nodes, DB) == [DB[0]]
         stages = engine_lib.Stages(FakeTask())
         async_set.rebuild_member(stages, "main", {}, nodes.node(DB[1]), nodes, DB[2])
         assert f"Copy the data of {DB[2]} to {DB[1]}" in [r["name"] for r in stages.records]

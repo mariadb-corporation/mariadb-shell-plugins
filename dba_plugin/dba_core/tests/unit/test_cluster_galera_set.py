@@ -671,14 +671,12 @@ def node_of(nodes, name: str) -> dict:
     return next(n for n in nodes.nodes if n["name"] == name)
 
 
-@pytest.mark.parametrize("with_spec", [False, True])
-def test_a_stop_is_refused_where_the_primary_component_would_lose_its_majority(with_spec):
+def test_a_stop_is_refused_where_the_primary_component_would_lose_its_majority():
     nodes, cluster, sims = deployed()
     on = engine_nodes(nodes)
 
     def check(action, name):
-        args = (SPEC, node_of(nodes, name), on) if with_spec else (node_of(nodes, name), on)
-        return galera_set.check_node_command(action, "main", *args)
+        return galera_set.check_node_command(action, "main", node_of(nodes, name), on)
 
     assert check("stop", NAMES[0]) is None and check("restart", NAMES[1]) is None
     sims[NAMES[0]].access.service("mariadb", "stop")

@@ -110,12 +110,12 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     return ("ok" if complete else "partial"), tolerates, f"{counted} It keeps accepting writes after losing {lose}."
 
 
-def _set(details: dict, reading: dict, vendor) -> dict:
+def _set(details: dict, reading: dict, vendor, capabilities=None, file=None) -> dict:
     kind = details.get("kind") or reading.get("kind")
     members = list(reading.get("members") or [])
     state, tolerates, summary = set_state(kind, members, reading.get("failover_candidates"))
     return {"kind": kind, "version": reading.get("version") or details.get("version"),
-            "actions": options_lib.offered_actions(kind, vendor) if kind in cat.KINDS else [],
+            "actions": options_lib.offered_actions(kind, vendor, capabilities, file) if kind in cat.KINDS else [],
             "state": state, "tolerates": tolerates,
             "summary": summary, "writer": next((m["node"] for m in members if m["role"] == "writer"), None),
             "members": members}
@@ -159,7 +159,8 @@ def _answer(deployment_id, name: str, vendor, state: str, deployed_revision, fil
 
 
 def build(*, deployment_id, name: str, vendor, vendor_name: str, deployed_revision, file_revision,
-          read_at: str, operation, nodes: list, group_counts=None, sets=None, readings=None) -> dict:
+          read_at: str, operation, nodes: list, group_counts=None, sets=None, readings=None,
+          capabilities=None) -> dict:
     """The status of a deployment.
 
     Args:
@@ -177,6 +178,8 @@ def build(*, deployment_id, name: str, vendor, vendor_name: str, deployed_revisi
         sets (dict): The design's sets; None where the file is not at hand.
         readings (dict): What the engine read (see the module); None
             without the engine.
+        capabilities: What the target's provisioner offers, for each
+            set's ``actions``; None where it is not known.
     """
     readings = as_dict(readings)
     counts = Counter(node["group"] for node in nodes)
@@ -190,7 +193,8 @@ def build(*, deployment_id, name: str, vendor, vendor_name: str, deployed_revisi
     findings += readings.get("findings") or []
     read_sets = as_dict(readings.get("sets"))
     designed = as_dict(sets)
-    set_entries = {set_name: _set(as_dict(designed.get(set_name)), as_dict(read_sets.get(set_name)), vendor)
+    set_entries = {set_name: _set(as_dict(designed.get(set_name)), as_dict(read_sets.get(set_name)), vendor,
+                                  capabilities, sets is not None)
                    for set_name in dict.fromkeys([*designed, *read_sets])}
     components = as_dict(readings.get("components"))
     node_entries = [_node(node, components) for node in nodes]

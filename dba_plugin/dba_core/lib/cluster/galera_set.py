@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
-from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
+from dba_plugin.dba_core.lib.access.base import CONTAINER_BIND_ADDRESS, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import async_set, engine as engine_lib, galera_config, galera_state, node_sql
 from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.cluster.galera_recovery_state import RecoveryStatus, should_skip
@@ -88,8 +88,6 @@ SYNC_SECONDS = 900
 RECOVER_SECONDS = 600
 # The gcache of a member on a container: the containers share the user's machine.
 CONTAINER_GCACHE = "32M"
-# Where a container's server listens: every address of its own network namespace.
-CONTAINER_BIND_ADDRESS = "0.0.0.0"
 # pc.bootstrap as the variable of the wsrep_provider plugin, and the error of
 # a server without that plugin.
 PC_BOOTSTRAP = "wsrep_provider_pc_bootstrap"
@@ -124,7 +122,8 @@ def member_config(set_name: str, spec: dict, node: dict, server_id: int, members
         server_id (int): Its ``server_id``.
         members (list): The set's member nodes, this one included.
         container (bool): Whether the node is a container
-            (:attr:`NodeAccess.is_container`).
+            (:attr:`NodeAccess.is_container`): it listens where
+            :meth:`NodeAccess.listen_address` says, with a small gcache.
     """
     galera = galera_config.config_file(
         cluster_name=cluster_name(set_name, node), members=[_address(m) for m in members], node_name=node["name"],
@@ -846,7 +845,7 @@ def _leave_refusal(what: str, set_name: str, node: dict, votes: _Votes, total: O
     return None
 
 
-def check_node_command(action: str, set_name: str, *args) -> Optional[str]:
+def check_node_command(action: str, set_name: str, node: dict, nodes) -> Optional[str]:
     """The refusal of a node command on a Galera member (``commands.check``):
     a ``stop`` or ``restart`` that would leave the primary component without
     a majority of the set's votes, or without an online database member.
@@ -855,10 +854,9 @@ def check_node_command(action: str, set_name: str, *args) -> Optional[str]:
     Args:
         action (str): ``start``, ``stop``, ``restart`` or ``kill``.
         set_name (str): The member's set.
-        *args: ``node, nodes`` - or ``spec, node, nodes``: the set's spec
-            is not needed, and both orders of the hook's callers are taken.
+        node (dict): The member's node.
+        nodes (Nodes): The deployment's nodes.
     """
-    node, nodes = args[-2:]
     if action not in ("stop", "restart"):
         return None
     return _leave_refusal(action, set_name, node, _votes(set_name, node, nodes))

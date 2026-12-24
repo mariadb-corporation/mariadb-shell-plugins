@@ -200,18 +200,14 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         planned (list): The nodes the provisioner's plan creates or makes
             again, each ``{"name", "group", "set", "components"}``.
         removed: The names of the nodes the provisioner's plan deletes:
-            their members leave their sets.
+            the sets are planned without them (their ``leave`` is
+            :func:`.commands.plan_removal`'s).
 
     Returns:
         tuple: The changes (dicts as the plan reports them) and the
         ``not_applied`` entries.
     """
     changes, not_applied = [], []
-    removed = set(removed)
-    for node in nodes.nodes:
-        if node["name"] in removed and node.get("set") and cat.MARIADB in (node.get("components") or []):
-            changes.append(change("leave", f"{node['name']}/{cat.MARIADB}", node["set"],
-                                  "Its node is removed; the set goes on without it.", what="member"))
     nodes = nodes.without(removed)
     for set_name, spec in sets.items():
         kind = as_dict(spec).get("kind")
@@ -262,29 +258,14 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
     return outcome
 
 
-def writers(sets: dict, nodes: Nodes, names) -> list:
-    """Which of the named nodes host a writer of a set, as its kind's module
-    tells (an optional ``writers(set_name, nodes, names)``). Removing one is
-    refused (contract 6.2)."""
-    names = set(names)
-    found = []
-    for set_name, spec in sets.items():
-        tell = getattr(handler(as_dict(spec).get("kind")), "writers", None)
-        members = [n["name"] for n in nodes.members(set_name) if n["name"] in names]
-        if tell is not None and members:
-            found += tell(set_name, nodes, members)
-    return found
-
-
 def actions(kind) -> list:
     """The actions the engine carries out on sets of a kind."""
     return sorted(getattr(handler(kind), "ACTIONS", None) or {})
 
 
-def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, node: Optional[str] = None,
-        options: Optional[dict] = None, confirm: Optional[str] = None) -> Outcome:
-    """Carries out a ``dba.change_deployment`` action on a set, or on a node
-    of it, in stages.
+def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, options: Optional[dict] = None,
+        confirm: Optional[str] = None) -> Outcome:
+    """Carries out a ``dba.change_deployment`` action on a set in stages.
 
     Args:
         task: The task the work runs in.
@@ -292,7 +273,6 @@ def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, node: Opt
         set_name (str): The set.
         spec (dict): The set, as the design has it (``kind`` at least).
         nodes (Nodes): The deployment's nodes.
-        node (str): The node, for an action on a node.
         options (dict): The action's options.
         confirm (str): A forced choice's confirmation.
 
@@ -305,7 +285,7 @@ def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, node: Opt
     if step is None:
         raise NotOffered(f"`{action}` is not offered for sets of the kind `{kind}`.")
     stages = Stages(task)
-    summary = step(stages, set_name, as_dict(spec), nodes, node=node, options=as_dict(options), confirm=confirm)
+    summary = step(stages, set_name, as_dict(spec), nodes, options=as_dict(options), confirm=confirm)
     return Outcome(stages=stages.records, summary=summary)
 
 

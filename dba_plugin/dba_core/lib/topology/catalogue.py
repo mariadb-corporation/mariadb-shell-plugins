@@ -201,7 +201,6 @@ VENDORS = {
         "image": "debian:13-slim",
         "target_endpoint": True,
         "local": True,
-        "engine": True,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "debian-13"},
@@ -270,12 +269,6 @@ def can_provision(vendor) -> bool:
 def target_endpoint(vendor) -> bool:
     """Whether a target's ``endpoint`` setting is where its vendor is."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("target_endpoint"))
-
-
-def engine_runs(vendor) -> bool:
-    """Whether the engine reaches a target's nodes, so that it runs the
-    actions of sets on them: containers; VMs once SSH access exists."""
-    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("engine"))
 
 
 def is_local(vendor) -> bool:

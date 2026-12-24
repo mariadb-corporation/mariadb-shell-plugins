@@ -387,7 +387,7 @@ def test_the_engine_runs_an_async_set(opened, run, tmp_path):
     node_sql.execute(access[db[0]], "INSERT INTO shop.t VALUES (3)")
 
     # rebuild a replica from another
-    result = _action("rebuild", path, files, node=db[2])
+    result = _action("rebuild", path, files, node=db[2], confirm=db[2])
     assert result["state"] == "ok", _roles(result)
     assert node_sql.query(access[db[2]], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "3"}]
 
@@ -512,4 +512,58 @@ def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
         left = {"dba_deployment": deployment_id}
         assert engine.containers(left) == [] and engine.volumes(left) == [] and engine.networks(left) == []
+def test_node_commands_on_a_single_node(opened, run, tmp_path):
+    """Stop, start, restart and kill of a single node's server, each
+    reflected by the status, then a deploy completing what was killed.
+    Publishes nothing, so that it meets no other run on a host port."""
+    name = f"n{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"]["local"]["publish"] = {}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    node = f"{name}-local-db-1"
+
+    def act(action, **scope):
+        snapshot = ended(deployments.change_deployment(action, path, "local", store=files, **scope), timeout=600)
+        assert snapshot["status"] == task_manager.COMPLETED, snapshot
+        return snapshot["result"]
+
+    try:
+        result = act("deploy")
+        assert result["state"] == "ok", result
+
+        stopped = act("stop", node=node)
+        assert stopped["nodes"][0]["components"][0]["state"] == "stopped", stopped
+        assert stopped["sets"]["main"]["members"][0]["state"] == "offline" and stopped["state"] == "down"
+
+        started = act("start", node=node)
+        assert started["state"] == "ok" and started["sets"]["main"]["writer"] == node, started
+
+        restarted = act("restart", component=f"{node}/mariadb")
+        assert restarted["state"] == "ok", restarted
+
+        killed = act("kill", node=node)
+        assert killed["nodes"][0]["components"][0]["state"] == "failed", killed
+        assert killed["state"] == "down"
+        status = deployments.get_deployment(path, "local", store=files)
+        assert status["nodes"][0]["components"][0]["state"] == "failed", "a killed server is not started again"
+        logs = deployments.get_deployment(path, "local", detail="logs", component=f"{node}/mariadb", lines=20,
+                                          store=files)
+        assert logs["lines"], logs
+
+        again = act("deploy")
+        assert again["state"] == "ok", again
+        history = deployments.get_deployment(path, "local", detail="history", store=files)["records"]
+        assert [(r["action"], r["status"]) for r in history] == [
+            (action, "succeeded") for action in ("deploy", "kill", "restart", "start", "stop", "deploy")]
+    finally:
+        if files.list_records():
+            snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                           confirm_delete_data=f"{name}/local", store=files),
+                             timeout=300)
+            assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert files.list_records() == []

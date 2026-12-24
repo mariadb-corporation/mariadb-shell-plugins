@@ -26,7 +26,7 @@ import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.policy import BilledRefusal, DefaultPolicy
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop
@@ -288,3 +288,21 @@ def test_the_lock_is_renewed_while_an_operation_runs(files, monkeypatch):
         while store_lib.lock_expired(files.get_lock("dp-1")):
             assert time.monotonic() < deadline, "the lock was not renewed"
             time.sleep(0.01)
+
+
+# --- Node commands on a target without node access --------------------------------------
+
+
+def test_node_commands_wait_for_node_access_on_vms(cloud, project, files):
+    deploy(project, files)
+    for node in ("shop-test-db-1", "shop-test-proxy-1"):
+        with pytest.raises(NotOffered, match="`stop` is not offered for `shop/test`: it is not available in this "
+                                             "version yet: it needs node access to the nodes, which a later version "
+                                             r"brings to this target. Offered: `deploy`."):
+            deployments.change_deployment("stop", project, "test", node=node, store=files)
+    with pytest.raises(NotOffered, match="The logs of `shop/test` is not offered: it is not available"):
+        deployments.get_deployment(project, "test", detail="logs", component="shop-test-db-1/mariadb", store=files)
+    status = deployments.get_deployment(project, "test", store=files)
+    assert status["sets"]["main"]["actions"] == ["deploy"]
+    assert [r["action"] for r in files.list_history(the_record(files)["deployment_id"])] == ["deploy"], \
+        "a refused action leaves no history"

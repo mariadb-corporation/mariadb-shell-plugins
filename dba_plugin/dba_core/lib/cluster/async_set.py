@@ -33,8 +33,8 @@ nodes (:func:`writer_of`). Deploy keeps one and points every other member
 at it (:mod:`.async_topology`): a new member replicates from an empty
 start where the primary's binary logs reach back that far, else it is
 seeded with ``mariadb-backup`` (:mod:`.async_provision`). Nothing moves the
-writer by itself: ``switchover``, ``failover`` and ``rebuild``
-(:data:`ACTIONS`) are started by a person or an agent.
+writer by itself: ``switchover`` and ``failover`` (:data:`ACTIONS`), and the
+node command ``rebuild`` (:func:`rebuild_member`), are started by a person or an agent.
 """
 
 # cSpell:ignore MariaDB
@@ -460,7 +460,7 @@ def _promoting_facts(reading) -> Optional[dict]:
 # (stages, set_name, spec, nodes, *, node, options, confirm).
 
 
-def switchover(stages, set_name: str, spec: dict, nodes, *, node=None, options=None, confirm=None) -> str:
+def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=None) -> str:
     """Moves the writer to a replica while every member is up: ``to``, or
     the furthest advanced failover candidate."""
     options = as_dict(options)
@@ -493,7 +493,7 @@ def switchover(stages, set_name: str, spec: dict, nodes, *, node=None, options=N
     return f"The writer of `{set_name}` moved from {writer} to {to}."
 
 
-def failover(stages, set_name: str, spec: dict, nodes, *, node=None, options=None, confirm=None) -> str:
+def failover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=None) -> str:
     """Promotes a replica once the primary is gone: ``to`` where it passes
     the failover check (or is confirmed), else the furthest advanced
     candidate - after every replica applied what it received. Refused while
@@ -575,30 +575,12 @@ def _rebuild(stages, set_name: str, nodes, node: str, donor: Optional[str]) -> s
     return f"{node} was seeded from {donor} and replicates from {writer}."
 
 
-def rebuild(stages, set_name: str, spec: dict, nodes, *, node=None, options=None, confirm=None) -> str:
-    """The ``rebuild`` action: :func:`_rebuild` of ``node``, from the
-    ``donor`` option."""
-    return _rebuild(stages, set_name, nodes, node, as_dict(options).get("donor"))
-
-
 #: The change_deployment actions on a set of this kind, each
-#: ``f(stages, set_name, spec, nodes, *, node, options, confirm) -> summary``.
-ACTIONS = {"switchover": switchover, "failover": failover, "rebuild": rebuild}
+#: ``f(stages, set_name, spec, nodes, *, options, confirm) -> summary``.
+ACTIONS = {"switchover": switchover, "failover": failover}
 
 
 # --- Hooks of the node commands and of removing nodes ------------------------------------
-
-
-def writers(set_name: str, nodes, names: list) -> list:
-    """Which of the named members take writes: ``read_only`` off. Removing
-    one is refused (contract 6.2)."""
-    def writes(name):
-        try:
-            return node_sql.read_only(nodes.access(name)) is False
-        except DbaError:
-            return False
-
-    return [n for n, w in zip(names, vendor_lib.parallel(*[lambda n=n: writes(n) for n in names])) if w]
 
 
 def remove_member(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
