@@ -51,6 +51,7 @@ class Cluster:
         self.seqno = 0
         self.primary = []
         self.users = set()   # accounts replicate to every member
+        self.provider_plugin = True   # Galera loaded as the wsrep_provider plugin (11.x)
 
     def commit(self, count: int = 1) -> None:
         """Writes that every member of the primary component applies."""
@@ -199,7 +200,11 @@ class SimNode:
         self.grastate = galera_state.GaleraState("2.1", self.grastate.uuid, self.seqno if clean else -1, self.safe)
 
     def _on_set(self, name, value):
-        if name == "wsrep_provider_options" and value == "pc.bootstrap=YES":
+        if name == galera_set.PC_BOOTSTRAP and not self.cluster.provider_plugin:
+            return galera_set.UNKNOWN_VARIABLE, f"Unknown system variable '{name}'"
+        if name == "wsrep_provider_options" and self.cluster.provider_plugin:
+            return 1210, "wsrep_provider_options cannot be changed while the wsrep-provider plugin is loaded"
+        if (name, value.upper()) in ((galera_set.PC_BOOTSTRAP, "ON"), ("wsrep_provider_options", "PC.BOOTSTRAP=YES")):
             assert self not in self.cluster.primary
             self.cluster.primary = [self]
             self.cluster.seqno = self.seqno
@@ -379,6 +384,16 @@ def test_a_survivor_without_quorum_re_forms_it_and_the_others_join():
         f"Start {NAMES[1]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced"]
     assert sims[NAMES[1]].joins[-1] == "ist" and sims[NAMES[2]].joins[-1] == "ist"
     assert read(nodes)["state"] == "ok" and cluster.seqno == 3
+
+
+def test_a_server_without_the_provider_plugin_re_forms_the_quorum_by_the_provider_options():
+    nodes, cluster, sims = deployed()
+    cluster.provider_plugin = False
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    outcome = deploy(nodes)
+    assert ran(outcome)[0] == f"Re-form the quorum of `main` on {NAMES[0]}"
+    assert read(nodes)["state"] == "ok"
 
 
 def test_survivors_are_not_trusted_when_a_stopped_member_is_further_on():

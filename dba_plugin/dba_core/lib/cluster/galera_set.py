@@ -90,6 +90,10 @@ RECOVER_SECONDS = 600
 CONTAINER_GCACHE = "32M"
 # Where a container's server listens: every address of its own network namespace.
 CONTAINER_BIND_ADDRESS = "0.0.0.0"
+# pc.bootstrap as the variable of the wsrep_provider plugin, and the error of
+# a server without that plugin.
+PC_BOOTSTRAP = "wsrep_provider_pc_bootstrap"
+UNKNOWN_VARIABLE = 1193
 
 
 def cluster_name(set_name: str, node: dict) -> str:
@@ -343,8 +347,17 @@ def rejoin(access, task) -> bool:
 
 def reform_quorum(access, task) -> bool:
     """Makes the component a member runs in the primary one
-    (``pc.bootstrap``) and waits until it is synced."""
-    node_sql.set_global(access, "wsrep_provider_options", "pc.bootstrap=YES")
+    (``pc.bootstrap``) and waits until it is synced.
+
+    A server that loads Galera as the ``wsrep_provider`` plugin (11.x)
+    takes the option only as its own variable, and refuses a change of
+    ``wsrep_provider_options``; an older one knows only the latter."""
+    try:
+        node_sql.set_global(access, PC_BOOTSTRAP, True)
+    except node_sql.SqlError as e:
+        if e.code != UNKNOWN_VARIABLE:
+            raise
+        node_sql.set_global(access, "wsrep_provider_options", "pc.bootstrap=YES")
     wait_synced(access, task)
     return True
 

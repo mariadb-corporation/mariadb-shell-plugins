@@ -29,6 +29,7 @@ volumes, networks and the node images built. The base image a build pulls
 
 import secrets
 import socket
+import time
 
 import pytest
 from mysqlsh import task_manager
@@ -259,6 +260,114 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=600)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert {s["status"] for s in snapshot["result"]["stages"]} == {"skipped"}
+
+    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                   confirm_delete_data=f"{name}/local", store=files),
+                     timeout=300)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        left = {"dba_deployment": deployment_id}
+        assert engine.containers(left) == [] and engine.volumes(left) == [] and engine.networks(left) == []
+    assert files.list_records() == []
+
+
+def _free_ports(first: int, count: int) -> int:
+    """The first of ``count`` free ports in a row from ``first`` on."""
+    port = first
+    while True:
+        port = _free_port(port)
+        if all(_free_port(port + i) == port + i for i in range(1, count)):
+            return port
+        port += 1
+
+
+def _status(files, deployment_id) -> dict:
+    return deployments.get_deployment(deployment_id=deployment_id, store=files)
+
+
+def _deploy(path, files) -> dict:
+    snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    return snapshot["result"]
+
+
+def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
+    name = f"g{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="galera", nodes=3)
+    document["design"]["sets"]["main"].update(tls="off", options={"innodb_buffer_pool_size": "64M"})
+    port = _free_ports(3310, 3)
+    if port != 3310:
+        document["targets"]["local"]["publish"] = {"mariadb": port}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    names = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+
+    # deploy: bootstrapped from the first member, the others joined by a state transfer
+    result = _deploy(path, files)
+    assert result["state"] == "ok", result
+    main = result["sets"]["main"]
+    assert (main["state"], main["writer"], main["tolerates"]) == ("ok", names[0], 1), main
+    assert [(m["role"], m["state"], m["view"]) for m in main["members"]] == [
+        ("writer", "online", "primary"), ("reader", "online", "primary"), ("reader", "online", "primary")]
+    [record] = files.list_records()
+    deployment_id = record["deployment_id"]
+
+    provider = ContainerProvider(opened[-1], deployment_id)
+    access = {node["name"]: provider.access(node) for node in provider.nodes()}
+    assert node_sql.global_status(access[names[1]], ["wsrep_cluster_size"]) == {"wsrep_cluster_size": "3"}
+    node_sql.execute(access[names[0]], ["CREATE DATABASE live", "CREATE TABLE live.t (id INT PRIMARY KEY)",
+                                        "INSERT INTO live.t VALUES (1)"])
+
+    def rows(member):
+        return [r["id"] for r in node_sql.query(access[member], "SELECT id FROM live.t ORDER BY id")]
+
+    assert rows(names[2]) == ["1"], "replicated to every member"
+    plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True, plan
+
+    # a member killed: the set goes on without tolerance; deploy rejoins it
+    access[names[1]].service("mariadb", "kill")
+    status = _status(files, deployment_id)
+    assert status["state"] == "degraded" and status["sets"]["main"]["state"] in ("no_tolerance", "partial"), status
+    node_sql.execute(access[names[0]], "INSERT INTO live.t VALUES (2)")
+    result = _deploy(path, files)
+    assert result["state"] == "ok", result
+    assert rows(names[1]) == ["1", "2"]
+    print("rejoin stages:", [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
+
+    # every member stopped: deploy bootstraps from the furthest and keeps the data
+    for member in names:
+        access[member].service("mariadb", "stop")
+    assert _status(files, deployment_id)["sets"]["main"]["state"] == "unavailable"
+    result = _deploy(path, files)
+    assert result["state"] == "ok", result
+    print("recovery stages:", [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
+    assert rows(names[0]) == ["1", "2"] and rows(names[2]) == ["1", "2"]
+
+    # two members killed: the survivor has no quorum; deploy re-forms it there
+    writer = result["sets"]["main"]["writer"]
+    node_sql.execute(access[writer], "INSERT INTO live.t VALUES (3)")
+    survivor = names[1]
+    for member in names:
+        if member != survivor:
+            access[member].service("mariadb", "kill")
+    # the survivor drops out of the primary component once it gives the others up (evs.inactive_timeout)
+    for _ in range(90):
+        status = _status(files, deployment_id)
+        if status["sets"]["main"]["state"] != "no_tolerance":
+            break
+        time.sleep(1)
+    assert status["state"] == "down" and status["sets"]["main"]["state"] == "no_quorum", status
+    assert [m["view"] for m in status["sets"]["main"]["members"] if m["node"] == survivor] == ["non_primary"]
+    result = _deploy(path, files)
+    assert result["state"] == "ok", result
+    stages = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+    print("quorum stages:", stages)
+    assert f"Re-form the quorum of `main` on {survivor}" in stages
+    assert all(rows(member) == ["1", "2", "3"] for member in names)
 
     snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
                                                    confirm_delete_data=f"{name}/local", store=files),

@@ -67,7 +67,8 @@ class FakeServer:
         status (dict): Its global status variables, by lower-case name;
             ``SHOW GLOBAL STATUS LIKE 'wsrep%'`` answers those of Galera.
         users (set): Its accounts, as ``(user, host)``.
-        on_set: Called with a variable's name and value after ``SET GLOBAL``.
+        on_set: Called with a variable's name and value after ``SET GLOBAL``;
+            what it answers (an error's ``(code, message)``) is the answer.
     """
 
     def __init__(self, version: str = "11.8.10-MariaDB", **variables):
@@ -111,9 +112,8 @@ class FakeServer:
         if found:
             name, value = found.group(1).lower(), found.group(2)
             self.variables[name] = {"ON": "1", "OFF": "0"}.get(value.upper(), value)
-            if self.on_set is not None:
-                self.on_set(name, value)
-            return None
+            # on_set may refuse the statement, answering (error code, message)
+            return self.on_set(name, value) if self.on_set is not None else None
         if upper == "SHOW GLOBAL STATUS LIKE 'WSREP%'":
             return xml(text, [{"Variable_name": k, "Value": v} for k, v in sorted(self.status.items())
                               if k.startswith("wsrep")])
