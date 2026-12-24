@@ -145,24 +145,92 @@ def configure(access, content: str) -> bool:
     return True
 
 
+# Written into the data directory once mariadb-install-db succeeded (or a
+# seed was restored there): a data directory without it was never finished.
+INIT_MARKER = f"{DATA_DIR}/.dba-initialized"
+# What mariadb-install-db leaves in a data directory (and a bootstrap
+# server beside it), at the top and in mysql/: a directory holding only
+# these - and no marker - holds nothing of anyone's but an unfinished init.
+_INSTALL_DB_TOP = re.compile(
+    r"(mysql|performance_schema|sys|lost\+found|aria_log\.\d+|aria_log_control|ddl_recovery\.log|ib_buffer_pool|"
+    r"ib_logfile\d+|ibdata\d+|ibtmp\d+|undo\d+|(mariadb|mysql)_upgrade_info|multi-master\.info|tc\.log|[^/]+\.pid|"
+    rf"#binlog_cache_files|{LOG_BASENAME}-bin\.(\d+(\.idx)?|index|state))")
+_INSTALL_DB_INNODB = {"mysql": frozenset({"innodb_index_stats.ibd", "innodb_table_stats.ibd",
+                                          "transaction_registry.ibd", "gtid_slave_pos.ibd"}),
+                      "sys": frozenset({"sys_config.ibd"}), "performance_schema": frozenset()}
+
+
 def initialized(access) -> bool:
-    """Whether the data directory holds a server's system tables."""
-    return access.run(["test", "-d", f"{DATA_DIR}/mysql"]).ok
+    """Whether the data directory was set up to the end: it holds the marker."""
+    return access.run(["test", "-e", INIT_MARKER]).ok
+
+
+def mark_initialized(access) -> bool:
+    """Writes the marker into a data directory set up to the end."""
+    access.put_file(INIT_MARKER, b"initialized by the dba plugin's topology engine\n", mode=0o644,
+                    owner=SERVER_USER)
+    return True
+
+
+def _left_by_install_db(entries: list) -> Optional[str]:
+    """None where a data directory's entries (paths relative to it, two
+    levels deep) are only what mariadb-install-db makes; else the first
+    that is not."""
+    for entry in entries:
+        top, _, below = entry.partition("/")
+        if not _INSTALL_DB_TOP.fullmatch(top):
+            return entry
+        if below.endswith(".ibd") and below not in _INSTALL_DB_INNODB.get(top, ()):
+            return entry
+    return None
 
 
 def initialize(access) -> bool:
-    """Creates the system tables in an empty data directory, with ``root``
+    """Creates the system tables in the data directory, with ``root``
     logging in over the Unix socket only: the engine's account, which no
-    password opens."""
+    password opens; then writes the marker.
+
+    A data directory without the marker:
+
+    * empty: initialized;
+    * with a server running on it: it was initialized before the marker
+      existed, so it gets the marker;
+    * holding only what an unfinished ``mariadb-install-db`` leaves: wiped
+      and initialized again;
+    * holding anything else: refused, so that no data is ever lost.
+
+    Raises:
+        DbaError: The data directory holds data the engine did not set up,
+            or mariadb-install-db failed.
+    """
     if initialized(access):
         return False
+    node = access.node["name"]
+    if access.service(cat.MARIADB, "status") == "running":
+        node_sql.query(access, "SELECT 1 AS ready", timeout=30)  # a server answers on it: it was set up
+        return mark_initialized(access)
+    listed = access.run(["find", DATA_DIR, "-mindepth", "1", "-maxdepth", "2", "-printf", "%P\\n"], as_root=True)
+    if not listed.ok:
+        raise DbaError(f"The data directory of `{node}` cannot be read: " + _tail(listed.stderr))
+    entries = [e for e in listed.stdout.decode("utf-8", "replace").splitlines() if e and e != "lost+found"]
+    if entries:
+        foreign = _left_by_install_db(entries)
+        if foreign is not None:
+            raise DbaError(
+                f"The data directory {DATA_DIR} of `{node}` holds `{foreign}`, which no setup by the engine left, "
+                f"and lacks the marker {INIT_MARKER} of a finished one: deploy does not touch it. Delete the "
+                "deployment with its data to start afresh, or keep the data and look at it first.")
+        wiped = access.run(["find", DATA_DIR, "-mindepth", "1", "-not", "-name", "lost+found", "-delete"],
+                           as_root=True)
+        if not wiped.ok:
+            raise DbaError(f"The unfinished data directory of `{node}` could not be emptied: " + _tail(wiped.stderr))
     result = access.run_offline(cat.MARIADB, [INSTALL_DB, f"--user={SERVER_USER}",
                                               "--auth-root-authentication-method=socket", "--skip-test-db"],
                                 as_root=True, timeout=INSTALL_SECONDS)
     if not result.ok:
-        raise DbaError(f"The data directory of `{access.node['name']}` could not be initialized: "
+        raise DbaError(f"The data directory of `{node}` could not be initialized: "
                        + _tail(result.stderr or result.stdout))
-    return True
+    return mark_initialized(access)
 
 
 def start(access) -> bool:

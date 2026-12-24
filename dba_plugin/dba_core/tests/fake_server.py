@@ -60,11 +60,13 @@ class FakeServer:
             replicates from no one.
         statements (list): Every statement it was sent.
         initialized (bool): Whether its data directory has system tables.
+        data (list): The entries of its data directory, two levels deep.
     """
 
     def __init__(self, version: str = "11.8.10-MariaDB", **variables):
         self.up = True
         self.initialized = False
+        self.data = []
         self.replica = None
         self.statements = []
         self.variables = {"version": version, "read_only": "0", "server_id": "1", "gtid_domain_id": "0",
@@ -118,10 +120,17 @@ class FakeServer:
         return self
 
 
+# What mariadb-install-db leaves in a data directory, as find lists it.
+INSTALLED = ("aria_log.00000001", "aria_log_control", "ibdata1", "ib_logfile0", "ib_buffer_pool", "mysql",
+             "mysql/db.MAD", "mysql/innodb_table_stats.ibd", "mysql/gtid_slave_pos.ibd", "performance_schema",
+             "sys", "sys/sys_config.ibd")
+
+
 def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
     """Gives every node of the fake container engine a server: its client
     calls in the ``mariadb`` component's container, its data directory
-    (``test -d``) and ``mariadb-install-db``. Answers the servers by node
+    (``find``) and ``mariadb-install-db``; its marker is a file of the
+    node's container. Answers the servers by node
     name, made as the nodes are first asked."""
     servers = {}
 
@@ -138,10 +147,14 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             if container["State"]["Status"] != "running" or not found.initialized:
                 return 1, b"", NO_SERVER
             return found.run(stdin or b"")
-        if argv == ["test", "-d", f"{server_lib.DATA_DIR}/mysql"]:
-            return (0 if found.initialized else 1), b"", b""
+        if argv[:2] == ["find", server_lib.DATA_DIR] and "-printf" in argv:
+            return 0, "".join(f"{entry}\n" for entry in found.data).encode(), b""
+        if argv[:2] == ["find", server_lib.DATA_DIR] and "-delete" in argv:
+            found.data, found.initialized = [], False
+            return 0, b"", b""
         if argv[:1] == [server_lib.INSTALL_DB]:
             found.initialized = True
+            found.data = list(INSTALLED)
             return 0, b"Installing MariaDB/MySQL system tables\n", b""
         return None
 

@@ -20,7 +20,7 @@ by stage and again, its server ids, its plan and its status readings."""
 
 import pytest
 
-from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
 from dba_plugin.dba_core.lib.cluster import async_set, engine, server
 from dba_plugin.dba_core.lib.general import DbaError
@@ -81,6 +81,22 @@ def test_boolean_options_are_on_and_off():
 
 # --- Deploy --------------------------------------------------------------------------
 
+MARKED = ["test", "-e", server.INIT_MARKER]
+LISTED = ["find", server.DATA_DIR, "-mindepth", "1", "-maxdepth", "2", "-printf", "%P\\n"]
+WIPED = ["find", server.DATA_DIR, "-mindepth", "1", "-not", "-name", "lost+found", "-delete"]
+INSTALL = [server.INSTALL_DB, "--user=mysql", "--auth-root-authentication-method=socket", "--skip-test-db"]
+
+
+def expect_initialize(access, *, listed=b"", wiped=False):
+    """The calls that initialize a data directory without the marker."""
+    access.expect("run", argv=MARKED, component=None, answer=1)
+    access.expect("service", component="mariadb", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, component=None, as_root=True, answer=listed or Result(0))
+    if wiped:
+        access.expect("run", argv=WIPED, component=None, as_root=True, answer=0)
+    access.expect("run_offline", component="mariadb", as_root=True, answer=0, argv=INSTALL)
+    access.expect("put_file", path=server.INIT_MARKER, component=None, owner="mysql")
+
 
 def test_a_single_member_is_set_up_stage_by_stage():
     nodes = one_node()
@@ -90,10 +106,7 @@ def test_a_single_member_is_set_up_stage_by_stage():
     access.expect("define_service", component="mariadb", argv=[server.MARIADBD], user="mysql", answer=True)
     no_file(access)
     access.expect("put_file", path=CONFIG, component="mariadb", mode=0o644, data=wanted().encode())
-    access.expect("run", argv=["test", "-d", "/var/lib/mysql/mysql"], component=None, answer=1)
-    access.expect("run_offline", component="mariadb", as_root=True, answer=0,
-                  argv=[server.INSTALL_DB, "--user=mysql", "--auth-root-authentication-method=socket",
-                        "--skip-test-db"])
+    expect_initialize(access)
     access.expect("service", component="mariadb", action="status", answer="stopped")
     access.expect("service", component="mariadb", action="start", answer="started")
     remembered = []
@@ -116,7 +129,7 @@ def test_deploying_again_finds_everything_done():
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("define_service", answer=False)
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
-    access.expect("run", argv=["test", "-d", "/var/lib/mysql/mysql"], answer=0)
+    access.expect("run", argv=MARKED, answer=0)
     access.expect("service", action="status", answer="running")
     outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
     nodes.assert_done()
@@ -132,7 +145,7 @@ def test_a_new_configuration_restarts_a_running_server():
     access.expect("define_service", answer=False)
     access.expect("get_file", path=CONFIG, answer=old)
     access.expect("put_file", path=CONFIG, data=wanted().encode())
-    access.expect("run", argv=["test", "-d", "/var/lib/mysql/mysql"], answer=0)
+    access.expect("run", argv=MARKED, answer=0)
     access.expect("service", action="status", answer="running")
     access.expect("service", action="restart", answer="restarted")
     outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
@@ -291,3 +304,48 @@ def test_tls_is_said_to_come_later():
         {"name": NODE, "group": "db", "set": "main", "components": ["mariadb"]}])
     assert [(n["what"], n["name"]) for n in not_applied] == [("tls", "main")]
     assert "asks for TLS `on`, which comes with a later version" in not_applied[0]["message"]
+
+
+# --- The data directory ------------------------------------------------------------------
+
+
+def test_an_unfinished_data_directory_is_wiped_and_initialized_again():
+    nodes = one_node()
+    access = nodes[NODE]
+    expect_initialize(access, wiped=True,
+                      listed=b"ibdata1\nib_logfile0\naria_log_control\nmysql\nmysql/db.MAD\n"
+                             b"mysql/gtid_slave_pos.ibd\nsys\nsys/sys_config.ibd\nmariadb.pid\nlost+found\n")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
+@pytest.mark.parametrize("foreign", [b"shop\n", b"mysql\nmysql/orders.ibd\n", b"sys\nsys/t.ibd\n",
+                                     b"backup.xb\n"])
+def test_a_data_directory_with_other_data_and_no_marker_is_refused(foreign):
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, answer=1)
+    access.expect("service", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, answer=b"ibdata1\nmysql\n" + foreign)
+    with pytest.raises(DbaError, match="which no setup by the engine left"):
+        server.initialize(access)
+    nodes.assert_done()
+
+
+def test_a_running_server_without_the_marker_gets_it():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    access.expect("run", argv=MARKED, answer=1)
+    access.expect("service", action="status", answer="running")
+    access.expect("put_file", path=server.INIT_MARKER, owner="mysql")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
+def test_a_marked_data_directory_is_left_alone():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, answer=0)
+    assert server.initialize(access) is False
+    nodes.assert_done()

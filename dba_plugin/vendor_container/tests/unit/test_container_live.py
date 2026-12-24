@@ -34,7 +34,7 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, object_types as types, operations, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
-from dba_plugin.dba_core.lib.cluster import node_sql
+from dba_plugin.dba_core.lib.cluster import node_sql, server
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -225,6 +225,12 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     provider = ContainerProvider(vendor, deployment_id)
     access = provider.access(provider.nodes()[0])
     assert node_sql.read_only(access) is False
+    # what a real mariadb-install-db left would be wiped, without the marker
+    listed = access.run(["find", server.DATA_DIR, "-mindepth", "1", "-maxdepth", "2", "-printf", "%P\\n"],
+                        as_root=True)
+    entries = [e for e in listed.stdout.decode().splitlines() if e != server.INIT_MARKER.rsplit("/", 1)[-1]]
+    assert server._left_by_install_db(entries) is None, entries
+    assert server.initialized(access)
     assert node_sql.global_variables(access, ["innodb_buffer_pool_size"])["innodb_buffer_pool_size"] == str(64 << 20)
     password = secrets.token_urlsafe(18)
     node_sql.ensure_account(access, "dba_live", "%", ["SELECT"], password=password)
