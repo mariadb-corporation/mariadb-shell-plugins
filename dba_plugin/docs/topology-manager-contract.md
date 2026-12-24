@@ -1005,7 +1005,19 @@ Container targets are provisioned too (phase 3 start): the container
 vendor, a `ContainerProvider`, `ContainerAccess`, the node image and the
 preflight; their deployments stay on the machine that made them.
 
-Not yet: the other actions, the logs and the set states (the engine);
+The engine runs on targets that offer node access (containers so far):
+`deploy` sets up a set of one member, and Galera sets of three or more
+members (phase 4): the option files, the bootstrap of a new cluster, the
+start of stopped members one at a time until synced, the re-forming of a
+lost quorum on the most advanced running member where that is safe, and the
+recovery of a set none of whose members runs from its most advanced member
+(what section 7's `recover` does with `method` `auto`, here as part of
+`deploy` and with no monitor; the action itself is not built yet). The
+status reads each member's role, state and view (section 6.1), so set
+states are built on these targets. TLS (section 10.3) is still
+`not_applied`.
+
+Not yet: the other actions, the logs, async replication between members;
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.
