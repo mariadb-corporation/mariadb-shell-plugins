@@ -125,6 +125,11 @@ def _records(store, path: str) -> dict:
     return found
 
 
+def _entry(document, target: str) -> dict:
+    """A target's ``deployments`` entry in a project file; empty for none."""
+    return as_dict(as_dict(as_dict(document).get("deployments")).get(target))
+
+
 def _record(document: dict, records: dict, target: str) -> dict | None:
     """A target's deployment record: this machine's, else the one in the
     file - once a deploy wrote it. This machine's record of another id than
@@ -381,9 +386,7 @@ class _Deployment:
     def file_id(self):
         """The deployment id the file holds for the target, deployed or not;
         None for a target on a local vendor, and in a file from before the ids."""
-        if self.document is None:
-            return None
-        return as_dict(as_dict(self.document.get("deployments")).get(self.target)).get("deployment_id")
+        return _entry(self.document, self.target).get("deployment_id") if self.document is not None else None
 
     def labels(self, **more) -> dict:
         """The labels the policy is asked with: those the vendor objects carry."""
@@ -445,17 +448,19 @@ def _provider(vendor, deployment_id: str, deployment: "_Deployment", store):
     return (getattr(vendor, "node_provider", None) or provider_lib.NodeProvider)(vendor, deployment_id, login)
 
 
-def _entry(document, target: str) -> dict:
-    """A target's ``deployments`` entry in a project file; empty for none."""
-    return as_dict(as_dict(as_dict(document).get("deployments")).get(target))
-
-
-def _made_host_keys(deployment: "_Deployment", record: dict) -> dict:
+def _made_host_keys(store, deployment: "_Deployment", deployment_id, record: dict) -> dict:
     """The public host keys the tool made for the deployment's nodes, by
-    node: the file's, else - reached by id - the copy in the record."""
-    if deployment.document is not None:
-        return dict(as_dict(_entry(deployment.document, deployment.target).get("host_keys")))
-    return dict(as_dict(record.get("made_host_keys")))
+    node: the file's - copied into this machine's record, where it differs,
+    for calls by id - else, reached by id, the record's copy."""
+    if deployment.document is None:
+        return dict(as_dict(record.get("made_host_keys")))
+    made = dict(as_dict(_entry(deployment.document, deployment.target).get("host_keys")))
+    if record and as_dict(record.get("made_host_keys")) != made:
+        with _HOST_KEYS:
+            current = store.get_record(deployment_id)
+            if current is not None:
+                store.put_record(deployment_id, {**current, "made_host_keys": made})
+    return made
 
 
 def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Login:
@@ -474,7 +479,8 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     """
     record = (store.get_record(deployment_id) if deployment_id else None) or {}
     known = _access_settings(deployment) or record or deployment.record or {}
-    made_keys = {node: host_keys_lib.fingerprint(key) for node, key in _made_host_keys(deployment, record).items()}
+    made_keys = {node: host_keys_lib.fingerprint(key)
+                 for node, key in _made_host_keys(store, deployment, deployment_id, record).items()}
     met = {node: key for node, key in as_dict(record.get("host_keys")).items() if node not in made_keys}
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
                                host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
@@ -1160,7 +1166,8 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         if not cat.is_local(deployment.vendor) and deployment.file_id is None:
             # a file from before the ids: the target gets its id now, so
             # that a deploy failing on the way leaves it named in the file
-            _edit_file_entry(deployment.topology_path, deployment.target, lambda entry: {"deployment_id": deployment_id})
+            _edit_file_entry(deployment.topology_path, deployment.target,
+                             lambda entry: {"deployment_id": deployment_id})
         _making_host_keys(provider, store, deployment, deployment_id)
         if forget:
             # under the lock, once the deploy is allowed: a refused deploy forgets nothing
