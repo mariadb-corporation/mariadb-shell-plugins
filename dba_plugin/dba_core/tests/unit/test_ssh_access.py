@@ -28,6 +28,7 @@ import pytest
 from dba_plugin.dba_core.lib import lock_file, vm_install
 from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.base import FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, FakeTransfer
 from dba_plugin.dba_core.lib.access.ssh import (_KILL, STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
                                                 find_key_file, jump_name, service_state)
@@ -111,6 +112,35 @@ def test_without_the_admin_user_the_login_user_creates_it(tmp_path):
     assert options["stdin"] == "\n".join(keys).encode(), "the keys go on stdin"
     assert dba.options["user"] == "dba" and dba.options["hostKey"] == "SHA256:node", \
         "the admin user's session requires the key the first one accepted"
+
+
+def test_the_bootstrap_gives_the_node_a_host_key_made_here(tmp_path):
+    made, met = [], []
+    access, shell = _access(tmp_path, bootstrap_user="root", public_keys=["ssh-ed25519 AAAA anna@example.com"],
+                            on_host_key=lambda host, key: met.append(key), on_host_key_made=made.append)
+    shell.refuse("dba", 54602)
+    access.run(["true"])
+    root, dba = shell.sessions
+    assert root.options["acceptNewHostKey"] and met == [], "the new node's own key is taken this once, never kept"
+    [public] = made
+    (_, _), (argv, options) = root.ran[:2]
+    assert argv[:2] == ["sh", "-c"] and "ssh_host_ed25519_key" in argv[2] and argv[-1] == public
+    assert options["stdin"].startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"), "the private key goes on stdin"
+    assert options["stdin"].decode() not in " ".join(argv)
+    assert dba.options["hostKey"] == host_keys.fingerprint(public) and "acceptNewHostKey" not in dba.options, \
+        "the admin user's session requires the key made"
+
+
+def test_a_failed_host_key_install_says_why(tmp_path):
+    shell = FakeShell(str(tmp_path), _commands({"sh -c set -eu\numask": (1, b"", b"read-only file system")}))
+    shell.refuse("dba", 54602)
+    access = SshAccess(NODE, user="dba", open_session=shell, bootstrap_user="root", public_keys=["k"],
+                       on_host_key_made=lambda key: None)
+    made = []
+    access._on_host_key_made = made.append
+    with pytest.raises(DbaError, match="host key of `shop-test-db-1` could not be installed: read-only"):
+        access.connect()
+    assert shell.sessions[0].closed and made == [], "a key the node may not serve is not kept"
 
 
 def test_host_keys_met_first_are_handed_to_the_caller(tmp_path):
@@ -669,3 +699,13 @@ def test_a_jump_host_is_named_as_its_setting_writes_it():
     assert jump_name({"host": "192.0.2.1"}) == "192.0.2.1:22"
     assert jump_name({"host": "fd00::1", "port": 2222}) == "[fd00::1]:2222"
 
+
+
+def test_a_host_key_pair_and_its_fingerprint():
+    pair = host_keys.new_pair()
+    assert pair.public.startswith("ssh-ed25519 ") and "PRIVATE" not in repr(pair)
+    assert host_keys.fingerprint(pair.public).startswith("SHA256:") and "=" not in host_keys.fingerprint(pair.public)
+    # the fingerprint OpenSSH prints for a known key
+    known = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    assert host_keys.fingerprint(known) == host_keys.fingerprint(known + " comment")
+    assert host_keys.fingerprint("ssh-ed25519") is None and host_keys.fingerprint("x !!!") is None

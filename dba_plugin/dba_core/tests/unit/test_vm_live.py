@@ -37,6 +37,7 @@ import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fixtures import task_ended
 
@@ -82,7 +83,7 @@ def _project(tmp_path, name: str, kind: str, nodes: int) -> str:
         target["jump_host"] = os.environ["DBA_TEST_PROXMOX_JUMP"]
     document["targets"] = {"lab": target}
     path = str(tmp_path / f"{name}.topology.json")
-    doc_lib.save(path, document)
+    doc_lib.save(path, doc_lib.with_deployment_ids(document))
     return path
 
 
@@ -147,7 +148,24 @@ def test_an_async_node_on_a_proxmox_container(proxmox, tmp_path):
         assert result["state"] == "ok", result
         record = files.list_records()[0]
         node = f"{name}-lab-db-1"
-        assert set(record["host_keys"]) == {node}, "the node's host key is kept"
+        deployment_id = doc_lib.load(path)["deployments"]["lab"]["deployment_id"]
+        assert record["deployment_id"] == deployment_id, "the deployment runs under the id the file holds"
+        [vm] = proxmox.list_objects("vms", {"dba_topology": name})
+        assert vm["labels"]["dba_deployment"] == doc_lib.deployment_label(deployment_id)
+        made = doc_lib.load(path)["deployments"]["lab"]["host_keys"]
+        assert set(made) == {node} and record["made_host_keys"] == made, "the host key made for it is in the file"
+        assert record.get("host_keys", {}) == {}, "and no key was taken on first contact"
+        # a colleague's machine, with the file only, reaches it checking that key
+        colleague = store_lib.FileStore(str(tmp_path / "colleague" / "deployments.json"))
+        deployment = deployments._find(colleague, path, "lab")
+        provider = deployments._provider(proxmox, deployment.deployment_id, deployment, colleague)
+        assert provider.login.host_keys == {node: host_keys.fingerprint(made[node])}
+        [found] = provider.nodes()
+        access = provider.access(found)
+        try:
+            assert access.connect() == host_keys.fingerprint(made[node]) and not access.host_key_is_new
+        finally:
+            access.close()
         assert bool(record.get("jump_host_keys")) == bool(os.environ.get("DBA_TEST_PROXMOX_JUMP"))
         history = files.list_history(record["deployment_id"])
         assert any(stage["name"] == f"Install the server on {node}" for stage in history[0]["stages"])
@@ -162,6 +180,7 @@ def test_an_async_node_on_a_proxmox_container(proxmox, tmp_path):
         assert stages[f"Install the server on {node}"] == "skipped", "a second deploy finds the server there"
         _delete(path, files, name)
         assert files.list_records() == []
+        assert doc_lib.load(path)["deployments"]["lab"] == {"deployment_id": deployment_id}, "the id stays"
     finally:
         _sweep(proxmox, name)
 

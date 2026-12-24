@@ -20,11 +20,13 @@ lock, the records and the history. The vendor is the in-memory one of
 
 # cSpell:ignore mysqlsh MariaDB
 
+import json
 import time
 
 import pytest
 from mysqlsh import task_manager
 
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib import deployments, operations, provider as provider_lib, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileMissing, Result
@@ -99,7 +101,7 @@ def project(tmp_path):
     folder = tmp_path / "shop"
     folder.mkdir()
     path = str(folder / "shop.topology.json")
-    doc_lib.save(path, shop())
+    doc_lib.save(path, doc_lib.with_deployment_ids(shop()))
     return path
 
 
@@ -156,9 +158,11 @@ def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, fil
         "the record tells how to log in to the nodes without the file"
     revision = doc_lib.design_revision(doc_lib.load(project), "test")
     assert record["design_revision"] == revision and record["topology_path"] == project
-    assert doc_lib.load(project)["deployments"]["test"] == {
+    entry = doc_lib.load(project)["deployments"]["test"]
+    assert {key: value for key, value in entry.items() if key != "host_keys"} == {
         "deployment_id": record["deployment_id"], "vendor": "hetzner", "project": "shop-test",
         "design_revision": revision}, "a colleague's shell finds it through the file"
+    assert sorted(entry["host_keys"]) == [n["name"] for n in result["nodes"]], "and the host keys of its nodes"
     assert files.get_lock(record["deployment_id"]) is None, "the lock goes with the task"
     [history] = files.list_history(record["deployment_id"])
     assert (history["action"], history["status"]) == ("deploy", "succeeded") and history["summary"]
@@ -241,22 +245,70 @@ def test_a_failed_deploy_is_in_the_history_and_leaves_no_lock(cloud, project, fi
 
 
 def _new_id(project) -> str:
-    """The id a first deploy of the project's target takes."""
-    deployment = deployments._Deployment(doc_lib.load(project), "test", None, project)
-    return deployments.new_deployment_id(deployment.vendor, deployment.project, deployment.topology,
-                                         deployment.target)
+    """The id a first deploy of the project's target takes: the file's."""
+    return doc_lib.load(project)["deployments"]["test"]["deployment_id"]
 
 
-def test_a_new_deployment_id_is_the_targets_wherever_its_file_is(cloud, project, files, tmp_path):
-    copy = str(tmp_path / "copy.topology.json")
-    doc_lib.save(copy, doc_lib.load(project))
-    assert _new_id(copy) == _new_id(project)
+def test_the_deployment_id_is_the_one_the_file_holds(cloud, project, files):
+    deploy(project, files)
+    deployment_id = _new_id(project)
+    assert the_record(files)["deployment_id"] == deployment_id
+    label = doc_lib.deployment_label(deployment_id)
+    assert label == "dp-" + deployment_id.replace("-", "")[:12]
+    assert {obj["labels"]["dba_deployment"] for objects in cloud.objects.values() for obj in objects.values()} \
+        == {label}, "names and labels carry its short form"
+    status = deployments.get_deployment(deployment_id=label, store=files)
+    assert status["deployment_id"] == deployment_id, "found by the label its objects carry, too"
+
+
+def test_a_record_of_another_id_than_the_file_holds_is_not_the_targets(cloud, project, files):
+    deploy(project, files)
+    record = the_record(files)
+    files.put_record("dp-00000001", {**record, "design_revision": "old"})
+    for _ in range(2):   # whichever of the two the store lists first
+        answer = deployments.get_topology(project, store=files)["targets"]["test"]
+        assert answer["deployment_id"] == record["deployment_id"] and answer["in_sync"] is True
+        files.delete_record(record["deployment_id"])
+        files.put_record(record["deployment_id"], record)
+    files.delete_record(record["deployment_id"])
     document = doc_lib.load(project)
-    document["targets"]["test"]["project"] = "shop-prod"
-    doc_lib.save(copy, document)
-    assert _new_id(copy) != _new_id(project)
+    document["deployments"]["test"] = {"deployment_id": record["deployment_id"]}
+    doc_lib.save(project, document)
+    assert deployments.get_topology(project, store=files)["targets"]["test"]["deployed"] is False
+
+
+def test_a_file_from_before_the_ids_gets_one_with_its_first_deploy(cloud, project, files):
+    doc_lib.save(project, shop())
+    assert "test" not in doc_lib.load(project)["deployments"]
     deploy(project, files)
     assert the_record(files)["deployment_id"] == _new_id(project)
+    assert doc_lib.is_deployment_uuid(_new_id(project))
+
+
+def test_a_copied_file_or_target_is_refused_where_its_id_is_another_ones(cloud, project, files, tmp_path):
+    deploy(project, files)
+    copy = doc_lib.load(project)
+    copy["name"] = "shop2"
+    copy["deployments"]["test"] = {"deployment_id": _new_id(project)}
+    path = str(tmp_path / "shop2.topology.json")
+    doc_lib.save(path, copy)
+    plan = deployments.get_deployment(path, "test", detail="plan", store=files)
+    [blocked] = plan["blocked"]
+    assert blocked["what"] == "deployment_id" and "is that of `shop/test` at Fake Cloud" in blocked["message"]
+    with pytest.raises(DbaError, match="the target, or its file, was copied"):
+        deployments.change_deployment("deploy", path, "test", store=files)
+
+
+def test_objects_of_the_target_under_another_id_block_the_deploy(cloud, project, files):
+    deploy(project, files)
+    deployment_id = _new_id(project)
+    document = doc_lib.load(project)
+    document["deployments"]["test"] = {"deployment_id": doc_lib.new_deployment_uuid()}
+    doc_lib.save(project, document)
+    files.delete_record(deployment_id)
+    plan = deployments.get_deployment(project, "test", detail="plan", store=files)
+    assert [b["what"] for b in plan["blocked"]] == ["deployment_id"]
+    assert f"belong to another deployment, {doc_lib.deployment_label(deployment_id)}" in plan["blocked"][0]["message"]
 
 
 def test_a_second_first_deploy_of_a_target_meets_the_first_ones_lock(cloud, project, files):
@@ -314,7 +366,9 @@ def test_delete_keeps_the_data_volumes_for_the_next_deploy(cloud, project, files
     assert snapshot["result"]["kept_volumes"] == ["shop-test-db-1-data", "shop-test-db-2-data"]
     assert cloud.objects["vms"] == {} and len(cloud.objects["volumes"]) == 2
     assert files.list_records() == [] and files.get_lock(deployment_id) is None
-    assert "test" not in doc_lib.load(project)["deployments"]
+    assert doc_lib.load(project)["deployments"]["test"] == {"deployment_id": deployment_id}, \
+        "the target keeps its id, and is no longer deployed"
+    assert deployments.get_topology(project, store=files)["targets"]["test"]["deployed"] is False
 
     cloud.created.clear()
     deploy(project, files)
@@ -375,8 +429,19 @@ def test_a_jump_host_is_validated(cloud, project, files):
     assert "must be an SSH host" in plan["blocked"][0]["message"]
 
 
+def _as_if_not_made(project, files) -> None:
+    """Forgets the host keys the tool made for the nodes: as if it had not
+    created them, or before it made host keys."""
+    document = doc_lib.load(project)
+    document["deployments"]["test"].pop("host_keys", None)
+    doc_lib.save(project, document)
+    record = the_record(files)
+    files.put_record(record["deployment_id"], {k: v for k, v in record.items() if k != "made_host_keys"})
+
+
 def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, project, files, vms):
     deploy(project, files)
+    _as_if_not_made(project, files)
     deployment_id = the_record(files)["deployment_id"]
     deployment = deployments._find(files, project, "test")
     login = deployments._login(deployment, deployment_id, files)
@@ -402,10 +467,71 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
     assert the_record(files)["host_keys"] and the_record(files)["jump_host_keys"], "a refused deploy forgets nothing"
     deploy(project, files, caller=None)
     assert the_record(files)["host_keys"] == {}, "a node made again has a new host key"
+    assert sorted(the_record(files)["made_host_keys"]) == ["shop-test-db-1", "shop-test-db-2"], \
+        "which the tool made for it"
     deploy(project, files, options={"forget_host_keys": ["192.0.2.1"]})
     assert the_record(files)["jump_host_keys"] == {}, "a jump host named without its port is port 22"
     with pytest.raises(DbaError, match="`forget_host_keys` is a list"):
         deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
+
+
+def _private_keys(settings) -> list:
+    """The host keys a VM's cloud-init user data hands it."""
+    user_data = settings.get("user_data") or ""
+    config = json.loads(user_data[len("#cloud-config\n"):]) if user_data else {}
+    return [config["ssh_keys"]] if "ssh_keys" in config else []
+
+
+def _db_count(project, count) -> None:
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = count
+    doc_lib.save(project, document)
+
+
+def test_the_nodes_get_host_keys_made_here_and_the_file_holds_their_public_keys(cloud, project, files, tmp_path):
+    _db_count(project, 3)
+    result = deploy(project, files)
+    entry = doc_lib.load(project)["deployments"]["test"]
+    made = entry["host_keys"]
+    handed = {settings["name"]: keys for object_type, settings in cloud.created if object_type == "vms"
+              for keys in _private_keys(settings)}
+    assert sorted(handed) == sorted(made) == sorted(n["name"] for n in result["nodes"])
+    for node, keys in handed.items():
+        assert keys["ed25519_public"] == made[node] and made[node].startswith("ssh-ed25519 ")
+        assert keys["ed25519_private"].startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
+    record = the_record(files)
+    assert record["made_host_keys"] == made and record.get("host_keys", {}) == {}
+    stored = json.dumps([doc_lib.load(project), files.list_records(), files.list_history(record["deployment_id"])])
+    assert not any(keys["ed25519_private"] in stored or "PRIVATE KEY" in stored for keys in handed.values()), \
+        "the private keys are kept nowhere"
+
+    # a colleague's machine requires them, never trusting on first use
+    colleague = store_lib.FileStore(str(tmp_path / "colleague" / "deployments.json"))
+    deployment = deployments._find(colleague, project, "test")
+    login = deployments._login(deployment, deployment.deployment_id, colleague)
+    assert login.host_keys == {node: host_keys.fingerprint(key) for node, key in made.items()}
+    # and so does this machine reaching it by its id, through the record's copy
+    by_id = deployments._find(files, deployment_id=record["deployment_id"])
+    assert deployments._login(by_id, record["deployment_id"], files).host_keys == login.host_keys
+
+    # a node removed takes its key with it; a node named in forget_host_keys too
+    _db_count(project, 2)
+    deploy(project, files, options={"remove_nodes": ["shop-test-db-3"], "forget_host_keys": ["shop-test-mgmt-1"]})
+    kept = doc_lib.load(project)["deployments"]["test"]["host_keys"]
+    assert sorted(kept) == ["shop-test-db-1", "shop-test-db-2", "shop-test-proxy-1"]
+    assert sorted(the_record(files)["made_host_keys"]) == sorted(kept)
+
+    deployments_answer = ended(deployments.delete_deployment(project, "test", confirm="shop/test",
+                                                             confirm_project="shop-test", store=files))
+    assert deployments_answer["status"] == task_manager.COMPLETED
+    assert doc_lib.load(project)["deployments"]["test"] == {"deployment_id": record["deployment_id"]}
+
+
+def test_a_planned_deploy_makes_no_host_key(cloud, project, files):
+    deployments.get_deployment(project, "test", detail="plan", store=files)
+    with pytest.raises(BilledRefusal):
+        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files)
+    assert "host_keys" not in doc_lib.load(project)["deployments"]["test"] and cloud.created == []
 
 
 class _NodeLock(store_lib.FileStore):

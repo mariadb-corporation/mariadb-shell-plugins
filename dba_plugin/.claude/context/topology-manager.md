@@ -136,19 +136,42 @@ files, commits or PRs.
     refuse `blocked`, policy again with `billed`, `_remember` the record,
     then `_run_locked` -> a task that plans again under the lock (refuses if
     the changes differ), applies, writes `design_revision` to the record and
-    the file's `deployments` entry (only after success: the entry needs a
-    revision). A first deploy takes its id from `provider.labelled_deployment`
-    (objects carrying the target's labels, e.g. kept volumes), else
-    `new_deployment_id(vendor, project, topology, target)`: `dp-` + 8 hex
-    of a hash of them, so two first deploys of one target (file copies,
-    two machines) share the id, meet on its lock and the plan-again check.
+    the file's `deployments` entry (`vendor`, `project`, `design_revision`
+    added only after success; an entry with `vendor` is a deployment,
+    `doc_lib.is_deployed`). Deployment ids (branch `dba/deployment-uuid`,
+    decision (e)): `edit_topology` (every action) runs
+    `doc_lib.with_deployment_ids`, giving each target on a shared vendor
+    without one a `uuid4` in `deployments.<target>.deployment_id` - new,
+    renamed and copied targets (by name) get a fresh one; entries of gone
+    targets and undeployed local targets are dropped. `_deployment_id`:
+    record's, else the file's for shared targets (a file from before the
+    ids gets a new one, which the deploy's task writes into the file first
+    thing under the lock - to review), else for local (containers)
+    `provider.labelled_deployment` (kept volumes) or
+    `doc_lib.new_local_deployment_id()` (`dp-` + 12 random hex, its own
+    label, only in the record). Labels and the Galera cluster name carry
+    `doc_lib.deployment_label(id)` = `dp-` + first 12 hex of the UUID
+    (`NodeProvider.label`; a non-UUID id is its own label, so old `dp-`
+    8-hex records still work - no migration). Validation: `deployment_id`
+    must be a lowercase UUID; `vendor`/`project`/`design_revision` all or
+    none; `deployment_id_twice` blocks every target holding a shared id.
+    `_plan` adds `provider.label_conflicts` (shared targets): objects with
+    the id's label under other topology/target names (a copied file or
+    target), or objects with the target's names under another label -
+    `blocked` with `what: "deployment_id"`. `_record` takes this machine's
+    record only if its id is the file's (`_records` lists several per
+    target). `record_by_id` finds a record by id or label (also used by the
+    MCP plugin's path authorization). Two first deploys of one target from
+    clones of the file share the id and meet on its lock.
     A deploy whose task never started keeps the record it made, as a
     failed deploy does: another first deploy of the target (same id) may
     run with it and keep its history through it. Deploying again completes
     the target; `delete_deployment` removes it.
   - `delete_deployment`: confirmations, policy (an agent is asked), then a
-    task: `destroy` (returns the kept volumes), and `finish` removes the
-    file entry (only if it names this id) and the record after the history.
+    task: `destroy` (returns the kept volumes), and `finish` strips the
+    file entry to `{deployment_id}` (only if it names this id; a non-UUID
+    id's entry goes) - the next deploy finds kept volumes by it - and
+    removes the record after the history.
   - `_run_locked`: lock, history record (`running` -> `succeeded`/`failed`/
     `cancelled`, `lock_taken_over` when it broke one), a renewal thread
     (`_renewing`, once a minute), lock released in `finally`; the task kind
@@ -280,7 +303,29 @@ files, commits or PRs.
   only. Forgotten: nodes a deploy creates, replaces or deletes, after
   `provider.apply`; the deploy option `forget_host_keys` (node names, jump
   hosts `host[:port]`), inside the task, so a refused deploy forgets
-  nothing. Login: `find_key_file`
+  nothing. **Made host keys** (branch `dba/host-keys`, decision (d), to
+  review): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
+  OpenSSH private format; `fingerprint(public)` = the shell's
+  `SHA256:<b64>`). A deploy, in its task under the lock
+  (`deployments._making_host_keys` sets `Login.made`; never while
+  planning), makes a pair per node it creates: `NodeProvider._with_host_key`
+  puts it into the VM's cloud-init user data (`with_host_key`: `ssh_keys`
+  ed25519_private/public, `ssh_deletekeys`; Hetzner, UpCloud) after calling
+  `made(node, public)`; on Proxmox (no user data) the SSH bootstrap
+  (`SshAccess(on_host_key_made=...)`) makes it, installs it as root
+  (`_HOST_KEY`: private key on stdin, `systemctl try-restart ssh`) and
+  calls `made` once installed; its root session is the only unchecked one
+  (`_connect(keep=False)`). `_keep_made_host_key` writes the public key to
+  the file's `deployments.<target>.host_keys` {node: "ssh-ed25519 ..."}
+  and the record's `made_host_keys` (a copy for by-id calls, refreshed from
+  the file by `_login`), dropping a TOFU key of that node. `_login`: file
+  (else record copy) fingerprints win over the record's TOFU `host_keys`.
+  After apply, renewed nodes whose key the apply did not make are
+  forgotten (record and file); `forget_host_keys` drops file keys too;
+  delete strips the entry to the id. The private key is never stored
+  (test checks file, record, history). Live 2026-12-24 on Proxmox: an
+  LXC's bootstrap installed the made key, a second machine's store reached
+  it checking it without TOFU. Login: `find_key_file`
   (the private key next to a `~/.ssh/*.pub` holding one of the design's
   keys) or the agent; no passphrase or password passes through the plugin.
   User `dba`; `as_root` = `sudo -n -- [env -- K=V ...] argv`. Bootstrap:
@@ -745,7 +790,7 @@ files, commits or PRs.
   `galera` in `engine._kinds()` and `AVAILABLE_KINDS`; branch
   `dba/engine-galera`): every member's option file from `galera_config`
   (package provider, members' private addresses as `gcomm://`, cluster
-  name `<set>-<deployment id>`, `wsrep_sst_method=mariabackup` reading the
+  name `<set>-<deployment label>` (at most 12 + 16 characters), `wsrep_sst_method=mariabackup` reading the
   donor as `mysql` over the socket - no `wsrep_sst_auth`; 11.8's donor makes
   its own temporary SST user), `read_only=ON` at boot and one writer kept by
   deploy (the first member with `read_only` off, else the first member;
@@ -948,17 +993,22 @@ files, commits or PRs.
    options, and that a running server that does not answer SQL now fails
    the member's deploy where a restart used to cover it).
    (c) Contract 10.3: done on dba/tls-authority (see "TLS" below).
-   (d) Host keys made when a node is created (cloud-init on Hetzner and
-   UpCloud, the bootstrap step on Proxmox), public keys in the project
-   file's deployment entry and checked from every machine; trust on first
-   use only for nodes the tool did not create. (e) The deployment id is a
-   UUID made when `edit_topology` creates the target and stored in the
-   file (`deployments` entry); names and labels use `dp-` + its first 12
-   hex digits; a new or copied target gets a fresh id, a file holding one
-   id twice is refused, a deploy is refused when the vendor holds objects
-   of that id under other topology/target names; local container
-   deployments keep a random id in this machine's record;
-   `new_deployment_id`'s derived hash goes away.
+   (d) done on `dba/host-keys` (see SshAccess, made host keys). Open: the
+   private host key is in the cloud-init user data, which the Hetzner and
+   UpCloud APIs show to the project's API key holders (who could delete or
+   reach the nodes anyway, but could impersonate a node to a colleague);
+   no cheap fix (a key fetched over a first SSH session would be TOFU
+   again). A Proxmox node first reached while planning (a deploy that
+   failed between create and prepare) gets its admin user then, keeps its
+   own key by TOFU and never a made one. Restarting sshd assumes systemd
+   units `ssh` or `sshd`. UpCloud's user data size limit is not declared
+   (ours stays under 4 KiB). (e) done on
+   `dba/deployment-uuid` (see `deploy` under the five tools). To review:
+   a file from before the ids gets its id at its next edit, or its deploy
+   writes one first thing; a stale record of another id at the same path
+   is ignored; `label_conflicts` costs two vendor listings per plan;
+   `wsrep_cluster_name` length (28 at most) not checked against a Galera
+   limit.
 0. Done (branch `dba/engine-vm`): host keys in the record and the node
    lock in `_run_locked` (see SshAccess and the node lock above).
 1. The engine on containers (phases 3 and 4): single node, async
@@ -999,7 +1049,8 @@ files, commits or PRs.
    lock on a node it deletes while a first deploy elsewhere would use the
    store; a set given as a series can install a newer release on a new
    member than the others run (resolve once per set); a by-id call on a
-   machine without the record trusts on first use every time; HostKeyChanged
+   machine without the record trusts on first use every time (with the
+   record, made keys are checked through its copy); HostKeyChanged
    during a status read shows as unknown, not as a finding; management and
    proxy nodes get no install or wait step yet; forgetting a key is not
    named in the confirmation's subject.

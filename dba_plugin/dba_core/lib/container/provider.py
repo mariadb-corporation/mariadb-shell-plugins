@@ -227,7 +227,7 @@ class ContainerProvider(provider_lib.NodeProvider):
 
     def _wanted(self, document: dict, target: str, prefix: str, nodes: list, ports: dict, image) -> list:
         """The vendor objects the file asks for, as the changes creating them."""
-        labels = {provider_lib.LABEL_DEPLOYMENT: self.deployment_id, provider_lib.LABEL_TOPOLOGY: document["name"],
+        labels = {provider_lib.LABEL_DEPLOYMENT: self.label, provider_lib.LABEL_TOPOLOGY: document["name"],
                   provider_lib.LABEL_TARGET: target,
                   provider_lib.LABEL_DESIGN: doc_lib.design_revision(document, target)}
         wanted = [ContainerChange(provider_lib.OP_CREATE, types.NETWORKING, prefix,
@@ -326,7 +326,7 @@ class ContainerProvider(provider_lib.NodeProvider):
     def nodes(self) -> list:
         """The deployment's nodes, by group and index: its node containers,
         as :class:`provider.Node`."""
-        containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.deployment_id})
+        containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.label})
         nodes = [self._container_node(obj) for obj in containers if not obj["labels"].get(layout.LABEL_COMPONENT)]
         return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
 

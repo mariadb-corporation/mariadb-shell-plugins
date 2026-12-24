@@ -22,9 +22,13 @@ import pytest
 from dba_plugin.dba_core.lib import api_keys, object_types as types, operations, vendors
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.vendor_hetzner import vendor as hetzner
+from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.provider import cloud_config, with_host_key
 from dba_plugin.vendor_hetzner.vendor import Hetzner
 
 TOKEN = "hc-test-token-never-shown"
+# what a node the provisioner creates gets: its admin user and its own host key pair
+USER_DATA = with_host_key(cloud_config(["ssh-ed25519 AAAA anna@example.com"]), host_keys.new_pair())
 
 
 @pytest.fixture
@@ -431,7 +435,7 @@ def test_a_vm_is_created_with_names_resolved_to_ids(vendor, mock_api):
             "ssh_keys": ["admin", 22],
             "networks": ["galera-net"],
             "firewalls": ["7"],
-            "user_data": "#cloud-config\n",
+            "user_data": USER_DATA,
             "labels": {"env": "prod"},
             "vendor_settings": {"start_after_create": True},
         },
@@ -446,10 +450,10 @@ def test_a_vm_is_created_with_names_resolved_to_ids(vendor, mock_api):
         "ssh_keys": [21, 22],
         "networks": [3],
         "firewalls": [{"firewall": 7}],
-        "user_data": "#cloud-config\n",
+        "user_data": USER_DATA,
         "labels": {"env": "prod"},
         "start_after_create": True,
-    }
+    }, "the user data - with the node's host key pair - goes as it is"
     assert created["id"] == "9"
     assert created["status"] == "initializing"
     assert created["properties"]["action"] == {"id": 100, "command": "create_server", "status": "running", "progress": 0}

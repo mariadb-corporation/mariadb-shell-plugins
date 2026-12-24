@@ -466,8 +466,45 @@ def test_set_keeps_the_deployment_records(project, files):
     shared = {"test": {"deployment_id": "dp-00000001", "design_revision": "x", "project": "p", "vendor": "hetzner"}}
     document = copy.deepcopy(current["document"])
     document["deployments"] = shared
-    deployments.edit_topology("set", project, document=document, base_hash=current["hash"])
-    assert doc_lib.load(project)["deployments"] == {}
+    answer = deployments.edit_topology("set", project, document=document, base_hash=current["hash"])
+    written = doc_lib.load(project)["deployments"]
+    assert list(written) == ["test"] and doc_lib.is_deployment_uuid(written["test"]["deployment_id"]), \
+        "the file's own entry, holding the id the target gets in a file from before the ids"
+    document["deployments"] = {}
+    deployments.edit_topology("set", project, document=document, base_hash=answer["hash"])
+    assert doc_lib.load(project)["deployments"] == written
+
+
+def test_a_new_or_renamed_target_gets_its_own_deployment_id(project, files):
+    current = deployments.get_topology(project, store=files)
+    first = deployments.edit_topology("edit", project, base_hash=current["hash"], store=files, edits=[
+        {"op": "add_target", "target": "prod", "vendor": "hetzner", "settings": {"project": "shop-prod"}}])
+    ids = {name: entry["deployment_id"] for name, entry in first["document"]["deployments"].items()}
+    assert sorted(ids) == ["prod", "test"] and len(set(ids.values())) == 2, \
+        "each target on a shared vendor holds its own id; the container target `local` none"
+    document = copy.deepcopy(first["document"])
+    document["targets"]["copy"] = document["targets"]["prod"]
+    document["deployments"]["copy"] = document["deployments"]["prod"]
+    second = deployments.edit_topology("set", project, document=document, base_hash=first["hash"], store=files)
+    copied = second["document"]["deployments"]
+    assert copied["copy"]["deployment_id"] not in ids.values()
+    assert copied["prod"] == first["document"]["deployments"]["prod"]
+    third = deployments.edit_topology("edit", project, base_hash=second["hash"], store=files, edits=[
+        {"op": "rename_target", "target": "copy", "new_name": "stage"}, {"op": "remove_target", "target": "prod"}])
+    assert sorted(third["document"]["deployments"]) == ["stage", "test"]
+    assert third["document"]["deployments"]["stage"]["deployment_id"] != copied["copy"]["deployment_id"]
+
+
+def test_a_file_holding_one_deployment_id_twice_is_refused(project, files):
+    document = doc_lib.load(project)
+    document["targets"]["copy"] = document["targets"]["test"]
+    entry = {"deployment_id": doc_lib.new_deployment_uuid()}
+    document["deployments"] = {"test": entry, "copy": entry}
+    doc_lib.save(project, document)
+    answer = deployments.get_topology(project, store=files)
+    assert answer["targets"]["test"]["deployable"] is False and answer["targets"]["copy"]["deployable"] is False
+    assert {f["path"] for f in answer["validation"] if f["code"] == "deployment_id_twice"} == {
+        "/deployments/copy/deployment_id", "/deployments/test/deployment_id"}
 
 
 def test_a_file_is_named_as_a_topology_file(tmp_path):

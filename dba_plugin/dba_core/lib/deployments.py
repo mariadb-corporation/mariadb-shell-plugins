@@ -42,8 +42,6 @@ without them the default policy and this machine's file store are used.
 import contextlib
 import dataclasses
 import getpass
-import hashlib
-import json
 import os
 import secrets
 import socket
@@ -54,6 +52,7 @@ from typing import Optional
 from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib import server_packages
+from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
 from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib
@@ -116,17 +115,32 @@ def _targets(document: dict) -> dict:
 
 
 def _records(store, path: str) -> dict:
-    """The records of a project file's deployments, by target: this
-    machine's, read once."""
-    return {r.get("target"): r for r in store.list_records() if r.get("topology_path") == path}
+    """The records of a project file's deployments, by target - a list,
+    since a replaced file may leave another deployment's: this machine's,
+    read once."""
+    found = {}
+    for record in store.list_records():
+        if record.get("topology_path") == path:
+            found.setdefault(record.get("target"), []).append(record)
+    return found
+
+
+def _entry(document, target: str) -> dict:
+    """A target's ``deployments`` entry in a project file; empty for none."""
+    return as_dict(as_dict(as_dict(document).get("deployments")).get(target))
 
 
 def _record(document: dict, records: dict, target: str) -> dict | None:
-    """A target's deployment record: this machine's, else the one in the file."""
-    if target in records:
-        return records[target]
+    """A target's deployment record: this machine's, else the one in the
+    file - once a deploy wrote it. This machine's record of another id than
+    the file holds is another deployment's (the file was replaced), and not
+    the target's."""
     shared = as_dict(document.get("deployments")).get(target)
-    return {**shared, "target": target, "topology": document.get("name")} if isinstance(shared, dict) else None
+    file_id = as_dict(shared).get("deployment_id")
+    record = next((r for r in records.get(target, ()) if file_id in (None, r.get("deployment_id"))), None)
+    if record is not None:
+        return record
+    return {**shared, "target": target, "topology": document.get("name")} if doc_lib.is_deployed(shared) else None
 
 
 def _topology_answer(path: str, document: dict, records: dict) -> dict:
@@ -296,6 +310,8 @@ def edit_topology(action: str, topology_path, *, name=None, kind=None, nodes=Non
             if before is not None:
                 _refuse_set_while_deployed(before, after, {t for t in _targets(before)
                                                            if _record(before, records, t)})
+    # a new, renamed or copied target gets its own deployment id
+    after = doc_lib.with_deployment_ids(after)
     note = None
     if not dry_run:
         doc_lib.save(path, after)
@@ -366,12 +382,27 @@ class _Deployment:
     def sets(self) -> dict:
         return as_dict(as_dict(self.document.get("design")).get("sets")) if self.document is not None else {}
 
+    @property
+    def file_id(self):
+        """The deployment id the file holds for the target, deployed or not;
+        None for a target on a local vendor, and in a file from before the ids."""
+        return _entry(self.document, self.target).get("deployment_id") if self.document is not None else None
+
     def labels(self, **more) -> dict:
+        """The labels the policy is asked with: those the vendor objects carry."""
         labels = {"dba_topology": self.topology, "dba_target": self.target}
         if self.record:
-            labels.update(dba_deployment=self.record.get("deployment_id"), dba_project=self.record.get("project"))
+            labels.update(dba_deployment=doc_lib.deployment_label(self.record.get("deployment_id")),
+                          dba_project=self.record.get("project"))
         labels.update({k: v for k, v in more.items() if v is not None})
         return labels
+
+
+def record_by_id(store, deployment_id) -> dict | None:
+    """This machine's record of a deployment named by its id, or by the
+    label its objects carry at the vendor (``dp-`` and 12 hex digits)."""
+    return store.get_record(deployment_id) or next(
+        (r for r in store.list_records() if doc_lib.deployment_label(r.get("deployment_id")) == deployment_id), None)
 
 
 def _find(store, topology_path=None, target=None, deployment_id=None, vendor=None, project=None) -> _Deployment:
@@ -386,7 +417,7 @@ def _find(store, topology_path=None, target=None, deployment_id=None, vendor=Non
         return _Deployment(document, target, _record(document, _records(store, path), target), path)
     if deployment_id is None:
         raise DbaError("Name the deployment: `topology_path` and `target`, or `deployment_id`.")
-    record = store.get_record(deployment_id)
+    record = record_by_id(store, deployment_id)
     if record:
         return _Deployment(None, record.get("target"), record)
     if vendor or project:
@@ -417,21 +448,42 @@ def _provider(vendor, deployment_id: str, deployment: "_Deployment", store):
     return (getattr(vendor, "node_provider", None) or provider_lib.NodeProvider)(vendor, deployment_id, login)
 
 
+def _made_host_keys(store, deployment: "_Deployment", deployment_id, record: dict) -> dict:
+    """The public host keys the tool made for the deployment's nodes, by
+    node: the file's - copied into this machine's record, where it differs,
+    for calls by id - else, reached by id, the record's copy."""
+    if deployment.document is None:
+        return dict(as_dict(record.get("made_host_keys")))
+    made = dict(as_dict(_entry(deployment.document, deployment.target).get("host_keys")))
+    if record and as_dict(record.get("made_host_keys")) != made:
+        with _HOST_KEYS:
+            current = store.get_record(deployment_id)
+            if current is not None:
+                store.put_record(deployment_id, {**current, "made_host_keys": made})
+    return made
+
+
 def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Login:
     """How node access logs in to a deployment's VMs: the design's public
     keys and the target's jump host - from the file, else from the record -
-    and the host keys this machine's record keeps (contract 9.1).
+    and the host keys: those the tool made for the nodes it created, as
+    the project file holds them, else those this machine's record kept when
+    it first met a node (contract 9.1).
 
     A host key met for the first time is kept in the record at once, so
     that every later session requires it; where this machine has no record
     of the deployment yet, it is required for the rest of the call only.
     A key met for a host that has another one kept meanwhile - by another
     session of this call, or another process - is refused, never kept.
+    No host key is made with it: :func:`_making_host_keys` says to.
     """
     record = (store.get_record(deployment_id) if deployment_id else None) or {}
     known = _access_settings(deployment) or record or deployment.record or {}
+    made_keys = {node: host_keys_lib.fingerprint(key)
+                 for node, key in _made_host_keys(store, deployment, deployment_id, record).items()}
+    met = {node: key for node, key in as_dict(record.get("host_keys")).items() if node not in made_keys}
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
-                               host_keys=dict(as_dict(record.get("host_keys"))),
+                               host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
                                jump_host_keys=dict(as_dict(record.get("jump_host_keys"))))
 
     def keep(node, host, key):
@@ -449,6 +501,40 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     return dataclasses.replace(login, keep=keep)
 
 
+def _making_host_keys(provider, store, deployment: "_Deployment", deployment_id: str) -> None:
+    """Has the provisioner of a deploy, from now on, make a host key pair
+    for each node it creates; its public key goes into the file's entry and
+    the record (:func:`_keep_made_host_key`) - in cloud-init user data
+    before the node gets it, in a bootstrap once it installed it. Only
+    under the lock - never while planning - and not on a local vendor."""
+    login = provider.login
+    if login is None or cat.is_local(deployment.vendor):
+        return
+
+    def made(node, public_key):
+        _keep_made_host_key(store, deployment, deployment_id, login, node, public_key)
+
+    # the copy shares the host keys with the login that node access was given so far
+    provider.login = dataclasses.replace(login, made=made)
+
+
+def _keep_made_host_key(store, deployment: "_Deployment", deployment_id: str, login, node: str,
+                        public_key: str) -> None:
+    """Keeps the public key of a host key pair made for a node - in the
+    file's entry of the target, and a copy in the record for calls by id -
+    in place of any it had."""
+    with _HOST_KEYS:
+        login.host_keys[node] = host_keys_lib.fingerprint(public_key)
+        current = store.get_record(deployment_id)
+        if current is not None:
+            met = {name: key for name, key in as_dict(current.get("host_keys")).items() if name != node}
+            store.put_record(deployment_id, {**current, "host_keys": met, "made_host_keys": {
+                **as_dict(current.get("made_host_keys")), node: public_key}})
+        _edit_file_entry(deployment.topology_path, deployment.target,
+                         lambda entry: {**entry, "host_keys": {**as_dict(entry.get("host_keys")), node: public_key}},
+                         only_if_id=deployment_id)
+
+
 def _jump_key_name(text: str) -> str:
     """A jump host ``forget_host_keys`` names, as the record keys it
     (:func:`jump_name`): port 22 where it gives none."""
@@ -456,17 +542,26 @@ def _jump_key_name(text: str) -> str:
     return jump_name(found) if found else text
 
 
-def _forget_host_keys(store, deployment_id: str, names, login=None) -> None:
+def _forget_host_keys(store, deployment_id: str, names, login=None, deployment=None) -> None:
     """Drops the kept host keys of nodes - created, replaced or deleted by
     a deploy, or named by its ``forget_host_keys`` - and of jump hosts
     (``host[:port]``) from the record, and from ``login``, so that the next
-    contact accepts the key it meets."""
-    names = {"host_keys": set(names), "jump_host_keys": {_jump_key_name(name) for name in names}}
+    contact accepts the key it meets; the keys the tool made for those
+    nodes too, also from the file's entry of the ``deployment``."""
+    names = {"host_keys": set(names), "made_host_keys": set(names),
+             "jump_host_keys": {_jump_key_name(name) for name in names}}
+
+    def without(entry):
+        kept = {name: key for name, key in as_dict(entry.get("host_keys")).items() if name not in names["host_keys"]}
+        return {**{k: v for k, v in entry.items() if k != "host_keys"}, **({"host_keys": kept} if kept else {})}
+
     with _HOST_KEYS:
+        if deployment is not None:
+            _edit_file_entry(deployment.topology_path, deployment.target, without, only_if_id=deployment_id)
         if login is not None:
             for field, forgotten in names.items():
                 for name in forgotten:
-                    getattr(login, field).pop(name, None)
+                    getattr(login, field, {}).pop(name, None)
         current = store.get_record(deployment_id)
         if current is None:
             return
@@ -550,34 +645,18 @@ def _refuse(deployment: _Deployment, name: str, what: str = needs.ACTION, **judg
 
 
 def _deployment_id(deployment: _Deployment, vendor) -> str:
-    """The deployment's id: its record's, else that of the objects its
-    target's labels carry at the vendor - volumes a delete kept - else the
-    one derived from the target.
-
-    A new id follows from what the target's objects are named and labelled
-    with (vendor, project, topology, target), so two first deploys of one
-    target - from copies of the file, or from two machines - get the same
-    id, contend on its lock and find each other's objects by its label.
+    """The deployment's id: its record's; else, for a target on a shared
+    vendor, the one the file holds - made with the target - or, in a file
+    from before the ids, a new one, which the deploy writes into the file;
+    for a target on a local vendor the id of the objects carrying the
+    target's names - volumes a delete kept - else a new random one.
     """
-    return (deployment.deployment_id
-            or provider_lib.labelled_deployment(vendor, deployment.topology, deployment.target)
-            or new_deployment_id(deployment.vendor, deployment.project, deployment.topology, deployment.target))
-
-
-def new_deployment_id(vendor: str, project, topology: str, target: str) -> str:
-    """The id of a target's first deployment.
-
-    Args:
-        vendor (str): The target's vendor.
-        project: The vendor project, None for the default one.
-        topology (str): The topology's name.
-        target (str): The target's name.
-
-    Returns:
-        str: ``dp-`` and 8 hex digits.
-    """
-    named = json.dumps([vendor, project, topology, target], separators=(",", ":"))
-    return f"dp-{hashlib.sha256(named.encode('utf-8')).hexdigest()[:8]}"
+    if deployment.deployment_id:
+        return deployment.deployment_id
+    if not cat.is_local(deployment.vendor):
+        return deployment.file_id or doc_lib.new_deployment_uuid()
+    return (provider_lib.labelled_deployment(vendor, deployment.topology, deployment.target)
+            or doc_lib.new_local_deployment_id())
 
 
 def _lock_caller(lock: dict) -> dict:
@@ -675,6 +754,8 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
     findings = _validate(document)
     blocked = [{"what": "validation", "path": f["path"], "message": f["message"]}
                for f in validation.blocking(findings, target)]
+    if not blocked and not cat.is_local(deployment.vendor):
+        blocked += provider_lib.label_conflicts(provider.vendor, provider.label, deployment.topology, target)
     lock = None if ignore_lock else _read_lock(provider, store, deployment)
     if _operation(lock):
         blocked.append({"what": "lock", "message": f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}"})
@@ -1020,19 +1101,23 @@ def _access_settings(deployment: _Deployment) -> dict:
     return {"ssh_keys": keys, "jump_host": deployment.spec.get("jump_host")}
 
 
-def _write_file_entry(path: str, target: str, entry, only_if_id=None) -> None:
-    """Sets a target's ``deployments`` entry in the project file as it is
-    now, so that a colleague's shell finds the deployment; with None removes
-    it - with ``only_if_id`` only where it names that deployment."""
+def _edit_file_entry(path: str, target: str, edit, only_if_id=None) -> None:
+    """Changes a target's ``deployments`` entry in the project file, so that
+    a colleague's shell finds the deployment and its nodes' host keys:
+    ``edit(entry) -> entry`` gets the entry as it is now (empty for none)
+    and answers the new one, None to remove it - with ``only_if_id`` only
+    where the entry names that deployment."""
     if not path or not os.path.exists(path):
         return
     document = doc_lib.load(path)
     current = as_dict(document.get("deployments"))
-    if only_if_id is not None and as_dict(current.get(target)).get("deployment_id") != only_if_id:
+    entry = as_dict(current.get(target))
+    if only_if_id is not None and entry.get("deployment_id") != only_if_id:
         return
     deployments = {name: value for name, value in current.items() if name != target}
-    if entry is not None:
-        deployments[target] = entry
+    new = edit(dict(entry))
+    if new is not None:
+        deployments[target] = new
     if deployments != current:
         doc_lib.save(path, {**document, "deployments": deployments})
 
@@ -1073,8 +1158,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                            + " ".join(b["message"] for b in answer["blocked"]))
         # checked again, now that the plan says whether it creates or deletes billed objects
         policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
-                              labels=deployment.labels(dba_deployment=deployment_id), ask=ask,
-                              billed=plan.billed)
+                              labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed)
         _remember(store, deployment, deployment_id)
         # a node made again, or gone, has a new host key, or none
         renewed = [change.node for change in plan.changes if change.node and change.node == change.name
@@ -1090,9 +1174,15 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     entry = {"deployment_id": deployment_id, "vendor": deployment.vendor, "project": deployment.project}
 
     def work(task):
+        if not cat.is_local(deployment.vendor) and deployment.file_id is None:
+            # a file from before the ids: the target gets its id now, so
+            # that a deploy failing on the way leaves it named in the file
+            _edit_file_entry(deployment.topology_path, deployment.target,
+                             lambda entry: {"deployment_id": deployment_id})
+        _making_host_keys(provider, store, deployment, deployment_id)
         if forget:
             # under the lock, once the deploy is allowed: a refused deploy forgets nothing
-            _forget_host_keys(store, deployment_id, forget, provider.login)
+            _forget_host_keys(store, deployment_id, forget, provider.login, deployment)
             task.message("Forgot the kept host keys of " + ", ".join(f"`{n}`" for n in forget)
                          + ": the next contact accepts the key it meets.", "warning")
         # planned again under the lock: what exists may have changed while
@@ -1111,22 +1201,26 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
                 commands_lib.remove_members(leaving, deployment.sets(), handles, removed)
             stages += leaving.records
+        before = dict(provider.login.host_keys)
         provider.apply(plan.changes, task)
         # forgotten once made again: a deploy that fails before keeps them,
-        # and a node it did make again then refuses the next contact
-        if renewed:
-            _forget_host_keys(store, deployment_id, renewed, provider.login)
+        # and a node it did make again then refuses the next contact - but
+        # for the keys the apply made for the nodes it created
+        unmade = [node for node in renewed if provider.login.host_keys.get(node) == before.get(node)]
+        if unmade:
+            _forget_host_keys(store, deployment_id, unmade, provider.login, deployment)
         if engine:
             stages += _engine_deploy(task, store, deployment, deployment_id, provider)
         store.put_record(deployment_id, {**store.get_record(deployment_id), "design_revision": revision,
                                          "sets": {name: as_dict(spec).get("kind")
                                                   for name, spec in deployment.sets().items()},
                                          **_access_settings(deployment)})
-        # the file names the deployment once one is made: until then this
-        # machine's record, and the labels at the vendor, find it. A local
-        # deployment - containers - is this machine's alone.
+        # the file tells of the deployment once one is made: until then
+        # this machine's record finds it. A local deployment - containers -
+        # is this machine's alone.
         if not cat.is_local(deployment.vendor):
-            _write_file_entry(deployment.topology_path, deployment.target, {**entry, "design_revision": revision})
+            _edit_file_entry(deployment.topology_path, deployment.target,
+                             lambda current: {**current, **entry, "design_revision": revision})
         status = _status(deployment, deployment_id, provider, None, revision, store=store)
         nodes = len(status["nodes"])
         summary = f"`{deployment.name}` has {nodes} node{'s' if nodes != 1 else ''} at {vendor.display_name}"
@@ -1134,9 +1228,10 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         return {**status, "summary": summary, "stages": stages}
 
     # A record made for a task that then does not start stays, as it does
-    # for a deploy that fails: another first deploy of the target has the
-    # same id and may run with it, its history kept through it. Deploying
-    # again completes the target; delete_deployment removes it.
+    # for a deploy that fails: another first deploy of the target - from
+    # this file - has the same id and may run with it, its history kept
+    # through it. Deploying again completes the target; delete_deployment
+    # removes it.
     return _run_locked("deploy", f"Deploy {deployment.name} to {vendor.display_name}", deployment_id, vendor,
                        deployment.project, store, caller, owner, work, break_lock=break_lock, locks=locks)
 
@@ -1410,8 +1505,11 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
         return {"deployment_id": deployment_id, "name": deployment.name, "kept_volumes": kept, "summary": summary}
 
     def finish():
-        # the record and the file's entry go last: the history is found through the record
-        _write_file_entry(deployment.topology_path, deployment.target, None, only_if_id=deployment_id)
+        # the record and the file's entry go last: the history is found
+        # through the record. The file keeps the target's id - the next
+        # deploy finds kept volumes by it - and drops what tells of a deployment.
+        kept = {"deployment_id": deployment_id} if doc_lib.is_deployment_uuid(deployment_id) else None
+        _edit_file_entry(deployment.topology_path, deployment.target, lambda entry: kept, only_if_id=deployment_id)
         store.delete_record(deployment_id)
 
     return _run_locked("delete", f"Delete {deployment.name} at {vendor.display_name}", deployment_id, vendor,

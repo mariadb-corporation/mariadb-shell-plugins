@@ -29,6 +29,7 @@ from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.lib.topology.validation import deployable, pointer, ssh_key_problem, validate
 
+UUID = "3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b"
 
 
 def ssh_key(key_type="ssh-ed25519", comment="anna@example.com") -> str:
@@ -208,7 +209,18 @@ def test_not_an_object():
         (lambda d: d["layouts"]["logical"]["figures"].update({"set:main": {"left": 1}}), "format",
          "/layouts/logical/figures/set:main"),
         (lambda d: d["layouts"]["physical"].update(gone={"figures": {}}), "format", "/layouts/physical/gone"),
-        (lambda d: d["deployments"].update(test={"deployment_id": "dp-1"}), "format", "/deployments/test/project"),
+        (lambda d: d["deployments"].update(test={"deployment_id": "dp-1"}), "format",
+         "/deployments/test/deployment_id"),
+        (lambda d: d["deployments"].update(test={"deployment_id": UUID, "vendor": "hetzner"}), "format",
+         "/deployments/test/project"),
+        (lambda d: d["deployments"].update(test={"deployment_id": UUID.upper()}), "format",
+         "/deployments/test/deployment_id"),
+        (lambda d: d["deployments"].update(test={"deployment_id": UUID, "host_keys": {"shop-test-db-1": "x"}}),
+         "format", "/deployments/test/host_keys/shop-test-db-1"),
+        (lambda d: d["deployments"].update(test={"deployment_id": UUID, "host_keys": []}), "format",
+         "/deployments/test/host_keys"),
+        (lambda d: d["deployments"].update(test={"deployment_id": UUID}, local={"deployment_id": UUID}),
+         "deployment_id_twice", "/deployments/test/deployment_id"),
         (lambda d: d["deployments"].update(gone={"deployment_id": "a", "design_revision": "b", "project": "c",
                                                  "vendor": "d"}), "format", "/deployments/gone"),
     ],
@@ -547,3 +559,19 @@ def test_ssh_keys():
 def test_container_only_topology_needs_no_ssh_key():
     document = doc_lib.new_document("shop", "11.8")
     assert not [f for f in check(document) if f["code"] == "ssh_key"]
+
+
+def test_deployment_ids_and_their_labels():
+    deployment_id = doc_lib.new_deployment_uuid()
+    assert doc_lib.is_deployment_uuid(deployment_id) and not doc_lib.is_deployment_uuid(deployment_id.upper())
+    assert doc_lib.deployment_label(UUID) == "dp-3f2b8c1e9d4a"
+    assert doc_lib.deployment_label("dp-4c1f09ab") == "dp-4c1f09ab", "a local or older id is its own label"
+    local = doc_lib.new_local_deployment_id()
+    assert local.startswith("dp-") and len(local) == 15 and doc_lib.deployment_label(local) == local
+
+    document = shop()
+    document["deployments"] = {"gone": {"deployment_id": UUID}, "local": {"deployment_id": UUID}}
+    with_ids = doc_lib.with_deployment_ids(document)
+    assert sorted(with_ids["deployments"]) == ["test"], \
+        "a shared target gets an id; a container target and one that is gone have no entry"
+    assert doc_lib.with_deployment_ids(with_ids) is with_ids, "an id once given stays"
