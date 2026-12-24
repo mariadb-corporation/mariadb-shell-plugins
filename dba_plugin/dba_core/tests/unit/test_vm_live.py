@@ -1,0 +1,163 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""The engine on VMs, live: deployments on the Proxmox VE cluster of the
+stored ``proxmox`` key (project ``default``), through the topology tools as
+a person calls them, each deleted again (``--proxmox``).
+
+The design's key is this machine's ``~/.ssh/id_rsa.pub`` (or
+``DBA_TEST_PROXMOX_KEY``), so node access and the jump host log in with
+it; ``DBA_TEST_PROXMOX_JUMP`` (``user@host[:port]``) is the target's
+``jump_host`` where this machine does not reach the guests' addresses.
+Every guest is labelled with the run's topology name and deleted at the
+end, whatever happened.
+"""
+
+# cSpell:ignore MariaDB mysqlsh proxmox
+
+import json
+import os
+import secrets
+
+import pytest
+from mysqlsh import task_manager
+
+from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.tests.fixtures import task_ended
+
+DEPLOY_SECONDS = 1800
+
+
+def _vendor_factory():
+    proxmox = pytest.importorskip("dba_plugin.vendor_proxmox.vendor")
+    key_text, endpoint = os.environ.get("DBA_TEST_PROXMOX_API_KEY"), os.environ.get("DBA_TEST_PROXMOX_ENDPOINT")
+    if not key_text or not endpoint:
+        pytest.skip("no stored proxmox key of the project default")
+
+    def open_vendor(name, project=None, context=None, endpoint_=None, **kwargs):
+        assert name == "proxmox" and project == "default"
+        return proxmox.Proxmox(api_key=key_text, project="default", endpoint=json.loads(endpoint))
+    return open_vendor
+
+
+@pytest.fixture
+def proxmox(monkeypatch, tmp_path):
+    open_vendor = _vendor_factory()
+    shared = open_vendor("proxmox", "default")
+    monkeypatch.setattr(operations, "open_vendor", open_vendor)
+    monkeypatch.setattr(operations, "shared_vendor", lambda *args, **kwargs: shared)
+    yield shared
+
+
+def _public_key() -> str:
+    path = os.path.expanduser(os.environ.get("DBA_TEST_PROXMOX_KEY") or "~/.ssh/id_rsa.pub")
+    if not os.path.isfile(path):
+        pytest.skip(f"no public key at {path}")
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def _project(tmp_path, name: str, kind: str, nodes: int) -> str:
+    document = doc_lib.new_document(name, "11.8", kind, nodes)
+    design = document["design"]
+    design["ssh_keys"] = {"me": _public_key()}
+    design["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    target = {"vendor": "proxmox", "project": "default", "groups": {"db": {"size": "1c-1g", "disk_gb": 8}}}
+    if os.environ.get("DBA_TEST_PROXMOX_JUMP"):
+        target["jump_host"] = os.environ["DBA_TEST_PROXMOX_JUMP"]
+    document["targets"] = {"lab": target}
+    path = str(tmp_path / f"{name}.topology.json")
+    doc_lib.save(path, document)
+    return path
+
+
+def _ended(answer) -> dict:
+    snapshot = task_ended(answer, timeout=DEPLOY_SECONDS)
+    assert snapshot["status"] == task_manager.COMPLETED, (snapshot.get("error"), snapshot["messages"][-15:])
+    return snapshot["result"]
+
+
+def _deploy(path, files) -> dict:
+    return _ended(deployments.change_deployment("deploy", path, "lab", store=files))
+
+
+def _command(path, files, action, node) -> dict:
+    return _ended(deployments.change_deployment(action, path, "lab", node=node, store=files))
+
+
+def _delete(path, files, name) -> None:
+    _ended(deployments.delete_deployment(path, "lab", confirm=f"{name}/lab", confirm_project="default",
+                                         store=files))
+
+
+def _sweep(vendor, name: str) -> None:
+    """Deletes every guest the run's topology left, whatever happened."""
+    for vm in vendor.list_objects("vms", {"dba_topology": name}):
+        try:
+            vendor.delete_found("vms", vm)
+        except Exception as e:  # noqa: BLE001 - the sweep goes on
+            print(f"could not delete {vm['name']}: {e}")
+
+
+@pytest.mark.proxmox
+def test_an_async_node_on_a_proxmox_container(proxmox, tmp_path):
+    name = f"dbatest-a{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 1)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        record = files.list_records()[0]
+        node = f"{name}-lab-db-1"
+        assert set(record["host_keys"]) == {node}, "the node's host key is kept"
+        assert bool(record.get("jump_host_keys")) == bool(os.environ.get("DBA_TEST_PROXMOX_JUMP"))
+        history = files.list_history(record["deployment_id"])
+        assert any(stage["name"] == f"Install the server on {node}" for stage in history[0]["stages"])
+
+        assert _command(path, files, "stop", node)["state"] != "ok"
+        assert _command(path, files, "start", node)["state"] == "ok"
+        assert files.list_history(record["deployment_id"])[0]["lock_node"] == node, "held on the node"
+
+        again = _deploy(path, files)
+        assert again["state"] == "ok"
+        stages = {s["name"]: s["status"] for s in files.list_history(record["deployment_id"])[0]["stages"]}
+        assert stages[f"Install the server on {node}"] == "skipped", "a second deploy finds the server there"
+        _delete(path, files, name)
+        assert files.list_records() == []
+    finally:
+        _sweep(proxmox, name)
+
+
+@pytest.mark.proxmox
+def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
+    name = f"dbatest-g{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "galera", 3)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        vms = deployments.get_deployment(path, "lab", detail="resources", store=files)["resources"]["vms"]
+        hosts = sorted(vm["location"] for vm in vms)
+        assert len(set(hosts)) == 3, f"one member per host: {hosts}"
+
+        killed = _command(path, files, "kill", f"{name}-lab-db-2")
+        assert killed["state"] == "degraded", killed["state"]
+        repaired = _deploy(path, files)
+        assert repaired["state"] == "ok", repaired
+        assert repaired["sets"]["main"]["state"] == "ok"
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)

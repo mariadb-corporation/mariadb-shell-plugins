@@ -29,7 +29,14 @@ to repeat - a stage finds its work done and skips it.
    ``socat``, ``iproute2`` (``ss``), ``rsync`` and ``openssl``, from Debian.
 4. :func:`ensure_service_user` - the system user ``mysql`` the server runs as.
 5. :func:`install_unit` - our own systemd unit for ``mariadbd`` (the
-   packages ship none), reading :data:`CONFIG_PATH`, which the engine writes.
+   packages ship none), reading :data:`CONFIG_PATH`, which the engine writes;
+   the unit is :func:`service_unit`'s, the same the engine's
+   :meth:`~.access.ssh.SshAccess.define_service` writes (:func:`define_service`).
+
+:func:`ensure_server` is the engine's install step: it resolves a set's
+version for the node's architecture, fetches the package on this machine
+and runs stages 1 to 4; a node that runs another server keeps it until the
+upgrade action.
 
 The layout is the engine's (:mod:`.cluster.server`): the option file
 :data:`CONFIG_PATH` is its ``/etc/my.cnf``, the socket's folder
@@ -96,6 +103,10 @@ ln -sfnT -- "$2" "$1/.current.new"
 mv -fT -- "$1/.current.new" "$1/current"
 ln -sfnT -- "$1/current" "$3.new"
 mv -fT -- "$3.new" "$3"
+for tool in "$3"/bin/*; do
+  link="/usr/local/bin/${tool##*/}"
+  [ -e "$link" ] && [ ! -L "$link" ] || ln -sfnT -- "$3/bin/${tool##*/}" "$link"
+done
 """
 
 # Installs Debian packages as root, waiting for another apt to finish.
@@ -105,8 +116,9 @@ apt-get -q -y -o DPkg::Lock::Timeout=600 install --no-install-recommends "$@"
 """
 
 _SERVICE_USER = r"""set -eu
-id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --no-create-home \
+id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$2" --no-create-home \
   --shell /usr/sbin/nologin "$1"
+[ -d "$2" ] || install -d -o "$1" -g "$1" -m 0750 -- "$2"
 """
 
 
@@ -293,7 +305,11 @@ def unpack_server(access: NodeAccess, package: str, version: str, sha256: str) -
 
 def select_server(access: NodeAccess, folder: str) -> None:
     """Points :data:`CURRENT_SERVER`, which the unit runs, at a server
-    folder :func:`unpack_server` made.
+    folder :func:`unpack_server` made, and links the server's programs
+    into ``/usr/local/bin`` through it, on the PATH that ``sudo`` keeps,
+    as the node image puts them on a container's PATH (the engine runs
+    ``mariadb``, ``mariadb-backup`` and ``mbstream``); a program of
+    another origin there is left as it is.
 
     Args:
         access (NodeAccess): The node.
@@ -335,8 +351,10 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
 
 
 def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER) -> None:
-    """Creates the system user the server runs as, where there is none."""
-    _root(access, ["sh", "-c", _SERVICE_USER, "sh", user], f"Creating the user {user}")
+    """Creates the system user the server runs as, where there is none, and
+    the data directory, owned by it, where there is none (the engine
+    initializes it)."""
+    _root(access, ["sh", "-c", _SERVICE_USER, "sh", user, engine_server.DATA_DIR], f"Creating the user {user}")
 
 
 def install_unit(access: NodeAccess, component: str = "mariadb", content: Optional[str] = None) -> bool:

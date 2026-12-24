@@ -478,9 +478,10 @@ def test_unpack_select_user_and_unit(tmp_path):
               .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-3:] == [
                   "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA], as_root=True, answer="kept")
               .expect("run", argv=lambda argv: argv[-3:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
-                                                             "/opt/mariadb"],
+                                                             "/opt/mariadb"] and "/usr/local/bin/" in argv[2],
                       as_root=True)
-              .expect("run", argv=lambda argv: argv[-1] == "mysql", as_root=True)
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"] and "install -d" in argv[2],
+                      as_root=True)
               .expect("run", argv=["cat", "--", "/etc/systemd/system/dba-mariadb.service"], answer=1)
               .expect("put_file", path="/etc/systemd/system/dba-mariadb.service", data=unit, owner="root:root",
                       mode=0o644)
@@ -588,7 +589,7 @@ def test_the_engines_install_step_on_a_new_node(published):
               .expect("run", argv=lambda argv: argv[-1] == sha, as_root=True, answer="unpacked")
               .expect("run", argv=lambda argv: argv[-2] == folder, as_root=True)
               .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \nii \nii \nii \n")
-              .expect("run", argv=lambda argv: argv[-1] == "mysql", as_root=True))
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"], as_root=True))
     task = _Task()
     assert vm_install.ensure_server(access, "11.8", task=task) == (True, None)
     access.assert_done()
@@ -601,7 +602,7 @@ def test_the_engines_install_step_skips_a_node_that_has_the_server(published):
               .expect("run", argv=["uname", "-m"], answer="x86_64\n")
               .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=published["folder"] + "\n")
               .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \nii \nii \nii \n")
-              .expect("run", argv=lambda argv: argv[-1] == "mysql", as_root=True))
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"], as_root=True))
     assert vm_install.ensure_server(access, "11.8") == (False, None)
     access.assert_done()
     assert published["fetched"] == [], "nothing is fetched for a node that has it"
