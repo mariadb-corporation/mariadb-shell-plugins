@@ -120,6 +120,19 @@ def test_mariadb_is_published_from_3310_without_a_publish_setting(project):
     assert container_provider._host_ports(document, "local", nodes)[0] == {}
 
 
+def test_a_node_keeps_the_host_port_it_is_published_on(project):
+    document = doc_lib.load(project)
+    del document["targets"]["local"]["publish"]
+    nodes = [(f"shop-local-db-{i}", ["mariadb"]) for i in (1, 2, 3)]
+    # db-2 was shifted to 3312 while a program held 3311, db-3 to 3313
+    current = {"shop-local-db-2": {"3306": 3312}, "shop-local-db-3": {"3306": 3313}}
+    ports, _, not_applied = container_provider._host_ports(document, "local", nodes, None, current)
+    assert ports == {"shop-local-db-1": {"3306": 3310}, "shop-local-db-2": {"3306": 3312},
+                     "shop-local-db-3": {"3306": 3313}}
+    assert [e["name"] for e in not_applied] == ["shop-local-db-2/mariadb", "shop-local-db-3/mariadb"]
+    assert "stays on the host port 3312" in not_applied[0]["message"]
+
+
 def test_a_port_a_program_of_this_machine_holds_is_passed_over(engine, project, files):
     engine.held_ports = {13306, 13308}
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
