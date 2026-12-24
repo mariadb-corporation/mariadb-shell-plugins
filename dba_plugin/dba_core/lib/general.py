@@ -17,6 +17,8 @@
 
 # cSpell:ignore mysqlsh MariaDB
 
+import re
+
 VERSION = "26.12.2"
 
 
@@ -78,3 +80,21 @@ def as_dict(value) -> dict:
 def key_material(public_key) -> str:
     """A public SSH key without its comment: its type and its base64 blob."""
     return " ".join(str(public_key or "").split()[:2])
+
+
+_SSH_HOST = re.compile(r"(?:(?P<user>[A-Za-z_][A-Za-z0-9_.-]*)@)?"
+                       r"(?:\[(?P<v6>[0-9A-Fa-f:.]+)\]|(?P<host>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))"
+                       r"(?::(?P<port>[0-9]{1,5}))?")
+
+
+def ssh_host(text) -> dict | None:
+    """An SSH host written as ``[user@]host[:port]`` - an IPv6 address in
+    brackets - as ``{"host", "port", "user"}`` (``user`` None where it is not
+    given); None where the text is not one."""
+    found = _SSH_HOST.fullmatch(text.strip()) if isinstance(text, str) else None
+    if not found:
+        return None
+    port = int(found.group("port") or 22)
+    if not 1 <= port <= 65535:
+        return None
+    return {"host": found.group("v6") or found.group("host"), "port": port, "user": found.group("user")}
