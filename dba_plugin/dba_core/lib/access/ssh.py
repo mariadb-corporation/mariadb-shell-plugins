@@ -190,6 +190,13 @@ fi
 """
 _PLACE_EXISTS = 17
 
+# Kills a unit's processes, as root: $1 the unit. The stop right after
+# cancels the restart its Restart=on-abnormal schedules for the killed
+# server (or, where systemd has not seen it end yet, waits for the end and
+# leaves the unit down); in one command, so it runs well within RestartSec.
+# No stop where the kill failed: that would be a clean shutdown.
+_KILL = 'systemctl kill --signal=SIGKILL -- "$1" && systemctl stop -- "$1"'
+
 # Creates the admin user, as root: $1 the user; its authorized keys on
 # stdin. Installs sudo where the image has none, gives the user sudo
 # without a password (checked with visudo before it is put in place), and
@@ -510,8 +517,8 @@ class SshAccess(NodeAccess):
             # as root: without D-Bus only root reaches systemd
             answer = self.run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], as_root=True)
             return service_state(_text(answer.stdout)) if answer.ok else "unknown"
-        argv = ["systemctl", "kill", "--signal=SIGKILL", "--", unit] if action == "kill" else \
-            ["systemctl", action, "--", unit]
+        # a kill stops the unit at once: its Restart=on-abnormal would start the server again
+        argv = ["sh", "-c", _KILL, "sh", unit] if action == "kill" else ["systemctl", action, "--", unit]
         result = self._root(argv, f"`systemctl {action}` of {unit}")
         return _text(result.stdout + result.stderr)
 

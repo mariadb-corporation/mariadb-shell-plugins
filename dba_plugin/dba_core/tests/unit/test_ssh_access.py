@@ -20,6 +20,7 @@ against a fake of the shell's SSH session (tests/fake_ssh.py) and FakeAccess."""
 
 import hashlib
 import os
+import subprocess
 import threading
 
 import pytest
@@ -28,7 +29,7 @@ from dba_plugin.dba_core.lib import lock_file, vm_install
 from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.base import FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, FakeTransfer
-from dba_plugin.dba_core.lib.access.ssh import (STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
+from dba_plugin.dba_core.lib.access.ssh import (_KILL, STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
                                                 find_key_file, jump_name, service_state)
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.tests.fake_ssh import FakeShell, ShellError
@@ -324,10 +325,31 @@ def test_service_actions_and_logs(tmp_path):
     assert access.logs("mariadb", lines=5) == "line"
     ran = [argv[3:] for argv, _ in shell.sessions[0].ran]
     assert ran[0] == ["systemctl", "stop", "--", "dba-mariadb.service"]
-    assert ran[1] == ["systemctl", "kill", "--signal=SIGKILL", "--", "dba-mariadb.service"]
+    assert ran[1][:2] == ["sh", "-c"] and ran[1][3:] == ["sh", "dba-mariadb.service"]
+    assert "systemctl kill --signal=SIGKILL" in ran[1][2] and '&& systemctl stop -- "$1"' in ran[1][2], \
+        "the stop right after the kill cancels the restart systemd schedules for the killed server"
     assert ran[3][:4] == ["journalctl", "--unit", "dba-mariadb.service", "--lines"]
     with pytest.raises(DbaError, match="no component name"):
         access.service("../x", "status")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="runs the kill's shell script")
+def test_a_kill_stops_the_unit_only_after_a_kill_that_worked(tmp_path):
+    log = tmp_path / "log"
+    for kill_exit in (0, 1):
+        log.write_text("")
+        systemctl = tmp_path / "systemctl"
+        systemctl.write_text(f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" = kill ] && exit {kill_exit}\nexit 0\n')
+        systemctl.chmod(0o755)
+        done = subprocess.run(["sh", "-c", _KILL, "sh", "dba-mariadb.service"],
+                              env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=False)
+        calls = log.read_text().splitlines()
+        if kill_exit == 0:
+            assert done.returncode == 0
+            assert calls == ["kill --signal=SIGKILL -- dba-mariadb.service", "stop -- dba-mariadb.service"]
+        else:
+            assert done.returncode != 0 and calls == ["kill --signal=SIGKILL -- dba-mariadb.service"], \
+                "no clean shutdown where the kill failed"
 
 
 def test_the_design_key_is_found_in_the_ssh_folder(tmp_path):
@@ -539,7 +561,7 @@ def test_the_unit_runs_the_engines_server_command():
     unit = vm_install.mariadbd_unit()
     assert "ExecStart=/opt/mariadb/bin/mariadbd\n" in unit, "the engine's server home, which points at current"
     assert "User=mysql" in unit and "SendSIGKILL=no" in unit and "TimeoutStartSec=900" in unit
-    assert "Restart=no" in unit, "the engine repairs members; a killed server stays killed"
+    assert "Restart=on-abnormal\nRestartSec=5s\n" in unit, "a crashed server starts again; a kill stops the unit"
     assert "RuntimeDirectory=mysqld" in unit, "the engine's socket folder"
     assert "Environment=PATH=/opt/mariadb/bin:" in unit, "the state transfer scripts are found"
     assert unit == vm_install.service_unit("mariadb", ["/opt/mariadb/bin/mariadbd"], "mysql"), \
@@ -549,7 +571,7 @@ def test_the_unit_runs_the_engines_server_command():
 def test_a_units_command_is_quoted_for_systemd():
     unit = vm_install.service_unit("agent", ["/usr/bin/agent", "--name=a b", "100%", "$HOME", 'say "hi"'])
     assert 'ExecStart=/usr/bin/agent "--name=a b" "100%%" "$$HOME" "say \\"hi\\""\n' in unit
-    assert "User=" not in unit and "Restart=no" in unit and "RuntimeDirectory" not in unit
+    assert "User=" not in unit and "Restart=on-abnormal" in unit and "RuntimeDirectory" not in unit
     for argv in (["agent"], ["/usr/bin/a b"], ["/usr/bin/agent", "two\nlines"]):
         with pytest.raises(DbaError):
             vm_install.service_unit("agent", argv)

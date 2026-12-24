@@ -250,9 +250,10 @@ class NodeAccess:
 
         ``kill`` ends the service at once, without a clean shutdown
         (SIGKILL: on containers the engine's kill, which its restart policy
-        leaves alone; on VMs ``systemctl kill -s KILL``, where the unit must
-        not restart on failure), and it stays down until a ``start``: a
-        simulated failure.
+        leaves alone; on VMs ``systemctl kill -s KILL`` and at once a
+        ``systemctl stop``, which cancels the restart the unit's
+        ``Restart=on-abnormal`` schedules), and it stays down until a
+        ``start``: a simulated failure.
 
         Returns:
             For ``status`` a component state of :data:`COMPONENT_STATES`;

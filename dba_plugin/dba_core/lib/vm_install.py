@@ -136,6 +136,10 @@ id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexist
 # large buffer pool takes time, never killed on stop, the socket's folder,
 # and the package's ``bin`` first on the PATH, for the state transfer scripts
 # and ``mariadb-backup``.
+RESTART_SEC = "5s"
+"""How long systemd waits before it starts a crashed service again; a
+``kill`` stops the unit well within it."""
+
 _UNIT_EXTRAS = {
     "mariadb": """Environment=PATH={bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RuntimeDirectory=mysqld
@@ -166,11 +170,12 @@ def _exec_argument(argument: str) -> str:
 
 def service_unit(component: str, argv: list, user: Optional[str] = None) -> str:
     """The systemd unit of a component (:func:`~.access.ssh.unit_name`):
-    its service runs ``argv`` as ``user`` (root without one), and is never
-    restarted by systemd: the engine repairs a member (a deploy starts what
-    is down; no automatic failover), and a node command ``kill`` - a failure
-    on purpose - stays killed. ``Type=exec``: the package's ``mariadbd``
-    sends no systemd notification.
+    its service runs ``argv`` as ``user`` (root without one), and systemd
+    starts it again :data:`RESTART_SEC` after a crash (``Restart=on-abnormal``:
+    a signal, a core dump or a timeout, not a clean exit or a stop). A node
+    command ``kill`` - a failure on purpose - stops the unit right after the
+    kill, which cancels that pending restart (:meth:`.access.ssh.SshAccess.service`).
+    ``Type=exec``: the package's ``mariadbd`` sends no systemd notification.
 
     Args:
         component (str): The component, such as ``mariadb``.
@@ -194,7 +199,8 @@ Wants=network-online.target
 [Service]
 Type=exec
 {account}ExecStart={command}
-{extras}Restart=no
+{extras}Restart=on-abnormal
+RestartSec={RESTART_SEC}
 
 [Install]
 WantedBy=multi-user.target

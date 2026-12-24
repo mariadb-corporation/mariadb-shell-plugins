@@ -30,6 +30,8 @@ end, whatever happened.
 import json
 import os
 import secrets
+import subprocess
+import time
 
 import pytest
 from mysqlsh import task_manager
@@ -103,6 +105,29 @@ def _delete(path, files, name) -> None:
                                          store=files))
 
 
+def _state(path, files) -> str:
+    return deployments.get_deployment(path, "lab", store=files)["state"]
+
+
+def _until_state(path, files, wanted: str, seconds: float) -> str:
+    deadline = time.monotonic() + seconds
+    while (state := _state(path, files)) != wanted and time.monotonic() < deadline:
+        time.sleep(5)
+    return state
+
+
+def _crash(vendor, vm: dict) -> None:
+    """Crashes a member's server as a fault would (SIGSEGV), over plain
+    SSH as the admin user, through the jump host where one is set."""
+    addresses = vendor.addresses("vms", vendor.current_status("vms", vm))
+    address = addresses["private"] or addresses["public"]
+    assert address, f"no address of {vm}"
+    jump = ["-J", os.environ["DBA_TEST_PROXMOX_JUMP"]] if os.environ.get("DBA_TEST_PROXMOX_JUMP") else []
+    options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
+    subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n", "systemctl", "kill",
+                    "--signal=SIGSEGV", "--", "dba-mariadb.service"], check=True, timeout=60)
+
+
 def _sweep(vendor, name: str) -> None:
     """Deletes every guest the run's topology left, whatever happened."""
     for vm in vendor.list_objects("vms", {"dba_topology": name}):
@@ -155,9 +180,16 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
 
         killed = _command(path, files, "kill", f"{name}-lab-db-2")
         assert killed["state"] == "degraded", killed["state"]
+        time.sleep(15)
+        assert _state(path, files) == "degraded", "the kill stopped the unit: systemd did not start it again"
         repaired = _deploy(path, files)
         assert repaired["state"] == "ok", repaired
         assert repaired["sets"]["main"]["state"] == "ok"
+
+        _crash(proxmox, next(vm for vm in vms if vm["name"] == f"{name}-lab-db-3"))
+        time.sleep(2)
+        assert _state(path, files) != "ok", "the crashed member is down until systemd starts it again"
+        assert _until_state(path, files, "ok", 300) == "ok", "systemd started the crashed server again"
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)
