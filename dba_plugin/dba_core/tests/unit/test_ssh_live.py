@@ -45,6 +45,7 @@ from dba_plugin.dba_core.lib import server_packages, vm_install
 from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged, SshAccess
+from dba_plugin.dba_core.lib.cluster import server as engine_server
 from dba_plugin.dba_core.lib.lock_file import LockHeld
 
 LABEL = "dba_test_ssh"
@@ -257,7 +258,7 @@ class _Task:
 
 _CONFIG = b"""[mariadbd]
 datadir=/var/lib/mariadb-dba-data
-socket=/run/mariadb-dba/mariadb.sock
+socket=/run/mysqld/mysqld.sock
 bind-address=127.0.0.1
 """
 
@@ -276,7 +277,6 @@ def check_install_step(make_access, host_key: str) -> None:
         tools = access.run(["sh", "-c", "for c in socat ss rsync openssl; do command -v $c; done"])
         assert tools.stdout.count(b"\n") == 4, "the state transfer tools are there"
 
-        access.run(["install", "-d", "-m", "0755", "/etc/mariadb-dba"], as_root=True)
         access.put_file(vm_install.CONFIG_PATH, _CONFIG, mode=0o644, owner="root:root")
         installed = access.run(["sh", "-c", "test -d /var/lib/mariadb-dba-data/mysql || "
                                 f"{vm_install.CURRENT_SERVER}/scripts/mariadb-install-db "
@@ -289,7 +289,7 @@ def check_install_step(make_access, host_key: str) -> None:
             deadline = time.monotonic() + 60
             while True:
                 answer = access.run([f"{vm_install.CURRENT_SERVER}/bin/mariadb", "--socket",
-                                     "/run/mariadb-dba/mariadb.sock", "-BN", "-e", "SELECT VERSION()"], as_root=True)
+                                     "/run/mysqld/mysqld.sock", "-BN", "-e", "SELECT VERSION()"], as_root=True)
                 if answer.ok or time.monotonic() > deadline:
                     break
                 time.sleep(1)
@@ -299,6 +299,9 @@ def check_install_step(make_access, host_key: str) -> None:
         finally:
             access.service("mariadb", "stop")
         assert access.service("mariadb", "status") == "stopped"
+        # the engine's commands beside a stopped server (mariadbd --wsrep-recover) find it at the engine's path
+        offline = access.run_offline("mariadb", [engine_server.MARIADBD, "--version"], as_root=True)
+        assert offline.ok and version.encode() in offline.stdout, offline.stderr
 
         again = _Task()
         vm_install.install_server(access, package, version, task=again)

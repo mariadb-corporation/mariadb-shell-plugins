@@ -427,7 +427,8 @@ def test_unpack_select_user_and_unit(tmp_path):
     access = (FakeAccess()
               .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-3:] == [
                   "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA], as_root=True, answer="kept")
-              .expect("run", argv=lambda argv: argv[-2:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}"],
+              .expect("run", argv=lambda argv: argv[-3:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
+                                                             "/opt/mariadb"],
                       as_root=True)
               .expect("run", argv=lambda argv: argv[-1] == "mysql", as_root=True)
               .expect("run", argv=["cat", "--", "/etc/systemd/system/dba-mariadb.service"], answer=1)
@@ -476,8 +477,10 @@ def test_the_os_packages_are_installed_only_where_missing():
 
 def test_the_unit_runs_the_current_server_with_the_engine_config():
     unit = vm_install.mariadbd_unit()
-    assert "ExecStart=/opt/mariadb-dba/server/current/bin/mariadbd --defaults-file=/etc/mariadb-dba/my.cnf" in unit
+    assert "ExecStart=/opt/mariadb-dba/server/current/bin/mariadbd --defaults-file=/etc/my.cnf" in unit
     assert "User=mysql" in unit and "SendSIGKILL=no" in unit and "TimeoutStartSec=900" in unit
+    assert "Restart=no" in unit, "the engine repairs members; a killed server stays killed"
+    assert "RuntimeDirectory=mysqld" in unit, "the engine's socket folder"
 
 
 def test_a_take_cut_short_by_a_lost_node_raises_that(tmp_path):
