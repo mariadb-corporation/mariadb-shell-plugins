@@ -1,0 +1,36 @@
+// Added to pkg/controller/galera by build.py's overlay, never to the
+// checkout: the differential test's access to the package's unexported
+// recovery status.
+
+package galera
+
+import (
+	"github.com/go-logr/logr"
+	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/galera/recovery"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+type DiffSource struct {
+	Pod       string
+	Bootstrap *recovery.Bootstrap
+}
+
+// DiffRecovery is a recovery status of a MariaDB `name` with `replicas`
+// Pods: whether it is complete, and its bootstrap source.
+func DiffRecovery(name string, replicas int32, state map[string]*recovery.GaleraState,
+	recovered map[string]*recovery.Bootstrap, force *string) (bool, *DiffSource, error) {
+	mdb := &mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	mdb.Spec.Replicas = replicas
+	mdb.Status.GaleraRecovery = &mariadbv1alpha1.GaleraRecoveryStatus{State: state, Recovered: recovered}
+	rs := newRecoveryStatus(mdb)
+	complete := rs.isComplete(mdb, logr.Discard())
+	src, err := rs.bootstrapSource(mdb, force, logr.Discard())
+	if err != nil {
+		return complete, nil, err
+	}
+	return complete, &DiffSource{Pod: src.pod, Bootstrap: src.bootstrap}, nil
+}
+
+func DiffValidSeqno(r recovery.GaleraRecoverer) bool { return validSeqno(r) }
+func DiffShouldSkip(r recovery.GaleraRecoverer) bool { return shouldSkipRecoverer(r) }

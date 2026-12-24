@@ -50,6 +50,11 @@ from dba_plugin.dba_core.lib.general import DbaError
     ("2-2201-48438,1-2101-48436,0-2001-48431", 5, None),
     # Not upstream: a single GTID of another domain is not the domain's.
     ("1-2101-48436", 0, None),
+    # As upstream: a lone GTID is not trimmed, the parts of a list are, by Go's white space.
+    (" 0-1-2", 0, None),
+    (" 0-1-2 ,", 0, Gtid(0, 1, 2)),
+    ("\x1c0-1-2,1-1-1", 0, None),
+    ("\u30000-1-2\x85,1-1-1", 0, Gtid(0, 1, 2)),
 ])
 def test_parse_for_domain(raw, domain, expected):
     if expected is None:
@@ -76,6 +81,9 @@ def test_parse_takes_what_the_server_writes_and_nothing_else(raw):
     (b"mariadb-repl-bin.000001 335 0-10-9", "0-10-9"),
     (b"  mariadb-repl-bin.000002   123    1-2-3  \n", "1-2-3"),
     (b"bin\t12\t2-3-4", "2-3-4"),
+    # As upstream: Go's white space, which has no \x1c to \x1f.
+    (b"bin\x1c12 2-3-4", None),
+    ("bin\u300012\x852-3-4".encode(), "2-3-4"),
 ])
 def test_raw_gtid_in_binlog_info(data, expected):
     if expected is None:
@@ -119,6 +127,7 @@ def test_positions_and_text():
     assert gtid.to_position() == ""
     assert gtid.filter_by_domain([Gtid(0, 1, 6), Gtid(10, 2, 8), Gtid(3, 1, 1)], 3, 10) == [Gtid(10, 2, 8),
                                                                                           Gtid(3, 1, 1)]
-    for bad in ("", "0-1-6,foo"):
+    assert gtid.parse_all(",\x85 0-1-6") == [Gtid(0, 1, 6)]
+    for bad in ("", "0-1-6,foo", " 0-1-6", "\x1c0-1-6,"):
         with pytest.raises(DbaError):
             gtid.parse_all(bad)

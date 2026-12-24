@@ -131,6 +131,19 @@ def test_server_id(name, start, want):
         assert rc.server_id(rc.node_index(name), start) == want
 
 
+@pytest.mark.parametrize("name, want", [
+    ("db-007", 7), ("db-9223372036854775807", 9223372036854775807),
+    # As upstream's Atoi: no index past 64 bits.
+    ("db-9223372036854775808", None),
+])
+def test_node_index(name, want):
+    if want is None:
+        with pytest.raises(DbaError):
+            rc.node_index(name)
+    else:
+        assert rc.node_index(name) == want
+
+
 def test_server_ids_number_a_new_set_from_start():
     assert rc.server_ids(["a-db-1", "a-db-2", "b-db-1"]) == {"a-db-1": 10, "a-db-2": 11, "b-db-1": 12}
     assert rc.server_ids(["a-db-1", "b-db-1"], start=100) == {"a-db-1": 100, "b-db-1": 101}

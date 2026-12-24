@@ -1,0 +1,31 @@
+// Added to pkg/controller/replication by build.py's overlay, never to the
+// checkout: the differential test's access to the package's unexported
+// functions.
+
+package replication
+
+import (
+	"github.com/go-logr/logr"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
+)
+
+type DiffCandidate struct {
+	Name string
+	Gtid *replication.Gtid
+}
+
+// DiffFurthestAdvanced is furthestAdvancedCandidate on candidates that
+// findCandidates found.
+func DiffFurthestAdvanced(candidates []DiffCandidate) *string {
+	f := &FailoverHandler{logger: logr.Discard()}
+	promotion := make([]promotionCandidate, len(candidates))
+	for i, c := range candidates {
+		promotion[i] = promotionCandidate{name: c.Name, gtidCurrentPos: c.Gtid}
+	}
+	if found := f.furthestAdvancedCandidate(promotion); found != nil {
+		return &found.name
+	}
+	return nil
+}
+
+func DiffServerID(podName string, startIndex int) (int, error) { return serverId(podName, startIndex) }
