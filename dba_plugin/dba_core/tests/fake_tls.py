@@ -104,6 +104,9 @@ def run(files: dict, argv: list, stdin) -> tuple | None:
             files[tls.AUTHORITY_CERT] = _file(_pem(certificate), 0o600)
             files[tls.AUTHORITY_KEY] = _file(_key_pem(key), 0o600)
         return 0, files[tls.AUTHORITY_CERT]["data"], b""
+    if script == tls.TRUST_SCRIPT:
+        files[tls.CA_FILE] = _file(stdin, 0o644)
+        return 0, b"", b""
     if script == tls.REQUEST_SCRIPT:
         if tls.KEY_FILE not in files:
             files[tls.KEY_FILE] = _file(_key_pem(ec.generate_private_key(ec.SECP256R1())), 0o640, 999)

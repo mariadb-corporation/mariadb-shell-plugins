@@ -49,7 +49,7 @@ import tempfile
 from dataclasses import dataclass
 
 from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
-from dba_plugin.dba_core.lib.cluster import server
+from dba_plugin.dba_core.lib.cluster import server, tls
 from dba_plugin.dba_core.lib.container import layout
 from dba_plugin.dba_core.lib.general import DbaError
 
@@ -80,7 +80,7 @@ RUN mkdir -p {SERVER_HOME} \\
  && {SERVER_HOME}/bin/mariadbd --version
 RUN groupadd --system mysql \\
  && useradd --system --gid mysql --home-dir {layout.DATA_DIR} --shell /usr/sbin/nologin mysql \\
- && mkdir -p {layout.DATA_DIR} /run/mysqld \\
+ && mkdir -p {layout.DATA_DIR} /run/mysqld {tls.TLS_DIR} \\
  && chown mysql:mysql {layout.DATA_DIR} /run/mysqld
 ENV PATH={SERVER_HOME}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CMD ["sleep", "infinity"]

@@ -577,9 +577,15 @@ def test_an_async_set_with_tls_required(opened, run, tmp_path):
         assert node_sql.wait_for_gtid(access[db[1]], position, 30)
 
         # a third member, seeded over TLS: the primary's binary logs no longer reach back
-        node_sql.execute(access[db[0]], ["FLUSH BINARY LOGS"])
-        newest = node_sql.query(access[db[0]], "SHOW BINARY LOGS")[-1]["Log_name"]
-        node_sql.execute(access[db[0]], f"PURGE BINARY LOGS TO '{newest}'")
+        # (a log the replica still reads is kept: try until it moved on)
+        for _ in range(20):
+            node_sql.execute(access[db[0]], ["FLUSH BINARY LOGS"])
+            newest = node_sql.query(access[db[0]], "SHOW BINARY LOGS")[-1]["Log_name"]
+            node_sql.execute(access[db[0]], f"PURGE BINARY LOGS TO '{newest}'")
+            if not node_sql.binary_logs_complete(access[db[0]]):
+                break
+            time.sleep(1)
+        assert node_sql.binary_logs_complete(access[db[0]]) is False
         _count(path, 3)
         result = _deploy(path, files)
         assert result["state"] == "ok", _roles(result)

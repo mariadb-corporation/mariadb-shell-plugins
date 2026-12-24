@@ -114,6 +114,14 @@ if [ ! -s ca-key.pem ]; then
 fi
 cat ca.pem
 """
+# Writes the authorities the node trusts, from stdin.
+TRUST_SCRIPT = f"""set -eu
+mkdir -p {TLS_DIR}
+chmod 0755 {BASE_DIR} {TLS_DIR}
+cat > {CA_FILE}.new
+chmod 0644 {CA_FILE}.new
+mv {CA_FILE}.new {CA_FILE}
+"""
 # Makes the node's key where it has none, readable by the server's group;
 # prints a signing request for it ($1 the node's name).
 REQUEST_SCRIPT = f"""set -eu
@@ -427,7 +435,9 @@ def copy_to_server(access) -> bool:
 
 
 def _write_trusted(access, data: bytes) -> bool:
-    access.put_file(CA_FILE, data, mode=0o644, owner="root")
+    result = access.run(_script(TRUST_SCRIPT), stdin=data, as_root=True, timeout=60)
+    if not result.ok:
+        raise _failed("Writing the trusted authorities", access, result)
     return True
 
 
