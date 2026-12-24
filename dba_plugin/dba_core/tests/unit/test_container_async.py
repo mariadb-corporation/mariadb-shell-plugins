@@ -230,6 +230,35 @@ def test_a_new_member_is_seeded_where_the_binary_logs_do_not_reach_back(engine, 
     assert servers["shop-local-db-4"].variables["gtid_slave_pos"] == servers[DB[0]].variables["gtid_binlog_pos"]
 
 
+def test_a_second_member_turns_semi_sync_on_without_restarting_the_primary(engine, topology, files):
+    servers = serve(engine)
+    _count(topology, 1)
+    assert run("deploy", topology, files)["state"] == "ok"
+    primary = servers[DB[0]]
+    starts = engine.by_name(f"{DB[0]}-mariadb")["State"].get("Starts", 0)
+    _count(topology, 2)
+    plan = deployments.get_deployment(topology, "local", detail="plan", store=files)
+    [change] = [c for c in plan["changes"] if c["name"] == f"{DB[0]}/mariadb"]
+    assert change["reason"].endswith("deploy sets them on the running server and writes the file, without a restart.")
+    result = run("deploy", topology, files)
+    assert result["state"] == "ok" and result["sets"]["main"]["tolerates"] == 1
+    stages = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+    assert f"Set the changed options on the running server of {DB[0]}" in stages
+    assert not [s for s in stages if s.startswith(f"Restart the server of {DB[0]}")]
+    assert engine.by_name(f"{DB[0]}-mariadb")["State"].get("Starts", 0) == starts, "the primary ran on"
+    assert primary.variables["rpl_semi_sync_slave_enabled"] == "1"
+    assert primary.variables["rpl_semi_sync_master_wait_point"] == "AFTER_SYNC"
+    assert primary.variables["rpl_semi_sync_master_enabled"] == "1" and primary.variables["read_only"] == "0"
+
+    _count(topology, 1)
+    result = run("deploy", topology, files, options={"remove_nodes": [DB[1]]})
+    assert result["state"] == "ok"
+    assert not [s["name"] for s in result["stages"] if s["name"].startswith(f"Restart the server of {DB[0]}")]
+    assert primary.variables["rpl_semi_sync_master_enabled"] == "0", "no one is left to acknowledge"
+    assert primary.variables["rpl_semi_sync_slave_enabled"] == "DEFAULT"
+    assert {s["status"] for s in run("deploy", topology, files)["stages"]} == {"skipped"}
+
+
 def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed):
     _count(topology, 2)
     plan = deployments.get_deployment(topology, "local", detail="plan", store=files)

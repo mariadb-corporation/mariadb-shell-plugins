@@ -79,6 +79,47 @@ def test_boolean_options_are_on_and_off():
     assert server.options_section({"b": False, "a": True}) == "[mariadb]\na=ON\nb=OFF\n"
 
 
+# --- Options a running server takes ---------------------------------------------------
+
+
+def test_semi_sync_for_a_second_member_is_set_at_run_time():
+    one, two = wanted(), async_set.member_config(SPEC, "10.89.0.2", 10, 2)
+    assert server.online_options(one, two, async_set.BOOT_ONLY) == {
+        "rpl_semi_sync_master_wait_point": "AFTER_SYNC", "rpl_semi_sync_slave_enabled": "ON"}, \
+        "read_only and the primary side are start values the engine keeps itself"
+    assert server.online_options(two, one, async_set.BOOT_ONLY) == {
+        "rpl_semi_sync_master_wait_point": None, "rpl_semi_sync_slave_enabled": None}, "back to the defaults"
+    assert server.online_options(one, one) == {}
+
+
+@pytest.mark.parametrize("change", [
+    ("innodb_buffer_pool_size=64M", "innodb_buffer_pool_size=32M"),   # not in the list
+    ("server_id=10", "server_id=11"),
+    ("port=3306\n\n", "port=3307\n\n"),                                # [client-server], the client's too
+    ("log_bin\n", "log_bin\n!include /etc/other.cnf\n")])
+def test_any_other_difference_needs_a_restart(change):
+    assert change[0] in wanted()
+    assert server.online_options(wanted().replace(*change), wanted(), async_set.BOOT_ONLY) is None
+    assert server.online_options(None, wanted()) is None, "no file: what the server runs is unknown"
+
+
+def test_option_names_and_flags_are_read_as_the_server_reads_them():
+    values = server.option_values('[client]\nuser=x\n[mysqld]\nsync-binlog = 1\nGTID_STRICT_MODE\n# c\n'
+                                  '[galera]\nwsrep_cluster_address="gcomm://a"\n[mariadb]\nsync_binlog=0\n')
+    assert values == {("client", "user=x"): True, "sync_binlog": "0", "gtid_strict_mode": "ON",
+                      "wsrep_cluster_address": "gcomm://a"}
+
+
+def test_options_are_set_in_one_client_call():
+    access = one_node()[NODE]
+    db = FakeServer().stub_on(access)
+    assert server.set_online(access, {"sync_binlog": "1", "rpl_semi_sync_master_wait_point": "AFTER_SYNC",
+                                      "rpl_semi_sync_slave_enabled": None}) is True
+    assert db.variables["sync_binlog"] == "1" and db.variables["rpl_semi_sync_master_wait_point"] == "AFTER_SYNC"
+    assert db.variables["rpl_semi_sync_slave_enabled"] == "DEFAULT", "SET GLOBAL ... = DEFAULT"
+    assert server.set_online(access, {}) is False
+
+
 # --- Deploy --------------------------------------------------------------------------
 
 MARKED = ["test", "-e", server.INIT_MARKER]
@@ -105,6 +146,7 @@ def test_a_single_member_is_set_up_stage_by_stage():
     db = FakeServer(read_only=1).stub_on(access)
     no_file(access)  # its server id: none yet
     access.expect("define_service", component="mariadb", argv=[server.MARIADBD], user="mysql", answer=True)
+    access.expect("service", component="mariadb", action="status", answer="missing")
     no_file(access)
     access.expect("put_file", path=CONFIG, component="mariadb", mode=0o644, data=wanted().encode())
     expect_initialize(access)
@@ -129,6 +171,8 @@ def test_deploying_again_finds_everything_done():
     FakeServer().stub_on(access)
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("define_service", answer=False)
+    access.expect("service", action="status", answer="running")
+    access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("run", argv=MARKED, answer=0)
     access.expect("service", action="status", answer="running")
@@ -144,6 +188,8 @@ def test_a_new_configuration_restarts_a_running_server():
     old = wanted().replace("innodb_buffer_pool_size=64M", "innodb_buffer_pool_size=32M")
     access.expect("get_file", path=CONFIG, answer=old)
     access.expect("define_service", answer=False)
+    access.expect("service", action="status", answer="running")
+    access.expect("get_file", path=CONFIG, answer=old)
     access.expect("get_file", path=CONFIG, answer=old)
     access.expect("put_file", path=CONFIG, data=wanted().encode())
     access.expect("run", argv=MARKED, answer=0)
