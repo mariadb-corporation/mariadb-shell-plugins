@@ -58,7 +58,6 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
-from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import node_sql, server
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import catalogue as cat
@@ -407,12 +406,10 @@ def authority(stages, nodes) -> Authority:
 
 
 def copy_to_server(access) -> bool:
-    """On a container: the node container's files copied into the server's
-    container where they differ (the key too: it passes through the engine's
-    API, never a file of this machine); nothing before the server's container
-    is made (the set up copies them after it). Answers whether it copied any."""
-    if not access.is_container or access.service(cat.MARIADB, "status") == "missing":
-        return False
+    """On a container, once its server's container is made: the node
+    container's files copied into it where they differ (the key too: it
+    passes through the engine's API, never a file of this machine). Answers
+    whether it copied any."""
     changed, group = False, None
     for path, mode in ((CA_FILE, 0o644), (CERT_FILE, 0o644), (KEY_FILE, 0o640)):
         data = server.read_file(access, path)
@@ -449,11 +446,27 @@ def _issue(access, holder, names: list) -> bool:
     return True
 
 
-def running(access) -> bool:
+def _server(access) -> Optional[str]:
+    """The state of a node's server (``missing`` before it is made); None
+    where it cannot be read."""
     try:
-        return access.service(cat.MARIADB, "status") == "running"
+        return access.service(cat.MARIADB, "status")
     except DbaError:
-        return False
+        return None
+
+
+def _state(found: Optional[Authority], access) -> Optional[NodeState]:
+    """A member's files, as the authority's search read them or read now;
+    None where it does not answer."""
+    state = found.states.get(access.node["name"]) if found else None
+    if state is None:
+        try:
+            state = read_state(access)
+        except DbaError:
+            return None
+        if found:
+            found.states[access.node["name"]] = state
+    return state
 
 
 def ensure(stages, nodes, members: list, reload: Callable) -> bool:
@@ -474,23 +487,17 @@ def ensure(stages, nodes, members: list, reload: Callable) -> bool:
     answering = []
     for node in members:
         access = nodes.access(node)
-        state = found.states.get(node["name"])
-        if state is None:
-            try:
-                state = found.states[node["name"]] = read_state(access)
-            except (NodeUnreachable, NodeTimeout):
-                continue
-        answering.append((node["name"], access, state))
-
-    def copy(name, access) -> None:
-        # before the set up made the server's container, it copies them itself
-        if access.is_container and access.service(cat.MARIADB, "status") != "missing":
-            stages.run(f"Copy the TLS files of {name} to its server", lambda: copy_to_server(access))
+        state = _state(found, access)
+        if state is not None:
+            answering.append((node["name"], access, state))
 
     def phase(changed: list, what: str) -> None:
         for name, access in changed:
-            copy(name, access)
-            if running(access):
+            server_state = _server(access)
+            # before the set up made the server's container, it copies them itself
+            if access.is_container and server_state not in (None, "missing"):
+                stages.run(f"Copy the TLS files of {name} to its server", lambda access=access: copy_to_server(access))
+            if server_state == "running":
                 stages.run(f"Reload the {what} of {name}", lambda access=access: reload(access) or True)
 
     written = []
@@ -529,12 +536,9 @@ def plan(set_name: str, nodes, members: list, new: list) -> list:
     found, _ = find(nodes)
     for node in kept:
         access = nodes.access(node)
-        state = found.states.get(node["name"]) if found else None
+        state = _state(found, access)
         if state is None:
-            try:
-                state = read_state(access)
-            except (NodeUnreachable, NodeTimeout, DbaError):
-                continue
+            continue
         if found is None:
             if state.certificate is None:
                 changes.append(engine_lib.change("issue", node["name"], set_name, (

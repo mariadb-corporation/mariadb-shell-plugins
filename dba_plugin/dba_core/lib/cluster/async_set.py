@@ -115,7 +115,6 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     names = {n["name"] for n in members}
     created = [n for n in new if n["name"] not in names]
     count = len(members) + len(created)
-    not_applied = []
     changes = []
     for n in new:
         changes.append(engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
@@ -128,7 +127,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
-        return changes, not_applied
+        return changes, []
     ids = server_ids([n["name"] for n in kept], nodes, {})
     for node in kept:
         name = f"{node['name']}/{cat.MARIADB}"
@@ -148,7 +147,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
                                              "and restarts the server."))
         elif state != "running":
             changes.append(engine_lib.change("configure", name, set_name, f"Its server is {state}: deploy starts it."))
-    return changes, not_applied
+    return changes, []
 
 
 def _set_up(stages, access, content: str, tls: bool = False) -> None:
@@ -316,12 +315,12 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     ids = server_ids(names, nodes, remembered)
     keep(ids)
     not_applied = []
-    if tls_lib.enabled(spec):
+    tls = tls_lib.enabled(spec)
+    if tls:
         tls_lib.ensure(stages, nodes, members, tls_lib.reload_server)
     if len(members) == 1:
         access = nodes.access(names[0])
-        _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1),
-                tls_lib.enabled(spec))
+        _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1), tls)
         # a member left alone by a scale down may still replicate from a removed one
         stages.run(f"Make {names[0]} the writer of `{set_name}`", lambda: async_topology.stop_replicating(access)
                    | async_topology.ensure_read_only(access, False))
@@ -330,8 +329,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     for node in members:
         access = nodes.access(node)
         try:
-            _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)),
-                    tls_lib.enabled(spec))
+            _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)), tls)
         except DbaError as e:
             failed[node["name"]] = e
     readings = _read(nodes, names)
