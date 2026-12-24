@@ -230,9 +230,19 @@ files, commits or PRs.
   (`LockHeld`, `LOCK_HELD_HINT`, `lock_expired`, `timestamp`, ...).
   The node lock (`access/node_lock.py`): `NodeLock(access)` has the
   store's four lock methods over `/var/lib/mariadb-dba/lock` via SFTP
-  (`ensure_work_dir` first); `lock_node(nodes, sets, monitoring_groups)`
-  picks the node (monitoring's group, then the first set, lowest index).
-  Not wired into `_run_locked` yet: that is the engine's choice.
+  (`ensure_work_dir` first); `lock_nodes(nodes, sets, monitoring_groups)`
+  orders the candidates (monitoring's group, then the first set, lowest
+  index). Wired in (2026-12-24, to review): `NodeProvider.node_lock(nodes,
+  sets, avoid)` takes the first ready one that connects (unreachable,
+  refused login or a changed host key: the next one); `deployments._locks`
+  uses it, else the store: containers, a first deploy (no node yet), no
+  node answering, and while the store holds an unexpired lock (a first
+  deploy that made the nodes since, so another process does not lock a
+  node beside it). A deploy avoids nodes its plan creates, replaces or
+  deletes; a delete holds the lock on a node it deletes (the release fails
+  quietly; the lock goes with the node). The history names `lock_node`; a
+  node lock that cannot be released is a warning (runs out in 15 min);
+  `update_lock(task_id)` runs inside the task before the renewals.
 - **Node access** (`lib/access/`, contract 9.1): `base.NodeAccess`'s public
   methods check their arguments for every implementation (argv a list of
   strings, absolute paths, owner `user[:group]` by name or number, bytes,
@@ -255,9 +265,22 @@ files, commits or PRs.
 - **SshAccess** (`access/ssh.py`, over `mysqlsh.open_ssh_session`): one
   session per node, lazily opened, reopened after 54604/54606. Host key:
   the record's is required (`HostKeyChanged`), else accept-new on first
-  contact and `host_key` / `host_key_is_new` tell the caller to keep it;
-  later sessions of the access are strict; a jump host (`jump`: host,
-  port, user, key_file, host_key) the same way. Login: `find_key_file`
+  contact, handed to `on_host_key(host, key)` (host None for the node,
+  the jump host's `host:port` - IPv6 in brackets - for it); a key the
+  callback refuses closes the new session unused; later sessions of the
+  access are strict; a jump host (`jump`: host, port, user, key_file,
+  host_key) the same way. Host keys in the record (built 2026-12-24, to
+  review): `host_keys` {node: key}, `jump_host_keys` {"host:port": key},
+  this machine's record only (not the project file); `deployments._login`
+  builds `provider.Login` (the design's keys and `jump_host` from the file,
+  else the record's `ssh_keys`/`jump_host`, kept by `_remember` and each
+  deploy) and `keep` writes a first key under `_HOST_KEYS`, refusing one
+  that differs from the key kept in memory or in the record (another
+  session or process); without a local record keys are kept for the call
+  only. Forgotten: nodes a deploy creates, replaces or deletes, after
+  `provider.apply`; the deploy option `forget_host_keys` (node names, jump
+  hosts `host[:port]`), inside the task, so a refused deploy forgets
+  nothing. Login: `find_key_file`
   (the private key next to a `~/.ssh/*.pub` holding one of the design's
   keys) or the agent; no passphrase or password passes through the plugin.
   User `dba`; `as_root` = `sudo -n -- [env -- K=V ...] argv`. Bootstrap:
@@ -294,8 +317,13 @@ files, commits or PRs.
   setuid, marker `.dba-package-sha256`), `select_server(folder)` (`current`
   symlink, one rename), `install_os_packages` (socat, iproute2, rsync,
   openssl; dpkg-query first, apt via `start` with the task's cancel),
-  `ensure_service_user` (`mysql`), `install_unit` (`mariadbd_unit()`:
-  `current/bin/mariadbd --defaults-file=/etc/my.cnf`, User mysql,
+  `ensure_service_user` (`mysql`, home `/nonexistent` so no `~/.my.cnf`
+  is read; also makes `/var/lib/mysql` 0750 and gives an existing one to
+  `mysql`, not recursively), `install_unit` / `define_service`
+  (`service_unit(component, argv, user)`; the server's: ExecStart
+  `/opt/mariadb/bin/mariadbd` - the engine's argv from `server.define`, no
+  `--defaults-file`: `/etc/my.cnf` is read by default; argv quoted for
+  systemd, CR/LF/NUL refused; User mysql,
   RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no, `Restart=no`
   (decided 2026-12-24, to review: the engine, not systemd, repairs members
   - no automatic failover, a deploy starts what is down - and a node
@@ -305,8 +333,17 @@ files, commits or PRs.
   `/run/mysqld`, `/opt/mariadb/bin/mariadbd` for `--wsrep-recover` through
   `SshAccess.run_offline`, a plain command once the unit is stopped;
   checked live by `--ssh`);
-  `install_server` runs them all. The config and the data folder are the
-  engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
+  `select_server` also links `PROGRAMS` (`mariadb`, `mariadb-backup`,
+  `mbstream`) into `/usr/local/bin` through `/opt/mariadb` (sudo's PATH;
+  the container image has them on PATH) - a file or link of another
+  origin there is left alone. `ensure_server(access, version, task=)` is
+  the engine's install step (`NodeProvider.prepare`, per database member,
+  after "Wait until X lets node access in", up to 300 s): platform from
+  `uname -m`, `images.release` for the series, package from
+  `fetch_package`, stages 1-4 where no server is selected; a node with
+  another server keeps it and the plan's `not_applied` says to upgrade.
+  `install_server` (all stages) stays for the `--ssh` test. The config and
+  the data folder are the engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
   systemd notification). `/var/lib/mariadb-dba` is `dba`'s (0700); the TLS
   authority's key (10.3) goes root-only to `/etc/mariadb-dba/ca/` (0700
   root), never there (decided 2026-12-24).
@@ -588,7 +625,8 @@ files, commits or PRs.
   the records go into the history's `stages`), written only against
   `Node` + `NodeAccess` (`engine.Nodes` opens each node's access once).
   `deployments.py` drives it where the provider offers `node_access`
-  (`provider.CAP_NODE_ACCESS`: containers; VMs with `SshAccess`):
+  (`provider.CAP_NODE_ACCESS`: containers; VMs once the `Login` has the
+  design's public keys, built 2026-12-24):
   `_plan` adds `engine.plan`'s member/component changes (`install`,
   `configure`) and `not_applied` (sets of a kind without a module, TLS
   until 10.3 is built), `deploy`
@@ -809,11 +847,8 @@ files, commits or PRs.
 
 ## Next steps
 
-0. With the engine: when `SshAccess.host_key_is_new` (or the jump
-   host's), store `host_key` / `jump_host_key` in the deployment record
-   (decided 2026-12-24), so later sessions are strict; the engine chooses
-   between the store's lock and `NodeLock` in `_run_locked` (the node lock
-   for VM and Proxmox targets, the store's on containers, contract 10.2).
+0. Done (branch `dba/engine-vm`): host keys in the record and the node
+   lock in `_run_locked` (see SshAccess and the node lock above).
 1. The engine on containers (phases 3 and 4): single node, async
    replication (`dba/engine-async`), Galera (`dba/engine-galera`) and the
    node commands (`dba/node-commands`) are built. Open: concurrent
@@ -828,26 +863,32 @@ files, commits or PRs.
    package and its unit; deleted after). This Mac reaches the cluster only
    through a VPN (`utun9`) that routes the Proxmox hosts but not new guest
    addresses: run it with `DBA_TEST_PROXMOX_JUMP=root@192.168.10.201` (pve1
-   as jump host, `~/.ssh/id_rsa`). The engine will need the same: a target
-   setting for a jump host (`private_nodes` is still reserved). Never touch
+   as jump host, `~/.ssh/id_rsa`); the engine's live tests take it as the
+   target's `jump_host`. Never touch
    CTs 9101-9103 or templates 210/1212.
 3. The live checks of the provider above (UpCloud, Hetzner).
 3. (b) Node commands next: `start`/`stop`/`restart` of a set and the
    deployment (rolling, with switchover), which flip their `scopes` in
    `needs.NEEDS`. Open: a host policy that asks on `change` asks twice per
    deploy (change first, then the plan's class).
-4. The engine on VMs (the next stream; Proxmox LXC as the live target).
-   Done: `SshAccess`, the install step, `Restart=no`, the engine's layout on
-   VMs. Missing, in order: (a) `NodeProvider.capabilities()` adds
-   `node_access` once the rest is there (it flips every engine row of
-   `NEEDS` for VM vendors; the VM tests in `test_deployments.py` and
-   `test_node_commands.py` expect "not available yet" today); (b)
-   `SshAccess` offers `CAP_DEFINE_SERVICE` (`vm_install.install_unit`; the
-   engine's `server.define`) and the deploy runs `vm_install.install_server`
-   per node first, with the package `fetch_package` keeps (architecture
-   from `uname -m`); (c) a target setting for a jump host (Proxmox through
-   pve1) and `NodeProvider.access(jump=)` from it; (d) host keys kept in
-   the record (item 0); (e) `NodeLock` in `_run_locked` for VM targets.
+4. The engine on VMs: built on `dba/engine-vm` (2026-12-24, to review),
+   (a)-(e) done: `node_access` where the design has SSH keys (every engine
+   row of `NEEDS` now on VM vendors too), `SshAccess.define_service`
+   through `vm_install`, `ensure_server` in `NodeProvider.prepare`, the
+   target setting `jump_host` (`[user@]host[:port]`, `FORMAT_SSH_HOST`,
+   cloud and `proxmox`, may change while deployed; the jump user defaults
+   to the node login user, same key), host keys kept, the node lock. Live
+   on Proxmox through pve1 (`--proxmox`, `test_vm_live.py`): a single
+   async LXC (deploy ok, stop/start, redeploy skips the install, delete)
+   in ~2 min, and a Galera set across pve1-3 (ok, kill db-2 -> degraded,
+   deploy rejoins -> ok, delete) in ~4 min. Open: a delete taking the
+   lock on a node it deletes while a first deploy elsewhere would use the
+   store; a set given as a series can install a newer release on a new
+   member than the others run (resolve once per set); a by-id call on a
+   machine without the record trusts on first use every time; HostKeyChanged
+   during a status read shows as unknown, not as a finding; management and
+   proxy nodes get no install or wait step yet; forgetting a key is not
+   named in the confirmation's subject.
    Move the REST Daemon's download next to it in phase 6.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs

@@ -161,6 +161,7 @@ A target holds only what differs per place.
 | `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
 | `service` | The name of an existing managed service | `mariadb_cloud` |
 | `private_nodes` | Reserved for the strict variant of A 7; must be absent or `false` | cloud |
+| `jump_host` | An SSH host to reach the nodes through, `[user@]host[:port]`, where this machine does not reach their addresses itself; logged in with the design's keys. It may change while deployed | cloud, `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
 
@@ -689,7 +690,17 @@ class Transfer:         # poll, wait(timeout), cancel
   refused to `dba` logs in as the vendor's login user and creates `dba`
   with the design's keys and sudo. A file the admin user may not write is
   staged in its work folder and moved into place by root with its mode and
-  owner. Components are systemd units `dba-<component>.service`.
+  owner. Components are systemd units `dba-<component>.service`;
+  `define_service` writes the unit (`Type=exec`, `Restart=no`) and reloads
+  systemd, and a service that runs keeps running until its next start.
+  Host keys (built): the record keeps `host_keys` by node and
+  `jump_host_keys` by `host:port` once first met, and a different key met
+  for a host refuses (`HostKeyChanged`), never replaces it; a deploy
+  forgets those of the nodes it creates, replaces or deletes once the
+  provisioner made them, and its option `forget_host_keys` those of hosts
+  replaced outside it, once the deploy is allowed and holds the lock. The record also
+  keeps the design's public keys and the `jump_host`, so a deployment
+  named by its id alone is reached.
 
 ### 9.2 Provisioner
 
@@ -731,8 +742,11 @@ class NodeProvider:
 ```
 
 - `node_access` says that `access()` reaches the nodes, so the engine runs
-  on them: containers now, VMs with `SshAccess`. Without it the plan says
-  that the components come with the engine.
+  on them: containers, and VMs once the provisioner is given the design's
+  public keys (built). Without it the plan says that the components come
+  with the engine. On VMs `prepare` waits until each database node lets
+  node access in and installs its set's server (`vm_install.ensure_server`)
+  before the engine's stages.
 - It is one class over the vendor contract. It creates, lists and deletes
   only through `Vendor` methods, so Hetzner and UpCloud keep their code.
   It never names a vendor: what a vendor can do is read from the object
@@ -974,6 +988,13 @@ Decided: a lock file on one node of the deployment, with an expiry.
   in the store; the loser is told who holds it. Between machines that do
   not share a store, the creation of the deployment's network is the gate
   where the vendor keeps network names unique.
+- **Built** (VM targets): the operation holds the lock on the first node
+  of that order that is ready and lets node access in - not one a deploy
+  creates, replaces or deletes; where none does (a first deploy, no node
+  answering), while the store holds an unexpired lock (a first deploy that
+  made the nodes since), and on containers, in the store. The history
+  names the node (`lock_node`). A delete holds it on a node it deletes,
+  and the lock goes with the node.
 - **Until node access exists** the lock is kept by the store
   (`Store.take_lock`, `update_lock`, `release_lock`, `get_lock`): the file
   store creates `locks/<deployment_id>.lock` next to its records

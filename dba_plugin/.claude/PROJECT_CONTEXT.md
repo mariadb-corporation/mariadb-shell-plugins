@@ -22,7 +22,7 @@ both the GUI and agents (see the context file below).
 | File | Covers |
 |---|---|
 | [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys, organizations and endpoints, the plugin group, the vendor tasks, Proxmox VE and MariaDB Cloud specifics; what is built and verified live, and how the tests run |
-| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's), the engine's part ported from mariadb-operator (`lib/cluster/`) and its SQL on a node (`lib/cluster/node_sql.py`), the engine on containers (single node and async sets: deploy, status, switchover, failover, rebuild, scaling); what is built and what comes next |
+| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's), the engine's part ported from mariadb-operator (`lib/cluster/`) and its SQL on a node (`lib/cluster/node_sql.py`), the engine on containers and on VMs through SSH (single node, async and Galera sets: deploy, status, switchover, failover, rebuild, scaling; the VM install step, host keys kept, the node lock, the `jump_host` setting); what is built and what comes next |
 
 ## Files that matter
 
@@ -54,6 +54,8 @@ both the GUI and agents (see the context file below).
 - `lib/cluster/engine.py` (stages, nodes, the kind modules), `server.py`,
   `async_set.py` with `async_topology.py`, `async_switchover.py`,
   `async_provision.py`: the engine, driven from `lib/deployments.py`.
+- `lib/access/` (`NodeAccess`, `SshAccess`, the node lock) and
+  `lib/vm_install.py`: the engine's node access and install step on VMs.
 - `../__init__.py`: the group package. `tools/update_version/update_version.py`
   (repo root) lists the group's `general.py` and `package.json` paths.
 
