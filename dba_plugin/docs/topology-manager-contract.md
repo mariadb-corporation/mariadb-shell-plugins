@@ -545,7 +545,9 @@ result is the status of section 6.1 as it is after the operation, plus
   count went down by, and never the writer.
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
-  `kill` ends a service with SIGKILL and it stays down until `start`.
+  `kill` ends a service with SIGKILL and it stays down until `start` (on
+  VMs the unit is stopped right after the kill, cancelling the restart
+  systemd schedules for a crashed server).
   `rebuild` deletes a member's data, so it is `destroy` (analysis 17.2):
   an agent's is put to the user. What a target, the engine and this
   version can do is one table (`topology/needs.py`); a refusal says
@@ -691,8 +693,9 @@ class Transfer:         # poll, wait(timeout), cancel
   with the design's keys and sudo. A file the admin user may not write is
   staged in its work folder and moved into place by root with its mode and
   owner. Components are systemd units `dba-<component>.service`;
-  `define_service` writes the unit (`Type=exec`, `Restart=no`) and reloads
-  systemd, and a service that runs keeps running until its next start.
+  `define_service` writes the unit (`Type=exec`, `Restart=on-abnormal`,
+  `RestartSec=5s`: a crashed server starts again) and reloads systemd, and
+  a service that runs keeps running until its next start.
   Host keys (built): the record keeps `host_keys` by node and
   `jump_host_keys` by `host:port` once first met, and a different key met
   for a host refuses (`HostKeyChanged`), never replaces it; a deploy
