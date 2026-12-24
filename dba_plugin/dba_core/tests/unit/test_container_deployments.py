@@ -96,7 +96,7 @@ def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine,
         ("volume", "shop-local-db-1-data"), ("container", "shop-local-db-1"),
         ("volume", "shop-local-db-2-data"), ("container", "shop-local-db-2"),
         ("volume", "shop-local-db-3-data"), ("container", "shop-local-db-3"),
-        *[("component", f"{n}/mariadb") for n in NODES]]
+        *[("component", f"{n}/mariadb") for n in NODES], *[("certificate", n) for n in NODES]]
     assert plan["changes"][0]["name"].startswith("mariadb-dba-node:11.8.10-")
     assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
 
@@ -254,7 +254,7 @@ def test_a_changed_port_creates_the_node_container_again(engine, project, files)
     doc_lib.save(project, document)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
     assert [(c["op"], c["name"]) for c in plan["changes"]] == [("replace", n) for n in NODES] + [
-        ("install", f"{n}/mariadb") for n in NODES]
+        ("install", f"{n}/mariadb") for n in NODES] + [("issue", n) for n in NODES]
     deploy(project, files)
     assert node_containers(engine)["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
         "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "23307"}]}
@@ -297,8 +297,11 @@ SOLO = "solo-local-db-1"
 
 def test_the_plan_of_a_single_node_installs_its_server(engine, single, files):
     plan = deployments.get_deployment(single, "local", detail="plan", store=files)
-    assert plan["changes"][-1] == {"op": "install", "what": "component", "name": f"{SOLO}/mariadb",
-                                   "billed": False, "set": "main", "reason": "A new member: deploy sets up its server."}
+    assert plan["changes"][-2:] == [
+        {"op": "install", "what": "component", "name": f"{SOLO}/mariadb", "billed": False, "set": "main",
+         "reason": "A new member: deploy sets up its server."},
+        {"op": "issue", "what": "certificate", "name": SOLO, "billed": False, "set": "main",
+         "reason": "A new member gets a certificate of the deployment's authority."}]
     assert not any(n["what"] == "components" for n in plan["not_applied"]), "the engine sets up the components"
 
 
@@ -319,7 +322,10 @@ def test_deploy_sets_up_a_single_node_and_its_status_is_ok(engine, single, files
     record = the_record(files)
     assert record["server_ids"] == {"main": {SOLO: 10}} and record["sets"] == {"main": "async"}
     [history] = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
-    assert [s["status"] for s in history["stages"]][:4] == ["succeeded"] * 4
+    assert [s["status"] for s in history["stages"]][:3] == ["succeeded"] * 3
+    assert [s["name"] for s in history["stages"]][:3] == [
+        f"Make the deployment's certificate authority on {SOLO}", f"Write the trusted authorities on {SOLO}",
+        f"Issue the certificate of {SOLO} (it has no certificate yet)"]
 
     status = deployments.get_deployment(deployment_id=record["deployment_id"], store=files)
     assert status["state"] == "ok" and status["sets"]["main"]["writer"] == SOLO

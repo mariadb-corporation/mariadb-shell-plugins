@@ -32,6 +32,13 @@ with ``mbstream``, the donor runs ``mariadb-backup --backup --stream`` into
 same to it. The member then prepares the backup, starts its server and
 replicates from the backup's GTID position.
 
+Where the set has TLS (contract 10.3) the copy runs over TLS with the
+nodes' certificates (:mod:`.tls`), each end checking the other's against
+the deployment's authorities, the donor also the member's name by the
+address it connects to. Without TLS the copy is plain and unauthenticated,
+which only containers - on the user's own machine - are allowed: on VMs a
+seed without TLS is refused before anything is touched.
+
 The data directory gets its marker (:data:`.server.INIT_MARKER`) only once
 the backup is prepared; a seed that failed leaves a directory without it,
 which the next seed - or deploy - empties again. The seeded member's binary
@@ -45,7 +52,7 @@ next one.
 # cSpell:ignore MariaDB mbstream socat pipefail
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
-from dba_plugin.dba_core.lib.cluster import gtid as gtid_lib, node_sql, server
+from dba_plugin.dba_core.lib.cluster import gtid as gtid_lib, node_sql, server, tls as tls_lib
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -83,24 +90,39 @@ def _bounded(script: str, seconds: float) -> list:
     return ["timeout", "-k", "10", str(int(seconds)), "bash", "-o", "pipefail", "-c", script]
 
 
-def copy(donor, access, *, seconds: float = SEED_SECONDS) -> bool:
+def refusal(donor, access, tls: bool) -> None:
+    """Refuses a seed that would copy a member's data in the clear outside
+    the user's own machine: without TLS, only between containers.
+
+    Raises:
+        DbaError: It would.
+    """
+    if not tls and not (donor.is_container and access.is_container):
+        raise DbaError(f"Seeding `{access.node['name']}` copies a member's data over the network, which on VMs runs "
+                       "only over TLS: set the set's `tls` to `on` or `required` and deploy, then seed it again.")
+
+
+def copy(donor, access, *, seconds: float = SEED_SECONDS, tls: bool = False) -> bool:
     """Streams a backup of the donor's server into the member's data
     directory: the member listens on :data:`SEED_PORT` of its address, the
-    donor connects to it.
+    donor connects to it - over TLS with ``tls``.
 
     Args:
         donor (NodeAccess): The member to copy, its server running.
         access (NodeAccess): The member to seed, its server stopped.
         seconds (float): How long the copy may take.
+        tls (bool): Over TLS with the nodes' certificates.
     """
+    refusal(donor, access, tls)
     address = _quoted(access.node["private_address"])
     bind = access.listen_address()
-    listen = f"TCP-LISTEN:{SEED_PORT},reuseaddr,accept-timeout={ACCEPT_SECONDS}" + (
-        f",bind={_quoted(bind)}" if bind else "")
+    secure = f",{tls_lib.seed_options()}" if tls else ""
+    listen = f"{'OPENSSL-LISTEN' if tls else 'TCP-LISTEN'}:{SEED_PORT},reuseaddr,accept-timeout={ACCEPT_SECONDS}" + (
+        f",bind={_quoted(bind)}" if bind else "") + secure
+    connect = f"{'OPENSSL' if tls else 'TCP'}:{address}:{SEED_PORT},retry={ACCEPT_SECONDS},interval=1{secure}"
     receive = _bounded(f"socat -u -T {IDLE_SECONDS} {listen} STDOUT | {MBSTREAM} -x -C {server.DATA_DIR}", seconds)
     send = _bounded(f"{BACKUP} --backup --stream=mbstream --target-dir=/tmp --user=root --socket={server.SOCKET} "
-                    f"| socat -u -T {IDLE_SECONDS} STDIN TCP:{address}:{SEED_PORT},retry={ACCEPT_SECONDS},interval=1",
-                    seconds)
+                    f"| socat -u -T {IDLE_SECONDS} STDIN {connect}", seconds)
     received, sent = vendor_lib.parallel(
         lambda: access.run(receive, as_root=True, timeout=seconds + _GRACE_SECONDS),
         lambda: donor.run(send, component=cat.MARIADB, as_root=True, timeout=seconds + _GRACE_SECONDS))
@@ -152,7 +174,7 @@ def wait_recovered(access, task, seconds: float = RECOVERED_SECONDS) -> bool:
 
 
 # operator: internal/controller/mariadb_controller_replica_recovery.go MariaDBReconciler.reconcileReplicasToRecover
-def seed(stages, donor, access) -> str:
+def seed(stages, donor, access, *, tls: bool = False) -> str:
     """Replaces a member's data with a copy of the donor's, stage by stage,
     and starts its server; answers the backup's GTID position, where the
     member starts replicating.
@@ -161,7 +183,13 @@ def seed(stages, donor, access) -> str:
         stages (Stages): Where the stages run.
         donor (NodeAccess): The member to copy.
         access (NodeAccess): The member to seed.
+        tls (bool): Copy over TLS; without it only between containers.
+
+    Raises:
+        DbaError: A seed without TLS outside containers, refused before the
+            member's server is stopped; or a stage failed.
     """
+    refusal(donor, access, tls)
     node, source = access.node["name"], donor.node["name"]
     position = None
 
@@ -175,7 +203,8 @@ def seed(stages, donor, access) -> str:
 
     stages.run(f"Stop the server of {node}", lambda: server.stop(access))
     stages.run(f"Empty the data directory of {node}", lambda: server.empty_data_dir(access))
-    stages.run(f"Copy the data of {source} to {node}", lambda: copy(donor, access))
+    stages.run(f"Copy the data of {source} to {node}" + (" over TLS" if tls else ""),
+               lambda: copy(donor, access, tls=tls))
     stages.run(f"Prepare the copied data on {node}", prepared)
     stages.run(f"Start the server of {node}", lambda: server.start(access))
     stages.run(f"Wait until the server of {node} answers", lambda: server.wait_ready(access, stages.task))

@@ -31,7 +31,7 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import engine, galera_set, galera_state, node_sql, server
+from dba_plugin.dba_core.lib.cluster import engine, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -348,10 +348,18 @@ def test_the_status_of_a_set_in_sync():
     assert main["members"][0]["position"] == f"{cluster.uuid}:0"
 
 
-def test_tls_is_said_to_come_later():
+@pytest.mark.parametrize("setting, dynamic", [("on", "true"), ("required", "false")])
+def test_a_member_with_tls_uses_the_node_certificate_for_clients_galera_and_the_state_transfer(setting, dynamic):
     nodes, _, _ = three()
-    outcome = engine.deploy(FakeTask(), {"main": {**SPEC, "tls": "on"}}, engine.Nodes(nodes.nodes, nodes.access))
-    assert [(n["what"], n["name"]) for n in outcome.not_applied] == [("tls", "main")]
+    content = galera_set.member_config("main", {**SPEC, "tls": setting}, nodes.nodes[0], 10, nodes.nodes, True)
+    for option in ("socket.ssl=true", f"socket.ssl_ca={tls.CA_FILE}", f"socket.ssl_cert={tls.CERT_FILE}",
+                   f"socket.ssl_key={tls.KEY_FILE}", f"socket.dynamic={dynamic}"):
+        assert option in content, option
+    assert f"[sst]\nencrypt=3\ntca={tls.CA_FILE}\ntcert={tls.CERT_FILE}\ntkey={tls.KEY_FILE}\n" in content
+    assert f"\nssl_ca={tls.CA_FILE}\nssl_cert={tls.CERT_FILE}\nssl_key={tls.KEY_FILE}\n" in content
+    assert ("require_secure_transport=ON" in content) is (setting == "required")
+    off = galera_set.member_config("main", SPEC, nodes.nodes[0], 10, nodes.nodes, True)
+    assert "socket.ssl=false" in off and "ssl_cert" not in off and "[sst]" not in off
 
 
 # --- A member down -----------------------------------------------------------------------

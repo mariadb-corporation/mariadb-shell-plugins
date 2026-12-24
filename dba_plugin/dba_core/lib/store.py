@@ -35,9 +35,11 @@ with a database. :class:`FileStore` is the one this plugin uses:
 
 # cSpell:ignore mysqlsh MariaDB jsonl
 
+import contextlib
 import functools
 import json
 import os
+import re
 import threading
 
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
@@ -51,6 +53,7 @@ GITIGNORE_PATTERNS = (f"*{HISTORY_SUFFIX}",)
 HISTORY_LIMIT = 500
 RECORDS_FILE = "deployments.json"
 LOCKS_FOLDER = "locks"
+CERTIFICATES_FOLDER = "certificates"
 _LOCAL_FILES = LocalFiles()
 
 # The files are read, changed and written back by the tasks of this process
@@ -124,6 +127,12 @@ class Store:
     def release_lock(self, deployment_id: str, token: str) -> None:  # pragma: no cover
         """Releases the lock holding ``token``; another one is left alone."""
         raise NotImplementedError
+
+    def keep_trusted(self, deployment_id: str, certificates: str) -> str | None:
+        """Keeps the certificates of the authorities a deployment's nodes
+        trust (public, PEM) as a file for SQL clients (contract 10.3);
+        answers its path, None where the store keeps no files."""
+        return None
 
 
 def companion_path(topology_path: str, suffix: str) -> str:
@@ -211,6 +220,20 @@ class FileStore(Store):
         records = self._records()
         if records.pop(deployment_id, None) is not None:
             _write_text(self.records_path, dumps({"records": records}))
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self._trusted_path(deployment_id))
+
+    def _trusted_path(self, deployment_id: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", str(deployment_id)) or str(deployment_id).startswith("."):
+            raise StoreError(f"{deployment_id!r} is no deployment id.")
+        return os.path.join(os.path.dirname(os.path.abspath(self.records_path)), CERTIFICATES_FOLDER,
+                            f"{deployment_id}-ca.pem")
+
+    def keep_trusted(self, deployment_id: str, certificates: str) -> str | None:
+        path = self._trusted_path(deployment_id)
+        if _read_text(path) != certificates:
+            _write_text(path, certificates)
+        return path
 
     def list_records(self) -> list:
         records = self._records()

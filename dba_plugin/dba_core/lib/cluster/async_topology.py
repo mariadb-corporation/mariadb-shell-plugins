@@ -40,7 +40,7 @@ The replication account's password is kept on the members, in
 from dataclasses import dataclass
 from typing import Optional
 
-from dba_plugin.dba_core.lib.cluster import node_sql, server
+from dba_plugin.dba_core.lib.cluster import node_sql, server, tls as tls_lib
 from dba_plugin.dba_core.lib.general import DbaError
 
 #: The account replicas log in to the primary with.
@@ -59,16 +59,28 @@ REBUILD_IO_ERRORS = frozenset({1236})
 
 @dataclass(frozen=True)
 class Account:
-    """The replication account."""
+    """The replication account, and the set's ``tls`` setting: with TLS
+    replicas connect over TLS checking the primary's certificate (and show
+    their own); ``required`` makes the account log in over TLS only."""
 
     user: str
     host: str
     password: str
+    tls: str = tls_lib.OFF
+
+    @property
+    def ssl(self) -> Optional[dict]:
+        """``CHANGE MASTER``'s TLS files; None without TLS."""
+        return dict(tls_lib.FILES) if self.tls != tls_lib.OFF else None
+
+    @property
+    def require_ssl(self) -> bool:
+        return self.tls == tls_lib.REQUIRED
 
 
-def account(password: str) -> Account:
+def account(password: str, tls: str = tls_lib.OFF) -> Account:
     """The set's replication account with its password."""
-    return Account(REPLICATION_USER, REPLICATION_HOST, password)
+    return Account(REPLICATION_USER, REPLICATION_HOST, password, tls)
 
 
 def read_secret(access) -> Optional[str]:
@@ -142,8 +154,10 @@ def configure_primary(access, repl: Account) -> bool:
     """
     changed = stop_replicating(access) or _own_history(access)
     # the account as reconcileReplUserSql (node_sql.ensure_replication_account) makes it
-    if not node_sql.account_has_password(access, repl.user, repl.host, repl.password):
-        node_sql.ensure_replication_account(access, repl.user, repl.host, repl.password)
+    if (not node_sql.account_has_password(access, repl.user, repl.host, repl.password)
+            or node_sql.account_requires_ssl(access, repl.user, repl.host) is not repl.require_ssl):
+        node_sql.ensure_replication_account(access, repl.user, repl.host, repl.password,
+                                            require_ssl=repl.require_ssl)
         changed = True
     return changed
 
@@ -182,7 +196,8 @@ def change_master(access, primary_host: str, repl: Account, *, port: int = serve
     is demoted (``MASTER_DEMOTE_TO_SLAVE``): what it logged counts as
     applied. Every version the engine deploys (10.10 and later) has it."""
     binlog_pos = node_sql.gtid_positions(access)["binlog_pos"]
-    node_sql.change_master(access, primary_host, repl.user, repl.password, port=port, demote=bool(binlog_pos))
+    node_sql.change_master(access, primary_host, repl.user, repl.password, port=port, demote=bool(binlog_pos),
+                           ssl=repl.ssl)
 
 
 def replica_problem(status, primary_host: str, repl: Account, port: int = server.PORT) -> Optional[str]:
@@ -190,7 +205,8 @@ def replica_problem(status, primary_host: str, repl: Account, port: int = server
 
     * None - it replicates from it, or is connecting to it;
     * ``none`` - it replicates from no one;
-    * ``elsewhere`` - from another server, or as another account;
+    * ``elsewhere`` - from another server, as another account, or not over
+      TLS checking the primary's certificate where the set has TLS;
     * ``login`` - the primary refuses its login;
     * ``stopped`` - its threads were stopped without an error;
     * ``broken`` - an error no ``CHANGE MASTER`` repairs: it is rebuilt.
@@ -204,7 +220,8 @@ def replica_problem(status, primary_host: str, repl: Account, port: int = server
     if status is None:
         return "none"
     if (status.master_host != primary_host or (status.master_port or port) != port
-            or status.fields.get("Master_User", repl.user) != repl.user or status.using_gtid in (None, "No")):
+            or status.fields.get("Master_User", repl.user) != repl.user or status.using_gtid in (None, "No")
+            or (repl.ssl is not None and not _over_tls(status))):
         return "elsewhere"
     if status.last_sql_errno or (status.last_io_errno in REBUILD_IO_ERRORS):
         return "broken"
@@ -213,6 +230,15 @@ def replica_problem(status, primary_host: str, repl: Account, port: int = server
     if status.sql_running is False or (status.io_state or "").lower() in ("no", ""):
         return "stopped"
     return None
+
+
+def _over_tls(status) -> bool:
+    """Whether a replica connects over TLS with the node's files, checking
+    the primary's certificate."""
+    fields = status.fields
+    return (fields.get("Master_SSL_Allowed") == "Yes" and fields.get("Master_SSL_Verify_Server_Cert") == "Yes"
+            and fields.get("Master_SSL_CA_File") == tls_lib.CA_FILE
+            and fields.get("Master_SSL_Cert") == tls_lib.CERT_FILE)
 
 
 # operator: pkg/controller/replication/semi_sync.go ReplicationReconciler.reconcileSemiSyncInPod

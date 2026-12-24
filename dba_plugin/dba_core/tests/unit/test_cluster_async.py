@@ -22,8 +22,9 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import async_provision, async_set, async_topology, engine, node_sql
+from dba_plugin.dba_core.lib.cluster import async_provision, async_set, async_topology, engine, node_sql, tls
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fake_server import FakeServer
 
 NAMES = ["db-1", "db-2", "db-3"]
@@ -107,20 +108,58 @@ def test_the_primary_is_configured_first():
     assert async_topology.configuration_order(NAMES, "db-2") == ["db-2", "db-1", "db-3"]
 
 
-def test_the_seed_streams_from_the_donor_to_the_member_on_its_private_address():
+def test_the_seed_streams_over_tls_from_the_donor_to_the_member_on_its_private_address():
     donor = FakeAccess(fake_node("db-1", private_address="10.0.0.1"))
     member = FakeAccess(fake_node("db-2", private_address="10.0.0.2"))
+    files = (f"cert={tls.CERT_FILE},key={tls.KEY_FILE},cafile={tls.CA_FILE},verify=1")
     member.expect("run", as_root=True, component=None, answer=0,
                   argv=lambda argv: argv[:9] == ["timeout", "-k", "10", "3600", "bash", "-o", "pipefail", "-c",
                                                  argv[-1]]
-                  and "socat -u -T 600 TCP-LISTEN:4444,reuseaddr,accept-timeout=180,bind=10.0.0.2 STDOUT" in argv[-1]
+                  and ("socat -u -T 600 OPENSSL-LISTEN:4444,reuseaddr,accept-timeout=180,bind=10.0.0.2,"
+                       f"{files} STDOUT") in argv[-1]
                   and "/opt/mariadb/bin/mbstream -x -C /var/lib/mysql" in argv[-1])
     donor.expect("run", as_root=True, component="mariadb", answer=0,
                  argv=lambda argv: argv[0] == "timeout" and "--backup --stream=mbstream" in argv[-1]
-                 and "TCP:10.0.0.2:4444" in argv[-1])
-    assert async_provision.copy(donor, member) is True
+                 and f"OPENSSL:10.0.0.2:4444,retry=180,interval=1,{files}" in argv[-1])
+    assert async_provision.copy(donor, member, tls=True) is True
     donor.assert_done()
     member.assert_done()
+
+
+def test_a_plain_seed_runs_between_containers_only():
+    donor = FakeAccess(fake_node("db-1", private_address="10.0.0.1"))
+    member = FakeAccess(fake_node("db-2", private_address="10.0.0.2"))
+    donor.is_container = member.is_container = True
+    member.expect("run", answer=0, argv=lambda argv: "TCP-LISTEN:4444" in argv[-1] and "OPENSSL" not in argv[-1])
+    donor.expect("run", answer=0, argv=lambda argv: "TCP:10.0.0.2:4444" in argv[-1])
+    assert async_provision.copy(donor, member) is True
+    member.assert_done()
+
+
+def test_a_seed_without_tls_is_refused_on_vms_before_anything_is_touched():
+    donor = FakeAccess(fake_node("db-1", private_address="10.0.0.1"))
+    member = FakeAccess(fake_node("db-2", private_address="10.0.0.2"))
+    stages = engine.Stages(FakeTask())
+    with pytest.raises(DbaError, match="Seeding `db-2` copies a member's data over the network, which on VMs runs "
+                                       "only over TLS: set the set's `tls` to `on` or `required`"):
+        async_provision.seed(stages, donor, member)
+    assert stages.records == [] and member.calls == [] and donor.calls == [], "its server was not even stopped"
+    with pytest.raises(DbaError, match="only over TLS"):
+        async_provision.copy(donor, member)
+    member.is_container = True   # one end on a VM is enough to refuse
+    with pytest.raises(DbaError, match="only over TLS"):
+        async_provision.seed(stages, donor, member)
+
+
+def test_rebuilding_a_member_on_vms_without_tls_is_refused(monkeypatch):
+    nodes = engine.Nodes([fake_node(f"db-{i}", private_address=f"10.0.0.{i}", set="main", group="db", index=i)
+                              for i in (1, 2)], lambda node: FakeAccess(node).stub("run", answer=0))
+    monkeypatch.setattr(async_set, "_read", lambda nodes, names: {n: reading(read_only=n != "db-1") for n in names})
+    monkeypatch.setattr(async_set, "_password", lambda *args: ("secret", False))
+    stages = engine.Stages(FakeTask())
+    with pytest.raises(DbaError, match="Seeding `db-2` .* only over TLS"):
+        async_set.rebuild_member(stages, "main", {"kind": "async", "tls": "off"}, nodes.node("db-2"), nodes, None)
+    assert not [r for r in stages.records if r["name"].startswith("Stop")]
 
 
 def test_a_failed_copy_says_where_it_failed():
@@ -129,7 +168,7 @@ def test_a_failed_copy_says_where_it_failed():
     member.expect("run", answer=Result(1, b"", b"socat: accept timed out\n"))
     donor.expect("run", answer=Result(0))
     with pytest.raises(DbaError, match="Receiving the data of `db-1` on `db-2` failed: socat: accept timed out"):
-        async_provision.copy(donor, member)
+        async_provision.copy(donor, member, tls=True)
 
 
 @pytest.mark.parametrize("content, position", [

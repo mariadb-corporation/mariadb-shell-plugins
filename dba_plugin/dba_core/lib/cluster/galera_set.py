@@ -65,7 +65,7 @@ from typing import Optional
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import CONTAINER_BIND_ADDRESS, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import async_set, engine as engine_lib, galera_config, galera_state, node_sql
-from dba_plugin.dba_core.lib.cluster import server
+from dba_plugin.dba_core.lib.cluster import server, tls as tls_lib
 from dba_plugin.dba_core.lib.cluster.galera_recovery_state import RecoveryStatus, should_skip
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.provider import LABEL_DEPLOYMENT
@@ -125,14 +125,17 @@ def member_config(set_name: str, spec: dict, node: dict, server_id: int, members
             (:attr:`NodeAccess.is_container`): it listens where
             :meth:`NodeAccess.listen_address` says, with a small gcache.
     """
+    tls = tls_lib.mode(spec)
     galera = galera_config.config_file(
         cluster_name=cluster_name(set_name, node), members=[_address(m) for m in members], node_name=node["name"],
         node_address=_address(node), provider=galera_config.provider_path(server.SERVER_HOME),
         sst_method=galera_config.SST_MARIABACKUP, bind_address=None,
-        provider_options={"gcache.size": CONTAINER_GCACHE} if container else None)
+        provider_options={"gcache.size": CONTAINER_GCACHE} if container else None,
+        tls=tls, tls_files=tls_lib.FILES if tls != tls_lib.OFF else None)
     member = (galera + f"\n[mariadb]\nserver_id={server_id}\nlog_basename={server.LOG_BASENAME}\nread_only=ON\n")
     return server.config_file(bind_address=CONTAINER_BIND_ADDRESS if container else node.get("private_address"),
-                              member_config=member, options=as_dict(spec.get("options")))
+                              member_config=member, options=as_dict(spec.get("options")),
+                              tls_lines=tls_lib.server_lines(tls))
 
 
 def bootstrap_config(content: str) -> str:
@@ -140,13 +143,11 @@ def bootstrap_config(content: str) -> str:
     return content + "\n" + galera_state.BOOTSTRAP_CONFIG + "\n"
 
 
-def _without_tls(set_name: str, spec: dict) -> list:
-    """The ``not_applied`` entry of a set asking for TLS (contract 10.3)."""
-    if (spec.get("tls") or "on") == "off":
-        return []
-    return [{"what": "tls", "name": set_name, "message": (
-        f"The set `{set_name}` asks for TLS `{spec.get('tls') or 'on'}`, which comes with a later version: its "
-        "servers, Galera replication and state transfers run without certificates.")}]
+def _reload(access) -> None:
+    """A running member takes its new TLS files; where its provider cannot
+    reload them, it is marked for the rolling restart."""
+    if not tls_lib.reload_galera(access):
+        _mark_restart(access, True)
 
 
 # --- What the members say -----------------------------------------------------------------
@@ -648,6 +649,10 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     for node in members:
         access = nodes.access(node)
         stages.run(f"Define the server of {node['name']}", lambda: server.define(access))
+        if tls_lib.enabled(spec) and access.is_container:
+            stages.run(f"Copy the TLS files of {node['name']} to its server", lambda: tls_lib.copy_to_server(access))
+    if tls_lib.enabled(spec):
+        tls_lib.ensure(stages, nodes, members, _reload)
     survey = _survey(nodes, members)
     configs, fresh = {}, set()
     for member in survey:
@@ -667,7 +672,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
     _rolling_restart(stages, set_name, survey)
-    return _without_tls(set_name, spec)
+    return []
 
 
 def _restart_pending(access) -> bool:
@@ -715,15 +720,13 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     members = nodes.members(set_name)
     names = {n["name"] for n in members}
     created = [n for n in new if n["name"] not in names]
-    count = len(members) + len(created)
-    not_applied = _without_tls(set_name, spec) if count else []
     changes = [engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
                                  "A new member: deploy sets it up, and it joins the set by a state transfer.")
                for n in new]
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
-        return changes, not_applied
+        return changes, []
     everyone = members + created
     ids = async_set.server_ids([n["name"] for n in kept], nodes, {})
     found = []
@@ -775,7 +778,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         else:
             continue
         changes.append(engine_lib.change("configure", name, set_name, reason))
-    return changes, not_applied
+    return changes, []
 
 
 def _in_primary(access) -> bool:
