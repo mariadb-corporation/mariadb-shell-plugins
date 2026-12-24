@@ -163,7 +163,7 @@ class Member:
     def refresh(self) -> None:
         """Reads its Galera state again, after the deploy started it."""
         self.state, self.started = "running", True
-        self.wsrep = node_sql.wsrep_status(self.access, info=False, timeout=30)
+        self.wsrep = _wsrep(self.access)
 
     @property
     def name(self) -> str:
@@ -179,7 +179,7 @@ class Member:
 
     @property
     def synced(self) -> bool:
-        return self.primary and (self.wsrep.local_state or "").lower() == "synced"
+        return self.wsrep is not None and self.wsrep.synced
 
 
 def _survey(nodes, members: list) -> list:
@@ -194,7 +194,7 @@ def _survey(nodes, members: list) -> list:
         wsrep = None
         if state == "running":
             try:
-                wsrep = node_sql.wsrep_status(access, info=False, timeout=30)
+                wsrep = _wsrep(access)
             except node_sql.SqlError as e:
                 if not e.server_down:
                     raise
@@ -203,19 +203,20 @@ def _survey(nodes, members: list) -> list:
     return vendor_lib.parallel(*[lambda node=node: one(node) for node in members])
 
 
-def _synced(access) -> bool:
-    wsrep = node_sql.wsrep_status(access, info=False, timeout=30)
-    return wsrep.view == "primary" and (wsrep.local_state or "").lower() == "synced"
+def _wsrep(access) -> node_sql.WsrepStatus:
+    return node_sql.wsrep_status(access, info=False, timeout=30)
 
 
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.ensurePodSynced
-def wait_synced(access, task, seconds: float = SYNC_SECONDS) -> None:
+def wait_synced(access, task, seconds: float = SYNC_SECONDS) -> bool:
     """Waits until a member answers and is synced in the primary component.
+    True, for a stage.
 
     Raises:
         DbaError: Its server stopped, or it was not synced in time.
     """
-    server.wait_ready(access, task, seconds, until=_synced, what="reach the synced state")
+    server.wait_ready(access, task, seconds, until=lambda a: _wsrep(a).synced, what="reach the synced state")
+    return True
 
 
 def _grastate(access) -> Optional[galera_state.GaleraState]:
@@ -232,10 +233,9 @@ def _grastate(access) -> Optional[galera_state.GaleraState]:
 
 
 # operator: cmd/init/galera.go hasGaleraState
-def _ran_galera(access) -> bool:
+def _ran_galera(access, state: Optional[galera_state.GaleraState]) -> bool:
     """Whether a member's data directory has a Galera history: a state file
-    with a cluster in it, or the cache a running node keeps."""
-    state = _grastate(access)
+    (``state``) with a cluster in it, or the cache a running node keeps."""
     if state is not None and not should_skip(state):
         return True
     return access.run(["test", "-e", GALERA_CACHE], as_root=True).ok
@@ -269,6 +269,18 @@ def _clean_up_sst(access) -> None:
     access.run(["rm", "-f", *SST_LEFTOVERS], as_root=True)
 
 
+def _last_position(access, state: Optional[galera_state.GaleraState]) -> Optional[galera_state.Bootstrap]:
+    """A stopped member's last position: its state file's (``state``)
+    where that has one, else what ``--wsrep-recover`` finds; None for a
+    member without history."""
+    if should_skip(state):
+        return None
+    if state is not None and state.seqno >= 0:
+        return galera_state.Bootstrap(state.uuid, state.seqno)
+    found = _recover_position(access)
+    return None if should_skip(found) else found
+
+
 def _prepare_join(access) -> None:
     """What a stopped member needs before it joins: the leftovers of a
     broken state transfer gone and, after a crash (a state file with no
@@ -279,8 +291,8 @@ def _prepare_join(access) -> None:
     state = _grastate(access)
     if state is None or should_skip(state) or state.seqno >= 0:
         return
-    found = _recover_position(access)
-    if found.uuid == state.uuid and found.seqno >= 0:
+    found = _last_position(access, state)
+    if found is not None and found.uuid == state.uuid and found.seqno >= 0:
         _write_grastate(access, galera_state.GaleraState(state.version, state.uuid, found.seqno,
                                                          state.safe_to_bootstrap))
 
@@ -333,16 +345,14 @@ def join(access, task) -> bool:
     waits until it is synced."""
     _prepare_join(access)
     server.start(access)
-    wait_synced(access, task)
-    return True
+    return wait_synced(access, task)
 
 
 def rejoin(access, task) -> bool:
     """Restarts a member that runs outside the primary component, so that
     it joins it again, and waits until it is synced."""
     server.restart(access)
-    wait_synced(access, task)
-    return True
+    return wait_synced(access, task)
 
 
 def reform_quorum(access, task) -> bool:
@@ -358,8 +368,7 @@ def reform_quorum(access, task) -> bool:
         if e.code != UNKNOWN_VARIABLE:
             raise
         node_sql.set_global(access, "wsrep_provider_options", "pc.bootstrap=YES")
-    wait_synced(access, task)
-    return True
+    return wait_synced(access, task)
 
 
 def ensure_sst_account(access) -> bool:
@@ -390,20 +399,12 @@ def keep_writer(members: list) -> bool:
 
 
 def _stop(stages, member: Member, why: str) -> None:
-    stages.run(f"Stop the server of {member.name}, {why}", lambda: member.access.service(cat.MARIADB, "stop") and True)
+    def stop():
+        member.access.service(cat.MARIADB, "stop")
+        return True
+
+    stages.run(f"Stop the server of {member.name}, {why}", stop)
     member.state, member.wsrep = "stopped", None
-
-
-def _position(member: Member) -> Optional[galera_state.Bootstrap]:
-    """A stopped member's last position: its state file's, else the
-    recovered one; None for a member without history."""
-    state = _grastate(member.access)
-    if state is not None and should_skip(state):
-        return None
-    if state is not None and state.seqno >= 0:
-        return galera_state.Bootstrap(state.uuid, state.seqno)
-    found = _recover_position(member.access)
-    return None if should_skip(found) else found
 
 
 def _reform(stages, set_name: str, survivors: list, stopped: list) -> bool:
@@ -426,7 +427,7 @@ def _reform(stages, set_name: str, survivors: list, stopped: list) -> bool:
                            f"({best.name}: {uuid}, {member.name}: {member.wsrep.cluster_state_uuid}); deploy does not "
                            "choose between them.")
     positions = dict(zip([m.name for m in stopped],
-                         vendor_lib.parallel(*[lambda m=m: _position(m) for m in stopped])))
+                         vendor_lib.parallel(*[lambda m=m: _last_position(m.access, _grastate(m.access)) for m in stopped])))
     for name, position in positions.items():
         if position is None:
             continue
@@ -436,9 +437,9 @@ def _reform(stages, set_name: str, survivors: list, stopped: list) -> bool:
         if position.seqno > seqno(best):
             return False
     stages.run(f"Re-form the quorum of `{set_name}` on {best.name}", lambda: reform_quorum(best.access, stages.task))
-    for member in survivors:
-        # those of its component are in the primary one now; restarting the others is left to _complete
-        member.wsrep = node_sql.wsrep_status(member.access, info=False, timeout=30)
+    # those of its component are in the primary one now; restarting the others is left to _complete
+    for member, wsrep in zip(survivors, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in survivors])):
+        member.wsrep = wsrep
     return True
 
 
@@ -451,23 +452,17 @@ def _recover(stages, set_name: str, members: list, configs: dict) -> Member:
     """Bootstraps a set none of whose members runs: from its first member
     where none has a Galera history, else from the most advanced one. The
     member it bootstrapped from."""
-    def histories():
-        return vendor_lib.parallel(*[lambda m=m: _ran_galera(m.access) for m in members])
-
-    if not any(histories()):
+    states = vendor_lib.parallel(*[lambda m=m: _grastate(m.access) for m in members])
+    if not any(vendor_lib.parallel(*[lambda m=m, s=s: _ran_galera(m.access, s) for m, s in zip(members, states)])):
         first = members[0]
         stages.run(f"Bootstrap the new cluster `{set_name}` on {first.name}",
                    lambda: bootstrap(first.access, stages.task, configs[first.name]))
         return first
     names = [m.name for m in members]
     status = RecoveryStatus()
-
-    def read_state(member):
-        state = _grastate(member.access)
+    for member, state in zip(members, states):
         if state is not None:
             status.set_state(member.name, state)
-
-    vendor_lib.parallel(*[lambda m=m: read_state(m) for m in members])
     try:
         source = status.bootstrap_source(names)
     except DbaError:
@@ -522,7 +517,7 @@ def _complete(stages, set_name: str, survey: list) -> None:
             stages.run(f"Start {name} and wait until it is synced", lambda: join(access, stages.task))
             member.started = True
         elif member.wsrep is None or member.primary:
-            stages.run(f"Wait until {name} is synced", lambda: wait_synced(access, stages.task) or True)
+            stages.run(f"Wait until {name} is synced", lambda: wait_synced(access, stages.task))
         else:
             stages.run(f"Restart {name}, which runs outside the primary component",
                        lambda: rejoin(access, stages.task))
@@ -566,7 +561,9 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
     # a rolling restart for a new configuration, the writer last
-    readers_first = sorted((m for m in restart if not m.started), key=lambda m: node_sql.read_only(m.access) is False)
+    pending = [m for m in restart if not m.started]
+    writable = vendor_lib.parallel(*[lambda m=m: node_sql.read_only(m.access) is False for m in pending])
+    readers_first = [m for m, w in sorted(zip(pending, writable), key=lambda pair: pair[1])]
     for member in readers_first:
         access = member.access
         stages.run(f"Restart {member.name} with its new configuration", lambda: rejoin(access, stages.task))
@@ -638,6 +635,5 @@ def read(set_name: str, nodes, components: dict) -> dict:
     each member's role, state and view as its server reports them, and the
     set's arbiters as the members in the primary component list them."""
     readings = async_set.read_members(set_name, nodes, components, kind=cat.KIND_GALERA)
-    arbiters = {n["name"]: f"{n['name']}/{cat.GARBD}" for n in nodes.nodes
-                if n.get("set") == set_name and cat.GARBD in (n.get("components") or [])}
+    arbiters = {n["name"]: f"{n['name']}/{cat.GARBD}" for n in nodes.members(set_name, cat.GARBD)}
     return node_sql.set_reading(readings, arbiters=node_sql.arbiter_members(readings, arbiters) if arbiters else None)

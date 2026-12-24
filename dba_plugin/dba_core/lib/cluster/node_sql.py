@@ -1354,6 +1354,11 @@ class WsrepStatus:
         return _VIEWS.get((self.cluster_status or "").lower())
 
     @property
+    def synced(self) -> bool:
+        """Whether the member is synced in the primary component."""
+        return self.view == "primary" and (self.local_state or "").lower() == "synced"
+
+    @property
     def position(self) -> Optional[str]:
         """``<cluster state uuid>:<last committed>``, as status shows it."""
         if not self.cluster_state_uuid or self.last_committed is None or self.last_committed < 0:

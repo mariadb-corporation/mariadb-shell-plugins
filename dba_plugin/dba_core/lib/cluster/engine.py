@@ -128,10 +128,10 @@ class Nodes:
             self._opened[node["name"]] = self._factory(node)
         return self._opened[node["name"]]
 
-    def members(self, set_name: str) -> list:
-        """The database members of a set: its nodes hosting ``mariadb``, by
-        group and index."""
-        return sorted((n for n in self.nodes if n.get("set") == set_name and cat.MARIADB in (n.get("components") or [])),
+    def members(self, set_name: str, component: str = cat.MARIADB) -> list:
+        """The database members of a set: its nodes hosting ``mariadb`` (or
+        ``component``), by group and index."""
+        return sorted((n for n in self.nodes if n.get("set") == set_name and component in (n.get("components") or [])),
                       key=lambda n: (str(n.get("group")), n.get("index") or 0, n["name"]))
 
     def close(self) -> None:
