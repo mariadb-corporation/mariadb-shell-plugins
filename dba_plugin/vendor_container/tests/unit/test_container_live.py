@@ -661,6 +661,67 @@ def test_an_async_set_with_tls_required(opened, run, tmp_path):
             _delete(path, name, files, deployment_id)
 
 
+def test_a_node_container_made_again_keeps_its_tls_files(opened, run, tmp_path):
+    """A new published port makes the node container again: the deployment's
+    authority and the node's key stay on its TLS volume, so nothing is
+    issued again and a client still checks the server with the same
+    authority."""
+    from mysqlsh import mysql
+
+    name = f"k{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"]["local"]["publish"] = {"mariadb": 3370}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    node = f"{name}-local-db-1"
+    deployment_id = None
+    key = ["openssl", "pkey", "-in", "/etc/mariadb-dba/tls/server-key.pem", "-pubout"]
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        authority = record["ca_certificates"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        before = provider.access(provider.nodes()[0]).run(key, as_root=True).stdout
+        assert b"PUBLIC KEY" in before
+
+        document = doc_lib.load(path)
+        document["targets"]["local"]["publish"] = {"mariadb": 3371}
+        doc_lib.save(path, document)
+        plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+        assert ("replace", node) in [(c["op"], c["name"]) for c in plan["changes"]]
+        assert not [c for c in plan["changes"] if c["what"] == "certificate"], plan["changes"]
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        ran = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+        assert not [s for s in ran if "authority" in s or "certificate" in s], ran
+        [record] = files.list_records()
+        assert record["ca_certificates"] == authority, "the same authority"
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = provider.access(provider.nodes()[0])
+        assert access.run(key, as_root=True).stdout == before, "the same key"
+
+        [endpoint] = [e for e in result["endpoints"] if e.get("purpose") == "ca_certificate"]
+        password = secrets.token_urlsafe(18)
+        node_sql.ensure_account(access, "dba_live", "%", ["SELECT"], password=password)
+        port = int(opened[-1].engine.container(node)["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"])
+        assert port >= 3371
+        session = mysql.get_session({"host": "127.0.0.1", "port": port, "user": "dba_live", "password": password,
+                                     "ssl-mode": "VERIFY_IDENTITY", "ssl-ca": endpoint["path"]})
+        try:
+            assert session.run_sql("SHOW SESSION STATUS LIKE 'Ssl_cipher'").fetch_one()[1]
+        finally:
+            session.close()
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
 def test_a_galera_set_with_tls_on(opened, run, tmp_path):
     """Three Galera members with ``tls: on``: group communication over TLS,
     the joiners' state transfers encrypted with the nodes' certificates."""

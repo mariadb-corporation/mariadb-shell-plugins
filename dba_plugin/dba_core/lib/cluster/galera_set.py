@@ -657,8 +657,6 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     for node in members:
         access = nodes.access(node)
         stages.run(f"Define the server of {node['name']}", lambda: server.define(access))
-        if tls and access.is_container:
-            stages.run(f"Copy the TLS files of {node['name']} to its server", lambda: tls_lib.copy_to_server(access))
     survey = _survey(nodes, members)
     configs, fresh = {}, set()
     for member in survey:

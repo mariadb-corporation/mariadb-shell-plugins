@@ -600,7 +600,7 @@ files, commits or PRs.
     machine's, never written into the file's `deployments`). Changes are
     never billed (`change` class: an agent may deploy). Labels cannot change,
     so nothing is relabelled: the record holds the revision. Different
-    ports/volumes = replace (data volume kept); another image is
+    ports/volumes = replace (data and TLS volumes kept); another image is
     `not_applied` (upgrade action); volumes left by a scale-down are kept.
   - The vendor lists, finds and deletes only `dba_managed` objects; it
     refuses `vendor_settings` setting HostConfig/Labels/NetworkingConfig,
@@ -861,10 +861,19 @@ files, commits or PRs.
   - Reload without restart: async `FLUSH SSL`; Galera `FLUSH SSL` plus
     `wsrep_provider_socket_ssl_reload=1` (11.8 plugin variable), falling
     back to the provider option, else the rolling-restart mark.
-  - Containers: the files are made in the node container (where the seed
-    receives) and copied into the `-mariadb` container (owner by number;
-    the key passes through the engine API in memory); the node image now
-    has `/etc/mariadb-dba/tls` (image hash changes).
+  - Containers: `/etc/mariadb-dba` is each node's TLS volume
+    `<node>-tls` (`layout.tls_volume`, `TLS_MOUNT`), beside the data
+    volume and kept, listed and deleted like it (`delete_data`). The
+    `-mariadb` container takes it with the node container's volumes, so no
+    copy step; the authority's folder is visible there too, root-only
+    (0700) while the server runs as `mysql` - the same exposure as on a VM
+    (decided 2026-12-24, moved off the node container's filesystem on
+    `dba/tls-keys-volume`). A node container made again (new ports) keeps
+    its key, certificate and the authority: `Change.keeps_volumes` (True
+    for a container replace) keeps such nodes out of the TLS plan's
+    `issue`. Not in the data directory, so state transfers and backups never
+    copy the keys. The node image keeps `/etc/mariadb-dba/tls` (the empty
+    volume is filled from it on first mount).
   - `required`: `require_secure_transport=ON` and the replication account
     `REQUIRE SSL` (re-ensured when `ssl_type` differs); replicas use
     `MASTER_SSL_CA/CERT/KEY` with `MASTER_SSL_VERIFY_SERVER_CERT`, and a
@@ -891,10 +900,9 @@ files, commits or PRs.
   `MASTER_SSL_*` and the files in place; a failed `FLUSH SSL` fails an
   async deploy; existing container deployments built from an image
   without `/etc/mariadb-dba/tls` get it only once their image is rebuilt;
-  on containers the authority and node keys live in the node container's
-  filesystem, not the data volume, so a replaced node container (new
-  ports) loses them: deploy makes a new authority and re-issues (the
-  lost-authority path).
+  a container deployment made before the TLS volume gets it at its next
+  deploy (the node containers are made again with the new mount), and
+  takes the lost-authority path that once.
 
 ## Files that matter
 

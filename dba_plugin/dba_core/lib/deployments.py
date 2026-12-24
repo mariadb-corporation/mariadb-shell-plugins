@@ -729,14 +729,16 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
 
 def _planned_nodes(document: dict, plan) -> list:
     """The nodes a provisioner's plan creates or makes again, with the set
-    and components the design gives their group."""
+    and components the design gives their group, and whether they keep the
+    files of their volumes (``keeps_volumes``)."""
     groups = as_dict(as_dict(document.get("design")).get("groups"))
     planned = {}
     for change in plan.changes:
         if change.node and change.op in (provider_lib.OP_CREATE, provider_lib.OP_REPLACE) and change.node == change.name:
             group = as_dict(groups.get(change.group))
             planned[change.node] = {"name": change.node, "group": change.group, "set": group.get("set"),
-                                    "components": list(group.get("components") or [])}
+                                    "components": list(group.get("components") or []),
+                                    "keeps_volumes": change.keeps_volumes}
     return list(planned.values())
 
 

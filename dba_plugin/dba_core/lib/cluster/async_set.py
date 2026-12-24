@@ -175,7 +175,7 @@ def _online_options(access, content: str) -> Optional[dict]:
     return {} if current == content else server.online_options(current, content, BOOT_ONLY)
 
 
-def _set_up(stages, access, content: str, tls: bool = False) -> None:
+def _set_up(stages, access, content: str) -> None:
     """Sets up one member's server, stage by stage. A server that runs an
     older option file is restarted, unless every option that differs is
     one it takes at run time (:func:`.server.online_options`): those are
@@ -183,8 +183,6 @@ def _set_up(stages, access, content: str, tls: bool = False) -> None:
     the file still differing and sets them again."""
     node = access.node["name"]
     stages.run(f"Define the server of {node}", lambda: server.define(access))
-    if tls and access.is_container:
-        stages.run(f"Copy the TLS files of {node} to its server", lambda: tls_lib.copy_to_server(access))
     online = _online_options(access, content)
     if online:
         stages.run(f"Set the changed options on the running server of {node}",
@@ -353,7 +351,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members, tls_lib.reload_server)
     if len(members) == 1:
         access = nodes.access(names[0])
-        _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1), tls)
+        _set_up(stages, access, member_config(spec, access.listen_address(), ids[names[0]], 1))
         # a member left alone by a scale down may still replicate from a removed one
         # and semi-sync's primary side goes off with no one to acknowledge (BOOT_ONLY)
         stages.run(f"Make {names[0]} the writer of `{set_name}`", lambda: async_topology.stop_replicating(access)
@@ -363,7 +361,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     for node in members:
         access = nodes.access(node)
         try:
-            _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)), tls)
+            _set_up(stages, access, member_config(spec, access.listen_address(), ids[node["name"]], len(members)))
         except DbaError as e:
             failed[node["name"]] = e
     readings = _read(nodes, names)

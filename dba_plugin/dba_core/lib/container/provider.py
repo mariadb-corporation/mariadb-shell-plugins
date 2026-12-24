@@ -64,6 +64,11 @@ class ContainerChange(provider_lib.Change):
     def billed(self) -> bool:
         return False
 
+    @property
+    def keeps_volumes(self) -> bool:
+        """A node container made again mounts the volumes it had."""
+        return self.op == provider_lib.OP_REPLACE
+
     def as_dict(self) -> dict:
         answer = super().as_dict()
         answer.pop("price_hint", None)
@@ -241,11 +246,12 @@ class ContainerProvider(provider_lib.NodeProvider):
             settings = {"name": name, "image": image.tag if image is not None else None, "network": prefix,
                         "labels": node_labels}
             if cat.MARIADB in node["components"]:
-                volume = layout.data_volume(name)
-                settings["volumes"] = [f"{volume}:{layout.DATA_DIR}"]
-                wanted.append(ContainerChange(provider_lib.OP_CREATE, types.VOLUMES, volume,
-                                              {"name": volume, "labels": node_labels},
-                                              f"The data volume of {name}.", node["group"], name))
+                data, keys = layout.data_volume(name), layout.tls_volume(name)
+                settings["volumes"] = [f"{data}:{layout.DATA_DIR}", f"{keys}:{layout.TLS_MOUNT}"]
+                for volume, what in ((data, "data volume"), (keys, "TLS volume")):
+                    wanted.append(ContainerChange(provider_lib.OP_CREATE, types.VOLUMES, volume,
+                                                  {"name": volume, "labels": node_labels},
+                                                  f"The {what} of {name}.", node["group"], name))
             if ports.get(name):
                 settings["ports"] = ports[name]
             reason = (f"A node of the group `{node['group']}`." if not node["existing"] else
@@ -275,7 +281,7 @@ class ContainerProvider(provider_lib.NodeProvider):
                 changes.append(ContainerChange(
                     provider_lib.OP_REPLACE, item.object_type, item.name, item.settings,
                     f"The {' and '.join(differs)} of {item.name} differ from the file's: its node container is "
-                    "created again, its data volume kept.", item.group, item.node, obj["id"]))
+                    "created again, its volumes kept.", item.group, item.node, obj["id"]))
             elif item.settings.get("image") and properties.get("image") != item.settings["image"]:
                 not_applied.append({"what": "image", "name": item.name, "message": (
                     f"{item.name} runs {properties.get('image')}, and the file asks for {item.settings['image']}. "

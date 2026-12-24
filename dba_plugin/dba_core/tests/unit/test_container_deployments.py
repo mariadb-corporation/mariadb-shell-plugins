@@ -23,6 +23,7 @@ import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib.cluster import tls
 from dba_plugin.dba_core.lib.container import provider as container_provider
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
@@ -93,9 +94,9 @@ def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine,
     assert all("price_hint" not in c for c in plan["changes"])
     assert [(c["what"], c["name"]) for c in plan["changes"]] == [
         ("image", plan["changes"][0]["name"]), ("network", "shop-local"),
-        ("volume", "shop-local-db-1-data"), ("container", "shop-local-db-1"),
-        ("volume", "shop-local-db-2-data"), ("container", "shop-local-db-2"),
-        ("volume", "shop-local-db-3-data"), ("container", "shop-local-db-3"),
+        ("volume", "shop-local-db-1-data"), ("volume", "shop-local-db-1-tls"), ("container", "shop-local-db-1"),
+        ("volume", "shop-local-db-2-data"), ("volume", "shop-local-db-2-tls"), ("container", "shop-local-db-2"),
+        ("volume", "shop-local-db-3-data"), ("volume", "shop-local-db-3-tls"), ("container", "shop-local-db-3"),
         *[("component", f"{n}/mariadb") for n in NODES], *[("certificate", n) for n in NODES]]
     assert plan["changes"][0]["name"].startswith("mariadb-dba-node:11.8.10-")
     assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
@@ -201,7 +202,7 @@ def test_deploy_runs_the_node_containers_and_records_the_deployment(engine, proj
     assert first["HostConfig"]["PortBindings"] == {"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13306"}]}
     assert node_containers(engine)["shop-local-db-3"]["HostConfig"]["PortBindings"] == {
         "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13308"}]}
-    assert sorted(v["Name"] for v in engine.volumes.values()) == [f"{n}-data" for n in NODES]
+    assert sorted(v["Name"] for v in engine.volumes.values()) == sorted(f"{n}-{v}" for n in NODES for v in ("data", "tls"))
     assert [n["Name"] for n in engine.networks.values()] == ["shop-local"]
 
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
@@ -244,7 +245,7 @@ def test_scaling_down_keeps_the_data_volume(engine, project, files):
     assert any(n["what"] == "volume" and n["name"] == "shop-local-db-4-data" for n in plan["not_applied"])
     deploy(project, files)
     assert sorted(node_containers(engine)) == sorted(NODES + [f"{n}-mariadb" for n in NODES])
-    assert len(engine.volumes) == 4
+    assert len(engine.volumes) == 8, "the removed node's data and TLS volumes are kept"
 
 
 def test_a_changed_port_creates_the_node_container_again(engine, project, files):
@@ -254,10 +255,14 @@ def test_a_changed_port_creates_the_node_container_again(engine, project, files)
     doc_lib.save(project, document)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
     assert [(c["op"], c["name"]) for c in plan["changes"]] == [("replace", n) for n in NODES] + [
-        ("install", f"{n}/mariadb") for n in NODES] + [("issue", n) for n in NODES]
+        ("install", f"{n}/mariadb") for n in NODES], "the keys and certificates stay on the TLS volumes"
+    kept = {n: engine.files(n)[tls.KEY_FILE]["data"] for n in NODES}
+    authority = engine.files(NODES[0])[tls.AUTHORITY_KEY]["data"]
     deploy(project, files)
     assert node_containers(engine)["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
         "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "23307"}]}
+    assert {n: engine.files(n)[tls.KEY_FILE]["data"] for n in NODES} == kept
+    assert engine.files(NODES[0])[tls.AUTHORITY_KEY]["data"] == authority, "the same authority"
 
 
 def test_the_endpoint_of_the_target_opens_the_vendor_and_is_remembered(engine, project, files, monkeypatch):
@@ -353,12 +358,12 @@ def test_deploying_a_single_node_again_completes_what_is_missing(engine, single,
     assert servers[SOLO].initialized
 
 
-def test_a_deleted_single_node_leaves_nothing_but_its_data_volume(engine, single, files):
+def test_a_deleted_single_node_leaves_nothing_but_its_volumes(engine, single, files):
     serve(engine)
     deploy(single, files)
     snapshot = ended(deployments.delete_deployment(single, "local", confirm="solo/local", store=files))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
-    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 1
+    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 2
 
 
 def test_node_access_to_a_container_node(engine, project, files):
@@ -382,8 +387,8 @@ def test_delete_keeps_the_data_volumes_for_the_next_deploy(engine, project, file
     deployment_id = the_record(files)["deployment_id"]
     snapshot = ended(deployments.delete_deployment(project, "local", confirm="shop/local", store=files))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
-    assert sorted(snapshot["result"]["kept_volumes"]) == [f"{n}-data" for n in NODES]
-    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 3
+    assert sorted(snapshot["result"]["kept_volumes"]) == sorted(f"{n}-{v}" for n in NODES for v in ("data", "tls"))
+    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 6
     assert files.list_records() == []
 
     builds = len(engine.builds)

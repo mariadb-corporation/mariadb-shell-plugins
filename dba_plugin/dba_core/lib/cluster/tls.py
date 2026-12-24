@@ -413,27 +413,6 @@ def authority(stages, nodes) -> Authority:
 # --- The nodes' files ----------------------------------------------------------------------
 
 
-def copy_to_server(access) -> bool:
-    """On a container, once its server's container is made: the node
-    container's files copied into it where they differ (the key too: it
-    passes through the engine's API, never a file of this machine). Answers
-    whether it copied any."""
-    changed, group = False, None
-    for path, mode in ((CA_FILE, 0o644), (CERT_FILE, 0o644), (KEY_FILE, 0o640)):
-        data = server.read_file(access, path)
-        if data is None or server.read_file(access, path, cat.MARIADB) == data:
-            continue
-        if group is None:
-            # by number: the server's container may not run
-            found = access.run(["id", "-g", server.SERVER_USER])
-            group = found.stdout.decode().strip() if found.ok else ""
-            if not group.isdigit():
-                raise _failed(f"Finding the group of `{server.SERVER_USER}`", access, found)
-        access.put_file(path, data, mode=mode, owner=f"0:{group}" if path == KEY_FILE else "0", component=cat.MARIADB)
-        changed = True
-    return changed
-
-
 def _write_trusted(access, data: bytes) -> bool:
     result = access.run(_script(TRUST_SCRIPT), stdin=data, as_root=True, timeout=60)
     if not result.ok:
@@ -503,11 +482,7 @@ def ensure(stages, nodes, members: list, reload: Callable) -> bool:
 
     def phase(changed: list, what: str) -> None:
         for name, access in changed:
-            server_state = _server(access)
-            # before the set up made the server's container, it copies them itself
-            if access.is_container and server_state not in (None, "missing"):
-                stages.run(f"Copy the TLS files of {name} to its server", lambda access=access: copy_to_server(access))
-            if server_state == "running":
+            if _server(access) == "running":
                 stages.run(f"Reload the {what} of {name}", lambda access=access: reload(access) or True)
 
     written = []
