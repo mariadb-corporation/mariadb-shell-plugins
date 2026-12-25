@@ -138,8 +138,7 @@ files, commits or PRs.
     the changes differ), applies, writes `design_revision` to the record and
     the file's `deployments` entry (`vendor`, `project`, `design_revision`
     added only after success; an entry with `vendor` is a deployment,
-    `doc_lib.is_deployed`). Deployment ids (branch `dba/deployment-uuid`,
-    decision (e)): `edit_topology` (every action) runs
+    `doc_lib.is_deployed`). Deployment ids (decision (e)): `edit_topology` (every action) runs
     `doc_lib.with_deployment_ids`, giving each target on a shared vendor
     without one a `uuid4` in `deployments.<target>.deployment_id` - new,
     renamed and copied targets (by name) get a fresh one; entries of gone
@@ -303,8 +302,7 @@ files, commits or PRs.
   only. Forgotten: nodes a deploy creates, replaces or deletes, after
   `provider.apply`; the deploy option `forget_host_keys` (node names, jump
   hosts `host[:port]`), inside the task, so a refused deploy forgets
-  nothing. **Made host keys** (branch `dba/host-keys`, decision (d), to
-  review): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
+  nothing. **Made host keys** (decision (d)): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
   OpenSSH private format; `fingerprint(public)` = the shell's
   `SHA256:<b64>`). A deploy, in its task under the lock
   (`deployments._making_host_keys` sets `Login.made`; never while
@@ -373,7 +371,7 @@ files, commits or PRs.
   argv[0]'s folder; User mysql,
   RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no,
   `Restart=on-abnormal` with `RestartSec=5s` (`vm_install.RESTART_SEC`;
-  user decision 2026-12-24 (a), branch `dba/vm-restart`: a crashed server
+  user decision 2026-12-24 (a): a crashed server
   starts again; the node command `kill` runs `systemctl kill -s KILL` and
   `systemctl stop` in one shell command (`ssh._KILL`), the stop cancelling
   the scheduled restart, no stop where the kill failed); a deploy rewrites
@@ -713,8 +711,7 @@ files, commits or PRs.
     or back changes only options the server takes at run time (see
     "Options at run time" below), so the primary runs on; a set left with
     one member gets semi-sync's primary side turned off.
-  - Options at run time (user decision 2026-12-24 (b), branch
-    `dba/semi-sync-online`): `server.option_values` reads an option file
+  - Options at run time (user decision 2026-12-24 (b)): `server.option_values` reads an option file
     (server groups by option name, `-` as `_`, bare flag `ON`; every other
     group's line as itself), `server.online_options(current, wanted,
     boot_only)` gives what differs as name -> value (None: `DEFAULT`) where
@@ -789,8 +786,7 @@ files, commits or PRs.
     accounts, binary log state and seeds. Live: `run_tests.py --containers
     -k test_the_engine_runs_an_async_set` (publishes from 3340).
 - **The Galera engine** (phase 4, `lib/cluster/galera_set.py`, kind
-  `galera` in `engine._kinds()` and `AVAILABLE_KINDS`; branch
-  `dba/engine-galera`): every member's option file from `galera_config`
+  `galera` in `engine._kinds()` and `AVAILABLE_KINDS`): every member's option file from `galera_config`
   (package provider, members' private addresses as `gcomm://`, cluster
   name `<set>-<deployment label>` (at most 12 + 16 characters), `wsrep_sst_method=mariabackup` reading the
   donor as `mysql` over the socket - no `wsrep_sst_auth`; 11.8's donor makes
@@ -823,8 +819,7 @@ files, commits or PRs.
   refuses `wsrep_provider_options` changes: `pc.bootstrap` is
   `SET GLOBAL wsrep_provider_pc_bootstrap=ON` (fallback to the options on
   servers without the plugin). The node image has `procps` (the joiner's
-  SST script checks its parent with `ps`). Node-command hooks for
-  `dba/node-commands`: `check_node_command` (stop/restart refused without
+  SST script checks its parent with `ps`). Node-command hooks: `check_node_command` (stop/restart refused without
   a majority of designed votes or the last online member), `remove_member`
   (clean stop, >= 3 votes left), `rebuild_member` (stop, empty the data dir,
   initialize, start once with `wsrep_sst_donor`). The data directory
@@ -837,8 +832,7 @@ files, commits or PRs.
   (deploy, kill one -> degraded -> rejoin, stop all -> recover with rows
   kept, kill two -> no_quorum -> re-form, delete; about 2 minutes).
 
-- **TLS** (contract 10.3, `lib/cluster/tls.py`, branch
-  `dba/tls-authority`, 2026-12-24). Decisions taken alone, **to review**:
+- **TLS** (contract 10.3, `lib/cluster/tls.py`, 2026-12-24). Decisions taken alone, **to review**:
   - The authority (EC P-256, 10 years, CN `dba-<deployment id>`) is made
     by the first deploy of a set with TLS on the first database node by
     (set, group, index), when every candidate answers; a later deploy finds
@@ -869,8 +863,7 @@ files, commits or PRs.
     `-mariadb` container takes it with the node container's volumes, so no
     copy step; the authority's folder is visible there too, root-only
     (0700) while the server runs as `mysql` - the same exposure as on a VM
-    (decided 2026-12-24, moved off the node container's filesystem on
-    `dba/tls-keys-volume`). A node container made again (new ports) keeps
+    (decided 2026-12-24, moved off the node container's filesystem). A node container made again (new ports) keeps
     its key, certificate and the authority: `Change.keeps_volumes` (True
     for a container replace) keeps such nodes out of the TLS plan's
     `issue`. Not in the data directory, so state transfers and backups never
@@ -949,36 +942,23 @@ files, commits or PRs.
   `test_cluster_differential.py` (`--go`, marker `go`).
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
-## Integration branch and live tests
+## Shipped work and live tests
 
-- `dba/topology-integration` (local, not pushed) merges the night's
-  branches on main: `dba/contract-decisions`, `dba/status-review-fixes`,
-  `dba/provider-gaps`, `dba/engine-port-a`, `dba/node-sql`,
-  `dba/container-backend` (each rebased on main with the Proxmox VE vendor,
-  each kept for its own PR). New streams (the engine on containers, Galera,
-  node commands, `SshAccess`) branch from it. Its own commits: the
-  `node_sql.py` entry in `operator/PORTMAP.json` (markers one function per
-  line, standing alone), contract 10.1 recorded as verified;
-  `dba/ssh-access` merged on 2026-12-24 (decisions a-d: servers unpacked
-  to `<version>-<sha12>`, the CA key under `/etc/mariadb-dba/ca/`,
-  `activating`/`deactivating` stay `unknown`, host keys stored in the
-  record by the engine), then `ContainerAccess` streaming (`start`,
-  `put_local_file`). On 2026-12-24 the engine branches, merged `--no-ff`:
-  `dba/engine-async` (4deced35), `dba/engine-galera` (ec13dc94),
-  `dba/node-commands` (7e8f518d). Resolutions (to review): the needs table
-  wins - async's `options.KIND_ACTIONS`/`AVAILABLE_ACTIONS`, the
-  catalogue's `"engine"` flag and `cat.engine_runs`, `engine.writers`,
-  `async_set.writers`, the `leave` changes of `engine.plan` and the writer
-  blocking in `_plan` are gone; `switchover`/`failover` are `NEEDS` rows
-  with `ENGINE_ACTION` (scope set) routed to `_engine_action` (refusals,
-  lock, policy, history scope); async's `rebuild` action became the node
-  command through `rebuild_member` (now needs `confirm` = the node);
-  `engine.act` lost its `node` argument. One `CONTAINER_BIND_ADDRESS`
-  (`access.base`), used by Galera; Galera's `check_node_command` has the
-  real signature `(action, set_name, node, nodes)`. `FakeServer.users` is
-  one dict `(user, host) -> hash` for both kinds. Then the VM unit got
-  `Restart=on-abnormal` (was `Restart=no`) and the engine's layout (see
-  VM install step).
+- The engine work is on main since 2026-12-25, squash-merged as six
+  stacked PRs: #245 contract decisions, status fixes, provider gaps;
+  #246 the mariadb-operator port and node SQL; #247 the container
+  backend; #248 node access over SSH and the VM install step; #249 the
+  engine on containers (single, async, Galera, node commands); #250 the
+  engine on VMs, TLS, deployment ids, host keys (including the
+  replacement of a key exposed in user data). The integration branch and
+  the night's branches are gone. `SshAccess` needs the shell's
+  `mysqlsh.open_ssh_session` (mariadb-shell PR #256, not merged on
+  2026-12-25): until it is, VM deploys from main need a shell built from
+  that branch; the unit tests use a fake session and pass without it.
+- Splitting merged work into stacked PRs: run the suite on every part on
+  its own, not only on the whole - resolutions made in a merge (here the
+  `node_sql.py` entry of `operator/PORTMAP.json` and its `pkg/sql` watch
+  folder) can land in a later part than the code that needs them.
 - Live test vendor for engine work: the user's Proxmox VE cluster first
   (free; tokens under vendor `proxmox`, projects `default` (limited, pool
   `dba`, fixed address range), `status` (read-only), `admin` (setup only);
@@ -987,8 +967,7 @@ files, commits or PRs.
   first. Local containers (colima) stay the quick loop for the engine's
   own tests (`run_tests.py --containers`).
 
-- Start script (branch `dba/galera-recover-on-start`, 2026-12-25, user
-  request): the server's service command is `server.SERVICE_COMMAND`,
+- Start script (2026-12-25, user request): the server's service command is `server.SERVICE_COMMAND`,
   `/bin/sh -c server.START_SCRIPT mariadbd /opt/mariadb/bin/mariadbd`, on
   VMs (the unit's ExecStart) and containers (the component container's
   Cmd; a container made with the old Cmd is made again at the next deploy,
@@ -1012,7 +991,7 @@ files, commits or PRs.
   Proxmox Galera test checks the crashed VM member's journal for no
   datadir clean after `got signal 11` (passed 2026-12-25, 3m37s - so
   systemd unquotes the script as written).
-  Same branch, second commit (user request): a running component whose
+  Also (user request): a running component whose
   definition changed is no longer force-removed at once - a Galera set's
   define stage did that for every member in one loop, stopping a running
   container set whole. `ContainerAccess._define_service` now keeps a
@@ -1037,22 +1016,22 @@ files, commits or PRs.
 ## Next steps
 
 -1. The night run's own decisions (2026-12-23/24) were reviewed with the
-   user on 2026-12-24 and stand as described in this file, except five
-   changes, each its own branch off `dba/topology-integration`:
-   (a) done on `dba/vm-restart` (see the VM install step; to review: the
+   user on 2026-12-24 and stand as described in this file, with five
+   changes, all done and on main:
+   (a) VM units restart a crashed server (see the VM install step; to review: the
    5 s RestartSec; a crashed Galera member's recovery before its restart
-   is done on `dba/galera-recover-on-start`, see "Start script"; a `kill`
+   is the start script, see "Start script"; a `kill`
    arriving in the 5 s while systemd waits to restart a crashed server
    finds it not running and does nothing, so the server starts again).
-   (b) done on `dba/semi-sync-online` (see
+   (b) runtime options (see
    "Options at run time"; to review: the option list, Galera's start-only
    options; decided 2026-12-25: a running server that does not answer SQL
    fails the member's deploy, naming the node - no restart on its own; the
    node command `restart` is the way out).
-   (c) Contract 10.3: done on dba/tls-authority (see "TLS" below);
+   (c) Contract 10.3 (see "TLS" below);
    decided 2026-12-25: `on` stays the default of a set naming no `tls`.
-   (d) done on `dba/host-keys` (see SshAccess, made host keys). Open: the
-   private host key is in the cloud-init user data. Checked 2026-12-25:
+   (d) made host keys (see SshAccess). The private host key travels in
+   the cloud-init user data. Checked 2026-12-25:
    neither vendor's API returns user data (hcloud-go's Server has no
    UserData; UpCloud's server details none), but the metadata service
    inside the VM does, without credentials (Hetzner
@@ -1061,8 +1040,7 @@ files, commits or PRs.
    the VM's life. Options written up for the user (doc "SSH host keys for
    VMs the topology manager creates"): A accept, B block metadata for
    non-root, C TOFU, D replace the key over the first checked session
-   (reusing ssh._HOST_KEY) - recommended D; the user chose D, built on
-   `dba/host-key-replace`: `SshAccess.replace_exposed_host_key` (check
+   (reusing ssh._HOST_KEY) - recommended D; the user chose D: `SshAccess.replace_exposed_host_key` (check
    script `ssh._EXPOSED_HOST_KEY`: the served ed25519 public key's base64
    in `/var/lib/cloud/instance/user-data.txt` -> `exposed`; then
    `_HOST_KEY` with a new pair, private key on stdin; `on_host_key_made`
@@ -1085,22 +1063,18 @@ files, commits or PRs.
    a first connection to a new VM's address until allowed - a deploy that
    seems to hang at the wait for node access may be waiting on that. A Proxmox node first reached while planning (a deploy that
    failed between create and prepare) gets its admin user then, keeps its
-   own key by TOFU and never a made one. 2026-12-25: the user wants more
-   information before deciding (accept and document, TOFU on those
-   vendors, or a fresh key put in place over the first checked session). Restarting sshd assumes systemd
+   own key by TOFU and never a made one. Restarting sshd assumes systemd
    units `ssh` or `sshd`. UpCloud's user data size limit is not declared
-   (ours stays under 4 KiB). (e) done on
-   `dba/deployment-uuid` (see `deploy` under the five tools). To review:
+   (ours stays under 4 KiB). (e) deployment ids (see `deploy` under the five tools). To review:
    a file from before the ids gets its id at its next edit, or its deploy
    writes one first thing; a stale record of another id at the same path
    is ignored; `label_conflicts` costs two vendor listings per plan;
    `wsrep_cluster_name` length (28 at most) not checked against a Galera
    limit.
-0. Done (branch `dba/engine-vm`): host keys in the record and the node
+0. Done: host keys in the record and the node
    lock in `_run_locked` (see SshAccess and the node lock above).
 1. The engine on containers (phases 3 and 4): single node, async
-   replication (`dba/engine-async`), Galera (`dba/engine-galera`) and the
-   node commands (`dba/node-commands`) are built. Open: concurrent
+   replication, Galera and the node commands are built. Open: concurrent
    deployments racing for the same host ports between plan and start; a
    node container replaced for new ports loses the namespace its components
    joined; the seed's listener is unauthenticated only where TLS is
@@ -1116,11 +1090,11 @@ files, commits or PRs.
    target's `jump_host`. Never touch
    CTs 9101-9103 or templates 210/1212.
 3. The live checks of the provider above (UpCloud, Hetzner).
-3. (b) Node commands next: `start`/`stop`/`restart` of a set and the
+3b. Node commands next: `start`/`stop`/`restart` of a set and the
    deployment (rolling, with switchover), which flip their `scopes` in
    `needs.NEEDS`. Open: a host policy that asks on `change` asks twice per
    deploy (change first, then the plan's class).
-4. The engine on VMs: built on `dba/engine-vm` (2026-12-24, to review),
+4. The engine on VMs (2026-12-24):
    (a)-(e) done: `node_access` where the design has SSH keys (every engine
    row of `NEEDS` now on VM vendors too), `SshAccess.define_service`
    through `vm_install`, `ensure_server` in `NodeProvider.prepare`, the
@@ -1132,7 +1106,7 @@ files, commits or PRs.
    in ~2 min, and a Galera set across pve1-3 (ok, kill db-2 -> degraded and
    still degraded 15 s later, deploy rejoins -> ok, db-3 crashed with
    SIGSEGV over SSH -> systemd starts it again -> ok, delete) in ~5 min
-   (2026-12-24, `dba/vm-restart`). Open: a delete taking the
+   (2026-12-24). Open: a delete taking the
    lock on a node it deletes while a first deploy elsewhere would use the
    store; a set given as a series can install a newer release on a new
    member than the others run (resolve once per set); a by-id call on a
@@ -1161,9 +1135,9 @@ files, commits or PRs.
    upstream's `bind_address=*`; async sets default to semi-sync with `AFTER_SYNC` and
    `semi_sync_boot_as_replica=True` (the port keeps upstream's False as the
    function default, so the engine passes True); no automatic failover,
-   switchover and failover are actions only. To be discussed with the user:
-   the licence questions (the operator's MIT notice in the shell's
-   third-party notices).
+   switchover and failover are actions only. Licence (decided 2026-12-24, option A): the operator's MIT notice is
+   in the shell's LICENSE and every copy of it (#243, #244), and the ported
+   files keep their upstream notice.
 7. Verified in phase 4 (live, 11.8 containers): a `mariabackup` state
    transfer without `wsrep_sst_auth` (the donor makes its own temporary
    user). Still to verify: `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
@@ -1187,15 +1161,15 @@ files, commits or PRs.
    the limited token (risk 38).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
-11. Galera, open (decided provisionally on 2026-12-24, for review):
+12. Galera, open (decided provisionally on 2026-12-24, for review):
    right after members are killed the survivor may stay primary for
    `evs.inactive_timeout` (15 s): a deploy then tries joins that fail, and
    the next deploy repairs; one unreachable node blocks every repair (the
-   survey raises); redefining a member's service (new image) force-removes
-   every running member at once - should move into the rolling restart;
+   survey raises); a running member whose service changed is made again only
+   at its next start (no rolling restart for it yet);
    async sets still bind the private address on containers too (Galera
    binds 0.0.0.0); the `recover` action with a forced `from`; garbd;
    VMs (`run_offline` is containers-only, so recovery there needs
    `SshAccess`'s equivalent); `rebuild_member` not yet run live. (The
    other members' cluster address is now rewritten at once without a
-   restart, `dba/semi-sync-online`.)
+   restart.)
