@@ -189,7 +189,7 @@ def service_unit(component: str, argv: list, user: Optional[str] = None) -> str:
     if not argv or not str(argv[0]).startswith("/") or not _PLAIN_ARGUMENT.fullmatch(str(argv[0])):
         raise DbaError(f"A service runs a program named by its plain absolute path, not {argv[:1]!r}.")
     account = f"User={user}\nGroup={user}\n" if user else ""
-    extras = _UNIT_EXTRAS.get(component, "").format(bin=os.path.dirname(argv[0]))
+    extras = _UNIT_EXTRAS.get(component, "").format(bin=os.path.dirname(engine_server.MARIADBD))
     command = " ".join(_exec_argument(str(argument)) for argument in argv)
     return f"""[Unit]
 Description=The {component} of a MariaDB topology (dba)
@@ -211,8 +211,9 @@ def mariadbd_unit() -> str:
     """The server's unit as the engine defines it (:func:`.cluster.server.define`):
     ``mariadbd`` of the engine's server home - :data:`CURRENT_SERVER` once
     :func:`select_server` ran - as :data:`SERVICE_USER`, reading
-    :data:`CONFIG_PATH`, the first option file it looks for."""
-    return service_unit("mariadb", [engine_server.MARIADBD], SERVICE_USER)
+    :data:`CONFIG_PATH`, the first option file it looks for, started by
+    :data:`.cluster.server.START_SCRIPT`."""
+    return service_unit("mariadb", engine_server.SERVICE_COMMAND, SERVICE_USER)
 
 
 def _checked(result: Result, what: str) -> Result:

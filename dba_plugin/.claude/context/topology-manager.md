@@ -366,9 +366,11 @@ files, commits or PRs.
   is read; also makes `/var/lib/mysql` 0750 and gives an existing one to
   `mysql`, not recursively), `install_unit` / `define_service`
   (`service_unit(component, argv, user)`; the server's: ExecStart
-  `/opt/mariadb/bin/mariadbd` - the engine's argv from `server.define`, no
+  `server.SERVICE_COMMAND` - `/bin/sh -c START_SCRIPT mariadbd
+  /opt/mariadb/bin/mariadbd`, the engine's argv from `server.define`, no
   `--defaults-file`: `/etc/my.cnf` is read by default; argv quoted for
-  systemd, CR/LF/NUL refused; User mysql,
+  systemd, CR/LF/NUL refused; the PATH extra names the server's `bin`, not
+  argv[0]'s folder; User mysql,
   RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no,
   `Restart=on-abnormal` with `RestartSec=5s` (`vm_install.RESTART_SEC`;
   user decision 2026-12-24 (a), branch `dba/vm-restart`: a crashed server
@@ -985,15 +987,65 @@ files, commits or PRs.
   first. Local containers (colima) stay the quick loop for the engine's
   own tests (`run_tests.py --containers`).
 
+- Start script (branch `dba/galera-recover-on-start`, 2026-12-25, user
+  request): the server's service command is `server.SERVICE_COMMAND`,
+  `/bin/sh -c server.START_SCRIPT mariadbd /opt/mariadb/bin/mariadbd`, on
+  VMs (the unit's ExecStart) and containers (the component container's
+  Cmd; a container made with the old Cmd is made again at the next deploy,
+  volumes kept). One line, as a unit takes it: where
+  `/var/lib/mysql/grastate.dat` holds `seqno: -1` (a server that did not
+  stop cleanly), it runs `"$@" --wsrep-recover --disable-log-error`, takes
+  the last `Recovered position: <uuid>:<seqno>` (seqno 0 or more; a
+  `,<gtid>` tail ignored) and `exec`s the server with
+  `--wsrep-start-position=<uuid>:<seqno>`; otherwise, or where nothing is
+  found, it `exec`s the server as it is - MariaDB's own `galera_recovery`
+  approach, not a grastate edit, and not an ExecStartPre, so the same
+  command serves Docker's `unless-stopped` restart. It runs as `mysql`
+  (the unit's user, the container's). The engine's own starts are
+  unchanged (`_prepare_join` writes the recovered seqno into grastate
+  first, so the script finds no -1). The recovery's output goes into the
+  script, not the server's log. Tests: `test_cluster_start_script.py`
+  runs it in a local `sh` with a stand-in `mariadbd`; the container
+  Galera live test kills a member's `mariadbd` with SIGSEGV from inside,
+  Docker restarts it, and its log after the crash shows `Running IST` and
+  no datadir clean (11.8 logs no `wsrep_start_position` line); the
+  Proxmox Galera test checks the crashed VM member's journal for no
+  datadir clean after `got signal 11` (written, not yet run: the cluster
+  was unreachable on 2026-12-25, see below).
+  Same branch, second commit (user request): a running component whose
+  definition changed is no longer force-removed at once - a Galera set's
+  define stage did that for every member in one loop, stopping a running
+  container set whole. `ContainerAccess._define_service` now keeps a
+  running component (in the current node container's namespace) and
+  writes the wanted body into its own file system,
+  `container.PENDING_DEFINITION` (`/.dba-pending-definition.json`, empty
+  = nothing waits, gone with the container); `service` start/restart
+  makes it then (`_make_pending`: config files of `layout.CONFIG_FILES`
+  carried over, stop, remove, create, start), as a VM reads its new unit
+  at its next start. Defined back as it runs clears it. Made at once as
+  before: a stopped/failed component, and a running one joined to a
+  replaced node container (it lost its network - the TLS-volume live test
+  caught this). Docker's own crash restart reuses the old container until
+  the engine's next start. Nothing restarts a member for a new command by
+  itself (as on VMs). Tests: `test_container_access.py` (restart, stop then
+  start, defined back, replaced node running); container Galera live test
+  redefines a running member, checks it runs on, restarts it and sees it
+  made again, synced, with its rows.
+  Open: the Proxmox Galera test run of 2026-12-25 failed at its first
+  deploy - every Proxmox host unreachable from this machine (no route to
+  192.168.10.x) - and its sweep failed too: guests of topology
+  `dbatest-ga53d` may be left in pool `dba`; delete them and rerun the
+  test. `test_container_access.py::test_a_cancelled_copy_leaves_nothing`
+  is timing-dependent under load (the copy can finish before the cancel).
+
 ## Next steps
 
 -1. The night run's own decisions (2026-12-23/24) were reviewed with the
    user on 2026-12-24 and stand as described in this file, except five
    changes, each its own branch off `dba/topology-integration`:
    (a) done on `dba/vm-restart` (see the VM install step; to review: the
-   5 s RestartSec, and that a Galera member systemd restarts after a
-   crash runs no `--wsrep-recover` first, so it rejoins by a full state
-   transfer - an `ExecStartPre` doing the recovery is open; a `kill`
+   5 s RestartSec; a crashed Galera member's recovery before its restart
+   is done on `dba/galera-recover-on-start`, see "Start script"; a `kill`
    arriving in the 5 s while systemd waits to restart a crashed server
    finds it not running and does nothing, so the server starts again).
    (b) done on `dba/semi-sync-online` (see
@@ -1065,10 +1117,8 @@ files, commits or PRs.
    Move the REST Daemon's download next to it in phase 6.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs
-   `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
-   start, or a node restarted after a crash takes a full state transfer
-   instead of an incremental one (the engine's deploy runs it itself on a
-   crashed member before it joins); Debian's container template has no
+   `Type=exec`, not `notify`; the recovery before a start is the start
+   script's (see "Start script"); Debian's container template has no
    `sudo` (the SSH bootstrap installs it).
 5. Done for async sets: `node_sql.read_member` / `set_reading` fill
    `status.build`'s `readings`, the failover candidate count comes from

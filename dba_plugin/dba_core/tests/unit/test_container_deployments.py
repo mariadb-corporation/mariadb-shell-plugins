@@ -23,7 +23,7 @@ import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
-from dba_plugin.dba_core.lib.cluster import tls
+from dba_plugin.dba_core.lib.cluster import server, tls
 from dba_plugin.dba_core.lib.container import provider as container_provider
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
@@ -317,7 +317,7 @@ def test_deploy_sets_up_a_single_node_and_its_status_is_ok(engine, single, files
     assert result["summary"] == "`solo/local` has 1 node at Container engine; it is ok."
     component = node_containers(engine)[f"{SOLO}-mariadb"]
     assert component["State"]["Status"] == "running"
-    assert component["Config"]["Cmd"] == ["/opt/mariadb/bin/mariadbd"] and component["Config"]["User"] == "mysql"
+    assert component["Config"]["Cmd"] == server.SERVICE_COMMAND and component["Config"]["User"] == "mysql"
     assert component["HostConfig"]["NetworkMode"] == f"container:{node_containers(engine)[SOLO]['Id']}"
     config = component["files"]["/etc/my.cnf"]["data"].decode()
     assert "server_id=10" in config and "innodb_buffer_pool_size=64M" in config

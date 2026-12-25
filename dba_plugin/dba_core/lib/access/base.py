@@ -273,9 +273,11 @@ class NodeAccess:
         on a VM a service unit, on containers the component's container,
         joining the node's network namespace and its volumes. A service
         defined so already is left as it is; one defined otherwise is made
-        again - stopped first where it runs - and what was written into its
-        own file system then is gone (on containers), so the caller writes
-        its files after this.
+        again, and what was written into its own file system then is gone
+        (on containers), so the caller writes its files after this. One
+        that runs goes on running as it was defined until its next start or
+        restart through :meth:`service` (a VM reads its new unit then; a
+        container is made again then, its option files carried over).
 
         Args:
             component (str): The component, such as ``mariadb``.

@@ -29,6 +29,7 @@ from dba_plugin.dba_core.lib import lock_file, vm_install
 from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.base import FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, FakeTransfer
 from dba_plugin.dba_core.lib.access.ssh import (_KILL, STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
                                                 find_key_file, jump_name, service_state)
@@ -336,11 +337,11 @@ def test_a_service_is_defined_as_a_unit_written_through_root(tmp_path):
         return (0, units[unit_path], b"") if unit_path in units else (1, b"", b"No such file")
     access, shell = _access(tmp_path, {"sh -c set -eu\nstaged": place, f"cat -- {unit_path}": cat})
     (tmp_path / STAGING_DIR.lstrip("/")).mkdir(parents=True)
-    assert access.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is True
+    assert access.define_service("mariadb", server.SERVICE_COMMAND, user="mysql") is True
     assert placed == [[unit_path, "0644", "root:root", "replace"]]
     assert units[unit_path] == vm_install.mariadbd_unit().encode()
     assert ["sudo", "-n", "--", "systemctl", "daemon-reload"] in [argv for argv, _ in shell.sessions[0].ran]
-    assert access.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is False, "as defined"
+    assert access.define_service("mariadb", server.SERVICE_COMMAND, user="mysql") is False, "as defined"
     assert access.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
     assert b"ExecStart=/opt/mariadb/bin/mariadbd --verbose\n" in units[unit_path]
 
@@ -589,12 +590,13 @@ def test_the_os_packages_are_installed_only_where_missing():
 
 def test_the_unit_runs_the_engines_server_command():
     unit = vm_install.mariadbd_unit()
-    assert "ExecStart=/opt/mariadb/bin/mariadbd\n" in unit, "the engine's server home, which points at current"
+    assert unit.split("ExecStart=/bin/sh -c ")[1].split("\n")[0].endswith('" mariadbd /opt/mariadb/bin/mariadbd'), \
+        "the start script runs the engine's server home, which points at current"
     assert "User=mysql" in unit and "SendSIGKILL=no" in unit and "TimeoutStartSec=900" in unit
     assert "Restart=on-abnormal\nRestartSec=5s\n" in unit, "a crashed server starts again; a kill stops the unit"
     assert "RuntimeDirectory=mysqld" in unit, "the engine's socket folder"
     assert "Environment=PATH=/opt/mariadb/bin:" in unit, "the state transfer scripts are found"
-    assert unit == vm_install.service_unit("mariadb", ["/opt/mariadb/bin/mariadbd"], "mysql"), \
+    assert unit == vm_install.service_unit("mariadb", server.SERVICE_COMMAND, "mysql"), \
         "the install step's unit is the one the engine defines, so a deploy does not write it again"
 
 

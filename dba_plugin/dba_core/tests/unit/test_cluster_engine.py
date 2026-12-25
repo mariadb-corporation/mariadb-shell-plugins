@@ -145,7 +145,7 @@ def test_a_single_member_is_set_up_stage_by_stage():
     access = nodes[NODE]
     db = FakeServer(read_only=1).stub_on(access)
     no_file(access)  # its server id: none yet
-    access.expect("define_service", component="mariadb", argv=[server.MARIADBD], user="mysql", answer=True)
+    access.expect("define_service", component="mariadb", argv=server.SERVICE_COMMAND, user="mysql", answer=True)
     access.expect("service", component="mariadb", action="status", answer="missing")
     no_file(access)
     access.expect("put_file", path=CONFIG, component="mariadb", mode=0o644, data=wanted().encode())
