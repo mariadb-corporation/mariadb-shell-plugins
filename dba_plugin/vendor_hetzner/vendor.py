@@ -67,6 +67,11 @@ DNS_RECORD_TYPES = (
     "RP", "SOA", "SRV", "SVCB", "TLSA", "TXT",
 )
 
+# The most servers a spread placement group holds: the VM field
+# placement_group says so (max_members), and the provisioner spreads more
+# nodes over several groups.
+PLACEMENT_GROUP_SIZE = 10
+
 # The keys of a firewall rule in the standardized settings.
 FIREWALL_RULE_KEYS = v.FIREWALL_RULE_KEYS
 FIREWALL_PROTOCOLS = ("tcp", "udp", "icmp", "esp", "gre")
@@ -441,7 +446,9 @@ class Hetzner(v.Vendor):
                 sf.BOOLEAN, group="storage", default=False,
             ),
             "placement_group": {"description": "The name or id of the placement group to put the server "
-                                "in: a spread group's servers run on different hosts."},
+                                "in: a spread group's servers run on different hosts. A group holds at most "
+                                f"{PLACEMENT_GROUP_SIZE} servers.",
+                                "max_members": PLACEMENT_GROUP_SIZE},
             "start_after_create": sf.field(
                 "Start after creation",
                 "Whether the server starts once it is created; the create task ends for a "

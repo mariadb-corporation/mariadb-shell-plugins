@@ -190,6 +190,67 @@ def test_a_failed_deploy_is_in_the_history_and_leaves_no_lock(cloud, project, fi
     assert the_record(files)["deployment_id"] == record["deployment_id"], "deploying again completes it"
 
 
+def _new_id(project) -> str:
+    """The id a first deploy of the project's target takes."""
+    deployment = deployments._Deployment(doc_lib.load(project), "test", None, project)
+    return deployments.new_deployment_id(deployment.vendor, deployment.project, deployment.topology,
+                                         deployment.target)
+
+
+def test_a_new_deployment_id_is_the_targets_wherever_its_file_is(cloud, project, files, tmp_path):
+    copy = str(tmp_path / "copy.topology.json")
+    doc_lib.save(copy, doc_lib.load(project))
+    assert _new_id(copy) == _new_id(project)
+    document = doc_lib.load(project)
+    document["targets"]["test"]["project"] = "shop-prod"
+    doc_lib.save(copy, document)
+    assert _new_id(copy) != _new_id(project)
+    deploy(project, files)
+    assert the_record(files)["deployment_id"] == _new_id(project)
+
+
+def test_a_second_first_deploy_of_a_target_meets_the_first_ones_lock(cloud, project, files):
+    files.take_lock(_new_id(project), {"token": "t", "holder": "ben@laptop", "kind": "person",
+                                       "action": "deploy", "started": "2027-01-12T08:59:10Z",
+                                       "expires": "2999-01-01T00:00:00Z"})
+    with pytest.raises(DbaError, match="ben@laptop runs `deploy` since 2027-01-12T08:59:10Z"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    assert cloud.created == []
+    assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)], \
+        "the record is left to the deploy holding the lock"
+    deploy(project, files, options={"break_lock": True})
+    assert files.get_lock(_new_id(project)) is None
+
+
+def test_a_first_deploy_losing_the_lock_leaves_the_record_to_the_one_that_won(cloud, project, files, monkeypatch):
+    def won_meanwhile(deployment_id, lock, **kwargs):
+        # another first deploy of the target, with the same id, found the
+        # record this one made and took the lock first
+        raise store_lib.LockHeld(deployment_id, {"holder": "ben@laptop", "action": "deploy",
+                                                 "started": "2027-01-12T08:59:10Z"})
+
+    monkeypatch.setattr(files, "take_lock", won_meanwhile)
+    with pytest.raises(DbaError, match="ben@laptop runs `deploy`"):
+        deployments.change_deployment("deploy", project, "test", store=files)
+    assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
+
+
+def test_a_deploy_whose_task_does_not_start_keeps_the_record(cloud, project, files, monkeypatch):
+    # another first deploy of the target, with the same id, may run with the
+    # record, its history kept through it
+    def refused(*args, **kwargs):
+        raise DbaError("The task cannot start: another task works on the deployment.")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(deployments.operations, "start_task", refused)
+        with pytest.raises(DbaError, match="cannot start"):
+            deployments.change_deployment("deploy", project, "test", store=files)
+    assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
+    assert files.get_lock(_new_id(project)) is None, "the lock goes with the task that did not start"
+    deploy(project, files)
+    assert the_record(files)["design_revision"] is not None, "deploying again completes it"
+
+
 # --- Delete ----------------------------------------------------------------------------
 
 

@@ -555,6 +555,82 @@ def test_a_bad_firewall_rule_of_a_vm_is_refused_before_any_request(vendor, mock_
     assert mock_api.requests == []
 
 
+RULES = [
+    {"direction": "in", "protocol": "tcp", "port": "22", "source_ips": ["203.0.113.4/32", "2001:db8::/126"],
+     "description": "SSH"},
+    {"direction": "in", "protocol": "udp", "port": "1-65535", "source_ips": ["10.20.0.0/24"]},
+    {"direction": "in", "protocol": "icmp", "source_ips": ["10.20.0.0/24"]},
+]
+
+
+def _as_listed(rules):
+    """Rules as UpCloud lists them: every field there, as text."""
+    keys = ("action", "comment", "destination_address_end", "destination_address_start", "destination_port_end",
+            "destination_port_start", "direction", "family", "icmp_type", "position", "protocol",
+            "source_address_end", "source_address_start", "source_port_end", "source_port_start")
+    return [{key: str(rule.get(key, "")) for key in keys} for rule in rules]
+
+
+def test_a_servers_rules_read_back_as_a_firewalls():
+    assert upcloud.rules_from_api(_as_listed(upcloud.firewall_rules(RULES))) == RULES
+    assert upcloud.rules_from_api([]) == []
+    # a range that is no network is the networks it covers
+    [rule] = upcloud.rules_from_api(_as_listed([
+        {"direction": "in", "action": "accept", "family": "IPv4", "protocol": "tcp", "position": "1",
+         "source_address_start": "10.0.0.1", "source_address_end": "10.0.0.2"},
+        {"direction": "in", "action": "drop", "position": "2"}]))
+    assert rule == {"direction": "in", "protocol": "tcp", "source_ips": ["10.0.0.1/32", "10.0.0.2/32"]}
+
+
+@pytest.mark.parametrize("change", [
+    lambda rules: rules[:-1],                                      # no rule dropping the rest
+    lambda rules: [{**rules[0], "action": "drop"}, *rules[1:]],    # a rule dropping some traffic
+    lambda rules: [{**rules[0], "source_address_start": ""}, *rules[1:]],  # from any address
+    lambda rules: [*rules, {"direction": "in", "action": "accept", "position": "99", "protocol": "tcp",
+                            "source_address_start": "10.0.0.1", "source_address_end": "10.0.0.1"}],  # after the end
+])
+def test_rules_a_firewall_cannot_say_are_read_as_none(change):
+    assert upcloud.rules_from_api(change(_as_listed(upcloud.firewall_rules(RULES)))) is None
+
+
+def test_the_status_of_a_vm_tells_its_firewall_rules(vendor, mock_api):
+    _servers(mock_api)
+    details = _server_details(SERVER_A, "db1", "started")
+    details["server"]["firewall"] = "on"
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}", json=details, times=1)
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}/firewall_rule",
+                 json={"firewall_rules": {"firewall_rule": _as_listed(upcloud.firewall_rules(RULES))}})
+    assert vendor.object_status("vms", "db1")["properties"]["firewall_rules"] == RULES
+
+    details["server"]["firewall"] = "off"
+    mock_api.add("GET", f"/1.3/server/{SERVER_A}", json=details, times=1)
+    assert vendor.object_status("vms", "db1")["properties"]["firewall_rules"] == []
+    assert len(mock_api.requests_to("GET", f"/1.3/server/{SERVER_A}/firewall_rule")) == 1, "not asked while off"
+
+
+def test_an_update_replaces_a_vms_firewall_rules(vendor, mock_api):
+    _servers(mock_api)
+    mock_api.add("PUT", f"/1.3/server/{SERVER_A}/firewall_rule", json=None, status=204)
+    mock_api.add("PUT", f"/1.3/server/{SERVER_A}", json=_server_details(SERVER_A, "db1"))
+    vendor.update_object("vms", "db1", {"firewall_rules": RULES})
+    [rules] = mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}/firewall_rule")
+    assert rules["json"] == {"firewall_rules": {"firewall_rule": upcloud.firewall_rules(RULES)}}
+    [server] = mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}")
+    assert server["json"] == {"server": {"firewall": "on"}}
+    assert mock_api.requests.index(rules) < mock_api.requests.index(server), "the rules first, then the firewall on"
+
+    # no rules: the firewall goes off, the old rules are left unused
+    vendor.update_object("vms", "db1", {"firewall_rules": []})
+    assert len(mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}/firewall_rule")) == 1
+    assert mock_api.requests_to("PUT", f"/1.3/server/{SERVER_A}")[-1]["json"] == {"server": {"firewall": "off"}}
+
+
+def test_a_bad_firewall_rule_is_refused_before_an_update(vendor, mock_api):
+    with pytest.raises(DbaError, match="protocol is one of tcp, udp, icmp"):
+        vendor.check_update_settings("vms", {"firewall_rules": [{"protocol": "gre", "source_ips": ["10.0.0.1"]}]})
+    assert mock_api.requests == []
+
+
 # --- placement_groups: server groups ------------------------------------------
 
 

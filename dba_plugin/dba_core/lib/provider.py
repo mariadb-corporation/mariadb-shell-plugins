@@ -26,9 +26,11 @@ on a cloud vendor is:
   has private networks;
 * a firewall letting SSH and HTTPS in from the target's ``ssh_sources`` and
   everything from the private range - a firewall object applied to every
-  VM, or each VM's own rules where the vendor has no firewall objects;
+  VM, or each VM's own rules where the vendor has no firewall objects,
+  read from the VM's status and changed in place like a firewall's;
 * a placement group spreading the nodes of the database set and of the
-  monitoring across hosts - or, where each location is a host, those nodes
+  monitoring across hosts - several, where a vendor's group holds fewer
+  VMs than there are nodes - or, where each location is a host, those nodes
   given different locations;
 * the design's SSH keys, stored at a vendor that keeps keys (a key the
   project holds already is used, never stored twice);
@@ -47,10 +49,12 @@ component changes of the contract's section 6.2.
 
 # cSpell:ignore mysqlsh MariaDB cloudinit NOPASSWD
 
+import collections
 import functools
 import ipaddress
 import itertools
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from typing import Optional, TypedDict
@@ -90,7 +94,7 @@ OP_CREATE = "create"
 OP_DELETE = "delete"
 OP_REPLACE = "replace"    # delete and create, for what cannot change in place
 OP_RESIZE = "resize"      # a volume grows
-OP_UPDATE = "update"      # a firewall's rules change
+OP_UPDATE = "update"      # a firewall's rules change, or a VM's own
 OP_RELABEL = "relabel"    # the labels change: the design revision, the components of a node
 _CHANGES_IN_PLACE = (OP_RESIZE, OP_UPDATE, OP_RELABEL)
 
@@ -150,8 +154,9 @@ class Change:
 
     @property
     def billed(self) -> bool:
-        """Whether the change creates, deletes or grows an object that costs money."""
-        return self.object_type in BILLED and self.op != OP_RELABEL
+        """Whether the change creates, deletes or grows an object that costs money:
+        new rules or labels cost nothing."""
+        return self.object_type in BILLED and self.op not in (OP_UPDATE, OP_RELABEL)
 
     def as_dict(self) -> dict:
         """The change as a plan reports it, without the settings."""
@@ -448,7 +453,37 @@ class NodeProvider:
         existing, keys = self._listing(all_keys=CAP_SSH_KEY_STORE in offer.capabilities)
         not_applied = []
         wanted = self._wanted(document, target, offer, existing, keys, remove_nodes or [], not_applied)
+        self._read_vm_rules(offer, wanted, existing, not_applied)
         return Plan(self._diff(wanted, existing, not_applied), not_applied)
+
+    def _read_vm_rules(self, offer: _Offer, wanted: list, existing: dict, not_applied: list) -> None:
+        """Adds the firewall rules of the existing VMs the plan wants with
+        rules of their own (no firewall objects) to their ``properties``,
+        as :meth:`_diff` compares them: read from their status, side by side,
+        since a listing does not tell them. A VM whose vendor reports none
+        is left as it is; None where they are not a firewall's rules.
+
+        Where the vendor cannot change a VM's rules, none are read: the plan
+        says that new rules reach new nodes only.
+        """
+        if offer.firewall_objects or CAP_FIREWALLS not in offer.capabilities:
+            return
+        ruled = {item.name for item in wanted if item.object_type == types.VMS and "firewall_rules" in item.settings}
+        vms = [vm for vm in existing.get(types.VMS, []) if vm["name"] in ruled]
+        if not vms:
+            return
+        if not offer.vm_fields["firewall_rules"]["is_updatable"]:
+            not_applied.append(_not_applied("firewall", "firewall_rules", (
+                f"{self.vendor.display_name} cannot change the firewall rules of a VM: new ssh_sources or a new "
+                "network reach only the nodes created from now on.")))
+            for vm in vms:  # rules a listing tells are not compared either
+                vm["properties"] = {key: value for key, value in (vm.get("properties") or {}).items()
+                                    if key != "firewall_rules"}
+            return
+        for vm, status in zip(vms, vendor_lib.parallel(*[functools.partial(self._details, vm) for vm in vms])):
+            properties = status.get("properties") or {}
+            if "firewall_rules" in properties:
+                vm["properties"] = {**(vm.get("properties") or {}), "firewall_rules": properties["firewall_rules"]}
 
     def _check_target(self, document: dict, target: str) -> None:
         if target not in as_dict(document.get("targets")):
@@ -507,13 +542,12 @@ class NodeProvider:
 
         spreading = CAP_HOST_SPREADING in capabilities
         hosts = self._hosts(spec) if offer.spread_by_location else []
-        if spreading and not offer.spread_by_location:
-            wanted.append(Change(OP_CREATE, types.PLACEMENT_GROUPS, prefix, {"name": prefix, "labels": labels},
-                                 "Runs the database nodes on different hosts."))
-        elif not spreading:
+        # the placement groups go here, once the nodes they spread are known
+        spread_at, grouped = len(wanted), []
+        if not spreading:
             not_applied.append(_not_applied("placement_group", prefix, f"{vendor} cannot spread the nodes across "
                                             "hosts: one host failing may stop several."))
-        elif not hosts:
+        elif offer.spread_by_location and not hosts:
             spreading = False
             not_applied.append(_not_applied("placement_group", prefix, f"{vendor} offers no host to spread the "
                                             "nodes across: one host failing may stop several."))
@@ -586,7 +620,7 @@ class NodeProvider:
                     settings["location"] = host
                     spread_nodes += 1
                 elif spread:
-                    settings["placement_group"] = prefix
+                    grouped.append(settings)
                 if volume:
                     data = node + DATA_VOLUME_SUFFIX
                     settings["volumes"] = [data]
@@ -598,6 +632,9 @@ class NodeProvider:
         if spread_nodes > len(hosts) > 0:
             not_applied.append(_not_applied("placement_group", prefix, (
                 f"The {spread_nodes} nodes to spread share {len(hosts)} hosts: one host failing may stop several.")))
+        if spreading and not offer.spread_by_location:
+            wanted[spread_at:spread_at] = self._placement_groups(offer, prefix, labels, grouped, existing,
+                                                                 not_applied)
         return wanted
 
     def _hosts(self, spec: dict) -> list:
@@ -607,6 +644,76 @@ class NodeProvider:
             return list(spec["locations"])
         return sorted(location["name"] for location in self.vendor.object_info(types.VMS).get("locations") or []
                       if location.get("name"))
+
+    def _placement_groups(self, offer, prefix: str, labels: dict, nodes: list, existing: dict,
+                          not_applied: list) -> list:
+        """The placement groups spreading the nodes, as the changes creating
+        them; each node's settings get the group it is in.
+
+        Where a vendor puts at most so many VMs in a placement group - the
+        VM field ``placement_group``'s ``max_members`` - the nodes are
+        spread over as many groups as they need: ``<prefix>``, then
+        ``<prefix>-spread-2`` and on. A node stays in the group it is in,
+        as the groups' ``servers`` tell, since moving it means stopping it;
+        a new node takes the first group with room, in the order of the
+        design's groups and indexes. A node removed leaves its place free
+        once it is deleted - the VMs created come first, so not to a node
+        created by the same deploy - and a group left with no nodes is
+        deleted - all but the first. Nodes
+        of different groups may share a host, which the plan says.
+
+        Args:
+            offer (_Offer): What the vendor offers.
+            prefix (str): The deployment's name, ``<topology>-<target>``.
+            labels (dict): The deployment's labels.
+            nodes (list): The create settings of the nodes to spread, in order.
+            existing (dict): The deployment's objects, by type.
+            not_applied (list): Where the plan's notes go.
+        """
+        limit = offer.vm_fields["placement_group"].get("max_members") or math.inf
+
+        def name(number):
+            return prefix if number == 1 else f"{prefix}-spread-{number}"
+
+        def number_of(group):
+            found = re.fullmatch(re.escape(prefix) + r"(?:-spread-(\d+))?", str(group))
+            return int(found.group(1) or 1) if found else None
+
+        # a VM's listing does not tell its group: the groups' servers do
+        vm_names = {vm["id"]: vm["name"] for vm in existing.get(types.VMS, [])}
+        current = {vm_names[str(server)]: group["name"]
+                   for group in existing.get(types.PLACEMENT_GROUPS, [])
+                   for server in vendor_lib.current_value(group, "servers") or []
+                   if str(server) in vm_names and number_of(group["name"])}
+        # a node removed holds its place until the deploy deletes it, after
+        # it creates the new nodes: a new node takes it at the next deploy
+        taken = collections.Counter(current.values())
+        members = collections.Counter()
+        for settings in nodes:
+            if settings["name"] in current:
+                settings["placement_group"] = current[settings["name"]]
+                members[settings["placement_group"]] += 1
+        for settings in nodes:
+            if "placement_group" not in settings:
+                number = 1
+                while taken[name(number)] >= limit:
+                    number += 1
+                settings["placement_group"] = name(number)
+                members[name(number)] += 1
+                taken[name(number)] += 1
+
+        numbered = sorted({prefix} | members.keys(), key=number_of)
+        if len(numbered) == 1:
+            reason = "Runs the database nodes on different hosts."
+        else:
+            reason = (f"Runs up to {limit} of the database nodes on different hosts: {self.vendor.display_name} "
+                      f"spreads at most {limit} VMs in a placement group.")
+            not_applied.append(_not_applied("placement_group", prefix, (
+                f"{self.vendor.display_name} spreads at most {limit} VMs in a placement group: the "
+                f"{len(nodes)} nodes to spread are in the groups {quoted(numbered)}, and nodes of different "
+                "groups may share a host.")))
+        return [Change(OP_CREATE, types.PLACEMENT_GROUPS, group, {"name": group, "labels": labels}, reason)
+                for group in numbered]
 
     def _ssh_keys(self, public_keys: dict, held_keys: list, prefix: str, labels: dict) -> tuple:
         """What a VM names as its SSH keys, and the keys to store for it.
@@ -695,10 +802,16 @@ class NodeProvider:
                     not_applied.append(_not_applied("volume", item.name, (
                         f"{item.name} has {size} GB and the file asks for {item.settings['size_gb']} GB: a volume "
                         "does not shrink.")))
-            if item.object_type == types.FIREWALLS and not _same_rules(
-                    (obj.get("properties") or {}).get("rules"), item.settings["rules"]):
+            properties = obj.get("properties") or {}
+            if item.object_type == types.FIREWALLS and not _same_rules(properties.get("rules"),
+                                                                       item.settings["rules"]):
                 change(item, OP_UPDATE, {"rules": item.settings["rules"]},
                        f"The rules of {item.name} follow the target's ssh_sources and network.", obj)
+            if (item.object_type == types.VMS and "firewall_rules" in item.settings and "firewall_rules" in properties
+                    and (properties["firewall_rules"] is None
+                         or not _same_rules(properties["firewall_rules"], item.settings["firewall_rules"]))):
+                change(item, OP_UPDATE, {"firewall_rules": item.settings["firewall_rules"]},
+                       f"The firewall rules of {item.name} follow the target's ssh_sources and network.", obj)
             labels = item.settings["labels"]
             if {key: obj["labels"].get(key) for key in LABELS} != {key: labels.get(key) for key in LABELS}:
                 kept = {key: value for key, value in obj["labels"].items() if key not in LABELS}

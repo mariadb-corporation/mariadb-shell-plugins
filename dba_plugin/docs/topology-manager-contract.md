@@ -1,6 +1,7 @@
 # Topology manager in dba_plugin: phase 2 contract
 
-Status: draft for review. Section 11 says what of it is built.
+Status: draft; the decisions of section 10 are agreed. Section 11 says what
+of it is built.
 
 This document fixes what phase 2 of
 [topology-manager-analysis.md](topology-manager-analysis.md) builds against:
@@ -9,8 +10,8 @@ the Python interfaces between the layers. The extension, the Workbench and
 agents build on the tools; the engine of phases 3 to 6 builds on the
 interfaces. Section numbers of the analysis are cited as "A 4.5".
 
-Three decisions the analysis left open are proposed in section 10 and need
-review: how the engine runs SQL, the deployment lock, and TLS.
+Three decisions the analysis left open are settled in section 10 (agreed
+2026-12-23): how the engine runs SQL, the deployment lock, and TLS.
 
 ## 1. Conventions
 
@@ -683,7 +684,11 @@ class NodeProvider:
   over the target's `network`; a firewall of that name letting TCP 22 and
   443 in from `ssh_sources` and everything from the private range; a
   placement group of that name for the nodes of groups hosting a set member
-  or `monitoring`; the design's SSH keys, stored as `<topology>-<target>-<key>`
+  or `monitoring` - where the vendor's VM setting `placement_group` has a
+  `max_members` (Hetzner: 10), more groups `<topology>-<target>-spread-<n>`
+  as the nodes need, a node staying in its group, a new node taking the
+  first group with room, a group left empty deleted (all but the first),
+  and the plan saying that nodes of different groups may share a host; the design's SSH keys, stored as `<topology>-<target>-<key>`
   where the vendor stores keys (a key the project holds already is named as
   it is, never stored twice, and never deleted with the deployment); per
   node a VM, created from the vendor's `image` of the catalogue (Debian 13),
@@ -692,7 +697,9 @@ class NodeProvider:
 - `plan` covers vendor objects only. The engine adds the member and
   component changes of section 6.2. A new VM size is a `replace`: the VM is
   deleted and created again, its data volume kept and attached to the new
-  one. A volume only grows. A count that went down deletes the highest
+  one. A volume only grows. New firewall rules are an `update`, which is
+  not billed: of the firewall, or, where each VM holds its own rules, of
+  every VM kept, whose rules are read from its status. A count that went down deletes the highest
   indexes, or the nodes `remove_nodes` names; their volumes are kept. A new
   design revision or component list is a `relabel`, which is not billed.
 - `apply` is safe to repeat: it creates what is missing and skips what
@@ -824,11 +831,11 @@ class Store:
   everyone's (A 17.3).
 - History is capped at 500 records per deployment; the oldest are dropped.
 
-## 10. Proposals for the open decisions
+## 10. Decisions on the open points
 
 ### 10.1 Engine SQL (A 13, risk 4)
 
-Proposal: the engine runs SQL through the `mariadb` client on the node, as
+Decided: the engine runs SQL through the `mariadb` client on the node, as
 the analysis suggests, with XML output.
 
 - **How.** `NodeAccess.run(["mariadb", "--batch", "--xml", ...],
@@ -853,7 +860,7 @@ the analysis suggests, with XML output.
 
 ### 10.2 Deployment lock (A 13, risk 6)
 
-Proposal: a lock file on one node of the deployment, with an expiry.
+Decided: a lock file on one node of the deployment, with an expiry.
 
 - **Where.** `/var/lib/mariadb-dba/lock` on the lowest-index node that
   answers, in this order of groups: the group hosting `monitoring`, then
@@ -875,15 +882,21 @@ Proposal: a lock file on one node of the deployment, with an expiry.
 - **Breaking it.** `options: {"break_lock": true}` on any action takes an
   unexpired lock; the policy class is that of the action, and the history
   records whose lock was broken.
-- **The first deploy** has no node yet. The gate is the creation of the
-  deployment's network, whose name is unique at the vendor; the loser gets
-  "the deployment is being created by someone else".
+- **The first deploy** has no node yet. Its deployment id follows from the
+  target (a hash of vendor, project, topology and target: `dp-` and 8 hex
+  digits), unless objects at the vendor carry the target's labels already,
+  so two first deploys of one target get the same id and meet on its lock
+  in the store; the loser is told who holds it. Between machines that do
+  not share a store, the creation of the deployment's network is the gate
+  where the vendor keeps network names unique.
 - **Until node access exists** the lock is kept by the store
   (`Store.take_lock`, `update_lock`, `release_lock`, `get_lock`): the file
   store creates `locks/<deployment_id>.lock` next to its records
   exclusively, so it locks out this machine's operations, and a host with a
   shared store locks everyone's. A timer of the task renews it once a
-  minute while the operation runs.
+  minute while the operation runs. Renewal and release rewrite the lock in
+  place; a released lock is marked so and left, and the next lock replaces
+  it.
 - **Inside one shell** the existing claim of `operations._claim` already
   refuses a second task on the same object; the deployment id is claimed
   the same way.
@@ -893,7 +906,7 @@ Proposal: a lock file on one node of the deployment, with an expiry.
 
 ### 10.3 TLS (A 15.2, item 6)
 
-Proposal: a setting per database set, `tls`, with a deployment-internal
+Decided: a setting per database set, `tls`, with a deployment-internal
 certificate authority.
 
 | Value | Server | Replication, Galera and state transfer | SQL clients |
@@ -1003,6 +1016,6 @@ it as coming and an agent does not plan with it.
 | 1 | `dba.get_deployment` with `detail` serves five different answers from one tool | Kept, to hold the tool count at five (A 4.5). The answers share the top-level keys `deployment_id` and `name` |
 | 2 | Whether the per-target `count` override (section 3.4) is wanted | Kept; a laptop target with fewer nodes is the common case |
 | 3 | The lock's known limit (section 10.2) | Accepted here |
-| 4 | Where the authority's key lives (section 10.3) | On the nodes; review |
+| 4 | Where the authority's key lives (section 10.3) | On the nodes (decided with 10.3) |
 | 5 | Whether an agent's `destroy` should be asked for containers too, which cost nothing | Ask always; a deleted local deployment still loses data |
 | 6 | History per machine in this plan (section 9.4) | Accepted here; shared on a host |
