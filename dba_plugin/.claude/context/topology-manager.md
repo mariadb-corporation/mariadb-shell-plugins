@@ -1010,8 +1010,8 @@ files, commits or PRs.
   Docker restarts it, and its log after the crash shows `Running IST` and
   no datadir clean (11.8 logs no `wsrep_start_position` line); the
   Proxmox Galera test checks the crashed VM member's journal for no
-  datadir clean after `got signal 11` (written, not yet run: the cluster
-  was unreachable on 2026-12-25, see below).
+  datadir clean after `got signal 11` (passed 2026-12-25, 3m37s - so
+  systemd unquotes the script as written).
   Same branch, second commit (user request): a running component whose
   definition changed is no longer force-removed at once - a Galera set's
   define stage did that for every member in one loop, stopping a running
@@ -1031,11 +1031,7 @@ files, commits or PRs.
   start, defined back, replaced node running); container Galera live test
   redefines a running member, checks it runs on, restarts it and sees it
   made again, synced, with its rows.
-  Open: the Proxmox Galera test run of 2026-12-25 failed at its first
-  deploy - every Proxmox host unreachable from this machine (no route to
-  192.168.10.x) - and its sweep failed too: guests of topology
-  `dbatest-ga53d` may be left in pool `dba`; delete them and rerun the
-  test. `test_container_access.py::test_a_cancelled_copy_leaves_nothing`
+  `test_container_access.py::test_a_cancelled_copy_leaves_nothing`
   is timing-dependent under load (the copy can finish before the cancel).
 
 ## Next steps
