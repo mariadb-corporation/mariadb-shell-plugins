@@ -236,11 +236,14 @@ files, commits or PRs.
   without an answering writer or with an answering replica not replicating
   from it (`_not_replicating`, password-free account; `stopped` tolerated).
   Galera (`galera_set`): start = `_form_primary` with the nodes' own option
-  files and no fresh members, `_complete`, `_clear_restart_marks`,
-  `keep_writer`; restart = `_complete` first, readers one at a time with
-  `_leave_refusal` before each, the writer's refusal checked before its
-  writes move (`read_only` on old, off on the first other member), old
-  writer last; refused without a primary component. Tests:
+  files and no fresh members, then `_bring_in` (`_complete`, marks
+  cleared, `keep_writer`, stopped arbitrators started); restart =
+  `_complete` first, then `_roll` over every member (the loop deploy's
+  rolling restart uses too: quorum checked before each, writes moved
+  before the old writer); refused without a primary component. An async
+  member whose service changed while it ran is restarted by deploy in
+  place (no persistent mark: a deploy failing between the define and the
+  restart leaves it on the old service). Tests:
   `test_node_commands.py`, `test_container_async.py`,
   `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
   models the connect retry. Live: `run_tests.py --containers -k
@@ -454,13 +457,14 @@ files, commits or PRs.
    guests and templates: tests touch only guests of their own topology.
 3. The live checks of the provider above on UpCloud.
 3b. Open: a host policy that asks on `change` asks twice per deploy
-   (change first, then the plan's class). Deploy's Galera
-   `_rolling_restart` (new configuration) restarts the writer in place
-   without the quorum check or the write move that the set's `restart`
-   has: share one loop. The STOP/START REPLICA nudge lives only in the
-   set's start: a node command starting a primary leaves its replicas to
-   their 60 s retry. `_engine_action` could share `_locked_command` once
-   its order (own vendor first) is aligned.
+   (change first, then the plan's class). The STOP/START REPLICA nudge
+   lives only in the set's start: a node command starting a primary leaves
+   its replicas to their 60 s retry. `_engine_action` could share
+   `_locked_command` once its order (own vendor first) is aligned. An
+   async member's changed service has no restart mark (see "Set and
+   deployment commands"); the arbitrator's restart for a new command or
+   certificate is not checked against the majority (safe after
+   `_complete`, but the TLS reload runs before it).
 4. The engine on VMs: `node_access` where the design has SSH keys (every engine
    row of `NEEDS` now on VM vendors too), `SshAccess.define_service`
    through `vm_install`, `ensure_server` in `NodeProvider.prepare`, the
@@ -532,11 +536,11 @@ files, commits or PRs.
    right after members are killed the survivor may stay primary for
    `evs.inactive_timeout` (15 s): a deploy then tries joins that fail, and
    the next deploy repairs; one unreachable node blocks every repair (the
-   survey raises); a running member whose service changed is made again only
-   at its next start (no rolling restart for it yet);
-   async sets still bind the private address on containers too (Galera
-   binds 0.0.0.0); the `recover` action with a forced `from`; garbd;
-   VMs (`run_offline` is containers-only, so recovery there needs
-   `SshAccess`'s equivalent); `rebuild_member` not yet run live. (The
-   other members' cluster address is now rewritten at once without a
-   restart.)
+   survey raises). garbd waits for the server packages to ship
+   `bin/garbd` (mariadb-shell's Linux builder, analysis 16.2; Boost
+   program options linked statically, risk 29): then run
+   `test_a_galera_set_with_an_arbitrator_node` again, which checks a
+   cluster size of 3. A recovery on VMs (`SshAccess.run_offline` runs
+   `--wsrep-recover` once the unit is stopped) is not yet run live on
+   Proxmox; a confirmed `recover` overwrites every other member by a
+   full SST, also one behind the chosen member that an IST would serve.
