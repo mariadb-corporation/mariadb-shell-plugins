@@ -144,6 +144,64 @@ def test_a_failed_host_key_install_says_why(tmp_path):
     assert shell.sessions[0].closed and made == [], "a key the node may not serve is not kept"
 
 
+def test_a_host_key_the_user_data_carried_is_replaced_over_the_checked_session(tmp_path):
+    made = []
+    access, shell = _access(tmp_path, {"sh -c set -eu\ndata=": (0, b"exposed\n", b"")}, host_key="SHA256:made",
+                            on_host_key_made=made.append)
+    assert access.replace_exposed_host_key() is True
+    [session] = shell.sessions
+    assert session.options["hostKey"] == "SHA256:made", "the session the made key checked"
+    (check, _), (install, options) = session.ran
+    assert check[:3] == ["sudo", "-n", "--"] and "user-data.txt" in check[-1]
+    [public] = made
+    assert "ssh_host_ed25519_key" in install[5] and install[-1] == public
+    assert options["stdin"].startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----") and b"PRIVATE" not in " ".join(
+        install).encode(), "the private key goes on stdin only"
+    assert access.host_key == host_keys.fingerprint(public), "the new key is required from now on"
+
+
+@pytest.mark.parametrize("answers, kwargs", [
+    ({"sh -c set -eu\ndata=": (0, b"own\n", b"")}, {"host_key": "SHA256:own"}),
+    ({}, {"host_key": "SHA256:made", "on_host_key_made": None}),
+    ({}, {"host_key": None}),
+], ids=["its own key", "nothing keeps a new one", "no key kept for it"])
+def test_a_host_key_is_replaced_only_where_the_user_data_carried_it(tmp_path, answers, kwargs):
+    made = []
+    kwargs = {"on_host_key_made": made.append, **kwargs}
+    access, shell = _access(tmp_path, answers, **kwargs)
+    access.connect()
+    assert access.replace_exposed_host_key() is False and made == []
+    assert all("ssh_host_ed25519_key.dba" not in " ".join(argv) for argv, _ in shell.sessions[0].ran)
+
+
+def test_a_failed_host_key_replacement_keeps_nothing(tmp_path):
+    made = []
+    access, _ = _access(tmp_path, {"sh -c set -eu\ndata=": (0, b"exposed", b""),
+                                   "sh -c set -eu\numask": (1, b"", b"read-only file system")},
+                        host_key="SHA256:made", on_host_key_made=made.append)
+    with pytest.raises(DbaError, match="Replacing the host key failed on `shop-test-db-1`: read-only"):
+        access.replace_exposed_host_key()
+    assert made == [] and access.host_key == "SHA256:made", "the key the node still serves stays required"
+
+
+@pytest.mark.parametrize("user_data, expected", [
+    ("#cloud-config\n{{\"ssh_keys\": {{\"ed25519_public\": \"{public}\"}}}}\n", b"exposed"),
+    ("#cloud-config\n{{\"users\": []}}\n", b"own"),
+    (None, b"own"),
+], ids=["the user data's key", "a key of its own", "no user data"])
+def test_the_check_finds_the_key_the_user_data_carried(tmp_path, user_data, expected):
+    from dba_plugin.dba_core.lib.access import ssh
+
+    pair = host_keys.new_pair()
+    (tmp_path / "key.pub").write_text(pair.public + "\n")
+    if user_data is not None:
+        (tmp_path / "user-data.txt").write_text(user_data.format(public=pair.public))
+    script = (ssh._EXPOSED_HOST_KEY.replace("/var/lib/cloud/instance/user-data.txt", str(tmp_path / "user-data.txt"))
+              .replace("/etc/ssh/ssh_host_ed25519_key.pub", str(tmp_path / "key.pub")))
+    assert script.count(str(tmp_path)) == 2
+    assert subprocess.run(["sh", "-c", script], capture_output=True, check=True).stdout.strip() == expected
+
+
 def test_host_keys_met_first_are_handed_to_the_caller(tmp_path):
     kept = []
     access, shell = _access(tmp_path, jump={"host": "bastion.example", "port": 2222, "user": "jump"},

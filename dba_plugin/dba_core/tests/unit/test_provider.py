@@ -674,3 +674,28 @@ def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():
     provider.apply(plan.changes, FakeTask())
     provider.destroy(FakeTask(), keep_volumes=False)
     assert provider.resources() == {}
+
+
+def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the_node():
+    made = []
+    login = provider_lib.Login(public_keys=(ssh_key(),), host_keys={"shop-test-db-1": "SHA256:made"},
+                               made=lambda node, key: made.append((node, key)))
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, login)
+    deployed(provider.vendor)
+    access = provider.access(provider.nodes()[0])
+    assert access.bootstrap_user is None, "cloud-init makes the admin user"
+    access._on_host_key_made("ssh-ed25519 AAAA")
+    assert made == [("shop-test-db-1", "ssh-ed25519 AAAA")], "a replaced key reaches the file through the login"
+    plain = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),)))
+    deployed(plain.vendor)
+    assert plain.access(plain.nodes()[0])._on_host_key_made is None, "outside a deploy nothing is replaced"
+
+
+def test_prepare_replaces_a_host_key_only_on_node_access_that_can():
+    class Replacing:
+        def replace_exposed_host_key(self):
+            return True
+
+    assert NodeProvider._replace_exposed_host_key(Replacing()) is True
+    assert NodeProvider._replace_exposed_host_key(_Answering({"name": "shop-test-db-1"})) is False, \
+        "node access without SSH has no host key"

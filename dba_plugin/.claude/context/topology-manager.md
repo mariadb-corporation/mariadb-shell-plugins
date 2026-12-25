@@ -1061,7 +1061,29 @@ files, commits or PRs.
    the VM's life. Options written up for the user (doc "SSH host keys for
    VMs the topology manager creates"): A accept, B block metadata for
    non-root, C TOFU, D replace the key over the first checked session
-   (reusing ssh._HOST_KEY) - recommended D. A Proxmox node first reached while planning (a deploy that
+   (reusing ssh._HOST_KEY) - recommended D; the user chose D, built on
+   `dba/host-key-replace`: `SshAccess.replace_exposed_host_key` (check
+   script `ssh._EXPOSED_HOST_KEY`: the served ed25519 public key's base64
+   in `/var/lib/cloud/instance/user-data.txt` -> `exposed`; then
+   `_HOST_KEY` with a new pair, private key on stdin; `on_host_key_made`
+   only after, then `host_key` = the new fingerprint), run by
+   `NodeProvider.prepare` as the stage "Replace the host key <node> got in
+   its user data" after the wait for node access (database members only,
+   as the install step); `provider.access` now hands `login.made` to every
+   node, not only bootstrap vendors (outside a deploy `made` is None, so
+   status calls never replace). Failure between install and keep leaves a
+   node serving a key nobody holds: `forget_host_keys` recovers it (same
+   window as the bootstrap's). Live 2026-12-25: the Proxmox VM tests
+   pass (the stage answers `own`); `test_vm_live.py::test_a_hetzner_node_replaces_the_host_key_its_user_data_holds`
+   (marked `deploy`, a cx23 in fsn1 for minutes; `run_tests.py --deploy`
+   exports `DBA_TEST_HETZNER_API_KEY` from the stored key; pass
+   `DBA_TEST_SSH_SOURCE=<ip>/32` where a firewall app blocks the test's own
+   lookup) passed: the stage succeeds, `nobody` on the node reads the user
+   data from 169.254.169.254 without credentials (confirming the exposure),
+   the node serves the file's key and not the user data's, a second deploy
+   leaves it. UpCloud not run live. Little Snitch on the user's Mac holds
+   a first connection to a new VM's address until allowed - a deploy that
+   seems to hang at the wait for node access may be waiting on that. A Proxmox node first reached while planning (a deploy that
    failed between create and prepare) gets its admin user then, keeps its
    own key by TOFU and never a made one. 2026-12-25: the user wants more
    information before deciding (accept and document, TOFU on those

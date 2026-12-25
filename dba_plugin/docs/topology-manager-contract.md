@@ -742,11 +742,17 @@ class Transfer:         # poll, wait(timeout), cancel
   nodes it replaces or deletes once the provisioner did - but for the keys
   it made for them - and its option `forget_host_keys` those of hosts
   replaced outside it, from the file too, once the deploy is allowed and
-  holds the lock. Open: cloud-init user data - the private host key with
-  it - stays readable through the vendor's API to holders of the
-  project's API key (Hetzner, UpCloud); anyone who can read it can already
-  delete or reach the nodes through that API, but not impersonate them to
-  a colleague who has no key. The record also
+  holds the lock. Cloud-init user data is not returned by the vendors'
+  APIs, but the VM's metadata service serves it to every process on the
+  node for the life of the VM, so a key made there only checks the first
+  session: the deploy's prepare step then gives each such node a second
+  pair made here, over that checked session (the private key on stdin),
+  and keeps its public key in place of the first once the node serves it.
+  A node is found to need it on the node itself - its ed25519 public key
+  in cloud-init's copy of the user data
+  (`/var/lib/cloud/instance/user-data.txt`) - so any machine finishes a
+  replacement another left, and a bootstrap's key is never replaced. The
+  first key stays valid from the VM's boot until that step. The record also
   keeps the design's public keys and the `jump_host`, so a deployment
   named by its id alone is reached.
 

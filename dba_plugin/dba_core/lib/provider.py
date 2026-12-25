@@ -552,8 +552,9 @@ class NodeProvider:
         on_host_key = functools.partial(login.keep, node["name"]) if login.keep is not None else None
         login_user = self.login_user()
         bootstrap_user = None if login_user == ADMIN_USER else login_user
-        # on a vendor without user data the bootstrap makes the node's host key
-        made = functools.partial(login.made, node["name"]) if login.made is not None and bootstrap_user else None
+        # the bootstrap makes the node's host key on a vendor without user data;
+        # elsewhere it replaces the one the user data carried (prepare)
+        made = functools.partial(login.made, node["name"]) if login.made is not None else None
         return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
                          key_file=find_key_file(public_keys), jump=jump, bootstrap_user=bootstrap_user,
                          public_keys=public_keys, on_host_key=on_host_key, on_host_key_made=made)
@@ -590,6 +591,8 @@ class NodeProvider:
                 access = nodes.access(node)
                 stages.run(f"Wait until {node['name']} lets node access in",
                            lambda access=access: self._wait_for_access(access, task))
+                stages.run(f"Replace the host key {node['name']} got in its user data",
+                           lambda access=access: self._replace_exposed_host_key(access))
 
                 def install(access=access):
                     changed, note = vm_install.ensure_server(access, str(version), task=task)
@@ -598,6 +601,15 @@ class NodeProvider:
                     return changed
                 stages.run(f"Install the server on {node['name']}", install)
         return not_applied
+
+    @staticmethod
+    def _replace_exposed_host_key(access) -> bool:
+        """A node's host key made here and handed over in its cloud-init
+        user data, which its metadata service serves to every process on
+        it, replaced by one that went only over a session that key checked
+        (:meth:`.access.ssh.SshAccess.replace_exposed_host_key`)."""
+        replace = getattr(access, "replace_exposed_host_key", None)
+        return bool(replace()) if replace is not None else False
 
     @staticmethod
     def _wait_for_access(access, task) -> bool:

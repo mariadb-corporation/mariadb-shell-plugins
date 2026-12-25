@@ -245,6 +245,22 @@ systemctl try-restart ssh.service 2>/dev/null || systemctl try-restart sshd.serv
 """
 
 
+# Answers `exposed` where the node serves the ed25519 host key its cloud-init
+# user data carried (the copy cloud-init keeps names its public key), else
+# `own`. The VM's metadata service hands that user data to every process on
+# the node, for the life of the VM, so a key made for the node there only
+# ever checks the first session (contract 9.1).
+_EXPOSED_HOST_KEY = r"""set -eu
+data=/var/lib/cloud/instance/user-data.txt
+key=/etc/ssh/ssh_host_ed25519_key.pub
+if [ -r "$data" ] && [ -r "$key" ] && grep -qF -- "$(cut -d' ' -f2 "$key")" "$data"; then
+  echo exposed
+else
+  echo own
+fi
+"""
+
+
 def _open_ssh_session(options: dict):
     import mysqlsh
 
@@ -274,9 +290,9 @@ class SshAccess(NodeAccess):
             on first contact - ``host`` None for the node, else the jump
             host as ``host:port`` - so that the caller keeps it.
         on_host_key_made: Called with the public key of a host key pair
-            the bootstrap made and installed on the node, once it did; the
-            caller keeps it. Without it the bootstrap leaves the node's
-            host keys alone.
+            made here and installed on the node - by the bootstrap, or by
+            :meth:`replace_exposed_host_key` - once it is; the caller keeps
+            it. Without it the node's host keys are left alone.
         open_session: Opens a shell SSH session from its options;
             ``mysqlsh.open_ssh_session`` without one (tests give a fake).
 
@@ -427,6 +443,34 @@ class SshAccess(NodeAccess):
             raise mapped_error(e, f"Creating the admin user on `{self.name}`") from e
         finally:
             login.close()
+
+    def replace_exposed_host_key(self) -> bool:
+        """Gives the node a host key pair made here in place of the one its
+        cloud-init user data carried, which the VM's metadata service serves
+        to every process on it: over a session that key checked, so that it
+        checks only that first one. The new public key is handed to the
+        caller (``on_host_key_made``) once the node serves it, and required
+        from then on. Safe to repeat: a node serving a key of its own is
+        left as it is.
+
+        Returns:
+            bool: Whether the key was replaced.
+
+        Raises:
+            DbaError: The check or the install failed.
+        """
+        if self._on_host_key_made is None or not self.host_key:
+            return False   # nothing to keep it, or a key nobody made for it
+        found = self._root(["sh", "-c", _EXPOSED_HOST_KEY], "Checking the host key")
+        if found.stdout.strip() != b"exposed":
+            return False
+        pair = host_keys.new_pair()
+        self._root(["sh", "-c", _HOST_KEY, "sh", pair.public], "Replacing the host key",
+                   stdin=pair.private.encode(), timeout=120)
+        # kept once the node serves it, as the bootstrap does
+        self._on_host_key_made(pair.public)
+        self.host_key = host_keys.fingerprint(pair.public)
+        return True
 
     def _call(self, what: str, method: str, *args):
         """Calls a method of the session, mapping the shell's errors; a lost

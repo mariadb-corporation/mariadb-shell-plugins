@@ -124,6 +124,17 @@ def _stored_proxmox_key(env: dict) -> None:
         print("DBA_TEST_PROXMOX_API_KEY: the stored key of project default")
 
 
+def _stored_hetzner_key(env: dict) -> None:
+    """Fills DBA_TEST_HETZNER_API_KEY from the user's stored MCP key of the
+    hetzner project default, unless it is set. Never prints the key."""
+    if env.get("DBA_TEST_HETZNER_API_KEY"):
+        return
+    key = _read_secret("MCP:DBA_API_KEY:hetzner:default")
+    if key:
+        env["DBA_TEST_HETZNER_API_KEY"] = key
+        print("DBA_TEST_HETZNER_API_KEY: the stored key of project default")
+
+
 def _create_symlink(target: Path, link_name: Path) -> None:
     if link_name.exists() or link_name.is_symlink():
         link_name.unlink()
@@ -339,6 +350,8 @@ def main() -> int:
         _stored_test_keys(env)
     if args.proxmox:
         _stored_proxmox_key(env)
+    if args.deploy:
+        _stored_hetzner_key(env)
     env["MARIADB_SHELL_USER_CONFIG_HOME"] = user_home.as_posix()
     env["MARIADB_SHELL_TERM_COLOR_MODE"] = "nocolor"
 

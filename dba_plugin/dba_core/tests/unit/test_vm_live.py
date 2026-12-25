@@ -222,3 +222,97 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)
+
+
+@pytest.fixture
+def hetzner(monkeypatch):
+    module = pytest.importorskip("dba_plugin.vendor_hetzner.vendor")
+    key_text = os.environ.get("DBA_TEST_HETZNER_API_KEY")
+    if not key_text:
+        pytest.skip("no stored hetzner key of the project default")
+
+    def open_vendor(name, project=None, context=None, endpoint_=None, **kwargs):
+        assert name == "hetzner" and project == "default"
+        return module.Hetzner(api_key=key_text, project="default")
+    shared = open_vendor("hetzner", "default")
+    monkeypatch.setattr(operations, "open_vendor", open_vendor)
+    monkeypatch.setattr(operations, "shared_vendor", lambda *args, **kwargs: shared)
+    yield shared
+
+
+def _own_address() -> str:
+    """This machine's public address, which the firewall lets SSH in from."""
+    given = os.environ.get("DBA_TEST_SSH_SOURCE")
+    if given:
+        return given
+    found = subprocess.run(["curl", "-s", "-m", "10", "https://api.ipify.org"], capture_output=True, text=True)
+    if found.returncode or not found.stdout.strip():
+        pytest.skip("no public address of this machine")
+    return found.stdout.strip() + "/32"
+
+
+def _sweep_hetzner(vendor, name: str) -> list:
+    """Deletes every object the run's topology left; the names of those found."""
+    left = []
+    for kind in ("vms", "firewalls", "networking", "placement_groups", "ssh_keys"):
+        try:
+            found = vendor.list_objects(kind, {"dba_topology": name})
+        except Exception:  # noqa: BLE001 - a kind the vendor has not
+            continue
+        for item in found:
+            left.append(f"{kind}:{item.get('name')}")
+            try:
+                vendor.delete_found(kind, item)
+            except Exception as e:  # noqa: BLE001 - the sweep goes on
+                print(f"could not delete {kind} {item.get('name')}: {e}")
+    return left
+
+
+@pytest.mark.deploy
+def test_a_hetzner_node_replaces_the_host_key_its_user_data_holds(hetzner, tmp_path):
+    """A billed run (a cx23 for minutes): the key cloud-init installed, which
+    the metadata service hands any local process, is replaced over the first
+    checked session, and the file keeps the new one."""
+    name = f"dbatest-h{secrets.token_hex(2)}"
+    document = doc_lib.new_document(name, "11.8", "async", 1)
+    document["design"]["ssh_keys"] = {"me": _public_key()}
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"] = {"lab": {"vendor": "hetzner", "project": "default", "location": "fsn1",
+                                   "network": "10.20.0.0/24", "ssh_sources": [_own_address()],
+                                   "groups": {"db": {"size": "cx23"}}}}
+    path = str(tmp_path / f"{name}.topology.json")
+    doc_lib.save(path, doc_lib.with_deployment_ids(document))
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    node = f"{name}-lab-db-1"
+    replace = f"Replace the host key {node} got in its user data"
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        record = files.list_records()[0]
+        stages = {s["name"]: s["status"] for s in files.list_history(record["deployment_id"])[0]["stages"]}
+        assert stages.get(replace) == "succeeded", stages
+        kept = doc_lib.load(path)["deployments"]["lab"]["host_keys"][node]
+        [vm] = hetzner.list_objects("vms", {"dba_topology": name})
+        address = hetzner.addresses("vms", hetzner.current_status("vms", vm))["public"].split("/")[0]
+        options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
+        # the metadata service answers a process that is not root
+        user_data = subprocess.run(
+            ["ssh", *options, f"dba@{address}", "sudo", "-n", "-u", "nobody", "curl", "-s", "-m", "10",
+             "http://169.254.169.254/hetzner/v1/userdata"],
+            check=True, timeout=60, capture_output=True, text=True).stdout
+        assert "ed25519_public" in user_data, "a process that is not root reads the made key"
+        assert kept.split()[1] not in user_data, "the key it reads no longer opens the node"
+        served = subprocess.run(["ssh-keyscan", "-t", "ed25519", address], capture_output=True, text=True,
+                                timeout=30).stdout
+        assert kept.split()[1] in served, "the node serves the key the file keeps"
+
+        again = _deploy(path, files)
+        assert again["state"] == "ok"
+        stages = {s["name"]: s["status"] for s in files.list_history(record["deployment_id"])[0]["stages"]}
+        assert stages.get(replace) in (None, "skipped"), stages
+        assert doc_lib.load(path)["deployments"]["lab"]["host_keys"][node] == kept
+        _delete(path, files, name)
+        assert files.list_records() == []
+    finally:
+        left = _sweep_hetzner(hetzner, name)
+        print(f"swept: {left}")
