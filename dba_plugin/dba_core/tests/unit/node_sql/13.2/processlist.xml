@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+
+<resultset statement="SHOW PROCESSLIST
+" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="Id">18</field>
+	<field name="User">repl</field>
+	<field name="Host">localhost:37248</field>
+	<field name="db" xsi:nil="true" />
+	<field name="Command">Binlog Dump</field>
+	<field name="Time">3</field>
+	<field name="State">Master has sent all binlog to slave; waiting for more updates</field>
+	<field name="Info" xsi:nil="true" />
+	<field name="Progress">0.000</field>
+  </row>
+
+  <row>
+	<field name="Id">19</field>
+	<field name="User">root</field>
+	<field name="Host">localhost</field>
+	<field name="db" xsi:nil="true" />
+	<field name="Command">Query</field>
+	<field name="Time">0</field>
+	<field name="State">starting</field>
+	<field name="Info">SHOW PROCESSLIST</field>
+	<field name="Progress">0.000</field>
+  </row>
+</resultset>

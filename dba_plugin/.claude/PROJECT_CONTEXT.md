@@ -21,7 +21,7 @@ both the GUI and agents (see the context file below).
 | File | Covers |
 |---|---|
 | [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys, organizations and endpoints, the plugin group, the vendor tasks, Proxmox VE and MariaDB Cloud specifics; what is built and verified live, and how the tests run |
-| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's); what is built and what comes next |
+| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's), the engine's part ported from mariadb-operator (`lib/cluster/`) and its SQL on a node (`lib/cluster/node_sql.py`); what is built and what comes next |
 
 ## Files that matter
 

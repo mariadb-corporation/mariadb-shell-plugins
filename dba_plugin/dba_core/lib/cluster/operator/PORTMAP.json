@@ -1,0 +1,249 @@
+{
+  "about": "Which file of dba_core (key) is translated from which upstream Go files and functions; every function listed carries the marker `# operator: <Go file> <function>` above its translation. `not_ported` names what of a mapped file is left out, and why. `watch` are the upstream folders tools/operator_port/check.py reports new and removed files of.",
+  "not_ported": {
+    "pkg/controller/galera/recovery_status.go": {
+      "functions": [
+        "getPodNames"
+      ],
+      "why": "The caller passes the set's database nodes in index order."
+    },
+    "pkg/controller/replication/config.go": {
+      "functions": [
+        "formatAccountName",
+        "createTpl"
+      ],
+      "why": "formatAccountName serves the replication account's SQL (node_sql.py); the template is an f-string."
+    },
+    "pkg/controller/replication/failover.go": {
+      "functions": [
+        "NewFailoverHandler"
+      ],
+      "why": "The Kubernetes client and the SQL connections: the engine reads the replicas through node access and hands the readings in."
+    },
+    "pkg/galera/config/config.go": {
+      "functions": [
+        "NewConfigFile",
+        "ConfigFile.gtidDomainID",
+        "createTpl"
+      ],
+      "why": "The Kubernetes MariaDB object and multi-cluster replication between Galera clusters (its gtid_domain_id per pod and the Multi-cluster block of the file), which version 1 of the topology file does not have; BootstrapFile is galera_state.BOOTSTRAP_CONFIG."
+    },
+    "pkg/galera/config/kv_option.go": {
+      "functions": [
+        "newKvOption"
+      ],
+      "why": "A tuple does it."
+    },
+    "pkg/galera/config/provider_options.go": {
+      "functions": [
+        "newProviderOptions",
+        "providerOptions.update"
+      ],
+      "why": "A dict does it."
+    },
+    "pkg/galera/recovery/recovery.go": {
+      "functions": [
+        "GaleraState.GetUUID",
+        "GaleraState.GetSeqno",
+        "Bootstrap.GetUUID",
+        "Bootstrap.GetSeqno",
+        "createTpl"
+      ],
+      "why": "Go interface getters and a template helper; the dataclasses' fields and an f-string do it."
+    },
+    "pkg/replication/gtid.go": {
+      "functions": [
+        "Gtid.MarshalText",
+        "Gtid.UnmarshalText",
+        "Gtid.MarshalJSON",
+        "Gtid.UnmarshalJSON",
+        "Gtid.Equal"
+      ],
+      "why": "Kubernetes status serialisation; str() and parse() do it, and the dataclass compares itself."
+    }
+  },
+  "ports": {
+    "lib/cluster/async_failover.py": {
+      "pkg/controller/replication/failover.go": [
+        "FailoverHandler.findCandidates",
+        "FailoverHandler.furthestAdvancedCandidate",
+        "FailoverHandler.FurthestAdvancedReplica",
+        "getCandidateNames"
+      ],
+      "pkg/controller/replication/relay_log.go": [
+        "HasRelayLogEvents"
+      ]
+    },
+    "lib/cluster/galera_config.py": {
+      "pkg/galera/config/config.go": [
+        "wrapIPAddress",
+        "thisHostIP",
+        "getSSTReceiveAddress",
+        "getGmcastListenAddress",
+        "getISTReceiveAddress",
+        "ConfigFile.getProviderOptions",
+        "ConfigFile.clusterAddress",
+        "ConfigFile.Marshal",
+        "getUpdatedConfigLine",
+        "UpdateConfig"
+      ],
+      "pkg/galera/config/kv_option.go": [
+        "kvOption.marshal",
+        "kvOption.unmarshal"
+      ],
+      "pkg/galera/config/provider_options.go": [
+        "providerOptions.marshal",
+        "providerOptions.unmarshal"
+      ]
+    },
+    "lib/cluster/galera_recovery_state.py": {
+      "pkg/controller/galera/recovery_status.go": [
+        "bootstrapSource.String",
+        "validSeqno",
+        "shouldSkipRecoverer",
+        "newRecoveryStatus",
+        "recoveryStatus.galeraRecoveryStatus",
+        "recoveryStatus.setState",
+        "recoveryStatus.state",
+        "recoveryStatus.setRecovered",
+        "recoveryStatus.recovered",
+        "recoveryStatus.resetBootstrap",
+        "recoveryStatus.setBootstrapping",
+        "recoveryStatus.isBootstrapping",
+        "recoveryStatus.bootstrapTimeout",
+        "recoveryStatus.setPodsRestarted",
+        "recoveryStatus.podsRestarted",
+        "recoveryStatus.isComplete",
+        "recoveryStatus.bootstrapSource"
+      ]
+    },
+    "lib/cluster/galera_state.py": {
+      "pkg/galera/recovery/recovery.go": [
+        "GaleraState.Compare",
+        "Bootstrap.Compare",
+        "GaleraState.Marshal",
+        "GaleraState.Unmarshal",
+        "parseBool",
+        "Bootstrap.Validate",
+        "parseSeqno",
+        "Bootstrap.Unmarshal"
+      ]
+    },
+    "lib/cluster/gtid.py": {
+      "pkg/replication/gtid.go": [
+        "Gtid.String",
+        "Gtid.LessThan",
+        "Gtid.GreaterThan",
+        "Gtid.Diff",
+        "ParseGtid",
+        "ParseGtidWithDomainId",
+        "ParseRawGtidInMetaFile",
+        "ParseAllGtids",
+        "FilterByDomain",
+        "GtidsToString",
+        "MergeByDomain"
+      ]
+    },
+    "lib/cluster/node_sql.py": {
+      "pkg/sql/sql.go": [
+        "parseBool",
+        "SystemVariable",
+        "SetSystemVariable",
+        "GetReadOnly",
+        "IsSemiSyncMasterEnabled",
+        "SemiSyncMasterClients",
+        "SetGtidSlavePos",
+        "ResetGtidSlavePos",
+        "ResetMaster",
+        "WaitForReplicaGtid",
+        "parseThreadRunning",
+        "ReplicaStatus",
+        "HasConnectedReplicas",
+        "StartSlave",
+        "StopSlave",
+        "StopAllSlaves",
+        "ResetSlave",
+        "CreateUser",
+        "AlterUser",
+        "escapeWildcard",
+        "Grant",
+        "UserExists",
+        "DropUser",
+        "ChangeWsrepSSTAuth"
+      ],
+      "pkg/sql/error.go": [
+        "SQLConnectionNotExists",
+        "IgnoreNonExistingGrant"
+      ],
+      "pkg/controller/replication/user_sql.go": [
+        "reconcileReplUserSql"
+      ]
+    },
+    "lib/cluster/replication_config.py": {
+      "pkg/controller/replication/config.go": [
+        "serverId",
+        "onOff",
+        "NewReplicationConfig",
+        "gtidDomainID",
+        "serverIDStartIndex"
+      ],
+      "pkg/statefulset/statefulset.go": [
+        "PodIndex"
+      ]
+    },
+    "tests/unit/test_cluster_galera_config.py": {
+      "pkg/galera/config/config_test.go": [
+        "TestGaleraConfigMarshal",
+        "TestGaleraConfigUpdate"
+      ],
+      "pkg/galera/config/kv_option_test.go": [
+        "TestKvOptionMarshal",
+        "TestKvOptionUnmarshal"
+      ],
+      "pkg/galera/config/provider_options_test.go": [
+        "TestProviderOptsMarshal",
+        "TestProviderOptsUnmarshal"
+      ]
+    },
+    "tests/unit/test_cluster_galera_recovery_state.py": {
+      "pkg/controller/galera/recovery_status_test.go": [
+        "TestRecoveryStatusGetSet",
+        "TestRecoveryStatusIsComplete",
+        "TestRecoveryStatusBootstrapSource",
+        "TestRecoveryStatusPodsRestarted"
+      ]
+    },
+    "tests/unit/test_cluster_galera_state.py": {
+      "pkg/galera/recovery/recovery_test.go": [
+        "TestGaleraStateMarshal",
+        "TestGaleraStateUnmarshal",
+        "TestBootstrapValidate",
+        "TestBootstrapUnmarshal"
+      ]
+    },
+    "tests/unit/test_cluster_gtid.py": {
+      "pkg/replication/gtid_test.go": [
+        "TestParseGtid",
+        "TestParseRawGtidInMetaFile",
+        "TestMergeByDomain"
+      ]
+    },
+    "tests/unit/test_cluster_replication_config.py": {
+      "pkg/controller/replication/config_test.go": [
+        "TestNewReplicationConfig",
+        "TestGtidDomainID",
+        "TestServerIDStartIndex",
+        "TestServerID"
+      ]
+    }
+  },
+  "watch": [
+    "pkg/controller/galera",
+    "pkg/controller/replication",
+    "pkg/galera/config",
+    "pkg/galera/recovery",
+    "pkg/replication",
+    "pkg/sql",
+    "pkg/statefulset"
+  ]
+}

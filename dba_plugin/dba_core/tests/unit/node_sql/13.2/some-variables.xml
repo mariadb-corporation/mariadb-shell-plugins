@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+
+<resultset statement="SHOW GLOBAL VARIABLES WHERE Variable_name IN ('read_only','GTID_CURRENT_POS','gtid_domain_id','server_id','nope')
+" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="Variable_name">gtid_current_pos</field>
+	<field name="Value"></field>
+  </row>
+
+  <row>
+	<field name="Variable_name">gtid_domain_id</field>
+	<field name="Value">0</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">read_only</field>
+	<field name="Value">OFF</field>
+  </row>
+
+  <row>
+	<field name="Variable_name">server_id</field>
+	<field name="Value">1</field>
+  </row>
+</resultset>

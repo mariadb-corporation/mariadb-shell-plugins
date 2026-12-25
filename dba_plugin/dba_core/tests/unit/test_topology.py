@@ -339,6 +339,12 @@ def test_engine_options_are_refused_with_server_prefixes(option):
     assert cat.is_engine_option(option)
 
 
+@pytest.mark.parametrize("option", ["default-storage-engine", "innodb_autoinc_lock_mode", "log-basename",
+                                    "sync_binlog"])
+def test_options_the_cluster_configs_write_belong_to_the_engine(option):
+    assert cat.is_engine_option(option)
+
+
 @pytest.mark.parametrize("option", ["skip-name-resolve", "loose-innodb-buffer-pool-size"])
 def test_prefixed_options_the_engine_leaves_alone(option):
     assert not cat.is_engine_option(option)

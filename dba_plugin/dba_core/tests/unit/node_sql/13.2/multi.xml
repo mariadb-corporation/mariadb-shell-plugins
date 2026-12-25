@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+
+<resultset statement="SELECT 1 AS one, NULL AS nothing, '' AS empty, 'a&lt;b&gt;&amp;&quot;''c' AS special, 'line1
+line2' AS nl, _utf8mb4'\u00e9' AS u" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="one">1</field>
+	<field name="nothing" xsi:nil="true" />
+	<field name="empty"></field>
+	<field name="special">a&lt;b&gt;&amp;&quot;'c</field>
+	<field name="nl">line1
+line2</field>
+	<field name="u">u00e9</field>
+  </row>
+</resultset>
+<?xml version="1.0"?>
+
+<resultset statement="SELECT 2 AS two" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="two">2</field>
+  </row>
+</resultset>
+<?xml version="1.0"?>
+
+<resultset statement="SELECT @x AS x
+" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="x">1</field>
+  </row>
+</resultset>

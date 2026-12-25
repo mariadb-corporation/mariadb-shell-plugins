@@ -208,9 +208,11 @@ VENDORS = {
 # data), which sets.<set>.options must leave alone. Spelled with
 # underscores; a dash in a given option counts as one.
 ENGINE_OPTIONS = frozenset({
-    "bind_address", "binlog_format", "datadir", "gtid_domain_id",
-    "gtid_strict_mode", "log_bin", "log_replica_updates", "log_slave_updates",
+    "bind_address", "binlog_format", "datadir", "default_storage_engine",
+    "gtid_domain_id", "gtid_strict_mode", "innodb_autoinc_lock_mode",
+    "log_basename", "log_bin", "log_replica_updates", "log_slave_updates",
     "port", "read_only", "require_secure_transport", "server_id", "socket",
+    "sync_binlog",
 })
 ENGINE_OPTION_PREFIXES = ("rpl_semi_sync_", "ssl_", "wsrep_")
 # The prefixes the server takes before an option's name: `loose-` before any,

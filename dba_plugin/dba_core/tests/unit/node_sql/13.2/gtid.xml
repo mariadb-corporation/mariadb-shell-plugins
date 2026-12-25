@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+
+<resultset statement="SELECT @@global.gtid_current_pos AS gtid_current_pos, @@global.gtid_binlog_pos AS gtid_binlog_pos, @@global.gtid_binlog_state AS gtid_binlog_state, @@global.gtid_slave_pos AS gtid_slave_pos, @@global.gtid_domain_id AS gtid_domain_id, @@global.gtid_strict_mode AS gtid_strict_mode, @@global.read_only AS read_only
+" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <row>
+	<field name="gtid_current_pos"></field>
+	<field name="gtid_binlog_pos"></field>
+	<field name="gtid_binlog_state"></field>
+	<field name="gtid_slave_pos"></field>
+	<field name="gtid_domain_id">0</field>
+	<field name="gtid_strict_mode">0</field>
+	<field name="read_only">OFF</field>
+  </row>
+</resultset>
