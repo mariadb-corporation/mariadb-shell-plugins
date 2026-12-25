@@ -75,7 +75,8 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
     Returns:
         list: One dict per vendor: ``name``, ``display_name``,
         ``feature_sets``, ``object_types``, ``api_key_projects``, the
-        projects an API key is stored for, ``supports_organization``,
+        projects an API key is stored for, ``api_key_required``, whether the
+        vendor needs a key at all, ``supports_organization``,
         whether an organization can be stored with a key, and
         ``needs_endpoint``, whether a key needs the API's URL stored with
         it; for such vendors also ``api_key_organizations`` /
@@ -96,6 +97,7 @@ def list_vendors(feature_set=None, context=api_keys.CONTEXT_GUI) -> list:
             "feature_sets": list(vendor_cls.feature_sets),
             "object_types": vendor_cls.object_types(),
             "api_key_projects": [key["project"] for key in own],
+            "api_key_required": vendor_cls.api_key_required,
             "supports_organization": vendor_cls.supports_organization,
             "needs_endpoint": vendor_cls.needs_endpoint,
         }
@@ -187,6 +189,8 @@ def check_api_key_options(
         raise DbaError(
             f"{vendor_cls.display_name} has no organizations: store its API key without one."
         )
+    if not vendor_cls.api_key_required:
+        raise DbaError(f"{vendor_cls.display_name} needs no API key.")
     if vendor_cls.needs_endpoint and not endpoint:
         raise DbaError(
             f"{vendor_cls.display_name} runs on your own machines: store its API key with the API's URL, "
@@ -284,6 +288,8 @@ def _credentials(vendor_cls, project, context) -> tuple:
     Raises:
         DbaError: No key is stored, or a vendor that needs an endpoint has none.
     """
+    if not vendor_cls.api_key_required:
+        return api_keys.Credentials(None)
     credentials = api_keys.read_credentials(
         vendor_cls.name,
         project,
@@ -315,15 +321,32 @@ def _credentials(vendor_cls, project, context) -> tuple:
     return credentials
 
 
-def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI):
+def _endpoint(vendor_cls, stored, given):
+    """Where the vendor's API is: the endpoint stored with the key for a
+    vendor that ``needs_endpoint``, else the one the caller names - a
+    container target's engine - or None."""
+    return stored if vendor_cls.needs_endpoint else given
+
+
+def open_vendor(vendor_name: str, project=None, context=api_keys.CONTEXT_GUI, endpoint=None):
     """A new vendor instance holding the API key of the project; the caller closes it.
+
+    Args:
+        vendor_name (str): The vendor.
+        project (str): The project whose key is used.
+        context (str): Whose keys: the GUI's or the MCP server's.
+        endpoint (dict): For a vendor whose endpoint is not stored with its
+            key, where its API is (:mod:`.endpoints`' shape, ``{"url"}``):
+            a container target's engine. Ignored for a vendor that
+            ``needs_endpoint``, which uses the stored one.
 
     Raises:
         DbaError: There is no such vendor, or no key for it.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    key, organization, endpoint = _credentials(vendor_cls, project, context)
-    return vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
+    key, organization, stored = _credentials(vendor_cls, project, context)
+    return vendor_cls(api_key=key, project=project, organization=organization,
+                      endpoint=_endpoint(vendor_cls, stored, endpoint))
 
 
 # The vendors the reading operations share, one per vendor, project, key
@@ -334,19 +357,24 @@ _shared = {}
 _shared_lock = threading.Lock()
 
 
-def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI):
-    """The open vendor for the project's current API key and organization.
+def shared_vendor(vendor_name, project=None, context=api_keys.CONTEXT_GUI, endpoint=None):
+    """The open vendor for the project's current API key, organization and
+    endpoint (``endpoint`` as in :func:`open_vendor`).
 
     A key or organization stored anew gets a vendor of its own, and the one
     it replaced is closed.
     """
     vendor_cls = vendors.get_vendor(vendor_name)
-    key, organization, endpoint = _credentials(vendor_cls, project, context)
-    wanted = (vendor_cls.name, project, context, key, organization, json.dumps(endpoint, sort_keys=True))
+    key, organization, stored = _credentials(vendor_cls, project, context)
+    endpoint = _endpoint(vendor_cls, stored, endpoint)
+    # a container target's engine is a vendor of its own beside the others; a stored endpoint
+    # replaces the one stored before, as a key does
+    where = None if vendor_cls.needs_endpoint else json.dumps(endpoint, sort_keys=True)
+    wanted = (vendor_cls.name, project, context, where, key, organization, json.dumps(endpoint, sort_keys=True))
     with _shared_lock:
         vendor = _shared.get(wanted)
         if vendor is None:
-            for stale in [k for k in _shared if k[:3] == wanted[:3]]:
+            for stale in [k for k in _shared if k[:4] == wanted[:4]]:
                 _shared.pop(stale).close()
             vendor = vendor_cls(api_key=key, project=project, organization=organization, endpoint=endpoint)
             # made here, under the lock: threads sharing the vendor share one client

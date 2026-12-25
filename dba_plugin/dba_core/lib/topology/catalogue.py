@@ -169,19 +169,36 @@ _PROXMOX_GROUP_SETTINGS = {
 # settings and of its groups.<group> entries - a field with ``required`` is
 # one the target cannot be deployed without - whether its nodes need a
 # public SSH key, and whether it is ``managed``: a service the vendor runs,
-# on which the topology manager runs no actions. A cloud vendor names the
-# ``image`` its VMs are created from: Debian 13 on every vendor, the one OS
-# the engine supports (topology-manager-analysis.md, section 7).
+# on which the topology manager runs no actions. A vendor whose nodes the
+# provisioner creates names the ``image`` they are made from: Debian 13 on
+# every vendor, the one OS the engine supports (topology-manager-analysis.md,
+# sections 6.4 and 7) - on containers the base of the node image built from
+# the server package. ``target_endpoint`` says the target's ``endpoint``
+# setting is where its vendor is (the container engine), as a key's stored
+# endpoint is for a vendor that ``needs_endpoint``. A ``local``
+# vendor's deployments belong to one machine: the project file does not name
+# them (topology-manager-analysis.md, section 5).
+# What a container target publishes where it names no ``publish``: MariaDB,
+# from host port 3310 on - one port per node hosting it, in order - so that
+# it keeps clear of a server of this machine on 3306.
+DEFAULT_PUBLISH = {"mariadb": 3310}
+
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
             "endpoint": field("Endpoint", "The container engine's endpoint; found automatically without one.",
                               min_length=1, fixed_while_deployed=True),
-            "publish": field("Published ports", "Host ports to publish, by component.", sf.DICT),
+            "publish": field("Published ports", "The first host port to publish each component on, by "
+                             "component; the nodes hosting it get that port and the next ones, on this machine "
+                             "only. Without it MariaDB is published from 3310 on; `{}` publishes nothing.",
+                             sf.DICT, default=DEFAULT_PUBLISH),
         },
         "group_settings": {"count": _COUNT},
         "ssh_key": False,
         "managed": False,
+        "image": "debian:13-slim",
+        "target_endpoint": True,
+        "local": True,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "debian-13"},
@@ -242,9 +259,20 @@ def is_managed(vendor) -> bool:
 
 
 def can_provision(vendor) -> bool:
-    """Whether the provisioner creates a target's nodes at the vendor: VMs
-    from the image the catalogue names for it."""
+    """Whether the provisioner creates a target's nodes at the vendor - VMs
+    or containers - from the image the catalogue names for it."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
+
+
+def target_endpoint(vendor) -> bool:
+    """Whether a target's ``endpoint`` setting is where its vendor is."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("target_endpoint"))
+
+
+def is_local(vendor) -> bool:
+    """Whether a target's deployments belong to the machine that made them,
+    so that the project file does not name them for colleagues."""
+    return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("local"))
 
 
 def has_projects(vendor) -> bool:

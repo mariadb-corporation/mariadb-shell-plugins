@@ -60,6 +60,9 @@
         "Gtid.Equal"
       ],
       "why": "Kubernetes status serialisation; str() and parse() do it, and the dataclass compares itself."
+    },
+    "pkg/sql/sql.go": {
+      "why": "The connection code (DSN, TLS, connect), creating and dropping databases, the MaxScale configuration and FLUSH TABLES WITH READ LOCK (released when the one-shot client exits) are not the engine's SQL on a node; IsReplicationPrimaryReplica serves replication between clusters, which version 1 of the topology file does not have."
     }
   },
   "ports": {
@@ -145,20 +148,45 @@
       ]
     },
     "lib/cluster/node_sql.py": {
+      "pkg/controller/replication/user_sql.go": [
+        "reconcileReplUserSql"
+      ],
+      "pkg/sql/error.go": [
+        "SQLConnectionNotExists",
+        "SQLNonexistingGrant",
+        "SQLUnknownSystemVariable",
+        "IgnoreNonExistingGrant"
+      ],
       "pkg/sql/sql.go": [
         "parseBool",
         "SystemVariable",
         "SetSystemVariable",
         "GetReadOnly",
+        "EnableReadOnly",
+        "DisableReadOnly",
         "IsSemiSyncMasterEnabled",
+        "EnableSemiSyncMaster",
+        "DisableSemiSyncMaster",
         "SemiSyncMasterClients",
+        "GtidCurrentPos",
+        "GtidBinlogPos",
+        "GtidBinlogState",
+        "GtidDomainId",
+        "GtidStrictMode",
         "SetGtidSlavePos",
         "ResetGtidSlavePos",
+        "EnableGtidStrictMode",
+        "DisableGtidStrictMode",
         "ResetMaster",
+        "ResetBinlogState",
+        "SetBinlogState",
         "WaitForReplicaGtid",
         "parseThreadRunning",
         "ReplicaStatus",
+        "IsReplicationReplica",
         "HasConnectedReplicas",
+        "ChangeMaster",
+        "buildChangeMasterQuery",
         "StartSlave",
         "StopSlave",
         "StopAllSlaves",
@@ -169,14 +197,12 @@
         "Grant",
         "UserExists",
         "DropUser",
-        "ChangeWsrepSSTAuth"
-      ],
-      "pkg/sql/error.go": [
-        "SQLConnectionNotExists",
-        "IgnoreNonExistingGrant"
-      ],
-      "pkg/controller/replication/user_sql.go": [
-        "reconcileReplUserSql"
+        "Revoke",
+        "hasAllPrivileges",
+        "ChangeWsrepSSTAuth",
+        "GaleraClusterSize",
+        "GaleraClusterStatus",
+        "GaleraLocalState"
       ]
     },
     "lib/cluster/replication_config.py": {

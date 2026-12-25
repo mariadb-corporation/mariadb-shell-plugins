@@ -171,6 +171,7 @@ PLUGIN_TARGETS = [
         "dba_plugin/vendor_upcloud",
         "dba_plugin/vendor_proxmox",
         "dba_plugin/vendor_mariadb_cloud",
+        "dba_plugin/vendor_container",
     )
 ]
 

@@ -17,7 +17,8 @@
 (dba_plugin/docs/topology-manager-contract.md, section 9.1).
 
 :mod:`.base` holds :class:`~.base.NodeAccess`, which the engine is written
-against; :mod:`.fake` the scripted :class:`~.fake.FakeAccess` its tests use.
-``SshAccess`` (VMs, over the shell's libssh) and ``ContainerAccess`` (the
-container engine's API) come as their own modules.
+against; :mod:`.fake` the scripted :class:`~.fake.FakeAccess` its tests use;
+:mod:`.container` the :class:`~.container.ContainerAccess` of container
+nodes, over the container engine's API. ``SshAccess`` (VMs, over the
+shell's libssh) comes as its own module.
 """

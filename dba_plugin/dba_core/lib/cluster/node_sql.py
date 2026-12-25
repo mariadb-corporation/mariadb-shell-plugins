@@ -117,8 +117,10 @@ SERVER_DOWN_CODES = frozenset({CR_CONNECTION_ERROR, CR_CONN_HOST_ERROR, CR_SERVE
 # Server errors the functions here look for.
 # operator: pkg/sql/error.go SQLConnectionNotExists
 ER_MASTER_CONNECTION_NOT_EXISTS = 1617   # no replica connection of that name
-ER_NONEXISTING_GRANT = 1141              # operator: pkg/sql/error.go SQLNonexistingGrant
-ER_UNKNOWN_SYSTEM_VARIABLE = 1193        # operator: pkg/sql/error.go SQLUnknownSystemVariable
+# operator: pkg/sql/error.go SQLNonexistingGrant
+ER_NONEXISTING_GRANT = 1141
+# operator: pkg/sql/error.go SQLUnknownSystemVariable
+ER_UNKNOWN_SYSTEM_VARIABLE = 1193
 ER_UNKNOWN_TABLE = 1109                  # an information_schema table of a plugin not loaded
 ER_UNKNOWN_COM_ERROR = 1047              # a Galera node not in the primary component refuses tables
 
@@ -545,7 +547,8 @@ def read_only(access, **kwargs) -> Optional[bool]:
     return as_bool(system_variable(access, "read_only", **kwargs))
 
 
-# operator: pkg/sql/sql.go EnableReadOnly DisableReadOnly
+# operator: pkg/sql/sql.go EnableReadOnly
+# operator: pkg/sql/sql.go DisableReadOnly
 def set_read_only(access, enabled: bool, **kwargs) -> None:
     """Turns ``read_only`` on or off.
 
@@ -570,7 +573,8 @@ def semi_sync_master_enabled(access, **kwargs) -> Optional[bool]:
     return as_bool(system_variable(access, "rpl_semi_sync_master_enabled", **kwargs))
 
 
-# operator: pkg/sql/sql.go EnableSemiSyncMaster DisableSemiSyncMaster
+# operator: pkg/sql/sql.go EnableSemiSyncMaster
+# operator: pkg/sql/sql.go DisableSemiSyncMaster
 def set_semi_sync_master(access, enabled: bool, **kwargs) -> None:
     """Turns the primary side of semi-synchronous replication on or off.
     Off also releases the sessions waiting for an acknowledgement.
@@ -621,7 +625,11 @@ def _gtid_positions(row: dict) -> dict:
             "domain_id": as_int(row.get("gtid_domain_id")), "strict_mode": as_bool(row.get("gtid_strict_mode"))}
 
 
-# operator: pkg/sql/sql.go GtidCurrentPos GtidBinlogPos GtidBinlogState GtidDomainId GtidStrictMode
+# operator: pkg/sql/sql.go GtidCurrentPos
+# operator: pkg/sql/sql.go GtidBinlogPos
+# operator: pkg/sql/sql.go GtidBinlogState
+# operator: pkg/sql/sql.go GtidDomainId
+# operator: pkg/sql/sql.go GtidStrictMode
 def gtid_positions(access, **kwargs) -> dict:
     """The server's GTID positions and settings, in one call.
 
@@ -664,7 +672,8 @@ def reset_gtid_slave_pos(access, **kwargs) -> None:
     execute(access, "SET GLOBAL gtid_slave_pos = ''", **kwargs)
 
 
-# operator: pkg/sql/sql.go EnableGtidStrictMode DisableGtidStrictMode
+# operator: pkg/sql/sql.go EnableGtidStrictMode
+# operator: pkg/sql/sql.go DisableGtidStrictMode
 def set_gtid_strict_mode(access, enabled: bool, **kwargs) -> None:
     """Turns ``gtid_strict_mode`` on or off.
 
@@ -689,7 +698,8 @@ def reset_master(access, **kwargs) -> None:
     execute(access, "RESET MASTER", **kwargs)
 
 
-# operator: pkg/sql/sql.go ResetBinlogState SetBinlogState
+# operator: pkg/sql/sql.go ResetBinlogState
+# operator: pkg/sql/sql.go SetBinlogState
 def reset_binlog_state(access, binlog_state: str, **kwargs) -> None:
     """Resets the binary log and sets its GTID state, in one call: the state
     can only be set on an empty binary log (error 1956).
@@ -795,7 +805,7 @@ class ReplicaStatus:
         return bool(self.io_running and self.sql_running)
 
 
-# operator: pkg/sql/sql.go ReplicaStatus
+# The row mapping of the operator's ReplicaStatus, marked at replica_status.
 def replica_status_of(row: dict, gtid_current_pos: Optional[str] = None) -> ReplicaStatus:
     """A :class:`ReplicaStatus` from one row of ``SHOW REPLICA STATUS`` or
     ``SHOW ALL REPLICAS STATUS``.
@@ -827,7 +837,8 @@ def replica_status_of(row: dict, gtid_current_pos: Optional[str] = None) -> Repl
         fields=dict(row))
 
 
-# operator: pkg/sql/sql.go ReplicaStatus IsReplicationReplica
+# operator: pkg/sql/sql.go ReplicaStatus
+# operator: pkg/sql/sql.go IsReplicationReplica
 def replica_status(access, connection: str = "", **kwargs) -> Optional[ReplicaStatus]:
     """A replica connection's state, and the server's ``gtid_current_pos``, in one call.
 
@@ -877,7 +888,8 @@ def has_connected_replicas(access, **kwargs) -> bool:
 _USE_GTID = ("current_pos", "slave_pos", "no")
 
 
-# operator: pkg/sql/sql.go ChangeMaster buildChangeMasterQuery
+# operator: pkg/sql/sql.go ChangeMaster
+# operator: pkg/sql/sql.go buildChangeMasterQuery
 def change_master_statement(host: str, user: str, password: str, *, port: int = 3306, connection: str = "",
                             use_gtid: str = "current_pos", retry_seconds: Optional[int] = None,
                             demote: bool = False, ssl: Optional[dict] = None) -> str:
@@ -1190,7 +1202,8 @@ def grant(access, privileges, user: str, host: str = "%", *, database: str = "*"
                                     grant_option=grant_option), **kwargs)
 
 
-# operator: pkg/sql/sql.go Revoke hasAllPrivileges
+# operator: pkg/sql/sql.go Revoke
+# operator: pkg/sql/sql.go hasAllPrivileges
 # operator: pkg/sql/error.go IgnoreNonExistingGrant
 def revoke(access, privileges, user: str, host: str = "%", *, database: str = "*", table: str = "*",
            grant_option: bool = False, **kwargs) -> None:
@@ -1379,7 +1392,9 @@ def wsrep_status_of(variables: dict, wsrep_on=None, membership=None, info=None) 
                        variables=dict(variables))
 
 
-# operator: pkg/sql/sql.go GaleraClusterSize GaleraClusterStatus GaleraLocalState
+# operator: pkg/sql/sql.go GaleraClusterSize
+# operator: pkg/sql/sql.go GaleraClusterStatus
+# operator: pkg/sql/sql.go GaleraLocalState
 def wsrep_status(access, *, info: bool = True, **kwargs) -> WsrepStatus:
     """A Galera node's state, with ``wsrep_info``'s tables where the plugin
     is loaded, in one call.

@@ -33,8 +33,11 @@ MANAGED_SERVICE = "ManagedService"
 # Infrastructure to run MariaDB Server or a Galera Cluster on: VMs, their
 # disks, networks and what goes with them.
 CORE_COMPUTE = "CoreCompute"
+# Containers on the user's own container engine - Docker, Podman - with
+# their volumes and networks: a topology's nodes on one machine.
+CONTAINERS_SET = "Containers"
 
-FEATURE_SETS = (MANAGED_SERVICE, CORE_COMPUTE)
+FEATURE_SETS = (MANAGED_SERVICE, CORE_COMPUTE, CONTAINERS_SET)
 
 # --- Object types ----------------------------------------------------------
 
@@ -48,6 +51,7 @@ DNS = "dns"
 OBJECT_STORAGE = "object_storage"
 SSH_KEYS = "ssh_keys"
 PLACEMENT_GROUPS = "placement_groups"
+CONTAINERS = "containers"
 
 # Each type with what it is and the feature set it belongs to, in the order
 # they are reported.
@@ -92,6 +96,10 @@ OBJECT_TYPES = {
         "description": "Groups whose VMs the vendor runs on different hosts, so that one host "
         "failing stops one of them only.",
         "feature_set": CORE_COMPUTE,
+    },
+    CONTAINERS: {
+        "description": "Containers on a container engine to run MariaDB Server or Galera Cluster nodes in.",
+        "feature_set": CONTAINERS_SET,
     },
 }
 

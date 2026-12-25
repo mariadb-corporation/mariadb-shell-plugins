@@ -1,0 +1,267 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""Tests for the topology tools on a container target: the plan, deploy,
+the status and resources and delete, through the container vendor and its
+provisioner, against the engine of :mod:`..fake_docker`."""
+
+# cSpell:ignore mysqlsh MariaDB
+
+import pytest
+from mysqlsh import task_manager
+
+from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib.container import provider as container_provider
+from dba_plugin.dba_core.lib.container.provider import ContainerProvider
+from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
+from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended as ended
+from dba_plugin.vendor_container.vendor import ContainerEngine
+
+NODES = ["shop-local-db-1", "shop-local-db-2", "shop-local-db-3"]
+
+
+@pytest.fixture
+def engine(docker, packages, monkeypatch):
+    """The fake engine, which every container vendor the tools open talks to."""
+    monkeypatch.setattr(operations, "POLL_INTERVAL", 0)
+    operations.close_vendors()
+    task_manager.clear()
+    yield docker
+    for task in task_manager.list_tasks():
+        task.cancel()
+    task_manager.clear()
+    operations.close_vendors()
+
+
+@pytest.fixture
+def files(tmp_path):
+    return store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A Galera topology of three database nodes on the local engine, its
+    MariaDB published from port 13306 on."""
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    path = str(folder / "shop.topology.json")
+    document = doc_lib.new_document("shop", "11.8")
+    document["targets"]["local"]["publish"] = {"mariadb": 13306}
+    doc_lib.save(path, document)
+    return path
+
+
+def deploy(project, files, **kwargs) -> dict:
+    snapshot = ended(deployments.change_deployment("deploy", project, "local", store=files, **kwargs))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    return snapshot["result"]
+
+
+def the_record(files) -> dict:
+    [record] = files.list_records()
+    return record
+
+
+def node_containers(docker) -> dict:
+    return {c["Name"].lstrip("/"): c for c in docker.containers.values()}
+
+
+# --- The plan ------------------------------------------------------------------------
+
+
+def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine, project, files):
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["blocked"] == [] and plan["deployment_id"] is None
+    assert plan["action_class"] == "change", "nothing on the user's engine is billed"
+    assert all("price_hint" not in c for c in plan["changes"])
+    assert [(c["what"], c["name"]) for c in plan["changes"]] == [
+        ("image", plan["changes"][0]["name"]), ("network", "shop-local"),
+        ("volume", "shop-local-db-1-data"), ("container", "shop-local-db-1"),
+        ("volume", "shop-local-db-2-data"), ("container", "shop-local-db-2"),
+        ("volume", "shop-local-db-3-data"), ("container", "shop-local-db-3")]
+    assert plan["changes"][0]["name"].startswith("mariadb-dba-node:11.8.10-")
+    assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
+
+
+def test_what_the_engine_cannot_host_blocks_the_plan(engine, project, files):
+    engine.memory = 1024 ** 3
+    engine.add_container("someone-elses", ports={3306: 13307})
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    [memory, port] = [b["message"] for b in plan["blocked"]]
+    assert "memory" in memory and "13307" in port and "someone-elses" in port
+    with pytest.raises(DbaError, match="`shop/local` cannot be deployed: "):
+        deployments.change_deployment("deploy", project, "local", store=files)
+    assert files.list_records() == [] and engine.builds == []
+
+
+def test_mariadb_is_published_from_3310_without_a_publish_setting(project):
+    document = doc_lib.load(project)
+    del document["targets"]["local"]["publish"]
+    nodes = [(f"shop-local-db-{i}", ["mariadb"]) for i in (1, 2, 3)] + [("shop-local-web-1", ["nginx"])]
+    ports, _, _ = container_provider._host_ports(document, "local", nodes)
+    assert ports == {"shop-local-db-1": {"3306": 3310}, "shop-local-db-2": {"3306": 3311},
+                     "shop-local-db-3": {"3306": 3312}}
+    document["targets"]["local"]["publish"] = {}
+    assert container_provider._host_ports(document, "local", nodes)[0] == {}
+
+
+def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project, files):
+    document = doc_lib.load(project)
+    document["design"]["groups"]["proxy"] = {"components": ["rest_daemon"], "count": 1}
+    document["targets"]["local"]["publish"]["rest_daemon"] = 18443
+    doc_lib.save(project, document)
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["blocked"] == [], plan["blocked"]
+    assert {"what": "publish", "name": "rest_daemon",
+            "message": "`rest_daemon` is not published: its port comes with the component."} in plan["not_applied"]
+
+
+# --- Deploy ----------------------------------------------------------------------------
+
+
+def test_deploy_runs_the_node_containers_and_records_the_deployment(engine, project, files, packages):
+    result = deploy(project, files)
+    assert [n["name"] for n in result["nodes"]] == NODES
+    assert "has 3 nodes at Container engine" in result["summary"]
+    assert packages == [("11.8.10", "linux-arm64")] and len(engine.builds) == 1
+
+    record = the_record(files)
+    deployment_id = record["deployment_id"]
+    assert record["vendor"] == "container" and record["design_revision"]
+    assert "local" not in doc_lib.load(project)["deployments"], "a container deployment is this machine's own"
+    assert files.get_lock(deployment_id) is None
+
+    containers = node_containers(engine)
+    assert sorted(containers) == NODES
+    first = containers["shop-local-db-1"]
+    assert first["State"]["Status"] == "running"
+    assert first["Config"]["Labels"]["dba_deployment"] == deployment_id
+    assert first["Config"]["Labels"]["dba_managed"] == "true"
+    assert first["HostConfig"]["PortBindings"] == {"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13306"}]}
+    assert node_containers(engine)["shop-local-db-3"]["HostConfig"]["PortBindings"] == {
+        "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "13308"}]}
+    assert sorted(v["Name"] for v in engine.volumes.values()) == [f"{n}-data" for n in NODES]
+    assert [n["Name"] for n in engine.networks.values()] == ["shop-local"]
+
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["changes"] == [] and plan["in_sync"] is True
+
+
+def test_the_status_and_resources_of_a_container_deployment(engine, project, files):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    status = deployments.get_deployment(deployment_id=deployment_id, store=files)
+    assert status["name"] == "shop/local" and status["vendor"] == "container"
+    assert [(n["name"], n["state"]) for n in status["nodes"]] == [(n, "ready") for n in NODES]
+    assert all(n["private_address"] for n in status["nodes"])
+    resources = deployments.get_deployment(project, "local", detail="resources", store=files)["resources"]
+    assert sorted(resources) == ["containers", "networking", "volumes"]
+    history = deployments.get_deployment(project, "local", detail="history", store=files)
+    assert [(r["action"], r["status"]) for r in history["records"]] == [("deploy", "succeeded")]
+
+
+def test_an_agent_may_deploy_containers(engine, project, files):
+    deploy(project, files, caller=AN_AGENT)
+    assert the_record(files)["design_revision"]
+
+
+def _count(project, count) -> None:
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = count
+    doc_lib.save(project, document)
+
+
+def test_scaling_down_keeps_the_data_volume(engine, project, files):
+    _count(project, 4)
+    deploy(project, files)
+    _count(project, 3)
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert [(c["op"], c["what"], c["name"]) for c in plan["changes"]] == [
+        ("delete", "container", "shop-local-db-4")]
+    assert any(n["what"] == "volume" and n["name"] == "shop-local-db-4-data" for n in plan["not_applied"])
+    deploy(project, files)
+    assert sorted(node_containers(engine)) == NODES
+    assert len(engine.volumes) == 4
+
+
+def test_a_changed_port_creates_the_node_container_again(engine, project, files):
+    deploy(project, files)
+    document = doc_lib.load(project)
+    document["targets"]["local"]["publish"]["mariadb"] = 23306
+    doc_lib.save(project, document)
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert [(c["op"], c["name"]) for c in plan["changes"]] == [("replace", n) for n in NODES]
+    deploy(project, files)
+    assert node_containers(engine)["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
+        "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "23307"}]}
+
+
+def test_the_endpoint_of_the_target_opens_the_vendor_and_is_remembered(engine, project, files, monkeypatch):
+    opened = []
+    real = operations.open_vendor
+
+    def open_vendor(name, project=None, context=None, endpoint=None):
+        opened.append(endpoint)
+        return real(name, project, context, endpoint=endpoint)
+
+    monkeypatch.setattr(operations, "open_vendor", open_vendor)
+    document = doc_lib.load(project)
+    document["targets"]["local"]["endpoint"] = "unix:///fake/docker.sock"
+    doc_lib.save(project, document)
+    deploy(project, files)
+    assert opened == [{"url": "unix:///fake/docker.sock"}]
+    assert the_record(files)["endpoint"] == {"url": "unix:///fake/docker.sock"}
+
+
+def test_node_access_to_a_container_node(engine, project, files):
+    deploy(project, files)
+    vendor = ContainerEngine()
+    try:
+        provider = ContainerProvider(vendor, the_record(files)["deployment_id"])
+        node = provider.nodes()[0]
+        access = provider.access(node)
+        assert access.run(["true"]).exit_code == 0
+        assert access.service("mariadb", "status") == "missing", "the engine's component comes later"
+    finally:
+        vendor.close()
+
+
+# --- Delete ----------------------------------------------------------------------------
+
+
+def test_delete_keeps_the_data_volumes_for_the_next_deploy(engine, project, files):
+    deploy(project, files)
+    deployment_id = the_record(files)["deployment_id"]
+    snapshot = ended(deployments.delete_deployment(project, "local", confirm="shop/local", store=files))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert sorted(snapshot["result"]["kept_volumes"]) == [f"{n}-data" for n in NODES]
+    assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 3
+    assert files.list_records() == []
+
+    builds = len(engine.builds)
+    deploy(project, files)
+    assert the_record(files)["deployment_id"] == deployment_id, "the kept volumes' deployment is taken again"
+    assert len(engine.builds) == builds, "the node image is there already"
+
+
+def test_delete_with_its_data(engine, project, files):
+    deploy(project, files)
+    snapshot = ended(deployments.delete_deployment(project, "local", confirm="shop/local", delete_data=True,
+                                                   confirm_delete_data="shop/local", store=files))
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert engine.containers == {} and engine.volumes == {} and engine.networks == {}
+    assert engine.images, "the node image stays for the next deployment"

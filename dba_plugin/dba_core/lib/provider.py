@@ -99,13 +99,15 @@ OP_RELABEL = "relabel"    # the labels change: the design revision, the componen
 _CHANGES_IN_PLACE = (OP_RESIZE, OP_UPDATE, OP_RELABEL)
 
 # The types a deployment is made of, in the order they are created: each
-# names those before it. They are deleted in the reverse order.
-ORDER = (types.NETWORKING, types.FIREWALLS, types.PLACEMENT_GROUPS, types.SSH_KEYS, types.VOLUMES, types.VMS)
+# names those before it. They are deleted in the reverse order. A
+# container deployment's nodes are containers (:mod:`.container.provider`).
+ORDER = (types.NETWORKING, types.FIREWALLS, types.PLACEMENT_GROUPS, types.SSH_KEYS, types.VOLUMES, types.VMS,
+         types.CONTAINERS)
 # The types that cost money while they exist.
 BILLED = frozenset({types.VMS, types.VOLUMES})
 # What a plan and its messages call one object of a type.
 WHAT = {types.NETWORKING: "network", types.FIREWALLS: "firewall", types.PLACEMENT_GROUPS: "placement_group",
-        types.SSH_KEYS: "ssh_key", types.VOLUMES: "volume", types.VMS: "vm"}
+        types.SSH_KEYS: "ssh_key", types.VOLUMES: "volume", types.VMS: "vm", types.CONTAINERS: "container"}
 
 # The user every node gets, with the design's SSH keys and sudo: the account
 # node access logs in with, whatever the vendor's own login user is.
@@ -171,10 +173,13 @@ class Change:
 @dataclass(frozen=True)
 class Plan:
     """What the provisioner would do: ``changes``, and ``not_applied``, the
-    differences it leaves alone on purpose, each ``{what, name, message}``."""
+    differences it leaves alone on purpose, each ``{what, name, message}``;
+    ``blocked``, what the provisioner found stopping a deploy, each
+    ``{what, message}`` - a container engine that cannot host the nodes."""
 
     changes: list
     not_applied: list = field(default_factory=list)
+    blocked: list = field(default_factory=list)
 
     @property
     def billed(self) -> bool:

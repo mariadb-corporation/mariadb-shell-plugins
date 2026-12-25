@@ -18,6 +18,7 @@ same for every vendor:
 | [`vendor_upcloud`](../vendor_upcloud/README.md) | `upcloud` | CoreCompute |
 | [`vendor_proxmox`](../vendor_proxmox/README.md) | `proxmox` | CoreCompute (a cluster of your own; no object types yet) |
 | [`vendor_mariadb_cloud`](../vendor_mariadb_cloud/README.md) | `mariadb_cloud` | ManagedService |
+| [`vendor_container`](../vendor_container/README.md) | `container` | Containers |
 
 The functions are also offered as MCP tools by the [MCP plugin](../../mcp_plugin/README.md)'s
 `dba` group, named with `_` for the nested names (`dba.list.vendor.objects` is
@@ -29,11 +30,13 @@ A vendor reports the **feature sets** it implements:
 
 - `ManagedService` - managed MariaDB services the vendor deploys and operates.
 - `CoreCompute` - infrastructure to run MariaDB Server or a Galera Cluster on.
+- `Containers` - containers on the user's own container engine, with their volumes and
+  networks: a topology's nodes on one machine.
 
 Objects are named with **standardized object types**, whatever the vendor calls them:
 `managed_mariadb_services`, `vms`, `volumes`, `networking`, `firewalls`,
-`load_balancers`, `dns`, `object_storage`, `ssh_keys` and `placement_groups` (groups
-whose VMs the vendor runs on different hosts).
+`load_balancers`, `dns`, `object_storage`, `ssh_keys`, `placement_groups` (groups
+whose VMs the vendor runs on different hosts) and `containers`.
 `dba.list.vendor.objectSupport()` lists them with the settings to create them with, and
 `dba.list.vendor.objectSupport(vendor)` what one vendor supports.
 

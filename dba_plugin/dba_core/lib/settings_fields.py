@@ -551,6 +551,23 @@ FIELDS = {
     },
     # A placement group needs a name only: the vendor spreads its VMs.
     types.PLACEMENT_GROUPS: {},
+    types.CONTAINERS: {
+        "image": field("Image", "The image to run, `repository:tag`; pulled where the engine lacks it.",
+                       group="image", min_length=1),
+        "command": field("Command", "The program and its arguments; the image's own without one.", LIST,
+                         group="advanced", advanced=True),
+        "network": field(
+            "Network",
+            "The network to attach it to, reached there by its name; or `container:<name>` to share that "
+            "container's network.",
+            group="networking",
+            choices_from={"objects": types.NETWORKING},
+        ),
+        "volumes": field("Volumes", "Named volumes to mount, each `<volume>:<absolute path>`.", LIST,
+                         group="storage", pattern=r"[A-Za-z0-9][A-Za-z0-9_.-]*:/.*"),
+        "ports": field("Published ports", "Host ports to publish, by the container's port: {\"3306\": 13306}.",
+                       DICT, group="networking", key_pattern=r"\d{1,5}(/(tcp|udp))?", value_pattern=r"\d{1,5}"),
+    },
 }
 
 
