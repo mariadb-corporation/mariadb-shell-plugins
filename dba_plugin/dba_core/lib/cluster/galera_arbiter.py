@@ -57,7 +57,8 @@ def _missing(set_name: str, name: str) -> dict:
         "counts on its database members' votes alone. A later server package brings it.")}
 
 
-def _shipped(access) -> bool:
+def shipped(access) -> bool:
+    """Whether the node's server package has the arbitrator."""
     return access.run(["test", "-x", GARBD]).ok
 
 
@@ -74,7 +75,7 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict) -> list
     not_applied = []
     for node in arbiters:
         access, name = nodes.access(node), node["name"]
-        if not _shipped(access):
+        if not shipped(access):
             not_applied.append(_missing(set_name, name))
             continue
         argv = commands[name]
@@ -91,7 +92,11 @@ def start(stages, arbiters: list, nodes) -> None:
     a start or a recovery of their set, whose primary component they lost."""
     for node in arbiters:
         access, name = nodes.access(node), node["name"]
-        if access.service(cat.GARBD, "status") in ("stopped", "failed"):
+        try:
+            state = access.service(cat.GARBD, "status")
+        except (NodeUnreachable, NodeTimeout):
+            continue   # the set runs without its vote; a later start or deploy starts it
+        if state in ("stopped", "failed"):
             stages.run(f"Start the arbitrator of {name}", lambda: server.start(access, cat.GARBD))
 
 
@@ -117,7 +122,7 @@ def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:
             continue
         access = nodes.access(node)
         try:
-            if not _shipped(access):
+            if not shipped(access):
                 not_applied.append(_missing(set_name, name))
                 continue
             state = access.service(cat.GARBD, "status")

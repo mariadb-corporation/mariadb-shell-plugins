@@ -707,14 +707,19 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members, _reload)
         if arbiters:
             tls_lib.ensure(stages, nodes, arbiters, galera_arbiter.restart, cat.GARBD)
-    defined = {node["name"] for node in members
-               if stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))}
-    survey = _survey(nodes, members)
-    for member in survey:
-        if member.name in defined and member.running:
+    def define(access) -> bool:
+        if not server.define(access):
+            return False
+        if access.service(cat.MARIADB, "status") == "running":
             # it goes on running the old service until its next start or restart
-            # (NodeAccess.define_service): marked for the rolling restart
-            _mark_restart(member.access, True)
+            # (NodeAccess.define_service): marked for the rolling restart right
+            # away, so that a deploy failing after the define still restarts it
+            _mark_restart(access, True)
+        return True
+
+    for node in members:
+        stages.run(f"Define the server of {node['name']}", lambda node=node: define(nodes.access(node)))
+    survey = _survey(nodes, members)
     configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
@@ -736,12 +741,13 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                        "deploy again to see the set as it is.")
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
-    _rolling_restart(stages, set_name, nodes, survey)
     everyone = [_address(n) for n in members + arbiters]
     commands = {n["name"]: galera_arbiter.command(cluster_name(set_name, n), everyone, n["name"], _address(n),
                                                   tls_lib.mode(spec)) for n in arbiters}
-    return galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands)
-
+    # the arbitrators before the rolling restart: their votes keep the majority each restart is checked against
+    not_applied = galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands)
+    _rolling_restart(stages, set_name, nodes, survey)
+    return not_applied
 
 
 def _online_options(access, content: str) -> Optional[dict]:
@@ -1178,14 +1184,15 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
         raise DbaError(f"`{set_name}` has a primary component ({', '.join(primary)}): there is nothing to recover. "
                        "Start the set, or deploy, to bring the other members in.")
     forced = next((m for m in survey if m.name == source), None)
+    configs = _configs(survey)   # before any member is stopped: one without an option file is refused first
     if method == "auto" and forced is None:
-        summary = _form_primary(stages, nodes, set_name, survey, _configs(survey), set())
+        summary = _form_primary(stages, nodes, set_name, survey, configs, set())
     else:
         survivors = _survivors(stages, set_name, survey)
         if method == "quorum" or (method == "auto" and forced in survivors):
             summary = _quorum(stages, nodes, set_name, survey, survivors, forced)
         else:
-            summary = _bootstrap(stages, nodes, set_name, survey, survivors, _configs(survey), set(),
+            summary = _bootstrap(stages, nodes, set_name, survey, survivors, configs, set(),
                                  "so that the set is bootstrapped from "
                                  + (forced.name if forced else "its most advanced member"), forced)
         if forced is not None:

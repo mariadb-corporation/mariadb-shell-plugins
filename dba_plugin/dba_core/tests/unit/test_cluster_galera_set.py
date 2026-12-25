@@ -29,7 +29,7 @@ import itertools
 
 import pytest
 
-from dba_plugin.dba_core.lib.access.base import Result
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
 from dba_plugin.dba_core.lib.cluster import commands, engine, galera_arbiter, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
@@ -1124,11 +1124,12 @@ def test_the_arbitrators_command_joins_the_members_under_the_sets_name():
                        f"socket.ssl_ca={tls.CA_FILE};socket.ssl_cert={tls.CERT_FILE};socket.ssl_key={tls.KEY_FILE}")
 
 
-def test_a_set_with_an_arbitrator_counts_it_in_the_cluster_address_and_starts_it_last():
+def test_a_set_with_an_arbitrator_counts_it_in_the_cluster_address_and_starts_it_before_the_rolling_restart():
     nodes, cluster, sims, arbiter = with_arbiter()
     outcome = deploy(nodes)
     assert all('wsrep_cluster_address="gcomm://10.89.0.2,10.89.0.3,10.89.0.9"' in sims[n].config for n in NAMES[:2])
-    assert ran(outcome)[-2:] == [f"Define the arbitrator of {ARBITER}", f"Start the arbitrator of {ARBITER}"]
+    assert ran(outcome)[-3:] == [f"Define the arbitrator of {ARBITER}", f"Start the arbitrator of {ARBITER}",
+                                 "Keep one writer in `main`"]
     assert arbiter.command[1:] == ["--address", "gcomm://10.89.0.2,10.89.0.3,10.89.0.9", "--group", "main-dp-1",
                                    "--name", ARBITER, "--options",
                                    "gmcast.listen_addr=tcp://0.0.0.0:4567;socket.ssl=false"]
@@ -1182,3 +1183,13 @@ def test_starting_or_recovering_the_set_starts_its_arbitrator_again():
         sims[name].access.service("mariadb", "stop")
     done, _ = recover(nodes)
     assert done[-1] == f"Start the arbitrator of {ARBITER}"
+
+
+def test_a_recovery_succeeds_while_the_arbitrators_node_does_not_answer():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "stop")
+    arbiter.access.stub("service", raises=NodeUnreachable(f"`{ARBITER}` does not answer"))
+    done, summary = recover(nodes)
+    assert summary.startswith("`main` was bootstrapped from ") and f"Start the arbitrator of {ARBITER}" not in done
