@@ -250,9 +250,10 @@ class NodeAccess:
 
         ``kill`` ends the service at once, without a clean shutdown
         (SIGKILL: on containers the engine's kill, which its restart policy
-        leaves alone; on VMs ``systemctl kill -s KILL``, where the unit must
-        not restart on failure), and it stays down until a ``start``: a
-        simulated failure.
+        leaves alone; on VMs ``systemctl kill -s KILL`` and at once a
+        ``systemctl stop``, which cancels the restart the unit's
+        ``Restart=on-abnormal`` schedules), and it stays down until a
+        ``start``: a simulated failure.
 
         Returns:
             For ``status`` a component state of :data:`COMPONENT_STATES`;
@@ -272,9 +273,11 @@ class NodeAccess:
         on a VM a service unit, on containers the component's container,
         joining the node's network namespace and its volumes. A service
         defined so already is left as it is; one defined otherwise is made
-        again - stopped first where it runs - and what was written into its
-        own file system then is gone (on containers), so the caller writes
-        its files after this.
+        again, and what was written into its own file system then is gone
+        (on containers), so the caller writes its files after this. One
+        that runs goes on running as it was defined until its next start or
+        restart through :meth:`service` (a VM reads its new unit then; a
+        container is made again then, its option files carried over).
 
         Args:
             component (str): The component, such as ``mariadb``.

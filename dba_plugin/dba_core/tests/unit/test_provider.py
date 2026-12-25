@@ -18,10 +18,14 @@ memory (:mod:`..fake_cloud`)."""
 
 # cSpell:ignore mysqlsh MariaDB garbd
 
+import json
+
 import pytest
 
 from dba_plugin.dba_core.lib import provider as provider_lib
-from dba_plugin.dba_core.lib.access.ssh import SshAccess
+from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable
+from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged, SshAccess
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.provider import NodeProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -214,6 +218,45 @@ def test_apply_waits_until_the_vms_created_are_ready():
     assert "Creating the vm shop-test-db-1." in task.messages
     assert "The VM shop-test-db-1 is running." in task.messages
     assert all(obj["state"] == "ready" for obj in vendor.objects["vms"].values())
+
+
+def _cloud_config(user_data: str) -> dict:
+    assert user_data.startswith("#cloud-config\n")
+    return json.loads(user_data[len("#cloud-config\n"):])
+
+
+def test_a_vm_created_gets_a_host_key_made_for_it_in_its_user_data():
+    vendor = fake_vendor()
+    made = []
+
+    def keep(node, public_key):
+        assert not any(settings["name"] == node for _, settings in vendor.created), "kept before the node gets it"
+        made.append((node, public_key))
+
+    provider = NodeProvider(vendor, DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),), made=keep))
+    plan = provider.plan(shop(), "test")
+    assert all("ssh_keys" not in _cloud_config(c.settings["user_data"]) for c in plan.changes
+               if c.object_type == "vms"), "a plan holds no host key"
+    provider.apply(plan.changes, FakeTask())
+    vms = {settings["name"]: _cloud_config(settings["user_data"]) for object_type, settings in vendor.created
+           if object_type == "vms"}
+    assert sorted(vms) == sorted(node for node, _ in made)
+    for node, public_key in made:
+        assert vms[node]["ssh_keys"]["ed25519_public"] == public_key and vms[node]["ssh_deletekeys"] is True
+        assert vms[node]["ssh_keys"]["ed25519_private"].startswith("-----BEGIN OPENSSH PRIVATE KEY-----")
+        assert vms[node]["users"][1]["ssh_authorized_keys"] == [ssh_key()]
+    assert len({key for _, key in made}) == len(made), "each node its own"
+
+    vendor.created.clear()
+    NodeProvider(vendor, DEPLOYMENT).apply(plan.changes, FakeTask())
+    assert vendor.created == [], "nothing is made for a VM that exists"
+
+
+def test_the_user_data_with_a_host_key_stays_small():
+    # Hetzner takes 32 KiB of user data; UpCloud documents no limit we rely on
+    keys = [ssh_key(comment=f"user{n}@example.com", fill=n) for n in range(10)]
+    user_data = provider_lib.with_host_key(provider_lib.cloud_config(keys), host_keys.new_pair())
+    assert len(user_data.encode()) < 4096
 
 
 def test_a_bigger_count_takes_the_lowest_free_index():
@@ -547,6 +590,76 @@ def test_node_access_is_ssh_as_the_admin_user(tmp_path, monkeypatch):
     assert access.bootstrap_user is None, "cloud-init creates the admin user"
 
 
+def test_node_access_logs_in_as_the_login_says_and_hands_back_new_host_keys():
+    kept = []
+    login = provider_lib.Login(public_keys=(ssh_key(),), jump={"host": "192.0.2.1", "port": 22, "user": "root"},
+                               host_keys={"shop-test-db-1": "SHA256:kept"},
+                               jump_host_keys={"192.0.2.1:22": "SHA256:jump"},
+                               keep=lambda node, host, key: kept.append((node, host, key)))
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, login)
+    assert "node_access" in provider.capabilities(), "the design's keys log in"
+    deployed(provider.vendor)
+    first, second = provider.nodes()[:2]
+    access = provider.access(first)
+    assert access.host_key == "SHA256:kept" and access.public_keys == [ssh_key()]
+    assert access.jump == {"host": "192.0.2.1", "port": 22, "user": "root", "host_key": "SHA256:jump"}
+    other = provider.access(second)
+    assert other.host_key is None, "accepted on first contact"
+    other._kept(None, "SHA256:new")
+    assert kept == [(second["name"], None, "SHA256:new")]
+    assert "node_access" not in NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login()).capabilities(), \
+        "without a key of the design nothing logs in"
+
+
+class _Answering:
+    """Node access that lets in or not, counting its tries."""
+
+    def __init__(self, node, refusals=0, error=None):
+        self.node, self.refusals, self.error, self.tries, self.closed = node, refusals, error, 0, False
+
+    def connect(self):
+        self.tries += 1
+        if self.tries <= self.refusals:
+            raise self.error
+        return "SHA256:node"
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_new_vm_is_waited_for_until_it_lets_node_access_in():
+    task = FakeTask()
+    access = _Answering({"name": "shop-test-db-1"}, refusals=2, error=AuthenticationFailed("no user dba yet"))
+    assert NodeProvider._wait_for_access(access, task) is False and access.tries == 3 and task.slept == 2
+    gone = _Answering({"name": "shop-test-db-1"}, refusals=1000, error=NodeUnreachable("no route"))
+    with pytest.raises(DbaError, match="did not let node access in within 300 seconds: no route"):
+        NodeProvider._wait_for_access(gone, task)
+    changed = _Answering({"name": "shop-test-db-1"}, refusals=1, error=HostKeyChanged("another key"))
+    with pytest.raises(HostKeyChanged):
+        NodeProvider._wait_for_access(changed, task)
+    assert changed.tries == 1, "a changed host key is never waited out"
+
+
+def test_the_node_lock_is_on_the_first_node_that_lets_node_access_in(monkeypatch):
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),)))
+    deployed(provider.vendor)
+    nodes = provider.nodes()
+    tried = []
+
+    def access(node, **kwargs):
+        tried.append(node["name"])
+        return _Answering(node, refusals=1 if node["name"] == "shop-test-mgmt-1" else 0,
+                          error=NodeUnreachable("down"))
+    monkeypatch.setattr(provider, "access", access)
+    lock = provider.node_lock(nodes, ["main"])
+    assert tried == ["shop-test-mgmt-1", "shop-test-db-1"], "monitoring's group first, then the set's"
+    assert lock.node_name == "shop-test-db-1"
+    for node in nodes:
+        node["state"] = "starting"
+    assert provider.node_lock(nodes, ["main"]) is None, "no ready node: the store keeps the lock"
+    assert NodeProvider(fake_vendor(), DEPLOYMENT).node_lock(nodes, ["main"]) is None, "no node access"
+
+
 def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():
     vendor = fake_vendor()
     provider = deployed(vendor)
@@ -561,3 +674,28 @@ def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():
     provider.apply(plan.changes, FakeTask())
     provider.destroy(FakeTask(), keep_volumes=False)
     assert provider.resources() == {}
+
+
+def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the_node():
+    made = []
+    login = provider_lib.Login(public_keys=(ssh_key(),), host_keys={"shop-test-db-1": "SHA256:made"},
+                               made=lambda node, key: made.append((node, key)))
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, login)
+    deployed(provider.vendor)
+    access = provider.access(provider.nodes()[0])
+    assert access.bootstrap_user is None, "cloud-init makes the admin user"
+    access._on_host_key_made("ssh-ed25519 AAAA")
+    assert made == [("shop-test-db-1", "ssh-ed25519 AAAA")], "a replaced key reaches the file through the login"
+    plain = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),)))
+    deployed(plain.vendor)
+    assert plain.access(plain.nodes()[0])._on_host_key_made is None, "outside a deploy nothing is replaced"
+
+
+def test_prepare_replaces_a_host_key_only_on_node_access_that_can():
+    class Replacing:
+        def replace_exposed_host_key(self):
+            return True
+
+    assert NodeProvider._replace_exposed_host_key(Replacing()) is True
+    assert NodeProvider._replace_exposed_host_key(_Answering({"name": "shop-test-db-1"})) is False, \
+        "node access without SSH has no host key"

@@ -29,7 +29,14 @@ to repeat - a stage finds its work done and skips it.
    ``socat``, ``iproute2`` (``ss``), ``rsync`` and ``openssl``, from Debian.
 4. :func:`ensure_service_user` - the system user ``mysql`` the server runs as.
 5. :func:`install_unit` - our own systemd unit for ``mariadbd`` (the
-   packages ship none), reading :data:`CONFIG_PATH`, which the engine writes.
+   packages ship none), reading :data:`CONFIG_PATH`, which the engine writes;
+   the unit is :func:`service_unit`'s, the same the engine's
+   :meth:`~.access.ssh.SshAccess.define_service` writes (:func:`define_service`).
+
+:func:`ensure_server` is the engine's install step: it resolves a set's
+version for the node's architecture, fetches the package on this machine
+and runs stages 1 to 4; a node that runs another server keeps it until the
+upgrade action.
 
 The layout is the engine's (:mod:`.cluster.server`): the option file
 :data:`CONFIG_PATH` is its ``/etc/my.cnf``, the socket's folder
@@ -46,11 +53,14 @@ cancelled: the copy and the OS package install are cancelled with it.
 # cSpell:ignore MariaDB mariadbd socat iproute openssl nologin useradd dpkg noninteractive
 
 import os
+import re
 from typing import Optional
 
+from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeAccess, Result
 from dba_plugin.dba_core.lib.access.ssh import WORK_DIR, unit_name
 from dba_plugin.dba_core.lib.cluster import server as engine_server
+from dba_plugin.dba_core.lib.container import images
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.server_packages import file_sha256
 
@@ -61,6 +71,8 @@ CONFIG_PATH = engine_server.CONFIG_FILE
 PACKAGE_MARKER = ".dba-package-sha256"
 STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
 SERVICE_USER = "mysql"
+# The server's programs the engine runs on a node by name, on the PATH.
+PROGRAMS = ("mariadb", "mariadb-backup", "mbstream")
 OS_PACKAGES_TIMEOUT = 1800
 
 # Unpacks a package as root: $1 the package, $2 its folder (named by version
@@ -89,10 +101,20 @@ echo unpacked
 # Points current at a server folder, in one rename: $1 the server root, $2 the
 # folder's name; and $3, the engine's server home, at current.
 _SELECT = r"""set -eu
+home=$3
 ln -sfnT -- "$2" "$1/.current.new"
 mv -fT -- "$1/.current.new" "$1/current"
 ln -sfnT -- "$1/current" "$3.new"
 mv -fT -- "$3.new" "$3"
+shift 3
+for tool in "$@"; do
+  link="/usr/local/bin/$tool"
+  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+    ln -sT -- "$home/bin/$tool" "$link"
+  elif [ -L "$link" ]; then
+    case "$(readlink -- "$link")" in "$home"/bin/*) ln -sfnT -- "$home/bin/$tool" "$link" ;; esac
+  fi
+done
 """
 
 # Installs Debian packages as root, waiting for another apt to finish.
@@ -104,28 +126,22 @@ apt-get -q -y -o DPkg::Lock::Timeout=600 install --no-install-recommends "$@"
 _SERVICE_USER = r"""set -eu
 id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --no-create-home \
   --shell /usr/sbin/nologin "$1"
+[ -d "$2" ] || install -d -o "$1" -g "$1" -m 0750 -- "$2"
+[ "$(stat -c %U -- "$2")" = "$1" ] || chown -- "$1:$1" "$2"
 """
 
 
-def mariadbd_unit(server_dir: str = CURRENT_SERVER, config_path: str = CONFIG_PATH, user: str = SERVICE_USER) -> str:
-    """The systemd unit of ``mariadbd``: the server in ``server_dir`` with its
-    one configuration file. Long start and stop timeouts, since a Galera
-    state transfer or a large buffer pool takes time, never killed on stop,
-    and never restarted by systemd: the engine repairs a member (a deploy
-    starts what is down; no automatic failover), and a node command
-    ``kill`` - a failure on purpose - stays killed. The package's ``bin`` comes first on
-    the PATH, for the state transfer scripts and ``mariadb-backup``."""
-    return f"""[Unit]
-Description=MariaDB server (dba)
-After=network-online.target
-Wants=network-online.target
+# What a component's unit adds to the common part, by component. The
+# server's: long start and stop timeouts, since a Galera state transfer or a
+# large buffer pool takes time, never killed on stop, the socket's folder,
+# and the package's ``bin`` first on the PATH, for the state transfer scripts
+# and ``mariadb-backup``.
+RESTART_SEC = "5s"
+"""How long systemd waits before it starts a crashed service again; a
+``kill`` stops the unit well within it."""
 
-[Service]
-Type=exec
-User={user}
-Group={user}
-ExecStart={server_dir}/bin/mariadbd --defaults-file={config_path}
-Environment=PATH={server_dir}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+_UNIT_EXTRAS = {
+    "mariadb": """Environment=PATH={bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RuntimeDirectory=mysqld
 RuntimeDirectoryPreserve=yes
 LimitNOFILE=32768
@@ -134,13 +150,70 @@ TimeoutStartSec=900
 TimeoutStopSec=900
 SendSIGKILL=no
 KillMode=process
-Restart=no
 UMask=007
 PrivateTmp=false
+""",
+}
+# An argument systemd takes as it is: no quotes, `%` specifiers or `$` variables.
+_PLAIN_ARGUMENT = re.compile(r"[A-Za-z0-9_./=:@+,-]+")
+
+
+def _exec_argument(argument: str) -> str:
+    """One argument of ``ExecStart``, quoted for systemd where it needs it."""
+    if any(c in argument for c in "\r\n\0"):
+        raise DbaError(f"{argument!r} holds a line break, which a service unit cannot.")
+    if _PLAIN_ARGUMENT.fullmatch(argument):
+        return argument
+    escaped = argument.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
+def service_unit(component: str, argv: list, user: Optional[str] = None) -> str:
+    """The systemd unit of a component (:func:`~.access.ssh.unit_name`):
+    its service runs ``argv`` as ``user`` (root without one), and systemd
+    starts it again :data:`RESTART_SEC` after a crash (``Restart=on-abnormal``:
+    a signal, a core dump or a timeout, not a clean exit or a stop). A node
+    command ``kill`` - a failure on purpose - stops the unit right after the
+    kill, which cancels that pending restart (:meth:`.access.ssh.SshAccess.service`).
+    ``Type=exec``: the package's ``mariadbd`` sends no systemd notification.
+
+    Args:
+        component (str): The component, such as ``mariadb``.
+        argv (list): The command, its program by its absolute path.
+        user (str): The user it runs as.
+
+    Raises:
+        DbaError: The program is not named by its absolute path, or an
+            argument cannot be written into a unit.
+    """
+    if not argv or not str(argv[0]).startswith("/") or not _PLAIN_ARGUMENT.fullmatch(str(argv[0])):
+        raise DbaError(f"A service runs a program named by its plain absolute path, not {argv[:1]!r}.")
+    account = f"User={user}\nGroup={user}\n" if user else ""
+    extras = _UNIT_EXTRAS.get(component, "").format(bin=os.path.dirname(engine_server.MARIADBD))
+    command = " ".join(_exec_argument(str(argument)) for argument in argv)
+    return f"""[Unit]
+Description=The {component} of a MariaDB topology (dba)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+{account}ExecStart={command}
+{extras}Restart=on-abnormal
+RestartSec={RESTART_SEC}
 
 [Install]
 WantedBy=multi-user.target
 """
+
+
+def mariadbd_unit() -> str:
+    """The server's unit as the engine defines it (:func:`.cluster.server.define`):
+    ``mariadbd`` of the engine's server home - :data:`CURRENT_SERVER` once
+    :func:`select_server` ran - as :data:`SERVICE_USER`, reading
+    :data:`CONFIG_PATH`, the first option file it looks for, started by
+    :data:`.cluster.server.START_SCRIPT`."""
+    return service_unit("mariadb", engine_server.SERVICE_COMMAND, SERVICE_USER)
 
 
 def _checked(result: Result, what: str) -> Result:
@@ -248,7 +321,11 @@ def unpack_server(access: NodeAccess, package: str, version: str, sha256: str) -
 
 def select_server(access: NodeAccess, folder: str) -> None:
     """Points :data:`CURRENT_SERVER`, which the unit runs, at a server
-    folder :func:`unpack_server` made.
+    folder :func:`unpack_server` made, and links the server's programs
+    into ``/usr/local/bin`` through it, on the PATH that ``sudo`` keeps,
+    as the node image puts them on a container's PATH: those the engine
+    runs (:data:`PROGRAMS`); a program or link of another origin there is
+    left as it is.
 
     Args:
         access (NodeAccess): The node.
@@ -257,7 +334,7 @@ def select_server(access: NodeAccess, folder: str) -> None:
     parent, name = os.path.split(folder)
     if parent != SERVER_ROOT or not name or name.startswith(".") or name == "current":
         raise DbaError(f"{folder!r} is no server folder.")
-    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name, engine_server.SERVER_HOME],
+    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name, engine_server.SERVER_HOME, *PROGRAMS],
           f"Selecting the server {name}")
 
 
@@ -290,13 +367,18 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
 
 
 def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER) -> None:
-    """Creates the system user the server runs as, where there is none."""
-    _root(access, ["sh", "-c", _SERVICE_USER, "sh", user], f"Creating the user {user}")
+    """Creates the system user the server runs as, where there is none, and
+    the data directory, owned by it (the engine initializes it); one there
+    already is given to it, not what is in it. The user's home is none, so
+    that no ``~/.my.cnf`` the server could be made to write is read as
+    its options."""
+    _root(access, ["sh", "-c", _SERVICE_USER, "sh", user, engine_server.DATA_DIR], f"Creating the user {user}")
 
 
 def install_unit(access: NodeAccess, component: str = "mariadb", content: Optional[str] = None) -> bool:
     """Writes a component's systemd unit, :func:`mariadbd_unit` by default,
-    and has systemd read it, unless it is there as it is.
+    and has systemd read it, unless it is there as it is. A service that
+    runs goes on as it was started; the unit is read at its next start.
 
     Returns:
         Whether it was written.
@@ -309,6 +391,16 @@ def install_unit(access: NodeAccess, component: str = "mariadb", content: Option
     access.put_file(path, data, mode=0o644, owner="root:root")
     _root(access, ["systemctl", "daemon-reload"], "Reloading systemd")
     return True
+
+
+def define_service(access: NodeAccess, component: str, argv: list, user: Optional[str] = None) -> bool:
+    """A component's service on a VM, as :meth:`NodeAccess.define_service`
+    asks for it: its unit (:func:`service_unit`), written where it differs.
+
+    Returns:
+        Whether it was written.
+    """
+    return install_unit(access, component, service_unit(component, argv, user))
 
 
 def install_server(access: NodeAccess, local_package: str, version: str, *, task=None) -> str:
@@ -326,3 +418,67 @@ def install_server(access: NodeAccess, local_package: str, version: str, *, task
     select_server(access, folder)
     install_unit(access)
     return folder
+
+
+def node_platform(access: NodeAccess) -> str:
+    """The platform key of the server packages for the node's architecture.
+
+    Raises:
+        DbaError: No server packages are built for it.
+    """
+    answer = access.run(["uname", "-m"])
+    machine = answer.stdout.decode("utf-8", "replace").strip()
+    platform = images.PLATFORMS.get(vendor_lib.architecture(machine)) if answer.ok else None
+    if platform is None:
+        raise DbaError(f"`{access.node.get('name')}` runs on `{machine or 'an unknown machine'}`, and MariaDB server "
+                       f"packages for Linux are built for {' and '.join(images.PLATFORMS)} only.")
+    return platform
+
+
+def selected_server(access: NodeAccess) -> Optional[str]:
+    """The name of the server folder :data:`CURRENT_SERVER` points at; None
+    where no server was selected yet."""
+    answer = access.run(["readlink", "--", CURRENT_SERVER])
+    name = answer.stdout.decode("utf-8", "replace").strip()
+    return os.path.basename(name) if answer.ok and name else None
+
+
+def ensure_server(access: NodeAccess, version: str, *, task=None) -> tuple:
+    """The engine's install step on one node: the release a set's version
+    stands for on the node's architecture (a series as its newest published
+    release), fetched on this machine where it is not kept yet, copied to
+    the node with progress, unpacked and selected; then the OS packages and
+    the service user. The unit is the engine's to define
+    (:func:`define_service`). Each stage is skipped where it is done.
+
+    A node that runs another server already keeps it: changing the server
+    of a running set is the upgrade action's, and the second value says so.
+
+    Args:
+        access (NodeAccess): The node.
+        version (str): The set's ``version``: a series or an exact release.
+        task: Told the stages and the bytes copied; its cancel stops the copy
+            and the OS package install.
+
+    Returns:
+        tuple: Whether anything changed, and a ``not_applied`` message or None.
+    """
+    platform = node_platform(access)
+    release = images.release(version, platform)
+    package = server_packages.package_info(release, platform)
+    folder = server_dir(package["version"], package["sha256"])
+    current = selected_server(access)
+    if current is not None and current != os.path.basename(folder):
+        return False, (f"`{access.node.get('name')}` runs the server {current}, and the file asks for MariaDB "
+                       f"{release} ({os.path.basename(folder)}): apply it with the upgrade action.")
+    changed = False
+    if current is None:
+        log = (lambda line: task.message(line)) if task is not None else (lambda line: None)
+        local = server_packages.fetch_package(release, platform, log=log)
+        remote = upload_package(access, local, task=task, sha256=package["sha256"])
+        unpack_server(access, remote, package["version"], package["sha256"])
+        select_server(access, folder)
+        changed = True
+    changed = install_os_packages(access, task=task) or changed
+    ensure_service_user(access)
+    return changed, None

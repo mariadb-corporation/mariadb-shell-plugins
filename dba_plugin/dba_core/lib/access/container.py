@@ -52,6 +52,7 @@ answer; a command that does not end in time is :class:`NodeTimeout`.
 
 # cSpell:ignore mysqlsh MariaDB wsrep
 
+import json
 import os
 import posixpath
 import threading
@@ -66,6 +67,12 @@ from dba_plugin.dba_core.lib.general import DbaError
 
 # How long a stopping container gets before it is killed.
 STOP_SECONDS = 30
+# A running component whose definition changed keeps running as it is - as a
+# VM's service keeps its old unit until its next start - and the container
+# it is to be made as waits here, in its own file system, until its next
+# start or restart through ``service`` makes it so (its option files
+# carried over). Empty: nothing waits. It goes with the container.
+PENDING_DEFINITION = "/.dba-pending-definition.json"
 
 _NUMERIC_OWNER = ("0123456789:")
 
@@ -213,33 +220,83 @@ class ContainerAccess(NodeAccess):
         network namespace and with its volumes, running ``argv`` as its main
         process. One made otherwise - another command, user or image, or
         joined to a node container that was replaced since - is removed and
-        made again."""
+        made again; one that runs in the node container's namespace still
+        goes on running until its next start or restart, which makes it
+        again (:data:`PENDING_DEFINITION`) - one joined to a node container
+        replaced since has lost its network, and is made again now."""
         name, node_name = self.container(component), self.container()
         node = self._details(node_name)
         if node is None:
             raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
         image = (node.get("Config") or {}).get("Image")
         current = self._details(name)
+        running = False
         if current is not None:
             config = current.get("Config") or {}
-            joined = (current.get("HostConfig") or {}).get("NetworkMode")
+            joined = (current.get("HostConfig") or {}).get("NetworkMode") in (f"container:{node['Id']}",
+                                                                               f"container:{node_name}")
+            running = joined and component_state(current) == "running"
             if (config.get("Cmd") == argv and (config.get("User") or None) == user and config.get("Image") == image
-                    and joined in (f"container:{node['Id']}", f"container:{node_name}")):
+                    and joined):
+                if running and self._pending(name) is not None:
+                    self._keep_pending(name, None)   # defined back as it runs
                 return False
-            try:
-                self.engine.remove_container(name, force=True)
-            except engine_lib.EngineError as e:
-                raise self._failed(e, name) from e
         body = {"Image": image, "Cmd": list(argv),
                 "Labels": {**self.labels, layout.LABEL_COMPONENT: component},
                 "HostConfig": {"NetworkMode": f"container:{node['Id']}", "VolumesFrom": [node_name], "Init": True,
                                "RestartPolicy": {"Name": "unless-stopped"}}}
         if user is not None:
             body["User"] = user
+        if running:
+            self._keep_pending(name, body)
+        else:
+            self._make(name, body, current is not None)
+        return True
+
+    def _make(self, name: str, body: dict, replace: bool, files=()) -> None:
+        """Makes a component's container (``body``), removing the one of
+        that name first where ``replace``, and copies ``files`` - ``(folder,
+        archive)`` pairs - into it."""
         try:
+            if replace:
+                self.engine.remove_container(name, force=True)
             self.engine.create_container(name, body)
+            for folder, archive in files:
+                self.engine.put_archive(name, folder, archive)
         except engine_lib.EngineError as e:
             raise self._failed(e, name) from e
+
+    def _pending(self, name: str) -> Optional[dict]:
+        """The container a running component is to be made as at its next
+        start; None where nothing waits."""
+        try:
+            archive = self.engine.get_archive(name, PENDING_DEFINITION)
+        except engine_lib.EngineError as e:
+            raise self._failed(e, name) from e
+        content = None if archive is None else engine_lib.file_from_tar(archive)
+        return json.loads(content) if content else None
+
+    def _keep_pending(self, name: str, body: Optional[dict]) -> None:
+        folder, file_name = posixpath.split(PENDING_DEFINITION)
+        data = b"" if body is None else json.dumps(body).encode()
+        try:
+            self.engine.put_archive(name, folder, engine_lib.single_file_tar(file_name, data))
+        except engine_lib.EngineError as e:
+            raise self._failed(e, name) from e
+
+    def _make_pending(self, name: str) -> bool:
+        """Makes a component's container as its definition waiting since
+        it ran, stopped first and with its option files carried over;
+        whether one waited."""
+        body = self._pending(name)
+        if body is None:
+            return False
+        files = self._config_files(name)
+        try:
+            self.engine.stop(name, STOP_SECONDS)
+        except engine_lib.EngineError as e:
+            raise self._failed(e, name) from e
+        self._make(name, body, True, files)
         return True
 
     def _put_file(self, path, data, *, mode, owner, component, exclusive) -> None:
@@ -359,6 +416,8 @@ class ContainerAccess(NodeAccess):
             return component_state(self._details(container))
         if self._details(container) is None:
             raise DbaError(f"`{component}` has no container on `{self.node['name']}`; deploy creates it.")
+        if action in ("start", "restart") and self._make_pending(container):
+            action = "start"   # made again since it ran: a new container, stopped
         call, done = {"start": (lambda: self.engine.start(container), "started"),
                       "stop": (lambda: self.engine.stop(container, STOP_SECONDS), "stopped"),
                       "restart": (lambda: self.engine.restart(container, STOP_SECONDS), "restarted"),

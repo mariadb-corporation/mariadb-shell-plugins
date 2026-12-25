@@ -65,7 +65,7 @@ from typing import Optional
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import CONTAINER_BIND_ADDRESS, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import async_set, engine as engine_lib, galera_config, galera_state, node_sql
-from dba_plugin.dba_core.lib.cluster import server
+from dba_plugin.dba_core.lib.cluster import server, tls as tls_lib
 from dba_plugin.dba_core.lib.cluster.galera_recovery_state import RecoveryStatus, should_skip
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.provider import LABEL_DEPLOYMENT
@@ -96,6 +96,11 @@ UNKNOWN_VARIABLE = 1193
 # still runs the old one until the rolling restart, which a deploy that failed
 # before it finds here (the option file alone no longer differs).
 RESTART_PENDING = f"{server.CONFIG_FILE}.restart"
+# The options whose value in the option file matters at the start only, so
+# that a change in them needs nothing on a running member: the members to
+# join (a running member knows the set's view), the bootstrap flag, and
+# read_only, which keep_writer sets at run time.
+BOOT_ONLY = frozenset({"wsrep_cluster_address", "wsrep_new_cluster", "read_only"})
 
 
 def cluster_name(set_name: str, node: dict) -> str:
@@ -125,14 +130,17 @@ def member_config(set_name: str, spec: dict, node: dict, server_id: int, members
             (:attr:`NodeAccess.is_container`): it listens where
             :meth:`NodeAccess.listen_address` says, with a small gcache.
     """
+    tls = tls_lib.mode(spec)
     galera = galera_config.config_file(
         cluster_name=cluster_name(set_name, node), members=[_address(m) for m in members], node_name=node["name"],
         node_address=_address(node), provider=galera_config.provider_path(server.SERVER_HOME),
         sst_method=galera_config.SST_MARIABACKUP, bind_address=None,
-        provider_options={"gcache.size": CONTAINER_GCACHE} if container else None)
+        provider_options={"gcache.size": CONTAINER_GCACHE} if container else None,
+        tls=tls, tls_files=tls_lib.FILES if tls != tls_lib.OFF else None)
     member = (galera + f"\n[mariadb]\nserver_id={server_id}\nlog_basename={server.LOG_BASENAME}\nread_only=ON\n")
     return server.config_file(bind_address=CONTAINER_BIND_ADDRESS if container else node.get("private_address"),
-                              member_config=member, options=as_dict(spec.get("options")))
+                              member_config=member, options=as_dict(spec.get("options")),
+                              tls_lines=tls_lib.server_lines(tls))
 
 
 def bootstrap_config(content: str) -> str:
@@ -140,13 +148,11 @@ def bootstrap_config(content: str) -> str:
     return content + "\n" + galera_state.BOOTSTRAP_CONFIG + "\n"
 
 
-def _without_tls(set_name: str, spec: dict) -> list:
-    """The ``not_applied`` entry of a set asking for TLS (contract 10.3)."""
-    if (spec.get("tls") or "on") == "off":
-        return []
-    return [{"what": "tls", "name": set_name, "message": (
-        f"The set `{set_name}` asks for TLS `{spec.get('tls') or 'on'}`, which comes with a later version: its "
-        "servers, Galera replication and state transfers run without certificates.")}]
+def _reload(access) -> None:
+    """A running member takes its new TLS files; where its provider cannot
+    reload them, it is marked for the rolling restart."""
+    if not tls_lib.reload_galera(access):
+        _mark_restart(access, True)
 
 
 # --- What the members say -----------------------------------------------------------------
@@ -297,8 +303,9 @@ def _prepare_join(access) -> None:
     """What a stopped member needs before it joins: the leftovers of a
     broken state transfer gone and, after a crash (a state file with no
     position), its position recovered into the state file, so that it can
-    join by an incremental transfer (what a VM's service unit does with
-    ``--wsrep-recover`` before each start)."""
+    join by an incremental transfer (what the service's start does with
+    ``--wsrep-recover`` on a restart the engine does not make:
+    :data:`.server.START_SCRIPT`)."""
     _clean_up_sst(access)
     state = _grastate(access)
     if state is None or should_skip(state) or state.seqno >= 0:
@@ -645,6 +652,9 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         return []
     ids = async_set.server_ids([n["name"] for n in members], nodes, remembered)
     keep(ids)
+    tls = tls_lib.enabled(spec)
+    if tls:
+        tls_lib.ensure(stages, nodes, members, _reload)
     for node in members:
         access = nodes.access(node)
         stages.run(f"Define the server of {node['name']}", lambda: server.define(access))
@@ -654,8 +664,12 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         access, name = member.access, member.name
         content = configs[name] = member_config(set_name, spec, member.node, ids[name], members,
                                                 access.is_container)
-        if member.running and server.read_config(access) not in (content, bootstrap_config(content)):
+        online = _online_options(access, content) if member.running else {}
+        if online is None:
             _mark_restart(access, True)   # before the write: a deploy that fails after it still restarts
+        elif online:   # before the write too: a deploy that fails between finds the file differing still
+            stages.run(f"Set the changed options on the running server of {name}",
+                       lambda: server.set_online(access, online))
         stages.run(f"Write the configuration of {name}", lambda: server.configure(access, content))
         if stages.run(f"Initialize the data directory of {name}", lambda: server.initialize(access)):
             fresh.add(name)
@@ -667,7 +681,17 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
     _rolling_restart(stages, set_name, survey)
-    return _without_tls(set_name, spec)
+    return []
+
+
+def _online_options(access, content: str) -> Optional[dict]:
+    """What a running member is given at run time for ``content``
+    (:func:`.server.online_options`): empty where its file is as it is,
+    also while it bootstraps; None where only a restart gets it there."""
+    current = server.read_config(access)
+    if current in (content, bootstrap_config(content)):
+        return {}
+    return server.online_options(current, content, BOOT_ONLY)
 
 
 def _restart_pending(access) -> bool:
@@ -715,15 +739,13 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     members = nodes.members(set_name)
     names = {n["name"] for n in members}
     created = [n for n in new if n["name"] not in names]
-    count = len(members) + len(created)
-    not_applied = _without_tls(set_name, spec) if count else []
     changes = [engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
                                  "A new member: deploy sets it up, and it joins the set by a state transfer.")
                for n in new]
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
-        return changes, not_applied
+        return changes, []
     everyone = members + created
     ids = async_set.server_ids([n["name"] for n in kept], nodes, {})
     found = []
@@ -740,7 +762,10 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             found.append((node, "invalid", str(e)))
             continue
         if current not in (wanted, bootstrap_config(wanted)):
-            detail = "differs"
+            online = server.online_options(current, wanted, BOOT_ONLY) if state == "running" else None
+            detail = "differs" if online is None else "online" if online else "boot"
+            if online is not None and _restart_pending(access):
+                detail = "pending"   # an earlier deploy's file waits for the rolling restart all the same
         elif state == "running" and _restart_pending(access):
             detail = "pending"
         else:
@@ -761,6 +786,12 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         elif detail == "differs":
             reason = ("Its configuration differs from what the file asks for: deploy writes it and restarts the "
                       "member, one at a time.")
+        elif detail == "online":
+            reason = ("Its configuration differs from what the file asks for in settings the server takes at run "
+                      "time: deploy sets them on the running server and writes the file, without a restart.")
+        elif detail == "boot":
+            reason = ("Its configuration differs from what the file asks for in settings read at a start only, "
+                      "such as the members to join: deploy writes the file, without a restart.")
         elif detail == "pending":
             reason = ("Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the "
                       "member, one at a time.")
@@ -775,7 +806,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         else:
             continue
         changes.append(engine_lib.change("configure", name, set_name, reason))
-    return changes, not_applied
+    return changes, []
 
 
 def _in_primary(access) -> bool:

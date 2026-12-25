@@ -136,19 +136,42 @@ files, commits or PRs.
     refuse `blocked`, policy again with `billed`, `_remember` the record,
     then `_run_locked` -> a task that plans again under the lock (refuses if
     the changes differ), applies, writes `design_revision` to the record and
-    the file's `deployments` entry (only after success: the entry needs a
-    revision). A first deploy takes its id from `provider.labelled_deployment`
-    (objects carrying the target's labels, e.g. kept volumes), else
-    `new_deployment_id(vendor, project, topology, target)`: `dp-` + 8 hex
-    of a hash of them, so two first deploys of one target (file copies,
-    two machines) share the id, meet on its lock and the plan-again check.
+    the file's `deployments` entry (`vendor`, `project`, `design_revision`
+    added only after success; an entry with `vendor` is a deployment,
+    `doc_lib.is_deployed`). Deployment ids (branch `dba/deployment-uuid`,
+    decision (e)): `edit_topology` (every action) runs
+    `doc_lib.with_deployment_ids`, giving each target on a shared vendor
+    without one a `uuid4` in `deployments.<target>.deployment_id` - new,
+    renamed and copied targets (by name) get a fresh one; entries of gone
+    targets and undeployed local targets are dropped. `_deployment_id`:
+    record's, else the file's for shared targets (a file from before the
+    ids gets a new one, which the deploy's task writes into the file first
+    thing under the lock - to review), else for local (containers)
+    `provider.labelled_deployment` (kept volumes) or
+    `doc_lib.new_local_deployment_id()` (`dp-` + 12 random hex, its own
+    label, only in the record). Labels and the Galera cluster name carry
+    `doc_lib.deployment_label(id)` = `dp-` + first 12 hex of the UUID
+    (`NodeProvider.label`; a non-UUID id is its own label, so old `dp-`
+    8-hex records still work - no migration). Validation: `deployment_id`
+    must be a lowercase UUID; `vendor`/`project`/`design_revision` all or
+    none; `deployment_id_twice` blocks every target holding a shared id.
+    `_plan` adds `provider.label_conflicts` (shared targets): objects with
+    the id's label under other topology/target names (a copied file or
+    target), or objects with the target's names under another label -
+    `blocked` with `what: "deployment_id"`. `_record` takes this machine's
+    record only if its id is the file's (`_records` lists several per
+    target). `record_by_id` finds a record by id or label (also used by the
+    MCP plugin's path authorization). Two first deploys of one target from
+    clones of the file share the id and meet on its lock.
     A deploy whose task never started keeps the record it made, as a
     failed deploy does: another first deploy of the target (same id) may
     run with it and keep its history through it. Deploying again completes
     the target; `delete_deployment` removes it.
   - `delete_deployment`: confirmations, policy (an agent is asked), then a
-    task: `destroy` (returns the kept volumes), and `finish` removes the
-    file entry (only if it names this id) and the record after the history.
+    task: `destroy` (returns the kept volumes), and `finish` strips the
+    file entry to `{deployment_id}` (only if it names this id; a non-UUID
+    id's entry goes) - the next deploy finds kept volumes by it - and
+    removes the record after the history.
   - `_run_locked`: lock, history record (`running` -> `succeeded`/`failed`/
     `cancelled`, `lock_taken_over` when it broke one), a renewal thread
     (`_renewing`, once a minute), lock released in `finally`; the task kind
@@ -230,9 +253,19 @@ files, commits or PRs.
   (`LockHeld`, `LOCK_HELD_HINT`, `lock_expired`, `timestamp`, ...).
   The node lock (`access/node_lock.py`): `NodeLock(access)` has the
   store's four lock methods over `/var/lib/mariadb-dba/lock` via SFTP
-  (`ensure_work_dir` first); `lock_node(nodes, sets, monitoring_groups)`
-  picks the node (monitoring's group, then the first set, lowest index).
-  Not wired into `_run_locked` yet: that is the engine's choice.
+  (`ensure_work_dir` first); `lock_nodes(nodes, sets, monitoring_groups)`
+  orders the candidates (monitoring's group, then the first set, lowest
+  index). Wired in (2026-12-24, to review): `NodeProvider.node_lock(nodes,
+  sets, avoid)` takes the first ready one that connects (unreachable,
+  refused login or a changed host key: the next one); `deployments._locks`
+  uses it, else the store: containers, a first deploy (no node yet), no
+  node answering, and while the store holds an unexpired lock (a first
+  deploy that made the nodes since, so another process does not lock a
+  node beside it). A deploy avoids nodes its plan creates, replaces or
+  deletes; a delete holds the lock on a node it deletes (the release fails
+  quietly; the lock goes with the node). The history names `lock_node`; a
+  node lock that cannot be released is a warning (runs out in 15 min);
+  `update_lock(task_id)` runs inside the task before the renewals.
 - **Node access** (`lib/access/`, contract 9.1): `base.NodeAccess`'s public
   methods check their arguments for every implementation (argv a list of
   strings, absolute paths, owner `user[:group]` by name or number, bytes,
@@ -255,9 +288,44 @@ files, commits or PRs.
 - **SshAccess** (`access/ssh.py`, over `mysqlsh.open_ssh_session`): one
   session per node, lazily opened, reopened after 54604/54606. Host key:
   the record's is required (`HostKeyChanged`), else accept-new on first
-  contact and `host_key` / `host_key_is_new` tell the caller to keep it;
-  later sessions of the access are strict; a jump host (`jump`: host,
-  port, user, key_file, host_key) the same way. Login: `find_key_file`
+  contact, handed to `on_host_key(host, key)` (host None for the node,
+  the jump host's `host:port` - IPv6 in brackets - for it); a key the
+  callback refuses closes the new session unused; later sessions of the
+  access are strict; a jump host (`jump`: host, port, user, key_file,
+  host_key) the same way. Host keys in the record (built 2026-12-24, to
+  review): `host_keys` {node: key}, `jump_host_keys` {"host:port": key},
+  this machine's record only (not the project file); `deployments._login`
+  builds `provider.Login` (the design's keys and `jump_host` from the file,
+  else the record's `ssh_keys`/`jump_host`, kept by `_remember` and each
+  deploy) and `keep` writes a first key under `_HOST_KEYS`, refusing one
+  that differs from the key kept in memory or in the record (another
+  session or process); without a local record keys are kept for the call
+  only. Forgotten: nodes a deploy creates, replaces or deletes, after
+  `provider.apply`; the deploy option `forget_host_keys` (node names, jump
+  hosts `host[:port]`), inside the task, so a refused deploy forgets
+  nothing. **Made host keys** (branch `dba/host-keys`, decision (d), to
+  review): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
+  OpenSSH private format; `fingerprint(public)` = the shell's
+  `SHA256:<b64>`). A deploy, in its task under the lock
+  (`deployments._making_host_keys` sets `Login.made`; never while
+  planning), makes a pair per node it creates: `NodeProvider._with_host_key`
+  puts it into the VM's cloud-init user data (`with_host_key`: `ssh_keys`
+  ed25519_private/public, `ssh_deletekeys`; Hetzner, UpCloud) after calling
+  `made(node, public)`; on Proxmox (no user data) the SSH bootstrap
+  (`SshAccess(on_host_key_made=...)`) makes it, installs it as root
+  (`_HOST_KEY`: private key on stdin, `systemctl try-restart ssh`) and
+  calls `made` once installed; its root session is the only unchecked one
+  (`_connect(keep=False)`). `_keep_made_host_key` writes the public key to
+  the file's `deployments.<target>.host_keys` {node: "ssh-ed25519 ..."}
+  and the record's `made_host_keys` (a copy for by-id calls, refreshed from
+  the file by `_login`), dropping a TOFU key of that node. `_login`: file
+  (else record copy) fingerprints win over the record's TOFU `host_keys`.
+  After apply, renewed nodes whose key the apply did not make are
+  forgotten (record and file); `forget_host_keys` drops file keys too;
+  delete strips the entry to the id. The private key is never stored
+  (test checks file, record, history). Live 2026-12-24 on Proxmox: an
+  LXC's bootstrap installed the made key, a second machine's store reached
+  it checking it without TOFU. Login: `find_key_file`
   (the private key next to a `~/.ssh/*.pub` holding one of the design's
   keys) or the agent; no passphrase or password passes through the plugin.
   User `dba`; `as_root` = `sudo -n -- [env -- K=V ...] argv`. Bootstrap:
@@ -294,19 +362,39 @@ files, commits or PRs.
   setuid, marker `.dba-package-sha256`), `select_server(folder)` (`current`
   symlink, one rename), `install_os_packages` (socat, iproute2, rsync,
   openssl; dpkg-query first, apt via `start` with the task's cancel),
-  `ensure_service_user` (`mysql`), `install_unit` (`mariadbd_unit()`:
-  `current/bin/mariadbd --defaults-file=/etc/my.cnf`, User mysql,
-  RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no, `Restart=no`
-  (decided 2026-12-24, to review: the engine, not systemd, repairs members
-  - no automatic failover, a deploy starts what is down - and a node
-  command `kill` stays killed); written only when changed, then
+  `ensure_service_user` (`mysql`, home `/nonexistent` so no `~/.my.cnf`
+  is read; also makes `/var/lib/mysql` 0750 and gives an existing one to
+  `mysql`, not recursively), `install_unit` / `define_service`
+  (`service_unit(component, argv, user)`; the server's: ExecStart
+  `server.SERVICE_COMMAND` - `/bin/sh -c START_SCRIPT mariadbd
+  /opt/mariadb/bin/mariadbd`, the engine's argv from `server.define`, no
+  `--defaults-file`: `/etc/my.cnf` is read by default; argv quoted for
+  systemd, CR/LF/NUL refused; the PATH extra names the server's `bin`, not
+  argv[0]'s folder; User mysql,
+  RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no,
+  `Restart=on-abnormal` with `RestartSec=5s` (`vm_install.RESTART_SEC`;
+  user decision 2026-12-24 (a), branch `dba/vm-restart`: a crashed server
+  starts again; the node command `kill` runs `systemctl kill -s KILL` and
+  `systemctl stop` in one shell command (`ssh._KILL`), the stop cancelling
+  the scheduled restart, no stop where the kill failed); a deploy rewrites
+  a unit still holding `Restart=no` (`server.define` every deploy) and a
+  running server keeps running; written only when changed, then
   daemon-reload); `select_server` also points the engine's `/opt/mariadb`
   at `current`, so the VM layout is the engine's (`/etc/my.cnf`,
   `/run/mysqld`, `/opt/mariadb/bin/mariadbd` for `--wsrep-recover` through
   `SshAccess.run_offline`, a plain command once the unit is stopped;
   checked live by `--ssh`);
-  `install_server` runs them all. The config and the data folder are the
-  engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
+  `select_server` also links `PROGRAMS` (`mariadb`, `mariadb-backup`,
+  `mbstream`) into `/usr/local/bin` through `/opt/mariadb` (sudo's PATH;
+  the container image has them on PATH) - a file or link of another
+  origin there is left alone. `ensure_server(access, version, task=)` is
+  the engine's install step (`NodeProvider.prepare`, per database member,
+  after "Wait until X lets node access in", up to 300 s): platform from
+  `uname -m`, `images.release` for the series, package from
+  `fetch_package`, stages 1-4 where no server is selected; a node with
+  another server keeps it and the plan's `not_applied` says to upgrade.
+  `install_server` (all stages) stays for the `--ssh` test. The config and
+  the data folder are the engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
   systemd notification). `/var/lib/mariadb-dba` is `dba`'s (0700); the TLS
   authority's key (10.3) goes root-only to `/etc/mariadb-dba/ca/` (0700
   root), never there (decided 2026-12-24).
@@ -514,7 +602,7 @@ files, commits or PRs.
     machine's, never written into the file's `deployments`). Changes are
     never billed (`change` class: an agent may deploy). Labels cannot change,
     so nothing is relabelled: the record holds the revision. Different
-    ports/volumes = replace (data volume kept); another image is
+    ports/volumes = replace (data and TLS volumes kept); another image is
     `not_applied` (upgrade action); volumes left by a scale-down are kept.
   - The vendor lists, finds and deletes only `dba_managed` objects; it
     refuses `vendor_settings` setting HostConfig/Labels/NetworkingConfig,
@@ -588,10 +676,10 @@ files, commits or PRs.
   the records go into the history's `stages`), written only against
   `Node` + `NodeAccess` (`engine.Nodes` opens each node's access once).
   `deployments.py` drives it where the provider offers `node_access`
-  (`provider.CAP_NODE_ACCESS`: containers; VMs with `SshAccess`):
+  (`provider.CAP_NODE_ACCESS`: containers; VMs once the `Login` has the
+  design's public keys, built 2026-12-24):
   `_plan` adds `engine.plan`'s member/component changes (`install`,
-  `configure`) and `not_applied` (sets of a kind without a module, TLS
-  until 10.3 is built), `deploy`
+  `configure`) and `not_applied` (sets of a kind without a module), `deploy`
   runs `engine.deploy` after `provider.apply` and remembers the server ids
   (`record.server_ids`, by set and node, written before any server gets
   one) and the set kinds (`record.sets`, for the status by id), `_status`
@@ -622,7 +710,28 @@ files, commits or PRs.
     binary log is not empty), GTID strict mode; with more than one member
     semi-sync `AFTER_SYNC` and `semi_sync_boot_as_replica` (every member
     boots read-only, primary side off). Going from one member to several
-    or back changes the configuration, so the servers restart.
+    or back changes only options the server takes at run time (see
+    "Options at run time" below), so the primary runs on; a set left with
+    one member gets semi-sync's primary side turned off.
+  - Options at run time (user decision 2026-12-24 (b), branch
+    `dba/semi-sync-online`): `server.option_values` reads an option file
+    (server groups by option name, `-` as `_`, bare flag `ON`; every other
+    group's line as itself), `server.online_options(current, wanted,
+    boot_only)` gives what differs as name -> value (None: `DEFAULT`) where
+    every difference is in `server.DYNAMIC_OPTIONS` (`read_only`, the five
+    `rpl_semi_sync_master/slave_*` options, `sync_binlog`,
+    `gtid_strict_mode`) or in the kind's `BOOT_ONLY` (skipped), else None
+    (restart). `server.set_online` sends them in one client call
+    (`node_sql.set_globals`). Each kind's `_online_options` reads it for a
+    running member; deploy sets them in a stage "Set the changed options
+    on the running server of X" BEFORE it writes the file (a deploy
+    failing between finds the file still differing and sets them again),
+    and restarts only where it got None. Async `BOOT_ONLY`: `read_only`,
+    `rpl_semi_sync_master_enabled` (start values the engine keeps itself).
+    Galera `BOOT_ONLY`: `wsrep_cluster_address`, `wsrep_new_cluster`,
+    `read_only` - so a new member list is written without the rolling
+    restart (to review); a member with a pending restart mark keeps it.
+    The plan's reason says which of the three happens.
   - Bind (shared with Galera): `NodeAccess.listen_address()`: a VM's
     private address; `0.0.0.0` where `is_container`.
   - Server ids: `replication_config.server_ids`, kept from the option
@@ -683,15 +792,16 @@ files, commits or PRs.
   `galera` in `engine._kinds()` and `AVAILABLE_KINDS`; branch
   `dba/engine-galera`): every member's option file from `galera_config`
   (package provider, members' private addresses as `gcomm://`, cluster
-  name `<set>-<deployment id>`, `wsrep_sst_method=mariabackup` reading the
+  name `<set>-<deployment label>` (at most 12 + 16 characters), `wsrep_sst_method=mariabackup` reading the
   donor as `mysql` over the socket - no `wsrep_sst_auth`; 11.8's donor makes
   its own temporary SST user), `read_only=ON` at boot and one writer kept by
   deploy (the first member with `read_only` off, else the first member;
   kept across a rolling restart), on containers `bind_address=0.0.0.0` and
   `gcache.size=32M` (`NodeAccess.is_container`), on VMs the private
   address. Deploy, each stage safe to repeat, no monitor (user decision):
-  define, write configs (a running member whose file changes is marked
-  `/etc/my.cnf.restart` first), initialize; then `_form_primary`: nothing
+  define, write configs (a running member whose file changes in more
+  than run-time and start-only options is marked `/etc/my.cnf.restart`
+  first; run-time ones are set before the write), initialize; then `_form_primary`: nothing
   to do if a member is primary; refuse if a member's state is unknown or a
   running server does not answer; stop failed members (restart policy);
   survivors outside a primary component -> `pc.bootstrap` on the one with
@@ -726,6 +836,75 @@ files, commits or PRs.
   `run_tests.py --containers -k test_the_engine_deploys_and_repairs_a_galera_set`
   (deploy, kill one -> degraded -> rejoin, stop all -> recover with rows
   kept, kill two -> no_quorum -> re-form, delete; about 2 minutes).
+
+- **TLS** (contract 10.3, `lib/cluster/tls.py`, branch
+  `dba/tls-authority`, 2026-12-24). Decisions taken alone, **to review**:
+  - The authority (EC P-256, 10 years, CN `dba-<deployment id>`) is made
+    by the first deploy of a set with TLS on the first database node by
+    (set, group, index), when every candidate answers; a later deploy finds
+    it on whichever node holds `/etc/mariadb-dba/ca/ca-key.pem` (0700/0600
+    root). If none holds it and a candidate does not answer, deploy stops
+    instead of making a second one.
+  - A node's certificate: key made on the node (`/etc/mariadb-dba/tls/
+    server-key.pem`, 0640 root:mysql), CSR read back, signed on the
+    authority's node with the CSR on stdin (`openssl x509 -req`), so only
+    public data travels through the engine. SAN: node name, private and
+    public address, and `localhost`/`127.0.0.1` on containers (published
+    port); EKU serverAuth+clientAuth (one certificate serves both sides of
+    replication, Galera, the SST and the seed). One year; deploy renews
+    within 30 days of expiry, and when the key, the names or the issuing
+    authority changed. The plan reports `issue`/`renew` (what
+    `certificate`).
+  - Trusted bundle `/etc/mariadb-dba/tls/ca.pem`: the authority plus any
+    unexpired old authority that still issued some member's certificate
+    (lost authority node: a new authority, bundle written and reloaded on
+    every member first, then the certificates re-issued; the old one drops
+    out on the next deploy).
+  - Reload without restart: async `FLUSH SSL`; Galera `FLUSH SSL` plus
+    `wsrep_provider_socket_ssl_reload=1` (11.8 plugin variable), falling
+    back to the provider option, else the rolling-restart mark.
+  - Containers: `/etc/mariadb-dba` is each node's TLS volume
+    `<node>-tls` (`layout.tls_volume`, `TLS_MOUNT`), beside the data
+    volume and kept, listed and deleted like it (`delete_data`). The
+    `-mariadb` container takes it with the node container's volumes, so no
+    copy step; the authority's folder is visible there too, root-only
+    (0700) while the server runs as `mysql` - the same exposure as on a VM
+    (decided 2026-12-24, moved off the node container's filesystem on
+    `dba/tls-keys-volume`). A node container made again (new ports) keeps
+    its key, certificate and the authority: `Change.keeps_volumes` (True
+    for a container replace) keeps such nodes out of the TLS plan's
+    `issue`. Not in the data directory, so state transfers and backups never
+    copy the keys. The node image keeps `/etc/mariadb-dba/tls` (the empty
+    volume is filled from it on first mount).
+  - `required`: `require_secure_transport=ON` and the replication account
+    `REQUIRE SSL` (re-ensured when `ssl_type` differs); replicas use
+    `MASTER_SSL_CA/CERT/KEY` with `MASTER_SSL_VERIFY_SERVER_CERT`, and a
+    replica not on TLS counts as `elsewhere` (re-pointed). Galera: the
+    `socket.ssl_*` options and the `[sst]` section with `encrypt=3`.
+  - The record keeps only `ca_certificates` (the public bundle); the status
+    writes it to `<records dir>/certificates/<id>-ca.pem` and lists
+    `{"component": "mariadb", "purpose": "ca_certificate", "path": ...}`
+    in `endpoints`; delete removes the file.
+  - The async seed runs over socat `OPENSSL-LISTEN`/`OPENSSL` with
+    `cert,key,cafile,verify=1` both ends (the donor also checks the
+    receiver's address against its SAN). Without TLS a seed is refused
+    unless both ends are containers (it was not refused before: added,
+    tested before any stage runs).
+  Live 2026-12-24: `--containers` (all 9 container tests, incl. an async
+  set with `tls: required` - client verified against the endpoint's CA
+  file, `ssl-mode=DISABLED` refused, replication over TLS, a third member
+  seeded over TLS - and a 3-node Galera set with `tls: on`, SST encrypted)
+  and `--proxmox` (the single-node async LXC test, TLS on by default).
+  Open: off→required on a running Galera set should go through `on`
+  (rolling restart with `socket.dynamic` false); a status read on a
+  machine without the record has no CA endpoint; the authority's own
+  expiry (10 years) is not handled; turning TLS off leaves the replicas'
+  `MASTER_SSL_*` and the files in place; a failed `FLUSH SSL` fails an
+  async deploy; existing container deployments built from an image
+  without `/etc/mariadb-dba/tls` get it only once their image is rebuilt;
+  a container deployment made before the TLS volume gets it at its next
+  deploy (the node containers are made again with the new mount), and
+  takes the lost-authority path that once.
 
 ## Files that matter
 
@@ -798,7 +977,8 @@ files, commits or PRs.
   (`access.base`), used by Galera; Galera's `check_node_command` has the
   real signature `(action, set_name, node, nodes)`. `FakeServer.users` is
   one dict `(user, host) -> hash` for both kinds. Then the VM unit got
-  `Restart=no` and the engine's layout (see VM install step).
+  `Restart=on-abnormal` (was `Restart=no`) and the engine's layout (see
+  VM install step).
 - Live test vendor for engine work: the user's Proxmox VE cluster first
   (free; tokens under vendor `proxmox`, projects `default` (limited, pool
   `dba`, fixed address range), `status` (read-only), `admin` (setup only);
@@ -807,20 +987,124 @@ files, commits or PRs.
   first. Local containers (colima) stay the quick loop for the engine's
   own tests (`run_tests.py --containers`).
 
+- Start script (branch `dba/galera-recover-on-start`, 2026-12-25, user
+  request): the server's service command is `server.SERVICE_COMMAND`,
+  `/bin/sh -c server.START_SCRIPT mariadbd /opt/mariadb/bin/mariadbd`, on
+  VMs (the unit's ExecStart) and containers (the component container's
+  Cmd; a container made with the old Cmd is made again at the next deploy,
+  volumes kept). One line, as a unit takes it: where
+  `/var/lib/mysql/grastate.dat` holds `seqno: -1` (a server that did not
+  stop cleanly), it runs `"$@" --wsrep-recover --disable-log-error`, takes
+  the last `Recovered position: <uuid>:<seqno>` (seqno 0 or more; a
+  `,<gtid>` tail ignored) and `exec`s the server with
+  `--wsrep-start-position=<uuid>:<seqno>`; otherwise, or where nothing is
+  found, it `exec`s the server as it is - MariaDB's own `galera_recovery`
+  approach, not a grastate edit, and not an ExecStartPre, so the same
+  command serves Docker's `unless-stopped` restart. It runs as `mysql`
+  (the unit's user, the container's). The engine's own starts are
+  unchanged (`_prepare_join` writes the recovered seqno into grastate
+  first, so the script finds no -1). The recovery's output goes into the
+  script, not the server's log. Tests: `test_cluster_start_script.py`
+  runs it in a local `sh` with a stand-in `mariadbd`; the container
+  Galera live test kills a member's `mariadbd` with SIGSEGV from inside,
+  Docker restarts it, and its log after the crash shows `Running IST` and
+  no datadir clean (11.8 logs no `wsrep_start_position` line); the
+  Proxmox Galera test checks the crashed VM member's journal for no
+  datadir clean after `got signal 11` (passed 2026-12-25, 3m37s - so
+  systemd unquotes the script as written).
+  Same branch, second commit (user request): a running component whose
+  definition changed is no longer force-removed at once - a Galera set's
+  define stage did that for every member in one loop, stopping a running
+  container set whole. `ContainerAccess._define_service` now keeps a
+  running component (in the current node container's namespace) and
+  writes the wanted body into its own file system,
+  `container.PENDING_DEFINITION` (`/.dba-pending-definition.json`, empty
+  = nothing waits, gone with the container); `service` start/restart
+  makes it then (`_make_pending`: config files of `layout.CONFIG_FILES`
+  carried over, stop, remove, create, start), as a VM reads its new unit
+  at its next start. Defined back as it runs clears it. Made at once as
+  before: a stopped/failed component, and a running one joined to a
+  replaced node container (it lost its network - the TLS-volume live test
+  caught this). Docker's own crash restart reuses the old container until
+  the engine's next start. Nothing restarts a member for a new command by
+  itself (as on VMs). Tests: `test_container_access.py` (restart, stop then
+  start, defined back, replaced node running); container Galera live test
+  redefines a running member, checks it runs on, restarts it and sees it
+  made again, synced, with its rows.
+  `test_container_access.py::test_a_cancelled_copy_leaves_nothing`
+  is timing-dependent under load (the copy can finish before the cancel).
+
 ## Next steps
 
-0. With the engine: when `SshAccess.host_key_is_new` (or the jump
-   host's), store `host_key` / `jump_host_key` in the deployment record
-   (decided 2026-12-24), so later sessions are strict; the engine chooses
-   between the store's lock and `NodeLock` in `_run_locked` (the node lock
-   for VM and Proxmox targets, the store's on containers, contract 10.2).
+-1. The night run's own decisions (2026-12-23/24) were reviewed with the
+   user on 2026-12-24 and stand as described in this file, except five
+   changes, each its own branch off `dba/topology-integration`:
+   (a) done on `dba/vm-restart` (see the VM install step; to review: the
+   5 s RestartSec; a crashed Galera member's recovery before its restart
+   is done on `dba/galera-recover-on-start`, see "Start script"; a `kill`
+   arriving in the 5 s while systemd waits to restart a crashed server
+   finds it not running and does nothing, so the server starts again).
+   (b) done on `dba/semi-sync-online` (see
+   "Options at run time"; to review: the option list, Galera's start-only
+   options; decided 2026-12-25: a running server that does not answer SQL
+   fails the member's deploy, naming the node - no restart on its own; the
+   node command `restart` is the way out).
+   (c) Contract 10.3: done on dba/tls-authority (see "TLS" below);
+   decided 2026-12-25: `on` stays the default of a set naming no `tls`.
+   (d) done on `dba/host-keys` (see SshAccess, made host keys). Open: the
+   private host key is in the cloud-init user data. Checked 2026-12-25:
+   neither vendor's API returns user data (hcloud-go's Server has no
+   UserData; UpCloud's server details none), but the metadata service
+   inside the VM does, without credentials (Hetzner
+   169.254.169.254/hetzner/v1/userdata; UpCloud /metadata/v1/, on since we
+   create with metadata yes), so any process on the node can read it for
+   the VM's life. Options written up for the user (doc "SSH host keys for
+   VMs the topology manager creates"): A accept, B block metadata for
+   non-root, C TOFU, D replace the key over the first checked session
+   (reusing ssh._HOST_KEY) - recommended D; the user chose D, built on
+   `dba/host-key-replace`: `SshAccess.replace_exposed_host_key` (check
+   script `ssh._EXPOSED_HOST_KEY`: the served ed25519 public key's base64
+   in `/var/lib/cloud/instance/user-data.txt` -> `exposed`; then
+   `_HOST_KEY` with a new pair, private key on stdin; `on_host_key_made`
+   only after, then `host_key` = the new fingerprint), run by
+   `NodeProvider.prepare` as the stage "Replace the host key <node> got in
+   its user data" after the wait for node access (database members only,
+   as the install step); `provider.access` now hands `login.made` to every
+   node, not only bootstrap vendors (outside a deploy `made` is None, so
+   status calls never replace). Failure between install and keep leaves a
+   node serving a key nobody holds: `forget_host_keys` recovers it (same
+   window as the bootstrap's). Live 2026-12-25: the Proxmox VM tests
+   pass (the stage answers `own`); `test_vm_live.py::test_a_hetzner_node_replaces_the_host_key_its_user_data_holds`
+   (marked `deploy`, a cx23 in fsn1 for minutes; `run_tests.py --deploy`
+   exports `DBA_TEST_HETZNER_API_KEY` from the stored key; pass
+   `DBA_TEST_SSH_SOURCE=<ip>/32` where a firewall app blocks the test's own
+   lookup) passed: the stage succeeds, `nobody` on the node reads the user
+   data from 169.254.169.254 without credentials (confirming the exposure),
+   the node serves the file's key and not the user data's, a second deploy
+   leaves it. UpCloud not run live. Little Snitch on the user's Mac holds
+   a first connection to a new VM's address until allowed - a deploy that
+   seems to hang at the wait for node access may be waiting on that. A Proxmox node first reached while planning (a deploy that
+   failed between create and prepare) gets its admin user then, keeps its
+   own key by TOFU and never a made one. 2026-12-25: the user wants more
+   information before deciding (accept and document, TOFU on those
+   vendors, or a fresh key put in place over the first checked session). Restarting sshd assumes systemd
+   units `ssh` or `sshd`. UpCloud's user data size limit is not declared
+   (ours stays under 4 KiB). (e) done on
+   `dba/deployment-uuid` (see `deploy` under the five tools). To review:
+   a file from before the ids gets its id at its next edit, or its deploy
+   writes one first thing; a stale record of another id at the same path
+   is ignored; `label_conflicts` costs two vendor listings per plan;
+   `wsrep_cluster_name` length (28 at most) not checked against a Galera
+   limit.
+0. Done (branch `dba/engine-vm`): host keys in the record and the node
+   lock in `_run_locked` (see SshAccess and the node lock above).
 1. The engine on containers (phases 3 and 4): single node, async
    replication (`dba/engine-async`), Galera (`dba/engine-galera`) and the
    node commands (`dba/node-commands`) are built. Open: concurrent
    deployments racing for the same host ports between plan and start; a
    node container replaced for new ports loses the namespace its components
-   joined; the seed's listener is unauthenticated on the private network
-   (TLS with section 10.3); a legacy data directory without the marker and
+   joined; the seed's listener is unauthenticated only where TLS is
+   `off` (containers only); a legacy data directory without the marker and
    with user tables in `ibdata1` would be wiped as an unfinished init; the
    TLS stdin path and Windows named pipes; the preflight memory figures.
 2. `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
@@ -828,33 +1112,40 @@ files, commits or PRs.
    package and its unit; deleted after). This Mac reaches the cluster only
    through a VPN (`utun9`) that routes the Proxmox hosts but not new guest
    addresses: run it with `DBA_TEST_PROXMOX_JUMP=root@192.168.10.201` (pve1
-   as jump host, `~/.ssh/id_rsa`). The engine will need the same: a target
-   setting for a jump host (`private_nodes` is still reserved). Never touch
+   as jump host, `~/.ssh/id_rsa`); the engine's live tests take it as the
+   target's `jump_host`. Never touch
    CTs 9101-9103 or templates 210/1212.
 3. The live checks of the provider above (UpCloud, Hetzner).
 3. (b) Node commands next: `start`/`stop`/`restart` of a set and the
    deployment (rolling, with switchover), which flip their `scopes` in
    `needs.NEEDS`. Open: a host policy that asks on `change` asks twice per
    deploy (change first, then the plan's class).
-4. The engine on VMs (the next stream; Proxmox LXC as the live target).
-   Done: `SshAccess`, the install step, `Restart=no`, the engine's layout on
-   VMs. Missing, in order: (a) `NodeProvider.capabilities()` adds
-   `node_access` once the rest is there (it flips every engine row of
-   `NEEDS` for VM vendors; the VM tests in `test_deployments.py` and
-   `test_node_commands.py` expect "not available yet" today); (b)
-   `SshAccess` offers `CAP_DEFINE_SERVICE` (`vm_install.install_unit`; the
-   engine's `server.define`) and the deploy runs `vm_install.install_server`
-   per node first, with the package `fetch_package` keeps (architecture
-   from `uname -m`); (c) a target setting for a jump host (Proxmox through
-   pve1) and `NodeProvider.access(jump=)` from it; (d) host keys kept in
-   the record (item 0); (e) `NodeLock` in `_run_locked` for VM targets.
+4. The engine on VMs: built on `dba/engine-vm` (2026-12-24, to review),
+   (a)-(e) done: `node_access` where the design has SSH keys (every engine
+   row of `NEEDS` now on VM vendors too), `SshAccess.define_service`
+   through `vm_install`, `ensure_server` in `NodeProvider.prepare`, the
+   target setting `jump_host` (`[user@]host[:port]`, `FORMAT_SSH_HOST`,
+   cloud and `proxmox`, may change while deployed; the jump user defaults
+   to the node login user, same key), host keys kept, the node lock. Live
+   on Proxmox through pve1 (`--proxmox`, `test_vm_live.py`): a single
+   async LXC (deploy ok, stop/start, redeploy skips the install, delete)
+   in ~2 min, and a Galera set across pve1-3 (ok, kill db-2 -> degraded and
+   still degraded 15 s later, deploy rejoins -> ok, db-3 crashed with
+   SIGSEGV over SSH -> systemd starts it again -> ok, delete) in ~5 min
+   (2026-12-24, `dba/vm-restart`). Open: a delete taking the
+   lock on a node it deletes while a first deploy elsewhere would use the
+   store; a set given as a series can install a newer release on a new
+   member than the others run (resolve once per set); a by-id call on a
+   machine without the record trusts on first use every time (with the
+   record, made keys are checked through its copy); HostKeyChanged
+   during a status read shows as unknown, not as a finding; management and
+   proxy nodes get no install or wait step yet; forgetting a key is not
+   named in the confirmation's subject.
    Move the REST Daemon's download next to it in phase 6.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs
-   `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
-   start, or a node restarted after a crash takes a full state transfer
-   instead of an incremental one (the engine's deploy runs it itself on a
-   crashed member before it joins); Debian's container template has no
+   `Type=exec`, not `notify`; the recovery before a start is the start
+   script's (see "Start script"); Debian's container template has no
    `sudo` (the SSH bootstrap installs it).
 5. Done for async sets: `node_sql.read_member` / `set_reading` fill
    `status.build`'s `readings`, the failover candidate count comes from
@@ -903,8 +1194,8 @@ files, commits or PRs.
    survey raises); redefining a member's service (new image) force-removes
    every running member at once - should move into the rolling restart;
    async sets still bind the private address on containers too (Galera
-   binds 0.0.0.0); the `recover` action with a forced `from`; garbd; TLS;
+   binds 0.0.0.0); the `recover` action with a forced `from`; garbd;
    VMs (`run_offline` is containers-only, so recovery there needs
-   `SshAccess`'s equivalent); `rebuild_member` not yet run live; the
-   other members' cluster address keeps a removed member until the next
-   deploy's rolling restart.
+   `SshAccess`'s equivalent); `rebuild_member` not yet run live. (The
+   other members' cluster address is now rewritten at once without a
+   restart, `dba/semi-sync-online`.)

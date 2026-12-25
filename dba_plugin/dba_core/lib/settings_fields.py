@@ -33,6 +33,7 @@ import ipaddress
 import re
 
 from dba_plugin.dba_core.lib import object_types as types
+from dba_plugin.dba_core.lib.general import ssh_host
 
 # --- Field types ---------------------------------------------------------------
 
@@ -50,6 +51,7 @@ FIELD_TYPES = (STRING, TEXT, INTEGER, BOOLEAN, LIST, DICT, OBJECT_LIST)
 FORMAT_CIDR = "cidr"  # an IP network, e.g. 10.0.0.0/16
 FORMAT_IP_OR_CIDR = "ip_or_cidr"  # an IP address or network
 FORMAT_PORT = "port"  # a port, or a range of them: 3306, 4567-4568
+FORMAT_SSH_HOST = "ssh_host"  # an SSH host: [user@]host[:port]
 
 # The defaults of the attributes every field reports.
 DEFAULTS = {
@@ -630,6 +632,8 @@ def _format_error(name: str, text: str, format_name: str):
         ports = [int(port) for port in text.split("-")] if _PORT.fullmatch(text) else []
         if not ports or not all(1 <= port <= 65535 for port in ports) or ports != sorted(ports):
             return f"The setting {name} must be a port or a range of ports, e.g. 3306 or 4567-4568, not '{text}'."
+    elif format_name == FORMAT_SSH_HOST and ssh_host(text) is None:
+        return f"The setting {name} must be an SSH host, `[user@]host[:port]`, e.g. root@192.0.2.1, not '{text}'."
     return None
 
 

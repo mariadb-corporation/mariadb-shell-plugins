@@ -87,6 +87,16 @@ def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
                             "later version brings to this target")
 
 
+@pytest.mark.parametrize("vendor", ["hetzner", "upcloud", "proxmox"])
+def test_a_vm_target_with_node_access_runs_what_a_container_target_runs(vendor):
+    with_access = VM | {CAP_NODE_ACCESS}
+    for kind in ("async", "galera"):
+        assert _kinds(vendor, with_access, kind, options.ACTIONS) == _kinds("container", CONTAINERS, kind,
+                                                                          options.ACTIONS)
+        assert _kinds(vendor, with_access, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
+            "status": None, "plan": None, "resources": None, "history": None, "logs": None}
+
+
 def test_a_container_target_runs_the_actions_of_an_async_set():
     actions = _kinds("container", CONTAINERS, "async", options.ACTIONS)
     assert actions == {"deploy": None, **{name: None for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild"]},

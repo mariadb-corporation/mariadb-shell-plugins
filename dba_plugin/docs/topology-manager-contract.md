@@ -42,7 +42,7 @@ Three decisions the analysis left open are settled in section 10 (agreed
 |---|---|---|
 | Topology | The design in one project file | The file's `name` |
 | Target | Where a topology is deployed: a vendor and its settings | Its name in the file |
-| Deployment | One topology deployed to one target | `deployment_id`, for example `dp-4c1f09ab`, generated at the first deploy. Shown to people as `<topology>/<target>`, for example `shop/test` |
+| Deployment | One topology deployed to one target | `deployment_id`: a random UUID, for example `3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b`, made with the target and held in the file (section 3.5); on a local vendor one this machine's record holds. Its short form `dp-` and the UUID's first 12 hex digits, for example `dp-3f2b8c1e9d4a`, is what labels and names carry (section 8). Shown to people as `<topology>/<target>`, for example `shop/test` |
 | Database set | MariaDB nodes that replicate with each other in one kind | Its name in the file |
 | Node group | Nodes of one shape: a count and the components they host | Its name in the file |
 | Node | One VM, or on containers one group of containers with one address | `<topology>-<target>-<group>-<index>`, for example `shop-test-db-2` |
@@ -65,8 +65,12 @@ write it.
 {
   "deployments": {
     "test": {
-      "deployment_id": "dp-4c1f09ab",
+      "deployment_id": "3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b",
       "design_revision": "9b2e41c07a55",
+      "host_keys": {
+        "shop-test-db-1": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        "shop-test-db-2": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBkCgtJ2gpQbwnjSL8Ke6QbXAfUj1b5MgmuMVaKXNPsS"
+      },
       "project": "shop-test",
       "vendor": "hetzner"
     }
@@ -161,6 +165,7 @@ A target holds only what differs per place.
 | `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
 | `service` | The name of an existing managed service | `mariadb_cloud` |
 | `private_nodes` | Reserved for the strict variant of A 7; must be absent or `false` | cloud |
+| `jump_host` | An SSH host to reach the nodes through, `[user@]host[:port]`, where this machine does not reach their addresses itself; logged in with the design's keys. It may change while deployed | cloud, `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
 
@@ -172,11 +177,25 @@ A target holds only what differs per place.
   has `left` and `top`, and optionally `width`, `height` and `collapsed`.
   A figure without an entry is placed by the editor. Zoom and scroll are
   not stored here.
-- **`deployments.<target>`** is written by `deploy` once a deploy of a
-  shared target succeeded, and updated by each one after it:
-  `deployment_id`, `vendor`, `project`, `design_revision`. It lets a colleague's shell find the deployment. It is
-  no status. A container target has no entry here; its record is in the
-  store (section 9.4).
+- **`deployments.<target>`** holds the target's `deployment_id`, a random
+  UUID that `dba.edit_topology` writes when it makes the target (or first
+  writes a file from before the ids, whose next deploy otherwise writes
+  it), so that every clone of the file in git names the same deployment.
+  A new, renamed or copied target gets a new one; a file holding one id
+  for two targets is refused (`deployment_id_twice`, blocking both). Once
+  a deploy of the target succeeded, `deploy` adds `vendor`, `project` and
+  `design_revision`, and updates them after each one: an entry with them
+  is a deployment, which lets a colleague's shell find it. It is no
+  status. Each node the tool created has its public SSH host key in
+  `host_keys`, by node name (section 9.1), written as the node is made.
+  `dba.delete_deployment` takes them all out again and keeps the id,
+  under which the next deploy finds the volumes a delete kept. A container
+  target has no entry here; its id is random, made at its first deploy,
+  and its record is in the store (section 9.4).
+- **A deploy is refused** (the plan's `blocked`, `what: "deployment_id"`)
+  where objects at the vendor carry the label of the target's id under
+  another topology or target name - a file or a target copied with its
+  entry - or carry the target's names under another id.
 
 ### 3.6 Validation
 
@@ -250,7 +269,7 @@ Read-only.
   "targets": {
     "local": {"deployable": true, "design_revision": "1f0e3dad9990", "deployed": false},
     "test": {"deployable": true, "design_revision": "9b2e41c07a55", "deployed": true,
-             "deployment_id": "dp-4c1f09ab", "in_sync": false}
+             "deployment_id": "3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b", "in_sync": false}
   }
 }
 ```
@@ -287,7 +306,8 @@ reports, so the editor's existing form code renders them.
 - **The answer** is that of `dba.get_topology` for the new file, plus
   `changed_targets`: the targets whose `design_revision` the change moved.
 - **Deployment records are not editable.** `set` keeps the stored
-  `deployments` whatever the document says.
+  `deployments` whatever the document says; every action gives a target
+  without an id its own (section 3.5).
 
 ### 5.1 Edits
 
@@ -325,7 +345,7 @@ Read-only.
 | Argument | Meaning |
 |---|---|
 | `topology_path`, `target` | The deployment of a file's target |
-| `deployment_id` | Or the deployment by id, where the file is not at hand; then `vendor` and `project` say where to look |
+| `deployment_id` | Or the deployment by id, or by its label (`dp-` and 12 hex digits), where the file is not at hand; then `vendor` and `project` say where to look |
 | `detail` | `status` (default), `plan`, `resources`, `history` or `logs` |
 | `component` | `logs`: a component instance id |
 | `lines` | `logs`: how many lines, 200 by default |
@@ -345,7 +365,7 @@ and the store.
 
 ```json
 {
-  "deployment_id": "dp-4c1f09ab",
+  "deployment_id": "3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b",
   "name": "shop/test",
   "vendor": "hetzner",
   "state": "degraded",
@@ -433,7 +453,7 @@ complete.
 
 ```json
 {
-  "deployment_id": "dp-4c1f09ab",
+  "deployment_id": "3f2b8c1e-9d4a-4b6e-8f0a-1c2d3e4f5a6b",
   "name": "shop/test",
   "design_revision": {"deployed": "9b2e41c07a55", "file": "5d1a77e0b3c2"},
   "in_sync": false,
@@ -544,7 +564,9 @@ result is the status of section 6.1 as it is after the operation, plus
   count went down by, and never the writer.
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
-  `kill` ends a service with SIGKILL and it stays down until `start`.
+  `kill` ends a service with SIGKILL and it stays down until `start` (on
+  VMs the unit is stopped right after the kill, cancelling the restart
+  systemd schedules for a crashed server).
   `rebuild` deletes a member's data, so it is `destroy` (analysis 17.2):
   an agent's is put to the user. What a target, the engine and this
   version can do is one table (`topology/needs.py`); a refusal says
@@ -683,13 +705,56 @@ class Transfer:         # poll, wait(timeout), cancel
   task's canceller calls.
 - `SshAccess` (VMs) logs in as the admin user `dba` with the private key of
   one of the design's keys, or the SSH agent's, and runs `as_root` commands
-  through `sudo -n`. A node's host key is kept in the deployment record and
-  required; the first contact accepts it and hands it back to be kept.
-  Where a vendor's VMs take no cloud-init user data (Proxmox VE), a login
-  refused to `dba` logs in as the vendor's login user and creates `dba`
-  with the design's keys and sudo. A file the admin user may not write is
+  through `sudo -n`. A node's host key is required: the one the tool made
+  for it, as the project file holds it, else the one the deployment record
+  kept; only a node with neither - one the tool did not create, or made
+  before it made host keys - is trusted on first contact, its key handed
+  back to be kept. Where a vendor's VMs take no cloud-init user data
+  (Proxmox VE), a login refused to `dba` logs in as the vendor's login user
+  and creates `dba` with the design's keys and sudo; during a deploy that
+  bootstrap also installs a host key pair made for the node (its session,
+  to a node just created, is the one that takes the node's own key
+  unchecked). A file the admin user may not write is
   staged in its work folder and moved into place by root with its mode and
-  owner. Components are systemd units `dba-<component>.service`.
+  owner. Components are systemd units `dba-<component>.service`;
+  `define_service` writes the unit (`Type=exec`, `Restart=on-abnormal`,
+  `RestartSec=5s`: a crashed server starts again) and reloads systemd, and
+  a service that runs keeps running until its next start. The server's
+  command - a unit's or a container's - starts `mariadbd` through a short
+  shell script: a Galera member that did not stop cleanly (`seqno: -1` in
+  `grastate.dat`) first has `mariadbd --wsrep-recover` find its last
+  position, and starts at it (`--wsrep-start-position`), so that a
+  restart after a crash rejoins by an incremental state transfer. A
+  service whose definition changes while it runs goes on running as it
+  was defined until its next start or restart: a VM reads its new unit
+  then, a container is made again then, with its option files.
+  Host keys (built): a deploy, under its lock, makes an ed25519 host key
+  pair on this machine for each node it creates - in its cloud-init user
+  data (`ssh_keys`, Hetzner and UpCloud), or in the bootstrap above - and
+  keeps its public key in the file's `deployments.<target>.host_keys` by
+  node (and a copy in the record, `made_host_keys`, for calls by id) -
+  before the VM is created with it, or once the bootstrap installed it -
+  while the private key is kept nowhere: not in a
+  file, record, answer, task message or log. The record keeps
+  `host_keys` (keys met first) by node and `jump_host_keys` by
+  `host:port` once first met, and a different key met for a host refuses
+  (`HostKeyChanged`), never replaces it; a deploy forgets those of the
+  nodes it replaces or deletes once the provisioner did - but for the keys
+  it made for them - and its option `forget_host_keys` those of hosts
+  replaced outside it, from the file too, once the deploy is allowed and
+  holds the lock. Cloud-init user data is not returned by the vendors'
+  APIs, but the VM's metadata service serves it to every process on the
+  node for the life of the VM, so a key made there only checks the first
+  session: the deploy's prepare step then gives each such node a second
+  pair made here, over that checked session (the private key on stdin),
+  and keeps its public key in place of the first once the node serves it.
+  A node is found to need it on the node itself - its ed25519 public key
+  in cloud-init's copy of the user data
+  (`/var/lib/cloud/instance/user-data.txt`) - so any machine finishes a
+  replacement another left, and a bootstrap's key is never replaced. The
+  first key stays valid from the VM's boot until that step. The record also
+  keeps the design's public keys and the `jump_host`, so a deployment
+  named by its id alone is reached.
 
 ### 9.2 Provisioner
 
@@ -731,8 +796,11 @@ class NodeProvider:
 ```
 
 - `node_access` says that `access()` reaches the nodes, so the engine runs
-  on them: containers now, VMs with `SshAccess`. Without it the plan says
-  that the components come with the engine.
+  on them: containers, and VMs once the provisioner is given the design's
+  public keys (built). Without it the plan says that the components come
+  with the engine. On VMs `prepare` waits until each database node lets
+  node access in and installs its set's server (`vm_install.ensure_server`)
+  before the engine's stages.
 - It is one class over the vendor contract. It creates, lists and deletes
   only through `Vendor` methods, so Hetzner and UpCloud keep their code.
   It never names a vendor: what a vendor can do is read from the object
@@ -766,7 +834,8 @@ class NodeProvider:
   where the vendor stores keys (a key the project holds already is named as
   it is, never stored twice, and never deleted with the deployment); per
   node a VM, created from the vendor's `image` of the catalogue (Debian 13),
-  with cloud-init creating the admin user `dba` with the design's keys; and
+  with cloud-init creating the admin user `dba` with the design's keys and
+  installing the node's host key pair made at its creation; and
   per node of a group with a `volume`, a volume `<node>-data`.
 - `plan` covers vendor objects only. The engine adds the member and
   component changes of section 6.2. A new VM size is a `replace`: the VM is
@@ -788,7 +857,7 @@ Labels on every resource:
 | Label | Value |
 |---|---|
 | `dba_project` | The vendor project (existing) |
-| `dba_deployment` | The deployment id |
+| `dba_deployment` | The deployment id's short form, `dp-` and 12 hex digits |
 | `dba_topology` | The topology's name |
 | `dba_target` | The target's name |
 | `dba_set` | The node's database set, where it has one |
@@ -967,13 +1036,20 @@ Decided: a lock file on one node of the deployment, with an expiry.
 - **Breaking it.** `options: {"break_lock": true}` on any action takes an
   unexpired lock; the policy class is that of the action, and the history
   records whose lock was broken.
-- **The first deploy** has no node yet. Its deployment id follows from the
-  target (a hash of vendor, project, topology and target: `dp-` and 8 hex
-  digits), unless objects at the vendor carry the target's labels already,
-  so two first deploys of one target get the same id and meet on its lock
-  in the store; the loser is told who holds it. Between machines that do
+- **The first deploy** has no node yet. Its deployment id is the one the
+  file holds (section 3.5), so two first deploys of one target, from
+  clones of the file, get the same id and meet on its lock in the store;
+  the loser is told who holds it. A local target (containers) takes the id
+  of objects carrying its names - volumes a delete kept - else a random one. Between machines that do
   not share a store, the creation of the deployment's network is the gate
   where the vendor keeps network names unique.
+- **Built** (VM targets): the operation holds the lock on the first node
+  of that order that is ready and lets node access in - not one a deploy
+  creates, replaces or deletes; where none does (a first deploy, no node
+  answering), while the store holds an unexpired lock (a first deploy that
+  made the nodes since), and on containers, in the store. The history
+  names the node (`lock_node`). A delete holds it on a node it deletes,
+  and the lock goes with the node.
 - **Until node access exists** the lock is kept by the store
   (`Store.take_lock`, `update_lock`, `release_lock`, `get_lock`): the file
   store creates `locks/<deployment_id>.lock` next to its records
@@ -1001,14 +1077,21 @@ certificate authority.
 | `required` | As `on` | Encrypted | Must use TLS (`require_secure_transport`) |
 
 - **The authority** is the one of A 8, created at the first deploy. Its key
-  is kept on the nodes, readable by root only, on the node that holds the
-  lock file, under `/etc/mariadb-dba/ca/` (a folder of mode 0700 owned by
+  is kept on the nodes, readable by root only, on the first database node
+  (by set, group and index) that answers at the first deploy, under `/etc/mariadb-dba/ca/` (a folder of mode 0700 owned by
   root), never under `/var/lib/mariadb-dba`, which the admin user `dba`
   owns for the lock, staging and packages. A colleague who can reach the nodes over SSH can therefore
   add a node, which matches "SSH access is the root of trust" (A 13,
   risk 5). It is not stored in the project file or on the user's machine.
+  On a container node, `/etc/mariadb-dba` is the node's TLS volume
+  (`<node>-tls`), kept like its data volume, so a node container made
+  again keeps the authority, its key and its certificate; it is never in
+  the data directory, which state transfers and backups copy.
 - **Certificates** are issued per node, with the node name and its private
-  address as names, valid for one year. `deploy` renews one that expires
+  address as names (its public address too, and `localhost` on a
+  container), for both server and client use, valid for one year. The
+  node makes its key and a signing request; the authority's node signs it,
+  so no key leaves its node. `deploy` renews one that expires
   within 30 days and reports it in the plan.
 - **Clients** get the authority's certificate through
   `dba.get_deployment`'s `endpoints`, as a file path, never the key.
@@ -1058,8 +1141,9 @@ whose nodes the provisioner creates (Hetzner and UpCloud):
   policy again with `billed`, takes the lock, applies the plan, and writes
   the record, the file's `deployments` entry (once a deploy succeeded) and
   the history. `dba.delete_deployment` destroys as a task under the lock,
-  then removes the file's entry and the record. A first deploy takes the id
-  of objects the target's labels carry already, so kept volumes are reused.
+  then strips the file's entry to the id and removes the record. A first
+  deploy runs under the id the file holds, so kept volumes are reused (a
+  container target's under the id its objects carry).
 - The lock is the store's (section 9.4), so it locks out this machine's
   operations. The lock on a node of section 10.2 is built (`NodeLock`,
   the same protocol over SFTP, tested with two shell processes racing on
@@ -1129,7 +1213,9 @@ The status reads the sets from the nodes (section 6.1: each member's role,
 state and view, `tolerates` and the failover candidates included), so set
 states are built on these targets; the history keeps each operation's
 `stages`. A count that went down takes the members out (`leave`), never the
-writer. TLS (section 10.3) is still `not_applied`.
+writer. TLS (section 10.3) is built: the authority, the node certificates
+and their renewal, the server, replication, Galera and state transfer
+settings, and the async seed over TLS.
 
 Not yet: recover, upgrade, backup and set_collection; start, stop and
 restart of a set or the deployment; the engine on VMs (`SshAccess`);

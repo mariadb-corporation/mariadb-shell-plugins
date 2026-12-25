@@ -19,12 +19,16 @@ section 9.1): commands, SFTP and systemd on a VM, through the shell's
 
 * One session per node, opened at the first call and opened again after
   the connection was lost.
-* **Host keys.** A node's host key, as the deployment record keeps it, is
-  required to match: a changed key is :class:`HostKeyChanged` and nothing
-  is sent. Without one, the first contact accepts the node's key, and
+* **Host keys.** A node's host key - the one the tool made for it, as the
+  project file holds it, or the one the record kept - is required to
+  match: a changed key is :class:`HostKeyChanged` and nothing is sent.
+  Without one, the first contact accepts the node's key, and
   :attr:`SshAccess.host_key` with :attr:`SshAccess.host_key_is_new` tell
   the caller to keep it; every later session of the access requires it.
-  A jump host's key is handled the same way.
+  A jump host's key is handled the same way. Where the admin user is
+  created over the vendor's login user, that bootstrap also gives the node
+  a host key pair made here (:mod:`.host_keys`), when the caller asks for
+  one: its session is the only one that takes the node's own key unchecked.
 * **The login.** A key file - the private key of one of the design's public
   keys, found by :func:`find_key_file` - or else the keys of the SSH agent.
   No passphrase or password passes through here: the shell finds a key's
@@ -53,6 +57,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import (CAPABILITIES, FileExists, FileMissing, NodeAccess, NodeTimeout,
                                                  NodeUnreachable, Result, RunningCommand, Transfer)
 from dba_plugin.dba_core.lib.general import DbaError, key_material
@@ -102,6 +107,13 @@ def unit_name(component: str) -> str:
     return f"dba-{component}.service"
 
 
+def jump_name(jump: dict) -> str:
+    """A jump host as the deployment record keeps its key: ``host:port``,
+    an IPv6 address in brackets, as the ``jump_host`` setting writes it."""
+    host = jump["host"]
+    return f"{f'[{host}]' if ':' in host else host}:{jump.get('port') or 22}"
+
+
 def find_key_file(public_keys, folder: Optional[str] = None) -> Optional[str]:
     """The private key file of this machine that belongs to one of the
     design's public keys: ``<name>`` next to a ``<name>.pub`` in ``~/.ssh``
@@ -120,6 +132,15 @@ def find_key_file(public_keys, folder: Optional[str] = None) -> Optional[str]:
     return None
 
 
+def host_key_changed(where: str) -> HostKeyChanged:
+    """The refusal of a host that answered with another host key than the
+    kept one, saying how to forget it."""
+    return HostKeyChanged(f"{where} The host key is not the one kept when the host was first reached, so "
+                          "nothing was sent to it: someone may be in between. If the host was replaced or "
+                          "reinstalled, deploy with the option `forget_host_keys` naming it (a node by its "
+                          "name, a jump host as `host:port`).")
+
+
 def _ssh_code(error: BaseException) -> Optional[int]:
     code = getattr(error, "code", None)
     return code if isinstance(code, int) and SSH_UNREACHABLE <= code <= SSH_CANCELLED else None
@@ -136,8 +157,7 @@ def mapped_error(error: BaseException, where: str) -> BaseException:
     if code == SSH_COMMAND_TIMEOUT:
         return NodeTimeout(text)
     if code == SSH_HOST_KEY_CHANGED:
-        return HostKeyChanged(f"{text} If the node was replaced, forget its kept host key; otherwise "
-                              "someone may be in between.")
+        return host_key_changed(text)
     if code == SSH_AUTH_FAILED:
         return AuthenticationFailed(text)
     if code == SSH_EXISTS:
@@ -175,6 +195,13 @@ fi
 """
 _PLACE_EXISTS = 17
 
+# Kills a unit's processes, as root: $1 the unit. The stop right after
+# cancels the restart its Restart=on-abnormal schedules for the killed
+# server (or, where systemd has not seen it end yet, waits for the end and
+# leaves the unit down); in one command, so it runs well within RestartSec.
+# No stop where the kill failed: that would be a clean shutdown.
+_KILL = 'systemctl kill --signal=SIGKILL -- "$1" && systemctl stop -- "$1"'
+
 # Creates the admin user, as root: $1 the user; its authorized keys on
 # stdin. Installs sudo where the image has none, gives the user sudo
 # without a password (checked with visudo before it is put in place), and
@@ -199,6 +226,38 @@ printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$user" > /etc/sudoers.d/.90-dba-admin
 chmod 0440 /etc/sudoers.d/.90-dba-admin
 visudo -cqf /etc/sudoers.d/.90-dba-admin
 mv -f /etc/sudoers.d/.90-dba-admin /etc/sudoers.d/90-dba-admin
+"""
+
+
+# Installs the host key pair whose private key comes on stdin and whose
+# public key is $1, in place of the node's own ed25519 one, and restarts
+# sshd - waiting until it is up again - so that it serves it; the sessions
+# open now (their processes stay) keep the key they were opened with.
+_HOST_KEY = r"""set -eu
+umask 077
+cat > /etc/ssh/.ssh_host_ed25519_key.dba
+printf '%s\n' "$1" > /etc/ssh/.ssh_host_ed25519_key.pub.dba
+chmod 0600 /etc/ssh/.ssh_host_ed25519_key.dba
+chmod 0644 /etc/ssh/.ssh_host_ed25519_key.pub.dba
+mv -f /etc/ssh/.ssh_host_ed25519_key.dba /etc/ssh/ssh_host_ed25519_key
+mv -f /etc/ssh/.ssh_host_ed25519_key.pub.dba /etc/ssh/ssh_host_ed25519_key.pub
+systemctl try-restart ssh.service 2>/dev/null || systemctl try-restart sshd.service
+"""
+
+
+# Answers `exposed` where the node serves the ed25519 host key its cloud-init
+# user data carried (the copy cloud-init keeps names its public key), else
+# `own`. The VM's metadata service hands that user data to every process on
+# the node, for the life of the VM, so a key made for the node there only
+# ever checks the first session (contract 9.1).
+_EXPOSED_HOST_KEY = r"""set -eu
+data=/var/lib/cloud/instance/user-data.txt
+key=/etc/ssh/ssh_host_ed25519_key.pub
+if [ -r "$data" ] && [ -r "$key" ] && grep -qF -- "$(cut -d' ' -f2 "$key")" "$data"; then
+  echo exposed
+else
+  echo own
+fi
 """
 
 
@@ -227,6 +286,13 @@ class SshAccess(NodeAccess):
             it cannot log in.
         public_keys (list): The design's public keys, for the admin user
             that ``bootstrap_user`` creates.
+        on_host_key: Called with ``(host, key)`` when a host key is accepted
+            on first contact - ``host`` None for the node, else the jump
+            host as ``host:port`` - so that the caller keeps it.
+        on_host_key_made: Called with the public key of a host key pair
+            made here and installed on the node - by the bootstrap, or by
+            :meth:`replace_exposed_host_key` - once it is; the caller keeps
+            it. Without it the node's host keys are left alone.
         open_session: Opens a shell SSH session from its options;
             ``mysqlsh.open_ssh_session`` without one (tests give a fake).
 
@@ -241,7 +307,8 @@ class SshAccess(NodeAccess):
 
     def __init__(self, node: dict, *, user: str, address: Optional[str] = None, port: int = 22,
                  host_key: Optional[str] = None, key_file: Optional[str] = None, jump: Optional[dict] = None,
-                 bootstrap_user: Optional[str] = None, public_keys=(), open_session: Optional[Callable] = None):
+                 bootstrap_user: Optional[str] = None, public_keys=(), on_host_key: Optional[Callable] = None,
+                 on_host_key_made: Optional[Callable] = None, open_session: Optional[Callable] = None):
         super().__init__(node)
         self.address = address or node.get("public_address") or node.get("private_address")
         if not self.address:
@@ -255,6 +322,8 @@ class SshAccess(NodeAccess):
         self.jump_host_key = (jump or {}).get("host_key")
         self.bootstrap_user = bootstrap_user if bootstrap_user != user else None
         self.public_keys = list(public_keys or ())
+        self._on_host_key = on_host_key
+        self._on_host_key_made = on_host_key_made
         self._open_session = open_session or _open_ssh_session
         self._session = None
         self._session_lock = threading.Lock()
@@ -287,16 +356,35 @@ class SshAccess(NodeAccess):
             options["jump"] = jump
         return options
 
-    def _connect(self, user: str):
+    def _connect(self, user: str, keep: bool = True):
+        """A new session as ``user``; with ``keep`` False the node's own host
+        key, where none is kept, is taken for this session only."""
         try:
             session = self._open_session(self._options(user))
         except Exception as e:  # noqa: BLE001 - mapped, or raised as it is
             raise mapped_error(e, f"Connecting to the node `{self.name}` ({self.address}) as {user}") from e
-        if not self.host_key:
-            self.host_key, self.host_key_is_new = session.host_key, True
-        if self.jump and not self.jump_host_key:
-            self.jump_host_key = session.jump_host_key
+        try:
+            if self.jump and not self.jump_host_key:
+                self._kept(jump_name(self.jump), session.jump_host_key)
+                self.jump_host_key = session.jump_host_key
+            if not self.host_key and keep:
+                self._kept(None, session.host_key)
+                self.host_key, self.host_key_is_new = session.host_key, True
+        except BaseException:
+            # the caller refused a key: nothing goes over this session
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001 - the refusal is what counts
+                pass
+            raise
         return session
+
+    def _kept(self, host: Optional[str], key: Optional[str]) -> None:
+        """Hands a host key accepted on first contact to the caller, which
+        refuses it (HostKeyChanged) where another key is kept for the host
+        meanwhile."""
+        if self._on_host_key is not None and key:
+            self._on_host_key(host, key)
 
     def connect(self) -> str:
         """Opens the session, where it is not open, and answers the node's
@@ -323,21 +411,66 @@ class SshAccess(NodeAccess):
             return self._session
 
     def _bootstrap(self) -> None:
-        """Creates the admin user, logged in as the vendor's login user."""
+        """Creates the admin user, logged in as the vendor's login user, and
+        - where the caller asks for it - gives the node a host key pair made
+        here, which every later session requires."""
         if not self.public_keys:
             raise DbaError(f"The admin user {self.user} on `{self.name}` cannot be created without the design's "
                            "public keys.")
-        login = self._connect(self.bootstrap_user)
+        making = self._on_host_key_made is not None
+        # a node whose key is made here is reached unchecked this once: it is new
+        login = self._connect(self.bootstrap_user, keep=not making)
+        pair = host_keys.new_pair() if making else None
         try:
             answer = login.run(["sh", "-c", _ADMIN_USER, "sh", self.user],
                                {"stdin": "\n".join(self.public_keys).encode(), "timeout": 600})
+            if answer["exitCode"] != 0:
+                raise DbaError(f"The admin user {self.user} could not be created on `{self.name}`: "
+                               f"{_text(answer['stderr'])}")
+            if pair is not None:
+                answer = login.run(["sh", "-c", _HOST_KEY, "sh", pair.public],
+                                   {"stdin": pair.private.encode(), "timeout": 120})
+                if answer["exitCode"] != 0:
+                    raise DbaError(f"The host key of `{self.name}` could not be installed: "
+                                   f"{_text(answer['stderr'])}")
+                # kept once the node has it: kept before, a failed install
+                # would leave a key the node never serves, refusing it for good
+                self._on_host_key_made(pair.public)
+                self.host_key = host_keys.fingerprint(pair.public)
+        except DbaError:
+            raise
         except Exception as e:  # noqa: BLE001
             raise mapped_error(e, f"Creating the admin user on `{self.name}`") from e
         finally:
             login.close()
-        if answer["exitCode"] != 0:
-            raise DbaError(f"The admin user {self.user} could not be created on `{self.name}`: "
-                           f"{_text(answer['stderr'])}")
+
+    def replace_exposed_host_key(self) -> bool:
+        """Gives the node a host key pair made here in place of the one its
+        cloud-init user data carried, which the VM's metadata service serves
+        to every process on it: over a session that key checked, so that it
+        checks only that first one. The new public key is handed to the
+        caller (``on_host_key_made``) once the node serves it, and required
+        from then on. Safe to repeat: a node serving a key of its own is
+        left as it is.
+
+        Returns:
+            bool: Whether the key was replaced.
+
+        Raises:
+            DbaError: The check or the install failed.
+        """
+        if self._on_host_key_made is None or not self.host_key:
+            return False   # nothing to keep it, or a key nobody made for it
+        found = self._root(["sh", "-c", _EXPOSED_HOST_KEY], "Checking the host key")
+        if found.stdout.strip() != b"exposed":
+            return False
+        pair = host_keys.new_pair()
+        self._root(["sh", "-c", _HOST_KEY, "sh", pair.public], "Replacing the host key",
+                   stdin=pair.private.encode(), timeout=120)
+        # kept once the node serves it, as the bootstrap does
+        self._on_host_key_made(pair.public)
+        self.host_key = host_keys.fingerprint(pair.public)
+        return True
 
     def _call(self, what: str, method: str, *args):
         """Calls a method of the session, mapping the shell's errors; a lost
@@ -473,10 +606,16 @@ class SshAccess(NodeAccess):
             # as root: without D-Bus only root reaches systemd
             answer = self.run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], as_root=True)
             return service_state(_text(answer.stdout)) if answer.ok else "unknown"
-        argv = ["systemctl", "kill", "--signal=SIGKILL", "--", unit] if action == "kill" else \
-            ["systemctl", action, "--", unit]
+        # a kill stops the unit at once: its Restart=on-abnormal would start the server again
+        argv = ["sh", "-c", _KILL, "sh", unit] if action == "kill" else ["systemctl", action, "--", unit]
         result = self._root(argv, f"`systemctl {action}` of {unit}")
         return _text(result.stdout + result.stderr)
+
+    def _define_service(self, component, argv, *, user) -> bool:
+        # the unit's text and its install are the VM install step's
+        from dba_plugin.dba_core.lib import vm_install
+
+        return vm_install.define_service(self, component, argv, user)
 
     def _logs(self, component, *, lines) -> str:
         result = self._root(["journalctl", "--unit", unit_name(component), "--lines", str(lines), "--no-pager",

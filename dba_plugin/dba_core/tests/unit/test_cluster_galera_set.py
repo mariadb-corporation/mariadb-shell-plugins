@@ -31,7 +31,7 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import engine, galera_set, galera_state, node_sql, server
+from dba_plugin.dba_core.lib.cluster import engine, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -348,10 +348,18 @@ def test_the_status_of_a_set_in_sync():
     assert main["members"][0]["position"] == f"{cluster.uuid}:0"
 
 
-def test_tls_is_said_to_come_later():
+@pytest.mark.parametrize("setting, dynamic", [("on", "true"), ("required", "false")])
+def test_a_member_with_tls_uses_the_node_certificate_for_clients_galera_and_the_state_transfer(setting, dynamic):
     nodes, _, _ = three()
-    outcome = engine.deploy(FakeTask(), {"main": {**SPEC, "tls": "on"}}, engine.Nodes(nodes.nodes, nodes.access))
-    assert [(n["what"], n["name"]) for n in outcome.not_applied] == [("tls", "main")]
+    content = galera_set.member_config("main", {**SPEC, "tls": setting}, nodes.nodes[0], 10, nodes.nodes, True)
+    for option in ("socket.ssl=true", f"socket.ssl_ca={tls.CA_FILE}", f"socket.ssl_cert={tls.CERT_FILE}",
+                   f"socket.ssl_key={tls.KEY_FILE}", f"socket.dynamic={dynamic}"):
+        assert option in content, option
+    assert f"[sst]\nencrypt=3\ntca={tls.CA_FILE}\ntcert={tls.CERT_FILE}\ntkey={tls.KEY_FILE}\n" in content
+    assert f"\nssl_ca={tls.CA_FILE}\nssl_cert={tls.CERT_FILE}\nssl_key={tls.KEY_FILE}\n" in content
+    assert ("require_secure_transport=ON" in content) is (setting == "required")
+    off = galera_set.member_config("main", SPEC, nodes.nodes[0], 10, nodes.nodes, True)
+    assert "socket.ssl=false" in off and "ssl_cert" not in off and "[sst]" not in off
 
 
 # --- A member down -----------------------------------------------------------------------
@@ -517,6 +525,45 @@ def test_a_new_configuration_restarts_the_members_one_by_one_the_writer_last():
     assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writer keeps its role"
     assert all(sims[n].restart_mark == b"" for n in NAMES)
     assert all("128M" in sims[n].config for n in NAMES) and len(cluster.primary) == 3
+
+
+def test_options_a_running_member_takes_at_run_time_are_set_without_a_restart():
+    nodes, cluster, sims = deployed()
+    new = {"main": {**SPEC, "options": {**SPEC.get("options", {}), "sync_binlog": 1}}}
+    plan = engine.plan(new, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert {c["reason"] for c in plan} == {
+        "Its configuration differs from what the file asks for in settings the server takes at run time: deploy "
+        "sets them on the running server and writes the file, without a restart."}
+    outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
+    assert not [s for s in ran(outcome) if s.startswith("Restart")]
+    assert [s for s in ran(outcome) if s.startswith("Set the changed")] == [
+        f"Set the changed options on the running server of {n}" for n in NAMES]
+    assert all(sims[n].server.variables["sync_binlog"] == "1" and "\nsync_binlog=1\n" in sims[n].config
+               for n in NAMES)
+    assert all(sims[n].restart_mark in (b"", None) for n in NAMES) and len(cluster.primary) == 3
+
+
+def test_a_new_member_list_alone_is_written_without_a_restart():
+    nodes, cluster, sims = deployed()
+    old = sims[NAMES[0]].config
+    sims[NAMES[0]].config = old.replace("gcomm://10.89.0.2,10.89.0.3,10.89.0.4", "gcomm://10.89.0.2")
+    plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert [c["reason"] for c in plan] == [
+        "Its configuration differs from what the file asks for in settings read at a start only, such as the "
+        "members to join: deploy writes the file, without a restart."]
+    outcome = deploy(nodes)
+    assert ran(outcome) == [f"Write the configuration of {NAMES[0]}"]
+    assert sims[NAMES[0]].config == old and sims[NAMES[0]].restart_mark in (b"", None)
+
+
+def test_a_restart_an_earlier_deploy_left_is_planned_whatever_else_differs():
+    nodes, _, sims = deployed()
+    sims[NAMES[0]].config = sims[NAMES[0]].config.replace("gcomm://10.89.0.2,", "gcomm://")
+    sims[NAMES[0]].restart_mark = b"pending\n"
+    plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
+    assert [c["reason"] for c in plan] == [
+        "Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the member, one "
+        "at a time."]
 
 
 # --- The plan -------------------------------------------------------------------------------

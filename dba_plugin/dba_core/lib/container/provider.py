@@ -64,6 +64,11 @@ class ContainerChange(provider_lib.Change):
     def billed(self) -> bool:
         return False
 
+    @property
+    def keeps_volumes(self) -> bool:
+        """A node container made again mounts the volumes it had."""
+        return self.op == provider_lib.OP_REPLACE
+
     def as_dict(self) -> dict:
         answer = super().as_dict()
         answer.pop("price_hint", None)
@@ -227,7 +232,7 @@ class ContainerProvider(provider_lib.NodeProvider):
 
     def _wanted(self, document: dict, target: str, prefix: str, nodes: list, ports: dict, image) -> list:
         """The vendor objects the file asks for, as the changes creating them."""
-        labels = {provider_lib.LABEL_DEPLOYMENT: self.deployment_id, provider_lib.LABEL_TOPOLOGY: document["name"],
+        labels = {provider_lib.LABEL_DEPLOYMENT: self.label, provider_lib.LABEL_TOPOLOGY: document["name"],
                   provider_lib.LABEL_TARGET: target,
                   provider_lib.LABEL_DESIGN: doc_lib.design_revision(document, target)}
         wanted = [ContainerChange(provider_lib.OP_CREATE, types.NETWORKING, prefix,
@@ -241,11 +246,12 @@ class ContainerProvider(provider_lib.NodeProvider):
             settings = {"name": name, "image": image.tag if image is not None else None, "network": prefix,
                         "labels": node_labels}
             if cat.MARIADB in node["components"]:
-                volume = layout.data_volume(name)
-                settings["volumes"] = [f"{volume}:{layout.DATA_DIR}"]
-                wanted.append(ContainerChange(provider_lib.OP_CREATE, types.VOLUMES, volume,
-                                              {"name": volume, "labels": node_labels},
-                                              f"The data volume of {name}.", node["group"], name))
+                data, keys = layout.data_volume(name), layout.tls_volume(name)
+                settings["volumes"] = [f"{data}:{layout.DATA_DIR}", f"{keys}:{layout.TLS_MOUNT}"]
+                for volume, what in ((data, "data volume"), (keys, "TLS volume")):
+                    wanted.append(ContainerChange(provider_lib.OP_CREATE, types.VOLUMES, volume,
+                                                  {"name": volume, "labels": node_labels},
+                                                  f"The {what} of {name}.", node["group"], name))
             if ports.get(name):
                 settings["ports"] = ports[name]
             reason = (f"A node of the group `{node['group']}`." if not node["existing"] else
@@ -275,7 +281,7 @@ class ContainerProvider(provider_lib.NodeProvider):
                 changes.append(ContainerChange(
                     provider_lib.OP_REPLACE, item.object_type, item.name, item.settings,
                     f"The {' and '.join(differs)} of {item.name} differ from the file's: its node container is "
-                    "created again, its data volume kept.", item.group, item.node, obj["id"]))
+                    "created again, its volumes kept.", item.group, item.node, obj["id"]))
             elif item.settings.get("image") and properties.get("image") != item.settings["image"]:
                 not_applied.append({"what": "image", "name": item.name, "message": (
                     f"{item.name} runs {properties.get('image')}, and the file asks for {item.settings['image']}. "
@@ -326,7 +332,7 @@ class ContainerProvider(provider_lib.NodeProvider):
     def nodes(self) -> list:
         """The deployment's nodes, by group and index: its node containers,
         as :class:`provider.Node`."""
-        containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.deployment_id})
+        containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.label})
         nodes = [self._container_node(obj) for obj in containers if not obj["labels"].get(layout.LABEL_COMPONENT)]
         return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
 
@@ -340,6 +346,15 @@ class ContainerProvider(provider_lib.NodeProvider):
             components=[c for c in str(labels.get(provider_lib.LABEL_COMPONENTS) or "").split(".") if c],
             private_address=addresses["private"], public_address=addresses["public"], state=obj["state"],
             labels=labels)
+
+    def prepare(self, task, stages, sets: dict, nodes) -> list:
+        """Nothing: the node image holds the server."""
+        return []
+
+    def node_lock(self, nodes: list, sets, avoid=()) -> None:
+        """None: the store keeps a container deployment's lock, since the
+        deployment belongs to one machine (contract section 10.2)."""
+        return None
 
     def access(self, node) -> ContainerAccess:
         """Node access to a container node, over the engine's API."""

@@ -72,9 +72,10 @@ ENGINE_ACTION = "action"
 # `confirm` names the node the action is about.
 CONFIRM_NODE = "node"
 
-# Target capabilities this version gives some targets and others with a
-# later one (node access to VMs comes with SSH access): a target lacking one
-# is refused as "not available yet", not as "not supported".
+# Target capabilities every target that hosts nodes gets once it can: a VM
+# target has node access (SSH) where the provisioner knows the design's
+# keys, so one lacking it - a record of an older version without them - is
+# refused as "not available yet", not as "not supported".
 COMING = frozenset({CAP_NODE_ACCESS})
 
 _PROVISIONED = frozenset({PROVISION})

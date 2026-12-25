@@ -53,6 +53,7 @@ from typing import Callable, Optional
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
+from dba_plugin.dba_core.lib.cluster import tls
 
 try:  # the shell's task manager; tests run without it too
     from mysqlsh.task_manager import COMPLETED as _COMPLETED, SKIPPED as _SKIPPED
@@ -111,6 +112,8 @@ class Nodes:
         self.nodes = list(nodes)
         self._factory = access
         self._opened = {}
+        # what a deploy finds once for the whole deployment (the TLS authority)
+        self.cache = {}
 
     def __enter__(self):
         return self
@@ -136,6 +139,7 @@ class Nodes:
         names = set(names)
         other = Nodes([n for n in self.nodes if n["name"] not in names], self._factory)
         other._opened = self._opened
+        other.cache = self.cache
         return other
 
     def members(self, set_name: str, component: str = cat.MARIADB) -> list:
@@ -156,13 +160,15 @@ class Nodes:
 @dataclass
 class Outcome:
     """What a deploy or an action did on the nodes: its stages, the server
-    ids it gave, by set and node, what it left alone on purpose, and an
-    action's summary."""
+    ids it gave, by set and node, what it left alone on purpose, an
+    action's summary, and the certificates of the authorities the nodes
+    trust (PEM; empty without TLS)."""
 
     stages: list = field(default_factory=list)
     server_ids: dict = field(default_factory=dict)
     not_applied: list = field(default_factory=list)
     summary: str = ""
+    trusted: str = ""
 
 
 def _kinds():
@@ -198,7 +204,8 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         sets (dict): The design's sets, by name.
         nodes (Nodes): The nodes there are.
         planned (list): The nodes the provisioner's plan creates or makes
-            again, each ``{"name", "group", "set", "components"}``.
+            again, each ``{"name", "group", "set", "components",
+            "keeps_volumes"}``: one keeping its volumes keeps its TLS files.
         removed: The names of the nodes the provisioner's plan deletes:
             the sets are planned without them (their ``leave`` is
             :func:`.commands.plan_removal`'s).
@@ -217,6 +224,9 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
             continue
         new = [n for n in planned if n.get("set") == set_name and cat.MARIADB in (n.get("components") or [])]
         found, skipped = module.plan(set_name, as_dict(spec), nodes, new)
+        if tls.enabled(as_dict(spec)):
+            found += tls.plan(set_name, nodes, nodes.members(set_name),
+                              [n for n in new if not n.get("keeps_volumes")])
         changes += found
         not_applied += skipped
     return changes, not_applied
@@ -255,6 +265,9 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
 
         outcome.not_applied += module.deploy(stages, set_name, as_dict(spec), nodes,
                                              as_dict(remembered.get(set_name)), keep)
+    authority = nodes.cache.get("tls_authority")
+    if authority is not None:
+        outcome.trusted = authority.trusted_pem.decode()
     return outcome
 
 

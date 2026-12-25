@@ -39,6 +39,7 @@ import re
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.cluster import node_sql, server as server_lib
+from dba_plugin.dba_core.tests import fake_tls
 
 _SELECTED = re.compile(r"(@@global\.(\w+)|\d+)\s+AS\s+`?(\w+)`?", re.IGNORECASE)
 _SET_GLOBAL = re.compile(r"SET GLOBAL (\w+) = '?([^']*)'?$", re.IGNORECASE)
@@ -48,6 +49,7 @@ _ACCOUNT = re.compile(r"(CREATE USER IF NOT EXISTS|ALTER USER) '([^']*)'@'([^']*
 # an account without a password (unix_socket), as the Galera state transfer's
 _SOCKET_ACCOUNT = re.compile(r"^(?:CREATE USER IF NOT EXISTS|ALTER USER) '([^']*)'@'([^']*)'", re.IGNORECASE)
 _HASH_OF = re.compile(r"FROM mysql\.global_priv WHERE User = '([^']*)' AND Host = '([^']*)'")
+_SSL_TYPE = re.compile(r"\$\.ssl_type'\) AS ssl_type FROM mysql\.global_priv WHERE User = '([^']*)' AND Host = '([^']*)'")
 _USER_COUNT = re.compile(r"COUNT\(\*\) AS n FROM mysql\.global_priv WHERE User = '([^']*)' AND Host = '([^']*)'",
                          re.IGNORECASE)
 _GTID_WAIT = re.compile(r"MASTER_GTID_WAIT\('([^']*)'")
@@ -96,6 +98,8 @@ class FakeServer:
         self.replicating = False
         self.io_pos = ""            # what the replica last received
         self.users = {}             # (user, host) -> password hash
+        self.require_ssl = set()    # the accounts that log in over TLS only
+        self.ssl_reloads = 0        # FLUSH SSL
         self.binlog_start = ""      # BINLOG_GTID_POS of the first binary log
         self.resolve = lambda host: None   # a primary's address -> its FakeServer, while it answers
         self.statements = []
@@ -129,6 +133,9 @@ class FakeServer:
         text = statement.strip()
         upper = text.upper()
         if upper.startswith("SET SESSION SQL_MODE"):
+            return None
+        if upper == "FLUSH SSL":
+            self.ssl_reloads += 1
             return None
         found = _SET_GLOBAL.match(text)
         if found:
@@ -189,6 +196,8 @@ class FakeServer:
             return None, 2003
         if primary.users.get((self.master["user"], "%")) != node_sql.native_password_hash(self.master["password"]):
             return primary, 1045
+        if (self.master["user"], "%") in primary.require_ssl and self.master.get("ssl") != "1":
+            return primary, 1045
         if self.seq(self.variables["gtid_current_pos"]) > self.seq(primary.variables["gtid_binlog_pos"]):
             return primary, 1236
         return primary, 0
@@ -205,6 +214,7 @@ class FakeServer:
             self.variables.update(gtid_current_pos=position, gtid_slave_pos=position, gtid_binlog_pos=position,
                                   gtid_binlog_state=position)
             self.users.update(primary.users)
+            self.require_ssl = set(primary.require_ssl)
 
     def replica_row(self):
         if self.master is None:
@@ -219,7 +229,10 @@ class FakeServer:
                 "Master_Host": self.master["host"], "Master_Port": self.master.get("port", "3306"),
                 "Master_User": self.master["user"], "Using_Gtid": self.master.get("use_gtid", "Current_Pos"),
                 "Gtid_IO_Pos": self.io_pos or self.variables["gtid_current_pos"],
-                "Slave_SQL_Running_State": "Slave has read all relay log"}
+                "Slave_SQL_Running_State": "Slave has read all relay log",
+                "Master_SSL_Allowed": "Yes" if self.master.get("ssl") == "1" else "No",
+                "Master_SSL_CA_File": self.master.get("ssl_ca", ""), "Master_SSL_Cert": self.master.get("ssl_cert", ""),
+                "Master_SSL_Verify_Server_Cert": "Yes" if self.master.get("ssl_verify_server_cert") == "1" else "No"}
 
     def boot(self, config: str) -> None:
         """What a (re)started server takes from its option file."""
@@ -251,13 +264,23 @@ class FakeServer:
                     self.variables["gtid_slave_pos"] = self.variables["gtid_binlog_pos"]
             options["use_gtid"] = {"slave_pos": "Slave_Pos", "current_pos": "Current_Pos"}.get(
                 options.get("use_gtid"), "Current_Pos")
-            self.master = options
+            # options left out keep what they were, as the server does
+            kept = {k: v for k, v in (self.master or {}).items() if k.startswith("ssl")}
+            self.master = {**kept, **options}
             return ""
+        found = _SSL_TYPE.search(text)
+        if found:
+            key = (found.group(1), found.group(2))
+            return xml(text, [{"ssl_type": "1" if key in self.require_ssl else "0"}] if key in self.users else [])
         found = _ACCOUNT.match(text)
         if found:
             key = (found.group(2), found.group(3))
             if found.group(1).upper().startswith("ALTER") or key not in self.users:
                 self.users[key] = node_sql.native_password_hash(found.group(4).replace("\\'", "'"))
+            if upper.endswith(" REQUIRE SSL"):
+                self.require_ssl.add(key)
+            elif upper.endswith(" REQUIRE NONE"):
+                self.require_ssl.discard(key)
             self.write()
             return ""
         if upper.startswith("GRANT "):
@@ -341,6 +364,9 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
 
     def commands(container, argv, stdin, user):
         found = of(container)
+        answer = fake_tls.run(container["files"], argv, stdin)
+        if answer is not None:
+            return answer
         if argv[:1] == ["timeout"]:   # a bounded pipeline: what it runs
             argv = argv[argv.index("bash"):]
         if argv[:1] == ["mariadb"]:
@@ -386,8 +412,10 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             return 0, b"", b""
         if argv[:3] == ["bash", "-o", "pipefail"]:
             script = argv[-1]
+            if "OPENSSL" in script and not fake_tls.holds_tls(container["files"]):
+                return 1, b"", b"socat: E SSL_CTX_use_certificate_file(): error:No such file or directory\n"
             if "--backup" in script:   # the donor sends to the address it names
-                address = re.search(r"TCP:([0-9.]+):", script).group(1)
+                address = re.search(r"(?:TCP|OPENSSL):([0-9.]+):", script).group(1)
                 seeds[address] = found
                 return 0, b"", b""
             return 0, b"", b""         # the member receives
@@ -397,7 +425,7 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             if donor is None:
                 return 1, b"", b"mariadb-backup: no backup in /var/lib/mysql\n"
             found.initialized, found.data = True, list(INSTALLED)
-            found.users = dict(donor.users)
+            found.users, found.require_ssl = dict(donor.users), set(donor.require_ssl)
             position = donor.variables["gtid_binlog_pos"]
             found.variables.update(gtid_current_pos=position, gtid_slave_pos=position, gtid_binlog_pos="",
                                    gtid_binlog_state="")

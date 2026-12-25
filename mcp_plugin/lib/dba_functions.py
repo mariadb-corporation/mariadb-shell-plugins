@@ -521,7 +521,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         names, so that an id reaches no further than a path would."""
         if path is None and deployment_id is not None:
             record = await anyio.to_thread.run_sync(
-                lambda: run_dba(lambda: deployments.store_lib.FileStore().get_record(deployment_id)))
+                lambda: run_dba(lambda: deployments.record_by_id(deployments.store_lib.FileStore(), deployment_id)))
             path = (record or {}).get("topology_path")
         await general.require_allowed_path(ctx, path)
         return await anyio.to_thread.run_sync(lambda: run_dba(call))

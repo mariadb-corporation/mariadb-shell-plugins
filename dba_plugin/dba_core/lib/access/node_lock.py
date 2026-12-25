@@ -21,7 +21,7 @@ too. It locks out every machine that reaches the node, a colleague's too.
 :class:`NodeLock` answers the lock methods of :class:`~..store.Store`
 (``get_lock``, ``take_lock``, ``update_lock``, ``release_lock``), so that an
 operation takes, renews and releases it as it does the store's. Which node
-holds it is :func:`lock_node`'s choice.
+holds it: the first of :func:`lock_nodes` that answers.
 """
 
 # cSpell:ignore MariaDB
@@ -34,24 +34,24 @@ from dba_plugin.dba_core.lib.lock_file import LockFile
 NODE_LOCK_PATH = f"{WORK_DIR}/lock"
 
 
-def lock_node(nodes: list, sets: list, monitoring_groups=()) -> Optional[dict]:
-    """The node that holds the lock, of those that answer: the lowest index
-    of the group hosting ``monitoring``, then of the groups of the first
-    set, in that order; None where no such node is ready.
+def lock_nodes(nodes: list, sets: list, monitoring_groups=()) -> list:
+    """The nodes that may hold the lock, in the order they are tried: those
+    of the group hosting ``monitoring``, then those of the groups of the
+    first set, each by group and index.
 
     Args:
-        nodes (list): The deployment's nodes that answer, as
-            :meth:`NodeProvider.nodes` answers them.
+        nodes (list): The deployment's nodes, as :meth:`NodeProvider.nodes`
+            answers them.
         sets (list): The design's set names, the first first.
         monitoring_groups: The groups hosting ``monitoring``.
     """
     first_set = sets[0] if sets else None
+    found = []
     for wanted in (lambda node: node["group"] in monitoring_groups,
                    lambda node: first_set is not None and node["set"] == first_set):
-        found = sorted((node for node in nodes if wanted(node)), key=lambda node: (node["group"], node["index"] or 0))
-        if found:
-            return found[0]
-    return None
+        found += sorted((node for node in nodes if wanted(node) and node not in found),
+                        key=lambda node: (str(node["group"]), node["index"] or 0))
+    return found
 
 
 class NodeLock:
@@ -85,3 +85,12 @@ class NodeLock:
     def release_lock(self, deployment_id: str, token: str) -> None:
         """Releases the lock holding ``token``; see :meth:`~..store.Store.release_lock`."""
         self._lock(deployment_id).release(token)
+
+    @property
+    def node_name(self) -> str:
+        """The name of the node holding the lock."""
+        return str(self.access.node.get("name"))
+
+    def close(self) -> None:
+        """Lets go of the access to the lock node."""
+        self.access.close()

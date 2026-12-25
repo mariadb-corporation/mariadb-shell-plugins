@@ -57,11 +57,13 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Optional, TypedDict
+from typing import Callable, Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
-from dba_plugin.dba_core.lib.access.base import NodeAccess
-from dba_plugin.dba_core.lib.access.ssh import SshAccess, find_key_file
+from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeUnreachable
+from dba_plugin.dba_core.lib.access.ssh import (AuthenticationFailed, HostKeyChanged, SshAccess, find_key_file,
+                                                jump_name)
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, key_material, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -157,6 +159,12 @@ class Change:
     object_id: Optional[str] = None
 
     @property
+    def keeps_volumes(self) -> bool:
+        """Whether a node this change makes again keeps the files on its
+        volumes (its TLS files among them): not a VM made again."""
+        return False
+
+    @property
     def billed(self) -> bool:
         """Whether the change creates, deletes or grows an object that costs money:
         new rules or labels cost nothing."""
@@ -200,10 +208,51 @@ class _Offer:
     spread_by_location: bool     # hosts are spread by location, without placement groups
 
 
+@dataclass(frozen=True)
+class Login:
+    """How node access logs in to a deployment's VMs, and the host keys
+    kept for them (contract sections 9.1 and 10.2).
+
+    Args:
+        public_keys (tuple): The design's public keys: the private key of
+            one of them in ``~/.ssh`` logs in, else the SSH agent's keys.
+        jump (dict): A jump host to connect through (the target's
+            ``jump_host``): ``host``, ``port`` and ``user``; None for none.
+        host_keys (dict): The host keys kept, by node name.
+        jump_host_keys (dict): The host keys kept, by jump host (``host:port``).
+        keep: Called with ``(node, host, key)`` when a host key is accepted
+            on first contact: ``host`` None for the node itself, else the
+            jump host; the caller keeps it, so that later sessions require it.
+        made: Called with ``(node, public_key)`` when the provisioner made
+            a node's host key pair, before the private key goes to the node
+            (:mod:`.access.host_keys`); the caller keeps the public key - in
+            the project file - so that every machine requires it. Without
+            it no host key is made, and the first contact trusts the node's.
+    """
+
+    public_keys: tuple = ()
+    jump: Optional[dict] = None
+    host_keys: dict = field(default_factory=dict)
+    jump_host_keys: dict = field(default_factory=dict)
+    keep: Optional[Callable] = None
+    made: Optional[Callable] = None
+
+
+# How long a new VM may take to let node access in after its vendor says it
+# is ready: sshd starting, cloud-init creating the admin user.
+SSH_READY_SECONDS = 300
+_SSH_POLL_SECONDS = 5
+
+
 def node_index(name) -> Optional[int]:
     """The index a node name ends in, or None."""
     found = _INDEX.search(str(name or ""))
     return int(found.group(1)) if found else None
+
+
+def monitoring_groups(nodes: list) -> list:
+    """The groups whose nodes host ``monitoring``."""
+    return sorted({str(node.get("group")) for node in nodes if cat.MONITORING in (node.get("components") or [])})
 
 
 def singular(object_type: str) -> str:
@@ -237,6 +286,9 @@ def _same_rules(current, wanted) -> bool:
     return sorted(map(_rule_key, current or ())) == sorted(map(_rule_key, wanted or ()))
 
 
+_CLOUD_CONFIG = "#cloud-config\n"
+
+
 def cloud_config(public_keys) -> str:
     """The cloud-init user data of every node: the admin user, with the
     design's SSH keys and sudo without a password. Everything else is done
@@ -255,7 +307,17 @@ def cloud_config(public_keys) -> str:
         ],
     }
     # JSON is YAML, so cloud-init reads it as it is
-    return "#cloud-config\n" + json.dumps(config, indent=2) + "\n"
+    return _CLOUD_CONFIG + json.dumps(config, indent=2) + "\n"
+
+
+def with_host_key(user_data: str, pair) -> str:
+    """The user data of :func:`cloud_config` with a node's own host key
+    pair, which cloud-init installs in place of those it would make
+    (``ssh_keys``: it then makes none, and deletes the image's)."""
+    config = json.loads(user_data[len(_CLOUD_CONFIG):])
+    config["ssh_keys"] = {"ed25519_private": pair.private, "ed25519_public": pair.public}
+    config["ssh_deletekeys"] = True
+    return _CLOUD_CONFIG + json.dumps(config, indent=2) + "\n"
 
 
 def firewall_rules(spec: dict) -> list:
@@ -285,12 +347,12 @@ def list_labelled(vendor, labels: dict, unfiltered: Optional[str] = None) -> lis
 
 
 def labelled_deployment(vendor, topology: str, target: str) -> Optional[str]:
-    """The id of a deployment of a file's target that left objects at the
-    vendor - volumes kept by a delete, or what a deploy made before its
-    record was lost - so that the next deploy of the target takes them again.
+    """The ``dba_deployment`` label of the objects carrying a target's
+    names at the vendor - volumes kept by a delete, or what a deploy made
+    before its record was lost - None where there are none.
 
     Raises:
-        DbaError: Objects of more than one deployment carry the target's labels.
+        DbaError: Objects of more than one deployment carry the target's names.
     """
     listing = list_labelled(vendor, {LABEL_TOPOLOGY: topology, LABEL_TARGET: target})
     found = sorted({obj["labels"].get(LABEL_DEPLOYMENT) for _, objects in listing for obj in objects} - {None, ""})
@@ -301,20 +363,49 @@ def labelled_deployment(vendor, topology: str, target: str) -> Optional[str]:
     return found[0] if found else None
 
 
+def label_conflicts(vendor, label: str, topology: str, target: str) -> list:
+    """Why a file's target may not deploy under its id at the vendor, as
+    the plan's ``blocked`` entries: objects carrying its id's label under
+    other names - the id of a target, or a file, that was copied - or
+    objects carrying its names under another id. Empty where neither."""
+    by_id, by_name = vendor_lib.parallel(
+        functools.partial(list_labelled, vendor, {LABEL_DEPLOYMENT: label}),
+        functools.partial(labelled_deployment, vendor, topology, target))
+    names = sorted({f"{obj['labels'].get(LABEL_TOPOLOGY)}/{obj['labels'].get(LABEL_TARGET)}"
+                    for _, objects in by_id for obj in objects} - {f"{topology}/{target}"})
+    blocked = []
+    if names:
+        blocked.append({"what": "deployment_id", "message": (
+            f"The deployment id of `{topology}/{target}` ({label}) is that of {quoted(names)} at "
+            f"{vendor.display_name}: the target, or its file, was copied with its `deployments` entry. Remove "
+            f"the entry of `{target}` from this file; its next deploy, or dba.edit_topology, gives it a new id.")})
+    if by_name is not None and by_name != label:
+        blocked.append({"what": "deployment_id", "message": (
+            f"Objects of `{topology}/{target}` at {vendor.display_name} belong to another deployment, {by_name}, "
+            f"not to this file's ({label}): one made from another copy of the file, or before the file held its "
+            "id. Delete that deployment from the file that holds its id, or its objects with "
+            "dba.delete_vendor_object, first.")})
+    return blocked
+
+
 class NodeProvider:
     """A deployment's vendor objects and nodes, over the vendor contract.
 
     Args:
         vendor (Vendor): The vendor, opened with the target's project and its
             API key; closed by its owner, not here.
-        deployment_id (str): The deployment's id, its ``dba_deployment`` label.
+        deployment_id (str): The deployment's id; its objects carry its
+            short form (:func:`document.deployment_label`) as their
+            ``dba_deployment`` label.
     """
 
-    def __init__(self, vendor, deployment_id: str):
+    def __init__(self, vendor, deployment_id: str, login: Optional[Login] = None):
         if not isinstance(deployment_id, str) or not deployment_id:
             raise DbaError("A deployment needs its id.")
         self.vendor = vendor
         self.deployment_id = deployment_id
+        self.label = doc_lib.deployment_label(deployment_id)
+        self.login = login
 
     # --- What the vendor can do -------------------------------------------------
 
@@ -348,12 +439,19 @@ class NodeProvider:
 
     def capabilities(self) -> frozenset:
         """What the vendor offers a deployment: ``firewalls``,
-        ``host_spreading``, ``volumes`` and ``ssh_key_store``.
+        ``host_spreading``, ``volumes`` and ``ssh_key_store``; and
+        ``node_access`` where the provisioner was given a :class:`Login`
+        with the design's public keys, so that :meth:`access` can log in
+        (whether this machine holds one of their private keys, or its SSH
+        agent does, is found at the first contact).
 
         Raises:
             NotOffered: The vendor creates no VMs.
         """
-        return self._offer().capabilities
+        found = self._offer().capabilities
+        if self.login is not None and self.login.public_keys:
+            found |= {CAP_NODE_ACCESS}
+        return found
 
     # --- What exists ------------------------------------------------------------------
 
@@ -361,7 +459,7 @@ class NodeProvider:
         """The deployment's objects by type, as :meth:`resources` answers them,
         and with ``all_keys`` every SSH key of the project too - asked for in
         the same listing, not twice."""
-        labels = {LABEL_DEPLOYMENT: self.deployment_id}
+        labels = {LABEL_DEPLOYMENT: self.label}
         unfiltered = types.SSH_KEYS if all_keys else None
         found, keys = {}, []
         for object_type, objects in list_labelled(self.vendor, labels, unfiltered):
@@ -380,7 +478,7 @@ class NodeProvider:
 
     def nodes(self) -> list:
         """The deployment's nodes, by group and index: its VMs, as :class:`Node`."""
-        vms = self.vendor.list_objects(types.VMS, {LABEL_DEPLOYMENT: self.deployment_id})
+        vms = self.vendor.list_objects(types.VMS, {LABEL_DEPLOYMENT: self.label})
         # a listing may leave the private address out: the status of a
         # ready VM tells it, asked for side by side
         lacking = [vm for vm in vms if vm["state"] == vendor_lib.STATE_READY
@@ -422,10 +520,12 @@ class NodeProvider:
             return ADMIN_USER
         return self.vendor.login_user or ADMIN_USER
 
-    def access(self, node: Node, *, public_keys=(), host_key: Optional[str] = None,
+    def access(self, node: Node, *, public_keys=None, host_key: Optional[str] = None,
                jump: Optional[dict] = None) -> NodeAccess:
         """Node access to a node over SSH, as the admin user
-        (:data:`ADMIN_USER`). The session opens at the first call.
+        (:data:`ADMIN_USER`). The session opens at the first call. What is
+        not given comes from the provisioner's :class:`Login`, whose
+        ``keep`` is told the host keys accepted on first contact.
 
         Args:
             node (Node): The node.
@@ -444,10 +544,121 @@ class NodeProvider:
         Raises:
             NodeUnreachable: The node has no address yet.
         """
+        login = self.login or Login()
+        public_keys = list(login.public_keys if public_keys is None else public_keys)
+        jump = jump if jump is not None else login.jump
+        if jump is not None and not jump.get("host_key"):
+            jump = {**jump, "host_key": login.jump_host_keys.get(jump_name(jump))}
+        on_host_key = functools.partial(login.keep, node["name"]) if login.keep is not None else None
         login_user = self.login_user()
-        return SshAccess(node, user=ADMIN_USER, host_key=host_key, key_file=find_key_file(public_keys),
-                         jump=jump, bootstrap_user=None if login_user == ADMIN_USER else login_user,
-                         public_keys=public_keys)
+        bootstrap_user = None if login_user == ADMIN_USER else login_user
+        # the bootstrap makes the node's host key on a vendor without user data;
+        # elsewhere it replaces the one the user data carried (prepare)
+        made = functools.partial(login.made, node["name"]) if login.made is not None else None
+        return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
+                         key_file=find_key_file(public_keys), jump=jump, bootstrap_user=bootstrap_user,
+                         public_keys=public_keys, on_host_key=on_host_key, on_host_key_made=made)
+
+    # --- The engine's part on VMs -------------------------------------------------------
+
+    def prepare(self, task, stages, sets: dict, nodes) -> list:
+        """What a VM needs before the engine sets up its components: node
+        access once it lets one in, and on each database member the server
+        of its set's version (:func:`.vm_install.ensure_server`, run as a
+        stage per node). Containers have it in their image.
+
+        Args:
+            task: The task the work runs in: its cancel stops the copy.
+            stages (Stages): Where the stages run.
+            sets (dict): The design's sets, by name.
+            nodes (Nodes): The deployment's nodes, with their access.
+
+        Returns:
+            list: ``not_applied`` entries: nodes that run another server.
+
+        Raises:
+            DbaError: A node does not let node access in, or a stage failed.
+        """
+        from dba_plugin.dba_core.lib import vm_install
+        from dba_plugin.dba_core.lib.cluster import engine
+
+        not_applied = []
+        for set_name, spec in sets.items():
+            version = as_dict(spec).get("version")
+            if engine.handler(as_dict(spec).get("kind")) is None:
+                continue  # the engine sets up nothing on its nodes
+            for node in nodes.members(set_name):
+                access = nodes.access(node)
+                stages.run(f"Wait until {node['name']} lets node access in",
+                           lambda access=access: self._wait_for_access(access, task))
+                stages.run(f"Replace the host key {node['name']} got in its user data",
+                           lambda access=access: self._replace_exposed_host_key(access))
+
+                def install(access=access):
+                    changed, note = vm_install.ensure_server(access, str(version), task=task)
+                    if note:
+                        not_applied.append(_not_applied("server", access.node["name"], note))
+                    return changed
+                stages.run(f"Install the server on {node['name']}", install)
+        return not_applied
+
+    @staticmethod
+    def _replace_exposed_host_key(access) -> bool:
+        """A node's host key made here and handed over in its cloud-init
+        user data, which its metadata service serves to every process on
+        it, replaced by one that went only over a session that key checked
+        (:meth:`.access.ssh.SshAccess.replace_exposed_host_key`)."""
+        replace = getattr(access, "replace_exposed_host_key", None)
+        return bool(replace()) if replace is not None else False
+
+    @staticmethod
+    def _wait_for_access(access, task) -> bool:
+        """Waits until a node lets node access in: a new VM's sshd may not
+        run yet, and cloud-init may not have made the admin user. A host key
+        that changed is never waited out."""
+        waited = 0
+        while True:
+            try:
+                access.connect()
+                return False
+            except (NodeUnreachable, AuthenticationFailed) as e:
+                if waited >= SSH_READY_SECONDS:
+                    raise DbaError(f"`{access.node['name']}` did not let node access in within "
+                                   f"{SSH_READY_SECONDS} seconds: {e}") from e
+            task.sleep(_SSH_POLL_SECONDS)
+            waited += _SSH_POLL_SECONDS
+
+    def node_lock(self, nodes: list, sets, avoid=()) -> Optional[object]:
+        """The deployment lock on a node (contract 10.2): on the lowest index
+        of the group hosting ``monitoring``, then of the groups of the first
+        set, of the ready nodes that let node access in, tried in that
+        order; None where none does, or there is no node access - the
+        store's lock is the deployment's then.
+
+        Args:
+            nodes (list): The deployment's nodes.
+            sets: The design's set names, the first first.
+            avoid: Names of nodes not to hold it: those the operation
+                deletes or makes again.
+
+        Returns:
+            NodeLock: With its own access, which the caller closes. A node
+            that answers with another host key than the kept one is passed
+            over, as one that does not answer.
+        """
+        from dba_plugin.dba_core.lib.access import node_lock
+
+        if CAP_NODE_ACCESS not in self.capabilities():
+            return None
+        ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY and node["name"] not in avoid]
+        for node in node_lock.lock_nodes(ready, list(sets), monitoring_groups(ready)):
+            try:
+                access = self.access(node)
+                access.connect()
+            except (NodeUnreachable, AuthenticationFailed, HostKeyChanged):
+                continue
+            return node_lock.NodeLock(access)
+        return None
 
     # --- The plan -----------------------------------------------------------------------
 
@@ -524,7 +735,7 @@ class NodeProvider:
         design = document["design"]
         spec = document["targets"][target]
         prefix = f"{document['name']}-{target}"
-        labels = {LABEL_DEPLOYMENT: self.deployment_id, LABEL_TOPOLOGY: document["name"], LABEL_TARGET: target,
+        labels = {LABEL_DEPLOYMENT: self.label, LABEL_TOPOLOGY: document["name"], LABEL_TARGET: target,
                   LABEL_DESIGN: doc_lib.design_revision(document, target)}
         if spec.get("project"):
             labels[LABEL_PROJECT] = spec["project"]
@@ -744,13 +955,13 @@ class NodeProvider:
         for obj in held_keys:
             material = key_material((obj.get("properties") or {}).get("public_key"))
             # a key of this deployment's wins over another's with the same material
-            if material and (material not in held or obj["labels"].get(LABEL_DEPLOYMENT) == self.deployment_id):
+            if material and (material not in held or obj["labels"].get(LABEL_DEPLOYMENT) == self.label):
                 held[material] = obj
         names, stored, storing = [], [], {}
         for key_name, public_key in public_keys.items():
             material = key_material(public_key)
             obj = held.get(material)
-            if obj is not None and obj["labels"].get(LABEL_DEPLOYMENT) != self.deployment_id:
+            if obj is not None and obj["labels"].get(LABEL_DEPLOYMENT) != self.label:
                 names.append(obj["name"])
                 continue
             if material in storing:
@@ -912,10 +1123,23 @@ class NodeProvider:
         if change.op in (OP_DELETE, OP_REPLACE) and current is not None:
             self.vendor.delete_found(change.object_type, current)
         if change.op in (OP_CREATE, OP_REPLACE):
-            return self.vendor.create_object(change.object_type, change.settings)
+            return self.vendor.create_object(change.object_type, self._with_host_key(change))
         if change.op in _CHANGES_IN_PLACE:
             self.vendor.update_found(change.object_type, current, change.settings)
         return None
+
+    def _with_host_key(self, change: Change) -> dict:
+        """The create settings of a change; a VM's with a host key pair made
+        for it in its cloud-init user data, its public key handed to the
+        login's ``made`` first. The private key lives in these settings
+        only, which go to the vendor and are dropped."""
+        settings = change.settings
+        made = self.login.made if self.login is not None else None
+        if change.object_type != types.VMS or not settings.get("user_data") or made is None:
+            return settings
+        pair = host_keys.new_pair()
+        made(change.name, pair.public)
+        return {**settings, "user_data": with_host_key(settings["user_data"], pair)}
 
     @staticmethod
     def _step(change: Change) -> tuple:

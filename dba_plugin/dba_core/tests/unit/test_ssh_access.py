@@ -20,6 +20,7 @@ against a fake of the shell's SSH session (tests/fake_ssh.py) and FakeAccess."""
 
 import hashlib
 import os
+import subprocess
 import threading
 
 import pytest
@@ -27,9 +28,11 @@ import pytest
 from dba_plugin.dba_core.lib import lock_file, vm_install
 from dba_plugin.dba_core.lib.access import node_lock
 from dba_plugin.dba_core.lib.access.base import FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result
+from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, FakeTransfer
-from dba_plugin.dba_core.lib.access.ssh import (STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
-                                                find_key_file, service_state)
+from dba_plugin.dba_core.lib.access.ssh import (_KILL, STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
+                                                find_key_file, jump_name, service_state)
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.tests.fake_ssh import FakeShell, ShellError
 
@@ -110,6 +113,126 @@ def test_without_the_admin_user_the_login_user_creates_it(tmp_path):
     assert options["stdin"] == "\n".join(keys).encode(), "the keys go on stdin"
     assert dba.options["user"] == "dba" and dba.options["hostKey"] == "SHA256:node", \
         "the admin user's session requires the key the first one accepted"
+
+
+def test_the_bootstrap_gives_the_node_a_host_key_made_here(tmp_path):
+    made, met = [], []
+    access, shell = _access(tmp_path, bootstrap_user="root", public_keys=["ssh-ed25519 AAAA anna@example.com"],
+                            on_host_key=lambda host, key: met.append(key), on_host_key_made=made.append)
+    shell.refuse("dba", 54602)
+    access.run(["true"])
+    root, dba = shell.sessions
+    assert root.options["acceptNewHostKey"] and met == [], "the new node's own key is taken this once, never kept"
+    [public] = made
+    (_, _), (argv, options) = root.ran[:2]
+    assert argv[:2] == ["sh", "-c"] and "ssh_host_ed25519_key" in argv[2] and argv[-1] == public
+    assert options["stdin"].startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"), "the private key goes on stdin"
+    assert options["stdin"].decode() not in " ".join(argv)
+    assert dba.options["hostKey"] == host_keys.fingerprint(public) and "acceptNewHostKey" not in dba.options, \
+        "the admin user's session requires the key made"
+
+
+def test_a_failed_host_key_install_says_why(tmp_path):
+    shell = FakeShell(str(tmp_path), _commands({"sh -c set -eu\numask": (1, b"", b"read-only file system")}))
+    shell.refuse("dba", 54602)
+    access = SshAccess(NODE, user="dba", open_session=shell, bootstrap_user="root", public_keys=["k"],
+                       on_host_key_made=lambda key: None)
+    made = []
+    access._on_host_key_made = made.append
+    with pytest.raises(DbaError, match="host key of `shop-test-db-1` could not be installed: read-only"):
+        access.connect()
+    assert shell.sessions[0].closed and made == [], "a key the node may not serve is not kept"
+
+
+def test_a_host_key_the_user_data_carried_is_replaced_over_the_checked_session(tmp_path):
+    made = []
+    access, shell = _access(tmp_path, {"sh -c set -eu\ndata=": (0, b"exposed\n", b"")}, host_key="SHA256:made",
+                            on_host_key_made=made.append)
+    assert access.replace_exposed_host_key() is True
+    [session] = shell.sessions
+    assert session.options["hostKey"] == "SHA256:made", "the session the made key checked"
+    (check, _), (install, options) = session.ran
+    assert check[:3] == ["sudo", "-n", "--"] and "user-data.txt" in check[-1]
+    [public] = made
+    assert "ssh_host_ed25519_key" in install[5] and install[-1] == public
+    assert options["stdin"].startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----") and b"PRIVATE" not in " ".join(
+        install).encode(), "the private key goes on stdin only"
+    assert access.host_key == host_keys.fingerprint(public), "the new key is required from now on"
+
+
+@pytest.mark.parametrize("answers, kwargs", [
+    ({"sh -c set -eu\ndata=": (0, b"own\n", b"")}, {"host_key": "SHA256:own"}),
+    ({}, {"host_key": "SHA256:made", "on_host_key_made": None}),
+    ({}, {"host_key": None}),
+], ids=["its own key", "nothing keeps a new one", "no key kept for it"])
+def test_a_host_key_is_replaced_only_where_the_user_data_carried_it(tmp_path, answers, kwargs):
+    made = []
+    kwargs = {"on_host_key_made": made.append, **kwargs}
+    access, shell = _access(tmp_path, answers, **kwargs)
+    access.connect()
+    assert access.replace_exposed_host_key() is False and made == []
+    assert all("ssh_host_ed25519_key.dba" not in " ".join(argv) for argv, _ in shell.sessions[0].ran)
+
+
+def test_a_failed_host_key_replacement_keeps_nothing(tmp_path):
+    made = []
+    access, _ = _access(tmp_path, {"sh -c set -eu\ndata=": (0, b"exposed", b""),
+                                   "sh -c set -eu\numask": (1, b"", b"read-only file system")},
+                        host_key="SHA256:made", on_host_key_made=made.append)
+    with pytest.raises(DbaError, match="Replacing the host key failed on `shop-test-db-1`: read-only"):
+        access.replace_exposed_host_key()
+    assert made == [] and access.host_key == "SHA256:made", "the key the node still serves stays required"
+
+
+@pytest.mark.parametrize("user_data, expected", [
+    ("#cloud-config\n{{\"ssh_keys\": {{\"ed25519_public\": \"{public}\"}}}}\n", b"exposed"),
+    ("#cloud-config\n{{\"users\": []}}\n", b"own"),
+    (None, b"own"),
+], ids=["the user data's key", "a key of its own", "no user data"])
+def test_the_check_finds_the_key_the_user_data_carried(tmp_path, user_data, expected):
+    from dba_plugin.dba_core.lib.access import ssh
+
+    pair = host_keys.new_pair()
+    (tmp_path / "key.pub").write_text(pair.public + "\n")
+    if user_data is not None:
+        (tmp_path / "user-data.txt").write_text(user_data.format(public=pair.public))
+    script = (ssh._EXPOSED_HOST_KEY.replace("/var/lib/cloud/instance/user-data.txt", str(tmp_path / "user-data.txt"))
+              .replace("/etc/ssh/ssh_host_ed25519_key.pub", str(tmp_path / "key.pub")))
+    assert script.count(str(tmp_path)) == 2
+    assert subprocess.run(["sh", "-c", script], capture_output=True, check=True).stdout.strip() == expected
+
+
+def test_host_keys_met_first_are_handed_to_the_caller(tmp_path):
+    kept = []
+    access, shell = _access(tmp_path, jump={"host": "bastion.example", "port": 2222, "user": "jump"},
+                            on_host_key=lambda host, key: kept.append((host, key)))
+    access.connect()
+    assert kept == [("bastion.example:2222", "SHA256:jump"), (None, "SHA256:node")]
+    shell.sessions[0].close()
+    with pytest.raises(NodeUnreachable):
+        access.run(["true"])
+    access.run(["true"])
+    assert len(kept) == 2, "a key is handed over once, and required since"
+    known, _ = _access(tmp_path, host_key="SHA256:kept", jump={"host": "b", "host_key": "SHA256:j"},
+                       on_host_key=lambda host, key: kept.append((host, key)))
+    known.connect()
+    assert len(kept) == 2, "kept keys are not handed over again"
+
+
+def test_a_key_the_caller_refuses_closes_the_session_unused(tmp_path):
+    def refuse(host, key):
+        raise HostKeyChanged("another key is kept")
+    access, shell = _access(tmp_path, on_host_key=refuse)
+    with pytest.raises(HostKeyChanged):
+        access.connect()
+    assert shell.sessions[0].closed and not shell.sessions[0].ran and access.host_key is None
+
+
+def test_a_changed_host_key_says_how_to_forget_it(tmp_path):
+    access, shell = _access(tmp_path, host_key="SHA256:kept")
+    shell.refuse("dba", 54603)
+    with pytest.raises(HostKeyChanged, match="nothing was sent to it.*`forget_host_keys`"):
+        access.connect()
 
 
 def test_a_failed_admin_user_creation_says_why(tmp_path):
@@ -257,6 +380,30 @@ def test_service_states(show, state):
     assert service_state(show) == state
 
 
+def test_a_service_is_defined_as_a_unit_written_through_root(tmp_path):
+    placed = []
+    unit_path = "/etc/systemd/system/dba-mariadb.service"
+    units = {}
+
+    def place(argv, options):
+        staged = tmp_path / argv[-5].lstrip("/")
+        units[argv[-4]] = staged.read_bytes()
+        placed.append(argv[-4:])
+        return (0, b"", b"")
+
+    def cat(argv, options):
+        return (0, units[unit_path], b"") if unit_path in units else (1, b"", b"No such file")
+    access, shell = _access(tmp_path, {"sh -c set -eu\nstaged": place, f"cat -- {unit_path}": cat})
+    (tmp_path / STAGING_DIR.lstrip("/")).mkdir(parents=True)
+    assert access.define_service("mariadb", server.SERVICE_COMMAND, user="mysql") is True
+    assert placed == [[unit_path, "0644", "root:root", "replace"]]
+    assert units[unit_path] == vm_install.mariadbd_unit().encode()
+    assert ["sudo", "-n", "--", "systemctl", "daemon-reload"] in [argv for argv, _ in shell.sessions[0].ran]
+    assert access.define_service("mariadb", server.SERVICE_COMMAND, user="mysql") is False, "as defined"
+    assert access.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
+    assert b"ExecStart=/opt/mariadb/bin/mariadbd --verbose\n" in units[unit_path]
+
+
 def test_service_actions_and_logs(tmp_path):
     access, shell = _access(tmp_path, {"systemctl start": (1, b"", b"Job failed"),
                                        "journalctl": (0, b"line\n", b"")})
@@ -267,10 +414,31 @@ def test_service_actions_and_logs(tmp_path):
     assert access.logs("mariadb", lines=5) == "line"
     ran = [argv[3:] for argv, _ in shell.sessions[0].ran]
     assert ran[0] == ["systemctl", "stop", "--", "dba-mariadb.service"]
-    assert ran[1] == ["systemctl", "kill", "--signal=SIGKILL", "--", "dba-mariadb.service"]
+    assert ran[1][:2] == ["sh", "-c"] and ran[1][3:] == ["sh", "dba-mariadb.service"]
+    assert "systemctl kill --signal=SIGKILL" in ran[1][2] and '&& systemctl stop -- "$1"' in ran[1][2], \
+        "the stop right after the kill cancels the restart systemd schedules for the killed server"
     assert ran[3][:4] == ["journalctl", "--unit", "dba-mariadb.service", "--lines"]
     with pytest.raises(DbaError, match="no component name"):
         access.service("../x", "status")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="runs the kill's shell script")
+def test_a_kill_stops_the_unit_only_after_a_kill_that_worked(tmp_path):
+    log = tmp_path / "log"
+    for kill_exit in (0, 1):
+        log.write_text("")
+        systemctl = tmp_path / "systemctl"
+        systemctl.write_text(f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" = kill ] && exit {kill_exit}\nexit 0\n')
+        systemctl.chmod(0o755)
+        done = subprocess.run(["sh", "-c", _KILL, "sh", "dba-mariadb.service"],
+                              env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=False)
+        calls = log.read_text().splitlines()
+        if kill_exit == 0:
+            assert done.returncode == 0
+            assert calls == ["kill --signal=SIGKILL -- dba-mariadb.service", "stop -- dba-mariadb.service"]
+        else:
+            assert done.returncode != 0 and calls == ["kill --signal=SIGKILL -- dba-mariadb.service"], \
+                "no clean shutdown where the kill failed"
 
 
 def test_the_design_key_is_found_in_the_ssh_folder(tmp_path):
@@ -343,9 +511,11 @@ def test_one_of_two_callers_racing_for_an_expired_node_lock_wins(tmp_path):
 def test_the_lock_node_is_the_monitoring_group_first_then_the_first_set():
     nodes = [{"name": n, "group": g, "index": i, "set": s} for n, g, i, s in (
         ("db-2", "db", 2, "main"), ("db-1", "db", 1, "main"), ("mgmt-1", "mgmt", 1, None))]
-    assert node_lock.lock_node(nodes, ["main"], ["mgmt"])["name"] == "mgmt-1"
-    assert node_lock.lock_node(nodes, ["main"])["name"] == "db-1"
-    assert node_lock.lock_node(nodes, []) is None
+    assert node_lock.lock_nodes(nodes, ["main"], ["mgmt"])[0]["name"] == "mgmt-1"
+    assert node_lock.lock_nodes(nodes, ["main"])[0]["name"] == "db-1"
+    assert node_lock.lock_nodes(nodes, []) == []
+    assert [n["name"] for n in node_lock.lock_nodes(nodes, ["main"], ["mgmt"])] == ["mgmt-1", "db-1", "db-2"], \
+        "the next one answering is tried where one does not"
 
 
 # --- The install step ---------------------------------------------------------------------
@@ -427,10 +597,11 @@ def test_unpack_select_user_and_unit(tmp_path):
     access = (FakeAccess()
               .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-3:] == [
                   "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA], as_root=True, answer="kept")
-              .expect("run", argv=lambda argv: argv[-3:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
-                                                             "/opt/mariadb"],
+              .expect("run", argv=lambda argv: argv[4:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
+                                                            "/opt/mariadb", "mariadb", "mariadb-backup", "mbstream"]
+                      and "/usr/local/bin/" in argv[2], as_root=True)
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"] and "install -d" in argv[2],
                       as_root=True)
-              .expect("run", argv=lambda argv: argv[-1] == "mysql", as_root=True)
               .expect("run", argv=["cat", "--", "/etc/systemd/system/dba-mariadb.service"], answer=1)
               .expect("put_file", path="/etc/systemd/system/dba-mariadb.service", data=unit, owner="root:root",
                       mode=0o644)
@@ -475,12 +646,25 @@ def test_the_os_packages_are_installed_only_where_missing():
     access.assert_done()
 
 
-def test_the_unit_runs_the_current_server_with_the_engine_config():
+def test_the_unit_runs_the_engines_server_command():
     unit = vm_install.mariadbd_unit()
-    assert "ExecStart=/opt/mariadb-dba/server/current/bin/mariadbd --defaults-file=/etc/my.cnf" in unit
+    assert unit.split("ExecStart=/bin/sh -c ")[1].split("\n")[0].endswith('" mariadbd /opt/mariadb/bin/mariadbd'), \
+        "the start script runs the engine's server home, which points at current"
     assert "User=mysql" in unit and "SendSIGKILL=no" in unit and "TimeoutStartSec=900" in unit
-    assert "Restart=no" in unit, "the engine repairs members; a killed server stays killed"
+    assert "Restart=on-abnormal\nRestartSec=5s\n" in unit, "a crashed server starts again; a kill stops the unit"
     assert "RuntimeDirectory=mysqld" in unit, "the engine's socket folder"
+    assert "Environment=PATH=/opt/mariadb/bin:" in unit, "the state transfer scripts are found"
+    assert unit == vm_install.service_unit("mariadb", server.SERVICE_COMMAND, "mysql"), \
+        "the install step's unit is the one the engine defines, so a deploy does not write it again"
+
+
+def test_a_units_command_is_quoted_for_systemd():
+    unit = vm_install.service_unit("agent", ["/usr/bin/agent", "--name=a b", "100%", "$HOME", 'say "hi"'])
+    assert 'ExecStart=/usr/bin/agent "--name=a b" "100%%" "$$HOME" "say \\"hi\\""\n' in unit
+    assert "User=" not in unit and "Restart=on-abnormal" in unit and "RuntimeDirectory" not in unit
+    for argv in (["agent"], ["/usr/bin/a b"], ["/usr/bin/agent", "two\nlines"]):
+        with pytest.raises(DbaError):
+            vm_install.service_unit("agent", argv)
 
 
 def test_a_take_cut_short_by_a_lost_node_raises_that(tmp_path):
@@ -495,3 +679,93 @@ def test_a_take_cut_short_by_a_lost_node_raises_that(tmp_path):
         lock.take({"token": "a", "expires": "2999-01-01T00:00:00Z"})
     with pytest.raises(DbaError, match="token is up to 64"):
         lock.take({"token": "../../etc/passwd"})
+
+
+# --- The engine's install step ----------------------------------------------------------------
+
+
+@pytest.fixture
+def published(monkeypatch, tmp_path):
+    """One published 11.8 release per platform, and its package kept on this machine."""
+    local, sha = _package(tmp_path)
+    monkeypatch.setattr(vm_install.images, "release", lambda version, platform: "11.8.5")
+    monkeypatch.setattr(vm_install.server_packages, "package_info",
+                        lambda version, platform: {"version": version, "url": "", "sha256": sha})
+    fetched = []
+    monkeypatch.setattr(vm_install.server_packages, "fetch_package",
+                        lambda version, platform, log=None: fetched.append((version, platform)) or local)
+    return {"sha": sha, "fetched": fetched, "folder": f"11.8.5-{sha[:12]}"}
+
+
+def test_the_engines_install_step_on_a_new_node(published):
+    sha, folder = published["sha"], published["folder"]
+    remote = f"{vm_install.PACKAGES_DIR}/mariadb-11.8.5-linux-arm64.tar.gz"
+    access = (FakeAccess()
+              .expect("run", argv=["uname", "-m"], answer="aarch64\n")
+              .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=1)
+              .expect("run", argv=["sha256sum", "--", remote], answer=1)
+              .expect("run", argv=lambda argv: argv[0] == "install")
+              .expect("put_local_file", path=remote)
+              .expect("run", argv=["sha256sum", "--", remote], answer=f"{sha}  {remote}\n")
+              .expect("run", argv=lambda argv: argv[-1] == sha, as_root=True, answer="unpacked")
+              .expect("run", argv=lambda argv: argv[5] == folder, as_root=True)
+              .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \nii \nii \nii \n")
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"], as_root=True))
+    task = _Task()
+    assert vm_install.ensure_server(access, "11.8", task=task) == (True, None)
+    access.assert_done()
+    assert published["fetched"] == [("11.8.5", "linux-arm64")]
+    assert ("progress", 7, 7) in task.events
+
+
+def test_the_engines_install_step_skips_a_node_that_has_the_server(published):
+    access = (FakeAccess()
+              .expect("run", argv=["uname", "-m"], answer="x86_64\n")
+              .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=published["folder"] + "\n")
+              .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \nii \nii \nii \n")
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"], as_root=True))
+    assert vm_install.ensure_server(access, "11.8") == (False, None)
+    access.assert_done()
+    assert published["fetched"] == [], "nothing is fetched for a node that has it"
+
+
+def test_a_node_running_another_server_keeps_it_until_an_upgrade(published):
+    access = (FakeAccess()
+              .expect("run", argv=["uname", "-m"], answer="x86_64\n")
+              .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer="11.8.4-aaaaaaaaaaaa\n"))
+    changed, note = vm_install.ensure_server(access, "11.8")
+    assert not changed and "runs the server 11.8.4-aaaaaaaaaaaa" in note and "upgrade action" in note
+    access.assert_done()
+
+
+def test_a_node_of_another_architecture_is_refused(published):
+    access = FakeAccess().expect("run", argv=["uname", "-m"], answer="riscv64\n")
+    with pytest.raises(DbaError, match="runs on `riscv64`"):
+        vm_install.ensure_server(access, "11.8")
+
+
+@pytest.mark.parametrize("text, host", [
+    ("root@192.168.10.201", {"host": "192.168.10.201", "port": 22, "user": "root"}),
+    ("bastion.example:2222", {"host": "bastion.example", "port": 2222, "user": None}),
+    ("dba@[fd00::1]:22", {"host": "fd00::1", "port": 22, "user": "dba"}),
+    ("root@bad host", None), ("a@b@c", None), ("host:70000", None), ("-oProxyCommand=x", None), (7, None),
+])
+def test_an_ssh_host_is_read_from_its_text(text, host):
+    from dba_plugin.dba_core.lib.general import ssh_host
+    assert ssh_host(text) == host
+
+
+def test_a_jump_host_is_named_as_its_setting_writes_it():
+    assert jump_name({"host": "192.0.2.1"}) == "192.0.2.1:22"
+    assert jump_name({"host": "fd00::1", "port": 2222}) == "[fd00::1]:2222"
+
+
+
+def test_a_host_key_pair_and_its_fingerprint():
+    pair = host_keys.new_pair()
+    assert pair.public.startswith("ssh-ed25519 ") and "PRIVATE" not in repr(pair)
+    assert host_keys.fingerprint(pair.public).startswith("SHA256:") and "=" not in host_keys.fingerprint(pair.public)
+    # the fingerprint OpenSSH prints for a known key
+    known = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    assert host_keys.fingerprint(known) == host_keys.fingerprint(known + " comment")
+    assert host_keys.fingerprint("ssh-ed25519") is None and host_keys.fingerprint("x !!!") is None

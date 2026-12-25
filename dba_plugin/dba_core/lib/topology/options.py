@@ -41,7 +41,10 @@ _EVERY_SCOPE = (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE, SCOPE_COMPONENT)
 ACTIONS = {
     "deploy": {
         "scopes": (SCOPE_DEPLOYMENT,), "kinds": cat.KINDS,
-        "options": {"remove_nodes": "The node names to remove where a group's count went down."},
+        "options": {"remove_nodes": "The node names to remove where a group's count went down.",
+                    "forget_host_keys": "The hosts whose kept SSH host keys to forget - node names, or the jump "
+                                        "host as `host:port` - where one was replaced or reinstalled outside a "
+                                        "deploy: the next contact accepts its new key."},
         "does": "Completes the plan: creates, changes and deletes what the file asks for.",
     },
     "switchover": {

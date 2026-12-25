@@ -193,7 +193,7 @@ def test_rebuild_seeds_a_replica_from_another(engine, topology, files, deployed)
     servers, _ = deployed
     result = run("rebuild", topology, files, node=DB[2], confirm=DB[2])
     assert result["summary"].startswith(f"`{DB[2]}` is rebuilt")
-    assert f"Copy the data of {DB[1]} to {DB[2]}" in [s["name"] for s in result["stages"]]
+    assert f"Copy the data of {DB[1]} to {DB[2]} over TLS" in [s["name"] for s in result["stages"]]
     rebuilt = servers[DB[2]]
     assert rebuilt.master["host"] == address(engine, DB[0]) and rebuilt.replicating
     assert engine.files(DB[2])[SECRET]["data"] == engine.files(DB[0])[SECRET]["data"]
@@ -226,8 +226,37 @@ def test_a_new_member_is_seeded_where_the_binary_logs_do_not_reach_back(engine, 
     _count(topology, 4)
     result = run("deploy", topology, files)
     assert result["state"] == "ok"
-    assert f"Copy the data of {DB[0]} to shop-local-db-4" in [s["name"] for s in result["stages"]]
+    assert f"Copy the data of {DB[0]} to shop-local-db-4 over TLS" in [s["name"] for s in result["stages"]]
     assert servers["shop-local-db-4"].variables["gtid_slave_pos"] == servers[DB[0]].variables["gtid_binlog_pos"]
+
+
+def test_a_second_member_turns_semi_sync_on_without_restarting_the_primary(engine, topology, files):
+    servers = serve(engine)
+    _count(topology, 1)
+    assert run("deploy", topology, files)["state"] == "ok"
+    primary = servers[DB[0]]
+    starts = engine.by_name(f"{DB[0]}-mariadb")["State"].get("Starts", 0)
+    _count(topology, 2)
+    plan = deployments.get_deployment(topology, "local", detail="plan", store=files)
+    [change] = [c for c in plan["changes"] if c["name"] == f"{DB[0]}/mariadb"]
+    assert change["reason"].endswith("deploy sets them on the running server and writes the file, without a restart.")
+    result = run("deploy", topology, files)
+    assert result["state"] == "ok" and result["sets"]["main"]["tolerates"] == 1
+    stages = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+    assert f"Set the changed options on the running server of {DB[0]}" in stages
+    assert not [s for s in stages if s.startswith(f"Restart the server of {DB[0]}")]
+    assert engine.by_name(f"{DB[0]}-mariadb")["State"].get("Starts", 0) == starts, "the primary ran on"
+    assert primary.variables["rpl_semi_sync_slave_enabled"] == "1"
+    assert primary.variables["rpl_semi_sync_master_wait_point"] == "AFTER_SYNC"
+    assert primary.variables["rpl_semi_sync_master_enabled"] == "1" and primary.variables["read_only"] == "0"
+
+    _count(topology, 1)
+    result = run("deploy", topology, files, options={"remove_nodes": [DB[1]]})
+    assert result["state"] == "ok"
+    assert not [s["name"] for s in result["stages"] if s["name"].startswith(f"Restart the server of {DB[0]}")]
+    assert primary.variables["rpl_semi_sync_master_enabled"] == "0", "no one is left to acknowledge"
+    assert primary.variables["rpl_semi_sync_slave_enabled"] == "DEFAULT"
+    assert {s["status"] for s in run("deploy", topology, files)["stages"]} == {"skipped"}
 
 
 def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed):
@@ -297,7 +326,7 @@ def test_a_new_member_is_seeded_where_the_primary_was_seeded_itself(engine, topo
     run("switchover", topology, files, options={"to": DB[2]})
     _count(topology, 4)
     result = run("deploy", topology, files)
-    assert f"Copy the data of {DB[2]} to shop-local-db-4" in [s["name"] for s in result["stages"]]
+    assert f"Copy the data of {DB[2]} to shop-local-db-4 over TLS" in [s["name"] for s in result["stages"]]
     assert result["state"] == "ok"
     assert servers[DB[0]].replicating and servers[DB[1]].replicating, "they replicate from the seeded primary"
 
@@ -341,6 +370,6 @@ def test_the_hooks_remove_and_rebuild_a_member(engine, topology, files, deployed
     with _nodes(files) as nodes:
         stages = engine_lib.Stages(FakeTask())
         async_set.rebuild_member(stages, "main", {}, nodes.node(DB[1]), nodes, DB[2])
-        assert f"Copy the data of {DB[2]} to {DB[1]}" in [r["name"] for r in stages.records]
+        assert f"Copy the data of {DB[2]} to {DB[1]} over TLS" in [r["name"] for r in stages.records]
         async_set.remove_member(stages, "main", {}, nodes.node(DB[2]), nodes)
     assert servers[DB[2]].master is None and servers[DB[1]].replicating

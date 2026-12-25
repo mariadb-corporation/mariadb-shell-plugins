@@ -133,6 +133,13 @@ _COUNT = field("Nodes", "How many nodes the group has on this target, in place o
 # change while the target has one.
 _PROJECT = field("Project", "The vendor project whose API key is used.", min_length=1,
                  fixed_while_deployed=True)
+# A host this machine reaches the nodes through over SSH, where it does not
+# reach their addresses itself (a VPN routing only the vendor's hosts). It
+# may change while deployed: it is how this machine gets there, not where
+# the nodes are.
+_JUMP_HOST = field("Jump host", "An SSH host to reach the nodes through, as `[user@]host[:port]`, where this "
+                   "machine does not reach their addresses itself; logged in with the same keys as the nodes.",
+                   min_length=1, format=sf.FORMAT_SSH_HOST)
 _CLOUD_SETTINGS = {
     "project": _PROJECT,
     "location": field("Location", "Where the nodes run.", min_length=1, required=True,
@@ -143,6 +150,7 @@ _CLOUD_SETTINGS = {
                          format=sf.FORMAT_IP_OR_CIDR, min_length=1, required=True),
     "private_nodes": field("Private nodes", "Reserved: database nodes without a public address.",
                            sf.BOOLEAN),
+    "jump_host": _JUMP_HOST,
 }
 _CLOUD_GROUP_SETTINGS = {
     "count": _COUNT,
@@ -159,6 +167,7 @@ _PROXMOX_SETTINGS = {
     "locations": field("Hosts", "The cluster's nodes (hosts) the database and management nodes are spread "
                        "over - a new node goes to the one with the fewest; every online host without "
                        "them.", sf.LIST, min_length=1),
+    "jump_host": _JUMP_HOST,
 }
 _PROXMOX_GROUP_SETTINGS = {
     "count": _COUNT,

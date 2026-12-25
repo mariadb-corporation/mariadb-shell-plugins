@@ -27,7 +27,8 @@ engine never asks what kind of node it works on:
   ``mariadb`` client read by default: the client finds the server's socket
   there, so the engine's SQL (:mod:`.node_sql`) needs no option of its own;
 * ``mariadbd`` as the component's service, running as :data:`SERVER_USER`
-  (:meth:`NodeAccess.define_service`).
+  (:meth:`NodeAccess.define_service`), started by :data:`START_SCRIPT`,
+  which recovers a crashed Galera member's position first.
 
 Each function is one step a stage of the engine runs, safe to repeat: it
 compares what is there with what it wants and does only what is missing,
@@ -41,6 +42,8 @@ from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import node_sql
+from dba_plugin.dba_core.lib.cluster.galera_config import parse_option_line
+from dba_plugin.dba_core.lib.cluster.go_text import scan_lines
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -59,6 +62,17 @@ LOG_BASENAME = "mariadb"
 READY_SECONDS = 180
 INSTALL_SECONDS = 600
 _POLL_SECONDS = 1.0
+
+# The options a running server takes with SET GLOBAL as an option file
+# gives them, so that a deploy changing only these needs no restart
+# (MariaDB 11.8: each is dynamic, with global scope;
+# rpl_semi_sync_slave_enabled acts from the replica's next I/O thread
+# start). Not server_id, log_bin, log_slave_updates or the wsrep options.
+DYNAMIC_OPTIONS = frozenset({
+    "read_only", "rpl_semi_sync_master_enabled", "rpl_semi_sync_slave_enabled", "rpl_semi_sync_master_wait_point",
+    "rpl_semi_sync_master_timeout", "rpl_semi_sync_master_wait_no_slave", "sync_binlog", "gtid_strict_mode"})
+# The option file groups mariadbd reads (and no client).
+_SERVER_GROUPS = frozenset({"mariadb", "mariadbd", "mysqld", "server", "galera"})
 
 _HEADER = "# Written by the dba plugin's topology engine; a deploy writes it again.\n"
 _OPTION = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -89,21 +103,24 @@ def options_section(options: dict) -> str:
     return "[mariadb]\n" + "\n".join(lines) + "\n" if lines else ""
 
 
-def config_file(*, bind_address: Optional[str], member_config: str, options: Optional[dict] = None) -> str:
+def config_file(*, bind_address: Optional[str], member_config: str, options: Optional[dict] = None,
+                tls_lines: Optional[list] = None) -> str:
     """The whole option file of a member: where the server and the client
-    find each other, where the server lives and listens, the member's part
-    of its set (:mod:`.replication_config`, :mod:`.galera_config`) and the
-    set's own ``options``.
+    find each other, where the server lives and listens, its certificates,
+    the member's part of its set (:mod:`.replication_config`,
+    :mod:`.galera_config`) and the set's own ``options``.
 
     Args:
         bind_address (str): The node's private address; every address
             without one.
         member_config (str): The member's configuration, an option file.
         options (dict): The set's ``options``.
+        tls_lines (list): The server's TLS options (:func:`.tls.server_lines`).
     """
     server = ["[mariadb]", f"basedir={SERVER_HOME}", f"datadir={DATA_DIR}", f"socket={SOCKET}", f"port={PORT}"]
     if bind_address:
         server.append(f"bind_address={bind_address}")
+    server += tls_lines or []
     return (_HEADER + f"[client-server]\nsocket={SOCKET}\nport={PORT}\n\n" + "\n".join(server) + "\n\n"
             + member_config + ("\n" + options_section(options) if options else ""))
 
@@ -112,6 +129,70 @@ def server_id_of(content: Optional[str]) -> Optional[int]:
     """The ``server_id`` an option file gives; None without one."""
     found = _SERVER_ID.findall(content or "")
     return int(found[-1]) if found else None
+
+
+def option_values(content: str) -> dict:
+    """What an option file sets: the server's options (its groups,
+    :data:`_SERVER_GROUPS`, in the order the server reads them) by name -
+    lower case, ``-`` as ``_``, a bare flag ``ON`` - and every other line
+    by ``(group, line)``.
+
+    Raises:
+        DbaError: A line is no option.
+    """
+    values, group = {}, None
+    for line in scan_lines(content):
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1].strip().lower()
+        elif group in _SERVER_GROUPS and not line.startswith("!"):
+            name, value = parse_option_line(line)[:2] if "=" in line else (line, "ON")
+            values[name.lower().replace("-", "_")] = value
+        else:
+            values[(group, line)] = True
+    return values
+
+
+def online_options(current: Optional[str], wanted: str, boot_only=frozenset()) -> Optional[dict]:
+    """The options a server started with the option file ``current`` is
+    given at run time to run as ``wanted`` says: name to value, None for
+    the option's default where ``wanted`` drops it; None where only a
+    restart gets it there.
+
+    Args:
+        current (str): The option file the server read; None for none.
+        wanted (str): The option file it is to run with.
+        boot_only: Options that differ without anything to do: the
+            server's start value, which the engine itself keeps at run time
+            (``read_only``), or one used at the start only
+            (``wsrep_cluster_address``).
+    """
+    if current is None:
+        return None
+    try:
+        old, new = option_values(current), option_values(wanted)
+    except DbaError:
+        return None
+    changed = {}
+    for key in sorted(old.keys() | new.keys(), key=str):
+        if old.get(key) == new.get(key) or key in boot_only:
+            continue
+        if key not in DYNAMIC_OPTIONS:
+            return None
+        changed[key] = new.get(key)
+    return changed
+
+
+def set_online(access, options: dict) -> bool:
+    """Sets :func:`online_options` on the running server in one client
+    call; numbers as numbers, every other value as text."""
+    if not options:
+        return False
+    node_sql.set_globals(access, {name: value if value is None or not value.isdigit() else int(value)
+                                  for name, value in options.items()})
+    return True
 
 
 # --- The steps ---------------------------------------------------------------------------
@@ -143,9 +224,31 @@ def read_config(access) -> Optional[str]:
     return None if data is None else data.decode("utf-8", "replace")
 
 
+# How the service starts ``mariadbd`` ("$@"), each time - the engine's start,
+# and the restart after a crash, which systemd (``Restart=on-abnormal``) or
+# Docker (``unless-stopped``) makes without the engine. A Galera member's
+# state file whose sequence number is -1 - a server that did not stop
+# cleanly - first has ``mariadbd --wsrep-recover`` find the last position
+# in its data, which the server is then started at
+# (``--wsrep-start-position``), so that it rejoins by an incremental state
+# transfer, not a full one: what MariaDB's own ``galera_recovery`` does for
+# its packages' unit. Where none is found, the server starts as it would
+# have. One line, as a service unit takes it.
+START_SCRIPT = " ".join((
+    f"s={DATA_DIR}/grastate.dat; p=;",
+    "if [ -f \"$s\" ] && grep -Eq '^seqno:[[:space:]]*-1[[:space:]]*$' \"$s\"; then",
+    "p=$(\"$@\" --wsrep-recover --disable-log-error 2>&1",
+    "| grep -oE 'Recovered position: *[0-9a-f-]{36}:[0-9]+' | tail -n 1 | grep -oE '[0-9a-f-]{36}:[0-9]+$');",
+    "fi;",
+    "exec \"$@\" ${p:+\"--wsrep-start-position=$p\"}",
+))
+SERVICE_COMMAND = ["/bin/sh", "-c", START_SCRIPT, "mariadbd", MARIADBD]
+"""The server's service command: :data:`START_SCRIPT` running ``mariadbd``."""
+
+
 def define(access) -> bool:
-    """The server's service: ``mariadbd`` as :data:`SERVER_USER`."""
-    return access.define_service(cat.MARIADB, [MARIADBD], user=SERVER_USER)
+    """The server's service: :data:`SERVICE_COMMAND` as :data:`SERVER_USER`."""
+    return access.define_service(cat.MARIADB, SERVICE_COMMAND, user=SERVER_USER)
 
 
 def configure(access, content: str) -> bool:

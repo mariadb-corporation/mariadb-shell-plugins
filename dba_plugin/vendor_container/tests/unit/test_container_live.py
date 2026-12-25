@@ -27,6 +27,7 @@ volumes, networks and the node images built. The base image a build pulls
 
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
+import re
 import secrets
 import time
 
@@ -252,6 +253,9 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     [record] = files.list_records()
     deployment_id = record["deployment_id"]
     assert record["server_ids"] == {"main": {node: 10}}
+    assert doc_lib.deployment_label(deployment_id) == deployment_id and len(deployment_id) == 15, \
+        "a container deployment's id is random, in the form of its label"
+    assert doc_lib.load(path)["deployments"] == {}, "and only this machine's record holds it"
 
     # MariaDB is published from 3310 on, or from the next port a program of this machine does not hold
     vendor = opened[-1]
@@ -428,6 +432,62 @@ def test_the_engine_runs_an_async_set(opened, run, tmp_path):
     assert files.list_records() == []
 
 
+def test_a_second_async_member_turns_semi_sync_on_without_a_restart(opened, run, tmp_path):
+    """One member, then two: the primary takes semi-sync at run time and
+    runs on; then one again, semi-sync's primary side off, still running."""
+    name = f"s{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"]["local"]["publish"] = {"mariadb": 3350}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    db = [f"{name}-local-db-{i}" for i in (1, 2)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        primary = provider.access(next(n for n in provider.nodes() if n["name"] == db[0]))
+
+        def ran_on() -> bool:
+            """Whether the primary's server ran all along since ``since``."""
+            uptime = int(node_sql.global_status(primary, ["Uptime"])["uptime"])
+            return uptime >= before + int(time.monotonic() - since) - 2
+
+        since, before = time.monotonic(), int(node_sql.global_status(primary, ["Uptime"])["uptime"])
+        _count(path, 2)
+        result = _deploy(path, files)
+        assert result["state"] == "ok" and result["sets"]["main"]["tolerates"] == 1, _roles(result)
+        names = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+        assert f"Set the changed options on the running server of {db[0]}" in names, names
+        assert ran_on(), "the primary was not restarted"
+        variables = node_sql.global_variables(primary, ["rpl_semi_sync_master_enabled", "rpl_semi_sync_slave_enabled",
+                                                        "rpl_semi_sync_master_wait_point", "read_only"])
+        assert variables == {"rpl_semi_sync_master_enabled": "ON", "rpl_semi_sync_slave_enabled": "ON",
+                             "rpl_semi_sync_master_wait_point": "AFTER_SYNC", "read_only": "OFF"}, variables
+        node_sql.execute(primary, ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                   "INSERT INTO shop.t VALUES (1)"])
+        assert node_sql.global_status(primary, ["Rpl_semi_sync_master_yes_tx"])["rpl_semi_sync_master_yes_tx"] != "0"
+
+        _count(path, 1)
+        result = _action("deploy", path, files, options={"remove_nodes": [db[1]]})
+        assert result["state"] == "ok", _roles(result)
+        assert ran_on(), "the primary was not restarted"
+        assert node_sql.semi_sync_master_enabled(primary) is False
+        again = _deploy(path, files)
+        assert {s["status"] for s in again["stages"]} == {"skipped"}, again["stages"]
+    finally:
+        if deployment_id is not None:
+            snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                           confirm_delete_data=f"{name}/local", store=files),
+                             timeout=300)
+            assert snapshot["status"] == task_manager.COMPLETED, snapshot
+
+
 def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     name = f"g{secrets.token_hex(3)}"
     folder = tmp_path / name
@@ -474,6 +534,50 @@ def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     assert rows(names[1]) == ["1", "2"]
     print("rejoin stages:", [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
 
+    # a member's server crashes: Docker starts it again with no deploy, and its start
+    # recovers the position, so that it rejoins by an incremental state transfer
+    crashed = names[2]
+    access[crashed].run(["sh", "-c", 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = mariadbd ] '
+                                     '&& kill -SEGV "${p#/proc/}"; done'], component="mariadb")
+    node_sql.execute(access[names[0]], "INSERT INTO live.t VALUES (20)")
+    for _ in range(120):
+        try:
+            synced = node_sql.global_status(access[crashed], ["wsrep_local_state_comment"])
+            if synced == {"wsrep_local_state_comment": "Synced"} and rows(crashed) == ["1", "2", "20"]:
+                break
+        except Exception:  # noqa: BLE001 - not up yet
+            pass
+        time.sleep(1)
+    else:
+        pytest.fail(f"{crashed} did not rejoin after its crash")
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        out, err = engine.logs(access[crashed].container("mariadb"), 5000)
+    log = (out + err).decode("utf-8", "replace").splitlines()
+    after = log[max(i for i, line in enumerate(log) if "got signal 11" in line):]
+    print("after the crash:", *[line for line in after if re.search(r"IST|SST", line)], sep="\n  ")
+    asked = [line for line in after if "####### IST uuid:" in line]
+    assert asked and "uuid:00000000-0000-0000-0000-000000000000" not in asked[0], \
+        "the restart asked for the writesets after its recovered position, not for all of them"
+    assert any("Running IST" in line for line in after), "the member rejoined by an incremental state transfer"
+    assert not any("Cleaning the existing datadir" in line for line in after), "its data was not copied again"
+    node_sql.execute(access[names[0]], "DELETE FROM live.t WHERE id = 20")
+
+    # a changed service command: the running member runs on, its restart makes it again
+    member, component = access[names[1]], access[names[1]].container("mariadb")
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        before = engine.container(component)["Id"]
+        assert member.define_service("mariadb", [*server.SERVICE_COMMAND, "--log-warnings=3"], user="mysql")
+        assert engine.container(component)["Id"] == before and member.service("mariadb", "status") == "running"
+        member.service("mariadb", "restart")
+        made = engine.container(component)
+        assert made["Id"] != before and made["Config"]["Cmd"][-1] == "--log-warnings=3"
+    server.wait_ready(member, FakeTask())
+    for _ in range(60):
+        if node_sql.global_status(member, ["wsrep_local_state_comment"]) == {"wsrep_local_state_comment": "Synced"}:
+            break
+        time.sleep(1)
+    assert rows(names[1]) == ["1", "2"], "made again with its configuration, it rejoined"
+
     # every member stopped: deploy bootstraps from the furthest and keeps the data
     for member in names:
         access[member].service("mariadb", "stop")
@@ -512,6 +616,199 @@ def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
         left = {"dba_deployment": deployment_id}
         assert engine.containers(left) == [] and engine.volumes(left) == [] and engine.networks(left) == []
+
+
+def _delete(path, name, files, deployment_id) -> None:
+    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
+                                                   confirm_delete_data=f"{name}/local", store=files),
+                     timeout=300)
+    assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        left = {"dba_deployment": deployment_id}
+        assert engine.containers(left) == [] and engine.volumes(left) == [] and engine.networks(left) == []
+
+
+def test_an_async_set_with_tls_required(opened, run, tmp_path):
+    """Two members with ``tls: required``: a client reaches the primary only
+    over TLS, checking it with the authority the status names; the replica
+    replicates over TLS; a third member is seeded over TLS."""
+    from mysqlsh import mysql
+
+    name = f"t{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=2)
+    document["design"]["sets"]["main"].update(tls="required", options={"innodb_buffer_pool_size": "64M"})
+    # away from the ports of the other live tests of a shared machine
+    document["targets"]["local"]["publish"] = {"mariadb": 3360}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        [endpoint] = [e for e in result["endpoints"] if e.get("purpose") == "ca_certificate"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+
+        # a client: over TLS, checking the server's certificate and name; never in the clear
+        password = secrets.token_urlsafe(18)
+        node_sql.ensure_account(access[db[0]], "dba_live", "%", ["SELECT"], password=password)
+        port = int(opened[-1].engine.container(db[0])["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"])
+        login = {"host": "127.0.0.1", "port": port, "user": "dba_live", "password": password}
+        session = mysql.get_session({**login, "ssl-mode": "VERIFY_IDENTITY", "ssl-ca": endpoint["path"]})
+        try:
+            cipher = session.run_sql("SHOW SESSION STATUS LIKE 'Ssl_cipher'").fetch_one()[1]
+            assert cipher, "the session is encrypted"
+        finally:
+            session.close()
+        with pytest.raises(Exception, match="insecure transport|3159"):
+            mysql.get_session({**login, "ssl-mode": "DISABLED"}).close()
+
+        # replication over TLS, its account refusing anything else
+        replica = node_sql.replica_status(access[db[1]])
+        fields = replica.fields
+        assert (fields["Master_SSL_Allowed"], fields["Master_SSL_Verify_Server_Cert"], replica.io_state) == (
+            "Yes", "Yes", "Yes"), fields
+        assert node_sql.account_requires_ssl(access[db[0]], "dba_replication", "%") is True
+        node_sql.execute(access[db[0]], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                         "INSERT INTO shop.t VALUES (1)"])
+        position = node_sql.gtid_positions(access[db[0]])["binlog_pos"]
+        assert node_sql.wait_for_gtid(access[db[1]], position, 30)
+
+        # a third member, seeded over TLS: the primary's binary logs no longer reach back
+        # (a log the replica still reads is kept: try until it moved on)
+        for _ in range(20):
+            node_sql.execute(access[db[0]], ["FLUSH BINARY LOGS"])
+            newest = node_sql.query(access[db[0]], "SHOW BINARY LOGS")[-1]["Log_name"]
+            node_sql.execute(access[db[0]], f"PURGE BINARY LOGS TO '{newest}'")
+            if not node_sql.binary_logs_complete(access[db[0]]):
+                break
+            time.sleep(1)
+        assert node_sql.binary_logs_complete(access[db[0]]) is False
+        _count(path, 3)
+        result = _deploy(path, files)
+        assert result["state"] == "ok", _roles(result)
+        assert any(s["name"].startswith("Copy the data of ") and s["name"].endswith(f"to {db[2]} over TLS")
+                   for s in result["stages"]), [s["name"] for s in result["stages"]]
+        third = provider.access(next(n for n in provider.nodes() if n["name"] == db[2]))
+        assert node_sql.query(third, "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "1"}]
+        assert node_sql.replica_status(third).fields["Master_SSL_Allowed"] == "Yes"
+        again = _action("deploy", path, files)
+        assert {s["status"] for s in again["stages"]} == {"skipped"}, [
+            s["name"] for s in again["stages"] if s["status"] != "skipped"]
+    finally:
+        if deployment_id:
+            _delete(path, name, files, deployment_id)
+
+
+def test_a_node_container_made_again_keeps_its_tls_files(opened, run, tmp_path):
+    """A new published port makes the node container again: the deployment's
+    authority and the node's key stay on its TLS volume, so nothing is
+    issued again and a client still checks the server with the same
+    authority."""
+    from mysqlsh import mysql
+
+    name = f"k{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="async", nodes=1)
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"]["local"]["publish"] = {"mariadb": 3370}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    node = f"{name}-local-db-1"
+    deployment_id = None
+    key = ["openssl", "pkey", "-in", "/etc/mariadb-dba/tls/server-key.pem", "-pubout"]
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        authority = record["ca_certificates"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        before = provider.access(provider.nodes()[0]).run(key, as_root=True).stdout
+        assert b"PUBLIC KEY" in before
+
+        document = doc_lib.load(path)
+        document["targets"]["local"]["publish"] = {"mariadb": 3371}
+        doc_lib.save(path, document)
+        plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+        assert ("replace", node) in [(c["op"], c["name"]) for c in plan["changes"]]
+        assert not [c for c in plan["changes"] if c["what"] == "certificate"], plan["changes"]
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        ran = [s["name"] for s in result["stages"] if s["status"] == "succeeded"]
+        assert not [s for s in ran if "authority" in s or "certificate" in s], ran
+        [record] = files.list_records()
+        assert record["ca_certificates"] == authority, "the same authority"
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = provider.access(provider.nodes()[0])
+        assert access.run(key, as_root=True).stdout == before, "the same key"
+
+        [endpoint] = [e for e in result["endpoints"] if e.get("purpose") == "ca_certificate"]
+        password = secrets.token_urlsafe(18)
+        node_sql.ensure_account(access, "dba_live", "%", ["SELECT"], password=password)
+        port = int(opened[-1].engine.container(node)["HostConfig"]["PortBindings"]["3306/tcp"][0]["HostPort"])
+        assert port >= 3371
+        session = mysql.get_session({"host": "127.0.0.1", "port": port, "user": "dba_live", "password": password,
+                                     "ssl-mode": "VERIFY_IDENTITY", "ssl-ca": endpoint["path"]})
+        try:
+            assert session.run_sql("SHOW SESSION STATUS LIKE 'Ssl_cipher'").fetch_one()[1]
+        finally:
+            session.close()
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_a_galera_set_with_tls_on(opened, run, tmp_path):
+    """Three Galera members with ``tls: on``: group communication over TLS,
+    the joiners' state transfers encrypted with the nodes' certificates."""
+    name = f"u{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind="galera", nodes=3)
+    document["design"]["sets"]["main"].update(tls="on", options={"innodb_buffer_pool_size": "64M"})
+    document["targets"]["local"]["publish"] = {"mariadb": 3370}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    names = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {node["name"]: provider.access(node) for node in provider.nodes()}
+        for member in names:
+            variables = node_sql.global_variables(access[member], ["wsrep_provider_socket_ssl", "have_ssl"])
+            assert variables == {"wsrep_provider_socket_ssl": "ON", "have_ssl": "YES"}, variables
+        assert node_sql.global_status(access[names[2]], ["wsrep_cluster_size"]) == {"wsrep_cluster_size": "3"}
+        log = access[names[1]].logs("mariadb", lines=2000)
+        assert "OpenSSL-Encrypted" in log or "with cert=" in log, "the joiner's state transfer was encrypted"
+        node_sql.execute(access[names[0]], ["CREATE DATABASE live", "CREATE TABLE live.t (id INT PRIMARY KEY)",
+                                            "INSERT INTO live.t VALUES (1)"])
+        assert node_sql.query(access[names[2]], "SELECT COUNT(*) AS n FROM live.t") == [{"n": "1"}]
+
+        # a member rebuilt: a full state transfer over TLS from a donor
+        result = _action("rebuild", path, files, node=names[2], confirm=names[2])
+        assert result["state"] == "ok", result
+        assert node_sql.query(access[names[2]], "SELECT COUNT(*) AS n FROM live.t") == [{"n": "1"}]
+        again = _action("deploy", path, files)
+        assert again["state"] == "ok"
+    finally:
+        if deployment_id:
+            _delete(path, name, files, deployment_id)
+
+
 def test_node_commands_on_a_single_node(opened, run, tmp_path):
     """Stop, start, restart and kill of a single node's server, each
     reflected by the status, then a deploy completing what was killed.

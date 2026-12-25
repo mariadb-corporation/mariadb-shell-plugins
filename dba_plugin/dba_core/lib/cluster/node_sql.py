@@ -538,6 +538,19 @@ def set_global(access, name: str, value, **kwargs) -> None:
     execute(access, f"SET GLOBAL {_variable(name)} = {_onoff(value)}", **kwargs)
 
 
+def set_globals(access, values: dict, **kwargs) -> None:
+    """Sets global system variables in one client call, in order; a value
+    of None sets a variable's default.
+
+    Args:
+        access (NodeAccess): The node.
+        values (dict): The values by variable, as for :func:`set_global`.
+        **kwargs: ``client``, ``timeout``, ``secrets`` as for :func:`execute`.
+    """
+    execute(access, [f"SET GLOBAL {_variable(name)} = {'DEFAULT' if value is None else _onoff(value)}"
+                     for name, value in values.items()], **kwargs)
+
+
 # operator: pkg/sql/sql.go GetReadOnly
 def read_only(access, **kwargs) -> Optional[bool]:
     """Whether the server refuses writes (``read_only``). The engine keeps
@@ -1051,6 +1064,24 @@ def account_has_password(access, user: str, host: str, password: str, **kwargs) 
     rows = query(access, "SELECT JSON_VALUE(Priv, '$.authentication_string') AS hash FROM mysql.global_priv "
                          f"WHERE User = {literal(user)} AND Host = {literal(host)}", **kwargs)
     return bool(rows) and rows[0].get("hash") == native_password_hash(password)
+
+
+def account_requires_ssl(access, user: str, host: str, **kwargs) -> Optional[bool]:
+    """Whether an account logs in only over TLS (``REQUIRE SSL`` or more);
+    None where there is no such account.
+
+    Args:
+        access (NodeAccess): The node.
+        user (str): The user.
+        host (str): Its host.
+        **kwargs: ``client``, ``timeout`` as for :func:`execute`.
+    """
+    account(user, host)
+    rows = query(access, "SELECT JSON_VALUE(Priv, '$.ssl_type') AS ssl_type FROM mysql.global_priv "
+                         f"WHERE User = {literal(user)} AND Host = {literal(host)}", **kwargs)
+    if not rows:
+        return None
+    return (rows[0].get("ssl_type") or "0") not in ("0", "")
 
 
 #: What a replica's account needs on the primary.
