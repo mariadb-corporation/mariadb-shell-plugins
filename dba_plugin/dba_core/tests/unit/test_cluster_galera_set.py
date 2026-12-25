@@ -951,7 +951,7 @@ def test_recover_checks_its_options_before_it_touches_anything():
         sims[name].access.service("mariadb", "stop")
     with pytest.raises(DbaError, match="`method` is one of `auto`, `quorum`, `full`; `fast` is none of them."):
         recover(nodes, method="fast")
-    with pytest.raises(DbaError, match="`from` names a member of `main`: .*; `nobody` is none of them."):
+    with pytest.raises(DbaError, match="`from` names `nobody`, which is no member of `main`. Its members: "):
         recover(nodes, **{"from": "nobody"}, confirm="nobody")
     with pytest.raises(DbaError, match=f'To do it, pass `confirm`: "{NAMES[1]}".'):
         recover(nodes, **{"from": NAMES[1]})

@@ -48,7 +48,7 @@ def command(cluster_name: str, addresses: list, name: str, address: str, tls: st
         tls (str): The set's TLS setting.
     """
     return [GARBD, "--address", galera_config.cluster_address(addresses), "--group", cluster_name, "--name", name,
-            "--options", galera_config.arbiter_options(address, tls, tls_lib.FILES if tls != tls_lib.OFF else None)]
+            "--options", galera_config.arbiter_options(address, tls, tls_lib.FILES)]
 
 
 def _missing(set_name: str, name: str) -> dict:
@@ -80,11 +80,9 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict) -> list
         argv = commands[name]
         changed = stages.run(f"Define the arbitrator of {name}",
                              lambda: access.define_service(cat.GARBD, argv, user=server.SERVER_USER))
-        if access.service(cat.GARBD, "status") != "running":
-            stages.run(f"Start the arbitrator of {name}", lambda: access.service(cat.GARBD, "start") and True)
-        elif changed:
+        if not stages.run(f"Start the arbitrator of {name}", lambda: server.start(access, cat.GARBD)) and changed:
             stages.run(f"Restart the arbitrator of {name} with its new command",
-                       lambda: access.service(cat.GARBD, "restart") and True)
+                       lambda: server.restart(access, cat.GARBD))
     return not_applied
 
 
@@ -94,13 +92,13 @@ def start(stages, arbiters: list, nodes) -> None:
     for node in arbiters:
         access, name = nodes.access(node), node["name"]
         if access.service(cat.GARBD, "status") in ("stopped", "failed"):
-            stages.run(f"Start the arbitrator of {name}", lambda: access.service(cat.GARBD, "start") and True)
+            stages.run(f"Start the arbitrator of {name}", lambda: server.start(access, cat.GARBD))
 
 
-def restart(access) -> None:
+def restart(access) -> bool:
     """A running arbitrator takes its new TLS files (``tls.ensure``'s
     reload): it reads them at its start only."""
-    access.service(cat.GARBD, "restart")
+    return server.restart(access, cat.GARBD)
 
 
 def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:

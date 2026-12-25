@@ -177,12 +177,13 @@ def _online_options(access, content: str) -> Optional[dict]:
 
 def _set_up(stages, access, content: str) -> None:
     """Sets up one member's server, stage by stage. A server that runs an
-    older option file is restarted, unless every option that differs is
-    one it takes at run time (:func:`.server.online_options`): those are
-    set before the file is written, so a deploy failing in between finds
-    the file still differing and sets them again."""
+    older service is restarted, and one that runs an older option file
+    too, unless every option that differs is one it takes at run time
+    (:func:`.server.online_options`): those are set before the file is
+    written, so a deploy failing in between finds the file still differing
+    and sets them again."""
     node = access.node["name"]
-    stages.run(f"Define the server of {node}", lambda: server.define(access))
+    defined = stages.run(f"Define the server of {node}", lambda: server.define(access))
     online = _online_options(access, content)
     if online:
         stages.run(f"Set the changed options on the running server of {node}",
@@ -190,7 +191,8 @@ def _set_up(stages, access, content: str) -> None:
     configured = stages.run(f"Write the configuration of {node}", lambda: server.configure(access, content))
     stages.run(f"Initialize the data directory of {node}", lambda: server.initialize(access))
     started = stages.run(f"Start the server of {node}", lambda: server.start(access))
-    if configured and not started and online is None:
+    # a running server goes on with an older option file, or service, until it restarts
+    if not started and (defined or (configured and online is None)):
         stages.run(f"Restart the server of {node} with its new configuration", lambda: server.restart(access))
     stages.run(f"Wait until the server of {node} answers", lambda: server.wait_ready(access, stages.task))
 
@@ -466,7 +468,12 @@ def _repl_account(nodes, names: list, writer: Optional[str], spec: dict):
     return async_topology.account(password, tls_lib.mode(spec))
 
 
-def _member(set_name: str, names: list, name: Optional[str], what: str) -> Optional[str]:
+def member(set_name: str, names: list, name: Optional[str], what: str) -> Optional[str]:
+    """``name``, an option naming a member of the set; None without one.
+
+    Raises:
+        DbaError: It names none of ``names``.
+    """
     if name is None:
         return None
     if name not in names:
@@ -521,7 +528,7 @@ def _switch(stages, set_name: str, spec: dict, nodes, to: Optional[str] = None) 
     password, _ = _password(nodes, names, writer)
     repl = async_topology.account(password, tls_lib.mode(spec))
     replicas = [n for n in names if n != writer]
-    to = _member(set_name, names, to, "to")
+    to = member(set_name, names, to, "to")
     if to == writer:
         raise DbaError(f"`{to}` is the writer of `{set_name}` already.")
     if to is None:
@@ -553,7 +560,7 @@ def failover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=
     if writer is not None:
         raise DbaError(f"`{writer}` is the writer of `{set_name}` and answers: move the writer with the switchover "
                        "action.")
-    to = _member(set_name, names, options.get("to"), "to")
+    to = member(set_name, names, options.get("to"), "to")
     answered = [n for n in names if _answered(readings[n])]
     sources = {readings[n].replica.master_host for n in answered if readings[n].replica is not None}
     back = [n for n in answered if readings[n].replica is None and _host(nodes, n) in sources]
@@ -595,7 +602,7 @@ def _rebuild(stages, set_name: str, spec: dict, nodes, node: str, donor: Optiona
     """Wipes a replica's data, seeds it from ``donor`` - an online replica,
     else the writer - and points it at the writer."""
     names = [n["name"] for n in nodes.members(set_name)]
-    _member(set_name, names, node, "node")
+    member(set_name, names, node, "node")
     readings = _read(nodes, names)
     writer = _writer_answering(set_name, names, readings)
     if writer is None:
@@ -604,7 +611,7 @@ def _rebuild(stages, set_name: str, spec: dict, nodes, node: str, donor: Optiona
     if node == writer:
         raise DbaError(f"`{node}` is the writer of `{set_name}`; move the writer with the switchover action before "
                        "rebuilding it.")
-    donor = _member(set_name, names, donor, "donor")
+    donor = member(set_name, names, donor, "donor")
     if donor == node:
         raise DbaError(f"`{node}` cannot be seeded from itself.")
     if donor is None:

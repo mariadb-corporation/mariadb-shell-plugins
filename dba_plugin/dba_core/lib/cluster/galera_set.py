@@ -137,7 +137,7 @@ def member_config(set_name: str, spec: dict, node: dict, server_id: int, members
         node_address=_address(node), provider=galera_config.provider_path(server.SERVER_HOME),
         sst_method=galera_config.SST_MARIABACKUP, bind_address=None,
         provider_options={"gcache.size": CONTAINER_GCACHE} if container else None,
-        tls=tls, tls_files=tls_lib.FILES if tls != tls_lib.OFF else None)
+        tls=tls, tls_files=tls_lib.FILES)
     member = (galera + f"\n[mariadb]\nserver_id={server_id}\nlog_basename={server.LOG_BASENAME}\nread_only=ON\n")
     return server.config_file(bind_address=CONTAINER_BIND_ADDRESS if container else node.get("private_address"),
                               member_config=member, options=as_dict(spec.get("options")),
@@ -244,11 +244,15 @@ def _grastate(access) -> Optional[galera_state.GaleraState]:
     if not result.ok:
         if b"No such file" in result.stderr:
             return None
-        detail = result.stderr.decode("utf-8", "replace").strip() or f"exit code {result.exit_code}"
-        raise DbaError(f"{GRASTATE} of `{access.node['name']}` cannot be read: {detail}")
+        raise DbaError(f"{GRASTATE} of `{access.node['name']}` cannot be read: {_failure(result)}")
     if not result.stdout.strip():
         return None
     return galera_state.parse_grastate(result.stdout)
+
+
+def _failure(result) -> str:
+    """What a command that failed said, or its exit code."""
+    return result.stderr.decode("utf-8", "replace").strip() or f"exit code {result.exit_code}"
 
 
 # operator: cmd/init/galera.go hasGaleraState
@@ -469,45 +473,48 @@ CHOOSE_HINT = (" To bootstrap from a member you choose, run the `recover` action
                "`confirm`.")
 
 
-def _reform(stages, nodes, set_name: str, survivors: list, stopped: list, survey: list,
-            forced: Optional[Member] = None) -> Optional[Member]:
-    """Re-forms the quorum on the most advanced survivor where that is
-    safe - on ``forced``, a survivor a person chose, without asking - and
-    answers it; None where the set must be recovered as a whole.
+def _most_advanced(set_name: str, survivors: list, stopped: list) -> Optional[Member]:
+    """The survivor to re-form the quorum on: the most advanced one, where
+    no stopped member is further on; None where one is, so that the set must
+    be recovered as a whole.
 
     Raises:
         DbaError: Members disagree about the cluster's history: a person
             decides.
     """
-    def seqno(member):
-        last = member.wsrep.last_committed
-        return -1 if last is None else last
+    best = max(survivors, key=_seqno)
+    uuid = best.wsrep.cluster_state_uuid
+    for member in survivors:
+        if member.wsrep.cluster_state_uuid != uuid:
+            raise DbaError(f"The members of `{set_name}` outside a primary component are of different cluster states "
+                           f"({best.name}: {uuid}, {member.name}: {member.wsrep.cluster_state_uuid}); deploy does not "
+                           "choose between them." + CHOOSE_HINT)
+    positions = dict(zip([m.name for m in stopped], vendor_lib.parallel(
+        *[lambda m=m: _last_position(m.access, _grastate(m.access)) for m in stopped])))
+    for name, position in positions.items():
+        if position is None:
+            continue
+        if position.uuid != uuid:
+            raise DbaError(f"{name} of `{set_name}` was stopped in another cluster state ({position.uuid}) than its "
+                           f"running members ({uuid}); deploy does not choose between them." + CHOOSE_HINT)
+        if position.seqno > _seqno(best):
+            return None
+    return best
 
-    best = forced
-    if best is None:
-        best = max(survivors, key=seqno)
-        uuid = best.wsrep.cluster_state_uuid
-        for member in survivors:
-            if member.wsrep.cluster_state_uuid != uuid:
-                raise DbaError(f"The members of `{set_name}` outside a primary component are of different cluster "
-                               f"states ({best.name}: {uuid}, {member.name}: {member.wsrep.cluster_state_uuid}); "
-                               "deploy does not choose between them." + CHOOSE_HINT)
-        positions = dict(zip([m.name for m in stopped], vendor_lib.parallel(
-            *[lambda m=m: _last_position(m.access, _grastate(m.access)) for m in stopped])))
-        for name, position in positions.items():
-            if position is None:
-                continue
-            if position.uuid != uuid:
-                raise DbaError(f"{name} of `{set_name}` was stopped in another cluster state ({position.uuid}) than "
-                               f"its running members ({uuid}); deploy does not choose between them." + CHOOSE_HINT)
-            if position.seqno > seqno(best):
-                return None
+
+def _seqno(member: Member) -> int:
+    last = member.wsrep.last_committed
+    return -1 if last is None else last
+
+
+def _reform(stages, nodes, set_name: str, survivors: list, survey: list, best: Member) -> str:
+    """Re-forms the quorum on ``best``, a survivor; answers how."""
     _recheck(nodes, set_name, survey)
     stages.run(f"Re-form the quorum of `{set_name}` on {best.name}", lambda: reform_quorum(best.access, stages.task))
     # those of its component are in the primary one now; restarting the others is left to _complete
     for member, wsrep in zip(survivors, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in survivors])):
         member.wsrep = wsrep
-    return best
+    return f"The quorum of `{set_name}` was re-formed on {best.name}."
 
 
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.reconcileRecovery
@@ -637,13 +644,20 @@ def _form_primary(stages, nodes, set_name: str, survey: list, configs: dict, fre
         return None
     survivors = _survivors(stages, set_name, survey)
     if survivors:
-        stopped = [m for m in survey if m not in survivors]
-        best = _reform(stages, nodes, set_name, survivors, stopped, survey)
+        best = _most_advanced(set_name, survivors, [m for m in survey if m not in survivors])
         if best is not None:
-            return f"The quorum of `{set_name}` was re-formed on {best.name}."
-        for member in survivors:
-            _stop(stages, member, "since a stopped member is further on: the set is recovered from it")
-    source = _recover(stages, nodes, set_name, survey, configs, fresh)
+            return _reform(stages, nodes, set_name, survivors, survey, best)
+    return _bootstrap(stages, nodes, set_name, survey, survivors, configs, fresh,
+                      "since a stopped member is further on: the set is recovered from it")
+
+
+def _bootstrap(stages, nodes, set_name: str, survey: list, survivors: list, configs: dict, fresh: set, why: str,
+               forced: Optional[Member] = None) -> str:
+    """The survivors stopped (``why``), the set bootstrapped by
+    :func:`_recover`; answers how."""
+    for member in survivors:
+        _stop(stages, member, why)
+    source = _recover(stages, nodes, set_name, survey, configs, fresh, forced)
     source.refresh()
     return f"`{set_name}` was bootstrapped from {source.name}."
 
@@ -693,10 +707,14 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members, _reload)
         if arbiters:
             tls_lib.ensure(stages, nodes, arbiters, galera_arbiter.restart, cat.GARBD)
-    for node in members:
-        access = nodes.access(node)
-        stages.run(f"Define the server of {node['name']}", lambda: _define(access))
+    defined = {node["name"] for node in members
+               if stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))}
     survey = _survey(nodes, members)
+    for member in survey:
+        if member.name in defined and member.running:
+            # it goes on running the old service until its next start or restart
+            # (NodeAccess.define_service): marked for the rolling restart
+            _mark_restart(member.access, True)
     configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
@@ -724,17 +742,6 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                                                   tls_lib.mode(spec)) for n in arbiters}
     return galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands)
 
-
-def _define(access) -> bool:
-    """The member's service (:func:`.server.define`). A running server
-    whose service changed goes on running the old one until its next start
-    or restart (:meth:`NodeAccess.define_service`): it is marked for the
-    rolling restart, as one whose option file changed is."""
-    if not server.define(access):
-        return False
-    if access.service(cat.MARIADB, "status") == "running":
-        _mark_restart(access, True)
-    return True
 
 
 def _online_options(access, content: str) -> Optional[dict]:
@@ -771,13 +778,12 @@ def _clear_restart_marks(survey: list) -> list:
     return pending
 
 
-def _rolling_restart(stages, set_name: str, nodes, survey: list) -> Optional[str]:
+def _rolling_restart(stages, set_name: str, nodes, survey: list) -> None:
     """Restarts the members that run an older option file or service than
-    theirs (:data:`RESTART_PENDING`) as :func:`_roll` does; answers where
-    the writes went."""
+    theirs (:data:`RESTART_PENDING`) as :func:`_roll` does."""
     pending = _clear_restart_marks(survey)
     waiting = [m for m, marked in zip(survey, pending) if marked and not m.started]
-    return _roll(stages, set_name, nodes, survey, waiting, "with its new configuration")
+    _roll(stages, set_name, nodes, survey, waiting, "with its new configuration")
 
 
 def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -> Optional[str]:
@@ -794,7 +800,7 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -
         DbaError: A restart would leave no majority, or a member did not
             come back; run again, it restarts the members still marked.
     """
-    writer = next((m for m, ro in zip(survey, _read_only(survey)) if ro is False), None)
+    writer = next((m for m, ro in zip(survey, _read_only(survey)) if ro is False), None) if waiting else None
 
     def may_leave(member):
         refused = _leave_refusal("restart", set_name, member.node, _votes(set_name, member.node, nodes))
@@ -1162,34 +1168,26 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
     members = nodes.members(set_name)
     names = [n["name"] for n in members]
     source = options.get("from")
-    if source is not None:
-        if source not in names:
-            raise DbaError(f"`from` names a member of `{set_name}`: {', '.join(f'`{n}`' for n in names)}; "
-                           f"`{source}` is none of them.")
-        if confirm != source:
-            raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: "
-                           "what they committed after it is lost, as they take its data by a full state transfer. "
-                           f"To do it, pass `confirm`: \"{source}\".")
+    if async_set.member(set_name, names, source, "from") is not None and confirm != source:
+        raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: what "
+                       "they committed after it is lost, as they take its data by a full state transfer. To do it, "
+                       f"pass `confirm`: \"{source}\".")
     survey = _survey(nodes, members)
     primary = [m.name for m in survey if m.primary]
     if primary:
         raise DbaError(f"`{set_name}` has a primary component ({', '.join(primary)}): there is nothing to recover. "
                        "Start the set, or deploy, to bring the other members in.")
-    configs = _configs(survey)
     forced = next((m for m in survey if m.name == source), None)
     if method == "auto" and forced is None:
-        summary = _form_primary(stages, nodes, set_name, survey, configs, set())
+        summary = _form_primary(stages, nodes, set_name, survey, _configs(survey), set())
     else:
         survivors = _survivors(stages, set_name, survey)
         if method == "quorum" or (method == "auto" and forced in survivors):
             summary = _quorum(stages, nodes, set_name, survey, survivors, forced)
         else:
-            why = f"so that the set is bootstrapped from {forced.name if forced else 'its most advanced member'}"
-            for member in survivors:
-                _stop(stages, member, why)
-            chosen = _recover(stages, nodes, set_name, survey, configs, set(), forced)
-            chosen.refresh()
-            summary = f"`{set_name}` was bootstrapped from {chosen.name}."
+            summary = _bootstrap(stages, nodes, set_name, survey, survivors, _configs(survey), set(),
+                                 "so that the set is bootstrapped from "
+                                 + (forced.name if forced else "its most advanced member"), forced)
         if forced is not None:
             _overwrite(stages, survey, forced)
     _bring_in(stages, set_name, nodes, survey, "recovered", forced)
@@ -1214,8 +1212,7 @@ def _overwrite(stages, survey: list, source: Member) -> None:
         def forget():
             result = access.run(["rm", "-f", GRASTATE], as_root=True)
             if not result.ok:
-                raise DbaError(f"{GRASTATE} of `{access.node['name']}` could not be removed: "
-                               + (result.stderr.decode("utf-8", "replace").strip() or f"exit code {result.exit_code}"))
+                raise DbaError(f"{GRASTATE} of `{access.node['name']}` could not be removed: {_failure(result)}")
             return True
 
         stages.run(f"Remove the Galera state of {member.name}, {why}", forget)
@@ -1234,13 +1231,12 @@ def _quorum(stages, nodes, set_name: str, survey: list, survivors: list, forced:
         raise DbaError(f"No member of `{set_name}` runs, and the quorum is re-formed on a running member: {full}.")
     if forced is not None and forced not in survivors:
         raise DbaError(f"`{forced.name}` does not run, and the quorum is re-formed on a running member: {full}.")
-    stopped = [m for m in survey if m not in survivors]
-    best = _reform(stages, nodes, set_name, survivors, stopped, survey, forced)
+    best = forced or _most_advanced(set_name, survivors, [m for m in survey if m not in survivors])
     if best is None:
         raise DbaError(f"A stopped member of `{set_name}` is further on than the members that run: re-forming the "
                        "quorum on them would lose what it committed. The method `full` (or `auto`) recovers the set "
                        "from it.")
-    return f"The quorum of `{set_name}` was re-formed on {best.name}."
+    return _reform(stages, nodes, set_name, survivors, survey, best)
 
 
 ACTIONS = {"recover": recover}
