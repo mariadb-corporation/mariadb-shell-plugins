@@ -657,7 +657,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members, _reload)
     for node in members:
         access = nodes.access(node)
-        stages.run(f"Define the server of {node['name']}", lambda: server.define(access))
+        stages.run(f"Define the server of {node['name']}", lambda: _define(access))
     survey = _survey(nodes, members)
     configs, fresh = {}, set()
     for member in survey:
@@ -680,8 +680,20 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                        "deploy again to see the set as it is.")
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
-    _rolling_restart(stages, set_name, survey)
+    _rolling_restart(stages, set_name, nodes, survey)
     return []
+
+
+def _define(access) -> bool:
+    """The member's service (:func:`.server.define`). A running server
+    whose service changed goes on running the old one until its next start
+    or restart (:meth:`NodeAccess.define_service`): it is marked for the
+    rolling restart, as one whose option file changed is."""
+    if not server.define(access):
+        return False
+    if access.service(cat.MARIADB, "status") == "running":
+        _mark_restart(access, True)
+    return True
 
 
 def _online_options(access, content: str) -> Optional[dict]:
@@ -718,23 +730,65 @@ def _clear_restart_marks(survey: list) -> list:
     return pending
 
 
-def _rolling_restart(stages, set_name: str, survey: list) -> None:
-    """Restarts the members that run an older option file than theirs, one
-    at a time, readers first and the writer last, which keeps its role."""
+def _rolling_restart(stages, set_name: str, nodes, survey: list) -> Optional[str]:
+    """Restarts the members that run an older option file or service than
+    theirs (:data:`RESTART_PENDING`) as :func:`_roll` does; answers where
+    the writes went."""
     pending = _clear_restart_marks(survey)
     waiting = [m for m, marked in zip(survey, pending) if marked and not m.started]
-    writable = [ro is False for ro in _read_only(survey)]
-    writer = next((m for m, w in zip(survey, writable) if w), None)
-    for member in sorted(waiting, key=lambda m: m is writer):
-        access = member.access
+    return _roll(stages, set_name, nodes, survey, waiting, "with its new configuration")
 
-        def restart():
-            rejoin(access, stages.task)
-            _mark_restart(access, False)
+
+def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -> Optional[str]:
+    """Restarts the members ``waiting`` (of ``survey``, all synced) one at a
+    time, each until it is synced and its restart mark taken off: the
+    readers first, then the writes moved to another member, then the old
+    writer - so that the set takes writes all along. Every restart is
+    checked against the primary component's majority right before it, with
+    the votes as they are then; one that would cost it is refused, the
+    writes left where they are. Keeps one writer at the end; answers where
+    the writes went.
+
+    Raises:
+        DbaError: A restart would leave no majority, or a member did not
+            come back; run again, it restarts the members still marked.
+    """
+    writer = next((m for m, ro in zip(survey, _read_only(survey)) if ro is False), None)
+
+    def may_leave(member):
+        refused = _leave_refusal("restart", set_name, member.node, _votes(set_name, member.node, nodes))
+        if refused:
+            raise DbaError(refused)
+
+    def restart(member):
+        def run():
+            rejoin(member.access, stages.task)
+            _mark_restart(member.access, False)
             return True
 
-        stages.run(f"Restart {member.name} with its new configuration", restart)
-    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, writer))
+        stages.run(f"Restart {member.name} {why}", run)
+        member.started = True
+
+    for member in waiting:
+        if member is not writer:
+            may_leave(member)
+            restart(member)
+    note, new = None, writer
+    if writer in waiting:
+        may_leave(writer)   # before its writes move: a refused restart leaves them where they are
+        new = next((m for m in survey if m is not writer), writer)
+        if new is not writer:
+
+            def move():
+                node_sql.set_read_only(writer.access, True)
+                node_sql.set_read_only(new.access, False)
+                return True
+
+            stages.run(f"Move the writes of `{set_name}` from {writer.name} to {new.name}", move)
+            note = f"The writes of `{set_name}` moved from {writer.name} to {new.name}."
+        restart(writer)
+    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, new))
+    return note
 
 
 # --- The plan and the status -------------------------------------------------------------------
@@ -801,8 +855,8 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             reason = ("Its configuration differs from what the file asks for in settings read at a start only, "
                       "such as the members to join: deploy writes the file, without a restart.")
         elif detail == "pending":
-            reason = ("Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the "
-                      "member, one at a time.")
+            reason = ("Its server runs an older configuration or service, which an earlier deploy wrote: deploy "
+                      "restarts the member, one at a time.")
         elif none_runs:
             reason = ("No member of the set runs: deploy bootstraps it - from the most advanced member where the "
                       "set ran before, else from its first member.")
@@ -1020,36 +1074,7 @@ def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     """
     survey = _survey(nodes, nodes.members(set_name))
     _complete(stages, set_name, survey)
-    writer = next((m for m, ro in zip(survey, _read_only(survey)) if ro is False), None)
-
-    def may_leave(member):
-        refused = _leave_refusal("restart", set_name, member.node, _votes(set_name, member.node, nodes))
-        if refused:
-            raise DbaError(refused)
-
-    def restart(member):
-        stages.run(f"Restart {member.name} and wait until it is synced", lambda: rejoin(member.access, stages.task))
-        member.started = True
-
-    for member in survey:
-        if member is not writer and not member.started:
-            may_leave(member)
-            restart(member)
-    note, new = None, writer
-    if writer is not None and not writer.started:
-        may_leave(writer)   # before its writes move: a refused restart leaves them where they are
-        new = next((m for m in survey if m is not writer), writer)
-        if new is not writer:
-
-            def move():
-                node_sql.set_read_only(writer.access, True)
-                node_sql.set_read_only(new.access, False)
-                return True
-
-            stages.run(f"Move the writes of `{set_name}` from {writer.name} to {new.name}", move)
-            note = f"The writes of `{set_name}` moved from {writer.name} to {new.name}."
-        restart(writer)
     _clear_restart_marks(survey)
-    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, new))
-    return note
+    return _roll(stages, set_name, nodes, survey, [m for m in survey if not m.started],
+                 "and wait until it is synced")
 

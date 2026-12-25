@@ -517,14 +517,42 @@ def test_a_member_whose_state_is_unknown_stops_a_recovery():
 def test_a_new_configuration_restarts_the_members_one_by_one_the_writer_last():
     nodes, cluster, sims = deployed()
     new = {"main": {**SPEC, "options": {"innodb_buffer_pool_size": "128M"}}}
+    cluster.commit(2)
     outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
-    assert [s for s in ran(outcome) if s.startswith("Restart")] == [
+    assert ran(outcome)[-4:] == [
         f"Restart {NAMES[1]} with its new configuration", f"Restart {NAMES[2]} with its new configuration",
-        f"Restart {NAMES[0]} with its new configuration"]
-    assert ran(outcome)[-1] == "Keep one writer in `main`", "the restarted writer booted read-only"
-    assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writer keeps its role"
+        f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}", f"Restart {NAMES[0]} with its new configuration"]
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["1", "0", "1"], "the set took writes all along"
     assert all(sims[n].restart_mark == b"" for n in NAMES)
     assert all("128M" in sims[n].config for n in NAMES) and len(cluster.primary) == 3
+    assert [sims[n].joins[-1] for n in NAMES] == ["ist"] * 3 and cluster.seqno == 2
+
+
+def test_a_new_configuration_is_not_restarted_into_a_lost_majority(monkeypatch):
+    nodes, cluster, sims = deployed()
+    new = {"main": {**SPEC, "options": {"innodb_buffer_pool_size": "128M"}}}
+    real = galera_set.rejoin
+
+    def rejoin(access, task):   # a member drops out while the rolling restart runs
+        result = real(access, task)
+        sims[NAMES[2]].access.service("mariadb", "kill")
+        return result
+
+    monkeypatch.setattr(galera_set, "rejoin", rejoin)
+    with pytest.raises(DbaError, match=f"To restart `{NAMES[0]}` would leave the primary component of `main` with 1 "
+                                       "of 3 votes"):
+        engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
+    assert sims[NAMES[0]].server.variables["read_only"] == "0" and sims[NAMES[0]].restart_mark == b"pending\n", (
+        "the writes stay, and the next deploy restarts it")
+
+
+def test_a_running_member_whose_service_changed_is_restarted_into_it():
+    nodes, cluster, sims = deployed()
+    sim = sims[NAMES[1]]
+    sim.access.stub("define_service", answer=lambda call: True)   # e.g. a new image
+    outcome = deploy(nodes)
+    assert ran(outcome) == [f"Define the server of {NAMES[1]}", f"Restart {NAMES[1]} with its new configuration"]
+    assert sim.restart_mark == b"" and sim.joins[-1] == "ist"
 
 
 def test_options_a_running_member_takes_at_run_time_are_set_without_a_restart():
@@ -562,8 +590,8 @@ def test_a_restart_an_earlier_deploy_left_is_planned_whatever_else_differs():
     sims[NAMES[0]].restart_mark = b"pending\n"
     plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
     assert [c["reason"] for c in plan] == [
-        "Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the member, one "
-        "at a time."]
+        "Its server runs an older configuration or service, which an earlier deploy wrote: deploy restarts the "
+        "member, one at a time."]
 
 
 # --- The plan -------------------------------------------------------------------------------
@@ -651,8 +679,9 @@ def test_a_new_configuration_left_by_a_failed_deploy_is_still_restarted():
     assert {c["name"] for c in changes if "older configuration" in c["reason"]} == {
         f"{n}/mariadb" for n in NAMES[:2]}
     outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
-    assert [s for s in ran(outcome) if s.startswith("Restart")] == [
-        f"Restart {NAMES[1]} with its new configuration", f"Restart {NAMES[0]} with its new configuration"]
+    assert [s for s in ran(outcome) if s.startswith(("Restart", "Move"))] == [
+        f"Restart {NAMES[1]} with its new configuration", f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}",
+        f"Restart {NAMES[0]} with its new configuration"]
     assert all(sims[n].restart_mark == b"" for n in NAMES)
 
 
