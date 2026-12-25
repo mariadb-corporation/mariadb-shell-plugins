@@ -1046,9 +1046,11 @@ files, commits or PRs.
    finds it not running and does nothing, so the server starts again).
    (b) done on `dba/semi-sync-online` (see
    "Options at run time"; to review: the option list, Galera's start-only
-   options, and that a running server that does not answer SQL now fails
-   the member's deploy where a restart used to cover it).
-   (c) Contract 10.3: done on dba/tls-authority (see "TLS" below).
+   options; decided 2026-12-25: a running server that does not answer SQL
+   fails the member's deploy, naming the node - no restart on its own; the
+   node command `restart` is the way out).
+   (c) Contract 10.3: done on dba/tls-authority (see "TLS" below);
+   decided 2026-12-25: `on` stays the default of a set naming no `tls`.
    (d) done on `dba/host-keys` (see SshAccess, made host keys). Open: the
    private host key is in the cloud-init user data, which the Hetzner and
    UpCloud APIs show to the project's API key holders (who could delete or
@@ -1056,7 +1058,9 @@ files, commits or PRs.
    no cheap fix (a key fetched over a first SSH session would be TOFU
    again). A Proxmox node first reached while planning (a deploy that
    failed between create and prepare) gets its admin user then, keeps its
-   own key by TOFU and never a made one. Restarting sshd assumes systemd
+   own key by TOFU and never a made one. 2026-12-25: the user wants more
+   information before deciding (accept and document, TOFU on those
+   vendors, or a fresh key put in place over the first checked session). Restarting sshd assumes systemd
    units `ssh` or `sshd`. UpCloud's user data size limit is not declared
    (ours stays under 4 KiB). (e) done on
    `dba/deployment-uuid` (see `deploy` under the five tools). To review:
