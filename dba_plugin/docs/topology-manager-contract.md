@@ -542,7 +542,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `deploy` | deployment | change or provision | all | `remove_nodes`: node names to remove when a count went down | Completes the plan |
 | `switchover` | set | operate | async, galera | `to`: the node to move to; the best candidate without it | Moves the writer with all members up |
 | `failover` | set | operate | async | `to` | Promotes a replica when the primary is gone. Refuses when no candidate passes; a forced `to` needs `confirm` |
-| `recover` | set | operate | galera | `from`: the node to bootstrap from, with `confirm`; `method`: `auto`, `quorum` or `full` | Restores a set without quorum or after a full stop (A 3.1) |
+| `recover` | set | operate | galera | `from`: the member to recover from, named again in `confirm`; `method`: `auto`, `quorum` or `full` | Restores a set without quorum or after a full stop (A 3.1). Refused while a primary component runs. A confirmed `from` is not compared with the others, which take its data by a full state transfer |
 | `start` | deployment, set, node, component | operate | all | — | Starts in the right order; a stopped Galera set is bootstrapped from the right node |
 | `stop` | deployment, set, node, component | operate | all | — | Stops in the right order. Stopping the writer alone is refused; switch over first |
 | `restart` | deployment, set, node, component | operate | all | — | Rolling: readers first, then a switchover, then the old writer |
@@ -1197,8 +1197,15 @@ cluster, the start of stopped members one at a time until synced, the
 re-forming of a lost quorum on the most advanced running member where that
 is safe, and the recovery of a set none of whose members runs from its most
 advanced member (what section 7's `recover` does with `method` `auto`, here
-as part of `deploy` and with no monitor; the action itself is not built
-yet).
+as part of `deploy` and with no monitor). The `recover` action does the
+same on request, or only a re-formed quorum (`quorum`), or a bootstrap after
+every member stopped (`full`); a member named in `from` and `confirm` wins
+without the engine comparing positions or cluster states. A rolling restart
+for a new configuration or a changed service keeps the majority and moves
+the writes first, as the set's `restart` does. A group hosting `garbd` gets
+the arbitrator of the server package, in the members' cluster address and
+started once the set has a primary component; a server package without it
+leaves the arbitrator out, as a warning.
 
 Node commands: `start`, `stop`, `restart` and `kill` of a node or a
 component, and `start`, `stop` and `restart` of a set or the deployment, as
@@ -1225,7 +1232,7 @@ writer. TLS (section 10.3) is built: the authority, the node certificates
 and their renewal, the server, replication, Galera and state transfer
 settings, and the async seed over TLS.
 
-Not yet: recover, upgrade, backup and set_collection; the engine on VMs (`SshAccess`);
+Not yet: upgrade, backup and set_collection; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.
