@@ -59,8 +59,9 @@ ACTIONS = {
     },
     "recover": {
         "scopes": (SCOPE_SET,), "kinds": (cat.KIND_GALERA,),
-        "options": {"from": "The node to bootstrap from, with `confirm`.",
-                    "method": "auto, quorum or full."},
+        "options": {"from": "The member to recover from, named again in `confirm`: its data wins over the others'.",
+                    "method": "`auto` (the default): the cheapest safe way; `quorum`: re-form it on a running member; "
+                              "`full`: bootstrap the set from a stopped one."},
         "does": "Restores a set without quorum, or after a full stop.",
     },
     "start": {

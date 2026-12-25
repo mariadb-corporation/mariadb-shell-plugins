@@ -105,7 +105,7 @@ NEEDS = {
     (ACTION, "deploy"): Need(_PROVISIONED, None, CLASS_CHANGE, _BUILT, file=True, deployed=False),
     (ACTION, "switchover"): Need(_ON_NODES, ENGINE_ACTION, CLASS_OPERATE, _SETS),
     (ACTION, "failover"): Need(_ON_NODES, ENGINE_ACTION, CLASS_OPERATE, _SETS),
-    (ACTION, "recover"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE),
+    (ACTION, "recover"): Need(_ON_NODES, ENGINE_ACTION, CLASS_OPERATE, _SETS),
     (ACTION, "start"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _EVERY),
     (ACTION, "stop"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _EVERY),
     (ACTION, "restart"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _EVERY),

@@ -892,3 +892,145 @@ def test_a_rolling_restart_needs_a_primary_component_and_keeps_its_majority(monk
                                        "of 3 votes"):
         set_command(nodes, "restart")
     assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writes stay where they are"
+
+
+# --- The recover action -----------------------------------------------------------------------
+
+
+def recover(nodes, confirm=None, **options) -> tuple:
+    """Runs the recover action as engine.act does: the stages that did something, and its summary."""
+    outcome = engine.act(FakeTask(), "recover", "main", SPEC, engine_nodes(nodes), options=options, confirm=confirm)
+    return ran(outcome), outcome.summary
+
+
+def test_recover_is_the_galera_sets_action():
+    assert engine.actions("galera") == ["recover"]
+
+
+def test_recover_by_default_re_forms_the_quorum_on_the_survivor():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    done, summary = recover(nodes)
+    assert done == [*stop_failed(*NAMES[1:]), f"Re-form the quorum of `main` on {NAMES[0]}",
+                    f"Start {NAMES[1]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced"]
+    assert summary == f"The quorum of `main` was re-formed on {NAMES[0]}."
+    assert read(nodes)["state"] == "ok" and cluster.seqno == 3
+
+
+def test_recover_by_default_bootstraps_a_stopped_set_from_its_most_advanced_member():
+    nodes, cluster, sims = deployed()
+    cluster.commit(2)
+    sims[NAMES[0]].access.service("mariadb", "stop")
+    cluster.commit(3)
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "stop")
+    done, summary = recover(nodes)
+    assert done[0] == f"Bootstrap `main` from node {NAMES[2]} at {cluster.uuid}:5"
+    assert summary == f"`main` was bootstrapped from {NAMES[2]}." and cluster.seqno == 5
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"]
+
+
+def test_recover_is_refused_while_a_primary_component_runs():
+    nodes, cluster, sims = deployed()
+    sims[NAMES[2]].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match=r"`main` has a primary component \(shop-local-db-1, shop-local-db-2\): "
+                                       "there is nothing to recover. Start the set, or deploy"):
+        recover(nodes)
+
+
+def test_recover_checks_its_options_before_it_touches_anything():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match="`method` is one of `auto`, `quorum`, `full`; `fast` is none of them."):
+        recover(nodes, method="fast")
+    with pytest.raises(DbaError, match="`from` names a member of `main`: .*; `nobody` is none of them."):
+        recover(nodes, **{"from": "nobody"}, confirm="nobody")
+    with pytest.raises(DbaError, match=f'To do it, pass `confirm`: "{NAMES[1]}".'):
+        recover(nodes, **{"from": NAMES[1]})
+    assert all(sims[n].service == "stopped" for n in NAMES)
+
+
+def test_the_quorum_method_needs_a_running_member_that_is_not_behind():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match="No member of `main` runs, and the quorum is re-formed on a running member: "
+                                       r"the method `full` \(or `auto`\) bootstraps"):
+        recover(nodes, method="quorum")
+
+    nodes, cluster, sims = deployed()
+    survivor, ahead, other = (sims[n] for n in NAMES)
+    cluster.primary.remove(survivor)
+    cluster.commit(4)
+    ahead.access.service("mariadb", "stop")
+    other.access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match="A stopped member of `main` is further on than the members that run"):
+        recover(nodes, method="quorum")
+    assert survivor.service == "running", "the survivor was left as it was"
+
+
+def test_the_full_method_stops_the_survivor_and_bootstraps_from_the_most_advanced_member():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    done, summary = recover(nodes, method="full")
+    assert done[:4] == [
+        *stop_failed(*NAMES[1:]),
+        f"Stop the server of {NAMES[0]}, so that the set is bootstrapped from its most advanced member",
+        "Recover the last positions of `main`"]
+    assert summary.startswith("`main` was bootstrapped from ") and cluster.seqno == 3
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_from_bootstraps_from_that_member_over_another_cluster_state():
+    nodes, cluster, sims = deployed()
+    cluster.commit(5)
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    stranger = galera_state.GaleraState("2.1", next(_UUIDS), 9, False)
+    sims[NAMES[1]].grastate = stranger
+    with pytest.raises(DbaError, match="different cluster states.*run the `recover` action with its name in `from`"):
+        recover(nodes)
+    old = cluster.uuid
+    done, summary = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert done[0] == f"Bootstrap `main` from {NAMES[0]}, as chosen, at {old}:5"
+    assert summary == f"`main` was bootstrapped from {NAMES[0]}."
+    assert cluster.uuid == old and cluster.seqno == 5
+    assert sims[NAMES[1]].joins[-1] == "sst", "the member of the other state took the chosen member's data"
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"], "the chosen member writes"
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_running_from_re_forms_the_quorum_on_it_even_behind_a_stopped_member():
+    nodes, cluster, sims = deployed()
+    survivor, ahead, other = (sims[n] for n in NAMES)
+    cluster.primary.remove(survivor)
+    cluster.commit(4)
+    ahead.access.service("mariadb", "stop")
+    other.access.service("mariadb", "kill")
+    done, summary = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert f"Re-form the quorum of `main` on {NAMES[0]}" in done
+    assert summary == f"The quorum of `main` was re-formed on {NAMES[0]}."
+    assert cluster.seqno == 0 and read(nodes)["state"] == "ok", "what the others committed after it is gone"
+
+
+def test_a_confirmed_running_from_with_the_full_method_is_bootstrapped():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    done, _ = recover(nodes, method="full", **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert done[2:4] == [f"Stop the server of {NAMES[0]}, so that the set is bootstrapped from {NAMES[0]}",
+                         f"Bootstrap `main` from {NAMES[0]}, as chosen, at {cluster.uuid}:0"]
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_stopped_from_cannot_re_form_the_quorum():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}` does not run, and the quorum is re-formed on a running member"):
+        recover(nodes, method="quorum", **{"from": NAMES[1]}, confirm=NAMES[1])
