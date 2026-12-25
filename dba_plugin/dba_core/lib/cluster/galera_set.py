@@ -1176,11 +1176,38 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
             why = f"so that the set is bootstrapped from {forced.name if forced else 'its most advanced member'}"
             for member in survivors:
                 _stop(stages, member, why)
-            forced = _recover(stages, nodes, set_name, survey, configs, set(), forced)
-            forced.refresh()
-            summary = f"`{set_name}` was bootstrapped from {forced.name}."
+            chosen = _recover(stages, nodes, set_name, survey, configs, set(), forced)
+            chosen.refresh()
+            summary = f"`{set_name}` was bootstrapped from {chosen.name}."
+        if forced is not None:
+            _overwrite(stages, survey, forced)
     _bring_in(stages, set_name, survey, "recovered", forced)
     return summary
+
+
+def _overwrite(stages, survey: list, source: Member) -> None:
+    """After a recovery from a member a person chose: every other member
+    outside the primary component is made to take its data by a full state
+    transfer - stopped, its state file removed - since one that is further
+    on (a later write, or only a later view change: Galera 4 numbers those
+    too) would be refused as diverged, and one of another cluster state
+    has nothing to join with. :func:`_complete` then starts them."""
+    why = f"so that it takes the data of {source.name} by a full state transfer"
+    for member in survey:
+        if member is source or member.primary:
+            continue
+        if member.running:
+            _stop(stages, member, why)
+        access = member.access
+
+        def forget():
+            result = access.run(["rm", "-f", GRASTATE], as_root=True)
+            if not result.ok:
+                raise DbaError(f"{GRASTATE} of `{access.node['name']}` could not be removed: "
+                               + (result.stderr.decode("utf-8", "replace").strip() or f"exit code {result.exit_code}"))
+            return True
+
+        stages.run(f"Remove the Galera state of {member.name}, {why}", forget)
 
 
 def _quorum(stages, nodes, set_name: str, survey: list, survivors: list, forced: Optional[Member]) -> str:

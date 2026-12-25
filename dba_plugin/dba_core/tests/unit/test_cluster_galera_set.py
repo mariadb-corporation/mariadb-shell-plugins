@@ -157,6 +157,8 @@ class SimNode:
         if argv[:4] == ["find", server.DATA_DIR, "-mindepth", "1"] and "-printf" in argv:
             return Result(0, b"")  # nothing but what deploy made: the simulation has no foreign data
         if argv[:2] == ["rm", "-f"]:
+            if galera_set.GRASTATE in argv:
+                self.grastate = None
             return Result(0)
         if argv[:4] == ["find", server.DATA_DIR, "-mindepth", "1"] and argv[-1] == "-delete":
             assert self.service != "running", "the data of a running server"
@@ -200,6 +202,9 @@ class SimNode:
                 self.service = "failed"  # no primary component to join
                 return
             same = self.grastate is not None and self.grastate.uuid == self.cluster.uuid
+            if same and max(self.grastate.seqno, self.seqno if self.grastate.seqno < 0 else -1) > self.cluster.seqno:
+                self.service = "failed"   # "Local state seqno is greater than group seqno: states diverged"
+                return
             self.joins.append("ist" if same and self.grastate.seqno >= 0 else "sst")
             self.seqno = self.cluster.seqno
             self.cluster.primary.append(self)
@@ -1013,7 +1018,11 @@ def test_a_confirmed_running_from_re_forms_the_quorum_on_it_even_behind_a_stoppe
     ahead.access.service("mariadb", "stop")
     other.access.service("mariadb", "kill")
     done, summary = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
-    assert f"Re-form the quorum of `main` on {NAMES[0]}" in done
+    why = f"so that it takes the data of {NAMES[0]} by a full state transfer"
+    assert done[1:6] == [
+        f"Re-form the quorum of `main` on {NAMES[0]}", f"Remove the Galera state of {NAMES[1]}, {why}",
+        f"Remove the Galera state of {NAMES[2]}, {why}", f"Start {NAMES[1]} and wait until it is synced",
+        f"Start {NAMES[2]} and wait until it is synced"]
     assert summary == f"The quorum of `main` was re-formed on {NAMES[0]}."
     assert cluster.seqno == 0 and read(nodes)["state"] == "ok", "what the others committed after it is gone"
 
@@ -1034,3 +1043,21 @@ def test_a_confirmed_stopped_from_cannot_re_form_the_quorum():
         sims[name].access.service("mariadb", "kill")
     with pytest.raises(DbaError, match=f"`{NAMES[1]}` does not run, and the quorum is re-formed on a running member"):
         recover(nodes, method="quorum", **{"from": NAMES[1]}, confirm=NAMES[1])
+
+
+def test_members_further_on_than_a_confirmed_from_take_its_data_by_a_full_transfer():
+    nodes, cluster, sims = deployed()
+    sims[NAMES[1]].access.service("mariadb", "stop")
+    cluster.commit(2)   # db-1 and db-3 go on
+    for name in (NAMES[2], NAMES[0]):
+        sims[name].access.service("mariadb", "stop")
+    done, summary = recover(nodes, **{"from": NAMES[1]}, confirm=NAMES[1])
+    why = f"so that it takes the data of {NAMES[1]} by a full state transfer"
+    assert done == [
+        f"Bootstrap `main` from {NAMES[1]}, as chosen, at {cluster.uuid}:0",
+        f"Remove the Galera state of {NAMES[0]}, {why}", f"Remove the Galera state of {NAMES[2]}, {why}",
+        f"Start {NAMES[0]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced",
+        "Keep one writer in `main`"]
+    assert [sims[n].joins[-1] for n in (NAMES[0], NAMES[2])] == ["sst", "sst"]
+    assert cluster.seqno == 0 and [sims[n].server.variables["read_only"] for n in NAMES] == ["1", "0", "1"]
+    assert read(nodes)["state"] == "ok"
