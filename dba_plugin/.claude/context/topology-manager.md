@@ -1052,11 +1052,16 @@ files, commits or PRs.
    (c) Contract 10.3: done on dba/tls-authority (see "TLS" below);
    decided 2026-12-25: `on` stays the default of a set naming no `tls`.
    (d) done on `dba/host-keys` (see SshAccess, made host keys). Open: the
-   private host key is in the cloud-init user data, which the Hetzner and
-   UpCloud APIs show to the project's API key holders (who could delete or
-   reach the nodes anyway, but could impersonate a node to a colleague);
-   no cheap fix (a key fetched over a first SSH session would be TOFU
-   again). A Proxmox node first reached while planning (a deploy that
+   private host key is in the cloud-init user data. Checked 2026-12-25:
+   neither vendor's API returns user data (hcloud-go's Server has no
+   UserData; UpCloud's server details none), but the metadata service
+   inside the VM does, without credentials (Hetzner
+   169.254.169.254/hetzner/v1/userdata; UpCloud /metadata/v1/, on since we
+   create with metadata yes), so any process on the node can read it for
+   the VM's life. Options written up for the user (doc "SSH host keys for
+   VMs the topology manager creates"): A accept, B block metadata for
+   non-root, C TOFU, D replace the key over the first checked session
+   (reusing ssh._HOST_KEY) - recommended D. A Proxmox node first reached while planning (a deploy that
    failed between create and prepare) gets its admin user then, keeps its
    own key by TOFU and never a made one. 2026-12-25: the user wants more
    information before deciding (accept and document, TOFU on those
