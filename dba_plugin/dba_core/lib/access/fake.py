@@ -36,19 +36,28 @@ standing answer: any matching call the next scripted one does not take gets
 it, however often, and :meth:`FakeAccess.assert_done` does not ask for it.
 A test that probes several nodes gives each node its own access: the order
 of one node's calls is fixed, that across nodes running side by side is not.
+
+``start`` answers a :class:`FakeCommand` and ``put_local_file`` a
+:class:`FakeTransfer`, scripted the same way: a test hands one in as the
+answer to say what the command prints and how it ends, or that it runs
+until cancelled; a :class:`Result` (or exit code, or stdout) for ``start``
+is a command that prints it and ends.
 """
 
 # cSpell:ignore MariaDB
 
+import os
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from dba_plugin.dba_core.lib.access.base import CAPABILITIES, NodeAccess, Result
+from dba_plugin.dba_core.lib.access.base import CAPABILITIES, NodeAccess, Result, RunningCommand, Transfer
+from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.provider import Node
 
-METHODS = ("run", "run_offline", "put_file", "get_file", "service", "logs")
+METHODS = ("run", "run_offline", "put_file", "get_file", "service", "logs", "start", "put_local_file")
 
 
 class UnexpectedCall(AssertionError):
@@ -118,7 +127,10 @@ class FakeAccess(NodeAccess):
             answer: What it answers: for ``run`` a :class:`Result`, an exit
                 code, or the stdout (bytes or str) of one that succeeded;
                 bytes or str for ``get_file``; str for ``service`` and
-                ``logs``. Or a callable taking the call's arguments.
+                ``logs``; a :class:`FakeCommand` or what ``run`` takes for
+                ``start``; a :class:`FakeTransfer` (a done one without)
+                for ``put_local_file``. Or a callable taking the call's
+                arguments.
             raises (BaseException): Raised in place of an answer.
             **match: The arguments the call must have, each a value or a
                 predicate taking the value.
@@ -195,6 +207,139 @@ class FakeAccess(NodeAccess):
     def _logs(self, component, *, lines) -> str:
         return self._take("logs", {"component": component, "lines": lines}, _text)
 
+    def _start(self, argv, *, stdin, env, component, as_root, on_output) -> RunningCommand:
+        command = self._take("start", {"argv": argv, "stdin": stdin, "env": env, "component": component,
+                                       "as_root": as_root}, _command)
+        return command._started(stdin, on_output)
+
+    def _put_local_file(self, local_path, path, *, mode, owner, component, exclusive, on_progress) -> Transfer:
+        transfer = self._take("put_local_file", {"local_path": local_path, "path": path, "mode": mode,
+                                                 "owner": owner, "component": component, "exclusive": exclusive},
+                              lambda answer: answer or FakeTransfer())
+        return transfer._started(os.path.getsize(local_path), on_progress)
+
+
+class FakeCommand(RunningCommand):
+    """A scripted running command: what it prints and how it ends.
+
+    Args:
+        result (Result): Its exit code and output; a success without one.
+        chunks: ``(stream, bytes)`` pieces of output, passed on one by one
+            in place of the result's stdout and stderr.
+        hang (bool): It runs until cancelled: :meth:`wait` with a timeout
+            answers None.
+
+    Attributes:
+        written (bytes): What was written to its input, ``stdin`` included.
+        stdin_closed (bool): Whether its input was closed.
+    """
+
+    def __init__(self, result: Optional[Result] = None, *, chunks=(), hang: bool = False):
+        self.result = result or Result(0)
+        self.chunks = list(chunks) or [(stream, data) for stream, data in
+                                       (("stdout", self.result.stdout), ("stderr", self.result.stderr)) if data]
+        self.hang = hang
+        self.written = b""
+        self.stdin_closed = False
+        self.cancelled = False
+        self._on_output = None
+        self._kept = {"stdout": b"", "stderr": b""}
+        self._sent = {"stdout": 0, "stderr": 0}
+        self._started_at = time.monotonic()
+        self._ended = threading.Event()
+
+    def _started(self, stdin, on_output) -> "FakeCommand":
+        self._on_output = on_output
+        if stdin is not None:
+            self.written += stdin
+            self.stdin_closed = True
+        return self
+
+    def _flush(self) -> None:
+        while self.chunks:
+            stream, data = self.chunks.pop(0)
+            self._sent[stream] += len(data)
+            if self._on_output:
+                self._on_output(stream, data)
+            else:
+                self._kept[stream] += data
+
+    def write(self, data: bytes) -> None:
+        if not isinstance(data, bytes):
+            raise DbaError("What is written to a command is bytes.")
+        self.written += data
+
+    def close_stdin(self) -> None:
+        self.stdin_closed = True
+
+    def read_new(self, timeout: float = 0) -> dict:
+        self._flush()
+        out = {**self._kept, "eof": self._ended.is_set() or not self.hang}
+        self._kept = {"stdout": b"", "stderr": b""}
+        return out
+
+    def poll(self) -> dict:
+        running = self.hang and not self.cancelled
+        return {"running": running, "exit_code": None if running or self.cancelled else self.result.exit_code,
+                "exit_signal": "KILL" if self.cancelled else None, "cancelled": self.cancelled,
+                "stdout_bytes": self._sent["stdout"], "stderr_bytes": self._sent["stderr"],
+                "elapsed": time.monotonic() - self._started_at, "last_output_at": 0.0}
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[dict]:
+        self._flush()
+        if self.hang and not self._ended.wait(timeout):
+            return None
+        return self.poll()
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        self._ended.set()
+
+
+class FakeTransfer(Transfer):
+    """A scripted transfer: done once waited on, or failing, or running
+    until cancelled.
+
+    Args:
+        fails (DbaError): What its wait raises.
+        hang (bool): It moves nothing until cancelled.
+    """
+
+    def __init__(self, *, fails: Optional[BaseException] = None, hang: bool = False):
+        self.fails = fails
+        self.hang = hang
+        self.state = "running"
+        self.total = 0
+        self.done = 0
+        self._on_progress = None
+        self._ended = threading.Event()
+
+    def _started(self, total: int, on_progress) -> "FakeTransfer":
+        self.total = total
+        self._on_progress = on_progress
+        return self
+
+    def poll(self) -> dict:
+        return {"state": self.state, "bytes_done": self.done, "bytes_total": self.total, "elapsed": 0.0,
+                "error": str(self.fails) if self.state == "failed" else None}
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[dict]:
+        if self.hang and not self._ended.wait(timeout):
+            return None
+        if self.state == "running":
+            if self.fails is not None:
+                self.state = "failed"
+                raise self.fails
+            self.done, self.state = self.total, "done"
+            if self._on_progress:
+                self._on_progress(self.done, self.total)
+        return self.poll()
+
+    def cancel(self) -> None:
+        if self.state == "running":
+            self.state = "cancelled"
+        self._ended.set()
+
 
 def _expected(method: str, match: dict, answer, raises) -> Expected:
     if method not in METHODS:
@@ -214,6 +359,10 @@ def _result(answer) -> Result:
     if isinstance(answer, int):
         return Result(answer)
     return Result(0, _bytes(answer))
+
+
+def _command(answer) -> FakeCommand:
+    return answer if isinstance(answer, FakeCommand) else FakeCommand(_result(answer))
 
 
 def _bytes(answer) -> bytes:

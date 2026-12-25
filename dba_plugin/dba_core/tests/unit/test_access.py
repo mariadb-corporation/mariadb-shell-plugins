@@ -20,8 +20,9 @@ scripted FakeAccess the engine's tests run on."""
 
 import pytest
 
-from dba_plugin.dba_core.lib.access.base import CAP_SERVICE, NodeAccess, NodeUnreachable, Result
-from dba_plugin.dba_core.lib.access.fake import FakeAccess, UnexpectedCall
+from dba_plugin.dba_core.lib.access.base import (CAP_SERVICE, COMMAND_STATE_KEYS, TRANSFER_STATE_KEYS, NodeAccess,
+                                                 NodeUnreachable, Result)
+from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, UnexpectedCall
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 
 
@@ -175,3 +176,52 @@ def test_access_closes_as_a_context_manager():
     with FakeAccess() as access:
         assert not access.closed
     assert access.closed
+
+
+def test_start_streams_the_output_and_is_cancelled(tmp_path):
+    seen = []
+    access = (FakeAccess()
+              .expect("start", argv=["apt-get", "install"], as_root=True,
+                      answer=FakeCommand(chunks=[("stdout", b"a\n"), ("stderr", b"b\n")]))
+              .expect("start", answer=FakeCommand(hang=True))
+              .expect("start", answer=Result(2, b"out"))
+              .expect("put_local_file", path="/var/lib/x", owner="root"))
+    command = access.start(["apt-get", "install"], as_root=True, on_output=lambda s, d: seen.append((s, d)))
+    state = command.wait()
+    assert seen == [("stdout", b"a\n"), ("stderr", b"b\n")]
+    assert set(state) == set(COMMAND_STATE_KEYS) and state["exit_code"] == 0 and state["stdout_bytes"] == 2
+    hanging = access.start(["sleep", "60"], stdin=b"in")
+    assert hanging.written == b"in" and hanging.stdin_closed
+    assert hanging.wait(0.01) is None and hanging.poll()["running"]
+    hanging.cancel()
+    assert hanging.wait()["cancelled"]
+    kept = access.start(["true"])
+    assert kept.wait()["exit_code"] == 2 and kept.read_new()["stdout"] == b"out"
+    local = tmp_path / "package.tar.gz"
+    local.write_bytes(b"x" * 10)
+    progress = []
+    transfer = access.put_local_file(str(local), "/var/lib/x", owner="root",
+                                     on_progress=lambda done, total: progress.append((done, total)))
+    assert set(transfer.wait()) == set(TRANSFER_STATE_KEYS) and progress == [(10, 10)]
+    access.assert_done()
+
+
+@pytest.mark.parametrize("call, message", [
+    (lambda a: a.start("ls -l"), "never one string"),
+    (lambda a: a.start(["ls"], env={"A B": "1"}), "variable names"),
+    (lambda a: a.start(["ls"], on_output="print"), "`on_output` is a function"),
+    (lambda a: a.put_local_file("/no/such/file", "/tmp/x"), "is no file on this machine"),
+    (lambda a: a.put_local_file(__file__, "tmp/x"), "absolute path"),
+    (lambda a: a.put_local_file(__file__, "/tmp/x", owner="a b"), "An owner is"),
+])
+def test_the_streaming_calls_are_checked_for_every_implementation(call, message):
+    with pytest.raises(DbaError, match=message):
+        call(FakeAccess())
+
+
+def test_streaming_not_offered_is_refused():
+    access = FakeAccess(capabilities=())
+    with pytest.raises(NotOffered, match="`start` is not offered"):
+        access.start(["ls"])
+    with pytest.raises(NotOffered, match="`put_local_file` is not offered"):
+        access.put_local_file(__file__, "/tmp/x")

@@ -73,3 +73,8 @@ def as_dict(value) -> dict:
     """A value read from a file that should be a JSON object, or an empty one
     where it is not, so that a broken file is read as far as it goes."""
     return value if isinstance(value, dict) else {}
+
+
+def key_material(public_key) -> str:
+    """A public SSH key without its comment: its type and its base64 blob."""
+    return " ".join(str(public_key or "").split()[:2])

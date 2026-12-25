@@ -30,6 +30,15 @@
 # and the node image - fetching a server package - all labelled dba_test,
 # and remove them again; the base image a build pulls is left.
 #
+# --ssh also runs the node access tests against sshd containers on this
+# machine's container engine (docker CLI): an image, two containers and a
+# network, all labelled dba_test_ssh and removed again; they fetch a server
+# package. --proxmox runs them on a container created at the Proxmox VE
+# cluster of the stored proxmox key, and deletes it again; where this
+# machine reaches the cluster's hosts but not its guests (a VPN routing only
+# known hosts), DBA_TEST_PROXMOX_JUMP=root@<a host> (key:
+# DBA_TEST_PROXMOX_JUMP_KEY, default ~/.ssh/id_rsa) goes through a host.
+#
 # MariaDB Cloud's live and deploy tests can take their keys from the user's
 # own secret store instead, as `mcp setup` stores them: the key and
 # organization of the dba project dba-test-serverless for the serverless
@@ -95,6 +104,21 @@ def _stored_test_keys(env: dict) -> None:
             env[organization_variable] = organization
         print(f"{key_variable}: the stored key of project {project}"
               + (f", organization {organization}" if organization else ""))
+
+
+def _stored_proxmox_key(env: dict) -> None:
+    """Fills DBA_TEST_PROXMOX_API_KEY and DBA_TEST_PROXMOX_ENDPOINT (its
+    endpoint, JSON) from the user's stored MCP key of the proxmox project
+    default, the limited token tests run with, unless they are set. Never
+    prints the key."""
+    if env.get("DBA_TEST_PROXMOX_API_KEY"):
+        return
+    key = _read_secret("MCP:DBA_API_KEY:proxmox:default")
+    endpoint = _read_secret("MCP:DBA_ENDPOINT:proxmox:default")
+    if key and endpoint:
+        env["DBA_TEST_PROXMOX_API_KEY"] = key
+        env["DBA_TEST_PROXMOX_ENDPOINT"] = endpoint
+        print("DBA_TEST_PROXMOX_API_KEY: the stored key of project default")
 
 
 def _create_symlink(target: Path, link_name: Path) -> None:
@@ -260,6 +284,14 @@ def main() -> int:
         "--containers", action="store_true", default=False,
         help="Also run the tests against this machine's container engine, and remove what they create.",
     )
+    parser.add_argument(
+        "--ssh", action="store_true", default=False,
+        help="Also run the node access tests against sshd containers, and remove them again.",
+    )
+    parser.add_argument(
+        "--proxmox", action="store_true", default=False,
+        help="Also run the node access tests on a Proxmox VE container they create and delete.",
+    )
     args = parser.parse_args()
 
     assert args.shell, "Could not find the MariaDB Shell binary. Set MARIADB_SHELL or pass --shell."
@@ -297,6 +329,8 @@ def main() -> int:
     env = os.environ.copy()
     if args.live or args.deploy_free or args.deploy:
         _stored_test_keys(env)
+    if args.proxmox:
+        _stored_proxmox_key(env)
     env["MARIADB_SHELL_USER_CONFIG_HOME"] = user_home.as_posix()
     env["MARIADB_SHELL_TERM_COLOR_MODE"] = "nocolor"
 
@@ -320,7 +354,8 @@ def main() -> int:
     opt_in = " ".join(
         flag
         for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy),
-                            ("--containers", args.containers))
+                            ("--containers", args.containers),
+                            ("--ssh", args.ssh), ("--proxmox", args.proxmox))
         if given
     )
     command = (
