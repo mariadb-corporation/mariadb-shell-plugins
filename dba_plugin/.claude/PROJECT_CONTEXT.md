@@ -22,7 +22,8 @@ both the GUI and agents (see the context file below).
 | File | Covers |
 |---|---|
 | [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys, organizations and endpoints, the plugin group, the vendor tasks, Proxmox VE and MariaDB Cloud specifics; what is built and verified live, and how the tests run |
-| [context/topology-manager.md](context/topology-manager.md) | The topology manager: design documents, the project file, validation, edits, the five tools, policy and store, the server packages (also the sandbox's), the engine's part ported from mariadb-operator (`lib/cluster/`) and its SQL on a node (`lib/cluster/node_sql.py`), the engine on containers and on VMs through SSH (single node, async and Galera sets: deploy, status, switchover, failover, rebuild, scaling; the VM install step, host keys kept, the node lock, the `jump_host` setting); what is built and what comes next |
+| [context/topology-manager.md](context/topology-manager.md) | The topology manager outside the engine: design documents, the project file, validation, edits, the five tools, policy and store, node access over SSH (host keys made, kept and replaced, the node lock, the `jump_host` setting), the provisioner and the VM install step, the server packages (also the sandbox's); live tests and what comes next |
+| [context/topology-engine.md](context/topology-engine.md) | The topology manager's engine (`lib/cluster/`): the part ported from mariadb-operator, the container backend, SQL on a node (`node_sql.py`), the engine for single, async and Galera sets (deploy, status, switchover, failover, rebuild, scaling, the start script), TLS with a deployment-internal authority |
 
 ## Files that matter
 
@@ -82,6 +83,10 @@ both the GUI and agents (see the context file below).
 
 ## Gotchas / things not to repeat
 
+- **Stacked PRs cut from one merged branch: test every part on its own.**
+  A resolution made while merging (a port map entry, a watch folder) can
+  land in a later part than the code that needs it, so a part that passes
+  inside the whole fails CI alone.
 - **Live runs go to the user's Proxmox VE cluster first** (user decision):
   it is the user's own hardware, so runs cost nothing, unlike Hetzner and
   UpCloud. Use it whenever a change needs a live check (vendor, provisioner,
