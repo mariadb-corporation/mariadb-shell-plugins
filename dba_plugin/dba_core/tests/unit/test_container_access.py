@@ -25,6 +25,7 @@ import pytest
 from dba_plugin.dba_core.lib.access.base import (
     COMMAND_STATE_KEYS, TRANSFER_STATE_KEYS, FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result)
 from dba_plugin.dba_core.lib.access.container import ContainerAccess, component_state
+from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.container import engine as engine_lib
 from dba_plugin.dba_core.lib.container.engine import Endpoint, EngineClient
 from dba_plugin.dba_core.lib.general import DbaError
@@ -209,14 +210,51 @@ def test_a_service_is_the_components_container_in_the_nodes_namespace(docker, no
 
     assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is False, "as defined"
     assert docker.by_name("shop-local-db-1-mariadb")["Id"] == component["Id"]
-    node.service("mariadb", "start")
+    node.service("mariadb", "stop")
     assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
     again = docker.by_name("shop-local-db-1-mariadb")
-    assert again["Id"] != component["Id"] and again["Config"]["Cmd"][-1] == "--verbose"
+    assert again["Id"] != component["Id"] and again["Config"]["Cmd"][-1] == "--verbose", "stopped: made again"
 
 
-def test_a_service_joined_to_a_replaced_node_container_is_made_again(docker, node):
+@pytest.mark.parametrize("action", ["restart", "stop then start"])
+def test_a_running_service_defined_otherwise_runs_on_until_its_next_start(docker, node, action):
     node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql")
+    node.service("mariadb", "start")
+    before = docker.by_name("shop-local-db-1-mariadb")
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
+    kept = docker.by_name("shop-local-db-1-mariadb")
+    assert kept["Id"] == before["Id"] and kept["State"]["Status"] == "running", "a running member is not stopped"
+    assert kept["Config"]["Cmd"] == ["/opt/mariadb/bin/mariadbd"]
+    node.put_file(server.CONFIG_FILE, b"[mariadbd]\nport=3306\n", component="mariadb")
+
+    if action == "restart":
+        node.service("mariadb", "restart")
+    else:
+        node.service("mariadb", "stop")
+        node.service("mariadb", "start")
+    made = docker.by_name("shop-local-db-1-mariadb")
+    assert made["Id"] != before["Id"] and made["Config"]["Cmd"][-1] == "--verbose", "made at its next start"
+    assert made["State"]["Status"] == "running"
+    assert node.get_file(server.CONFIG_FILE, component="mariadb") == b"[mariadbd]\nport=3306\n", "carried over"
+    node.service("mariadb", "restart")
+    assert docker.by_name("shop-local-db-1-mariadb")["Id"] == made["Id"], "nothing waits any more"
+
+
+def test_a_running_service_defined_back_as_it_runs_is_kept(docker, node):
+    node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql")
+    node.service("mariadb", "start")
+    before = docker.by_name("shop-local-db-1-mariadb")["Id"]
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is False
+    node.service("mariadb", "restart")
+    assert docker.by_name("shop-local-db-1-mariadb")["Id"] == before
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["stopped", "running: it lost its network"])
+def test_a_service_joined_to_a_replaced_node_container_is_made_again(docker, node, running):
+    node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql")
+    if running:
+        node.service("mariadb", "start")
     before = docker.by_name("shop-local-db-1-mariadb")["Id"]
     del docker.containers[docker.by_name("shop-local-db-1")["Id"]]
     docker.add_container("shop-local-db-1", image="mariadb-dba-node:11.8.10-abc")

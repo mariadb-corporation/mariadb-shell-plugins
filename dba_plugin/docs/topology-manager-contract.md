@@ -719,7 +719,15 @@ class Transfer:         # poll, wait(timeout), cancel
   owner. Components are systemd units `dba-<component>.service`;
   `define_service` writes the unit (`Type=exec`, `Restart=on-abnormal`,
   `RestartSec=5s`: a crashed server starts again) and reloads systemd, and
-  a service that runs keeps running until its next start.
+  a service that runs keeps running until its next start. The server's
+  command - a unit's or a container's - starts `mariadbd` through a short
+  shell script: a Galera member that did not stop cleanly (`seqno: -1` in
+  `grastate.dat`) first has `mariadbd --wsrep-recover` find its last
+  position, and starts at it (`--wsrep-start-position`), so that a
+  restart after a crash rejoins by an incremental state transfer. A
+  service whose definition changes while it runs goes on running as it
+  was defined until its next start or restart: a VM reads its new unit
+  then, a container is made again then, with its option files.
   Host keys (built): a deploy, under its lock, makes an ed25519 host key
   pair on this machine for each node it creates - in its cloud-init user
   data (`ssh_keys`, Hetzner and UpCloud), or in the bootstrap above - and

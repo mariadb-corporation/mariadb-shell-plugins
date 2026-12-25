@@ -27,6 +27,7 @@ volumes, networks and the node images built. The base image a build pulls
 
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
+import re
 import secrets
 import time
 
@@ -532,6 +533,50 @@ def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     assert result["state"] == "ok", result
     assert rows(names[1]) == ["1", "2"]
     print("rejoin stages:", [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
+
+    # a member's server crashes: Docker starts it again with no deploy, and its start
+    # recovers the position, so that it rejoins by an incremental state transfer
+    crashed = names[2]
+    access[crashed].run(["sh", "-c", 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = mariadbd ] '
+                                     '&& kill -SEGV "${p#/proc/}"; done'], component="mariadb")
+    node_sql.execute(access[names[0]], "INSERT INTO live.t VALUES (20)")
+    for _ in range(120):
+        try:
+            synced = node_sql.global_status(access[crashed], ["wsrep_local_state_comment"])
+            if synced == {"wsrep_local_state_comment": "Synced"} and rows(crashed) == ["1", "2", "20"]:
+                break
+        except Exception:  # noqa: BLE001 - not up yet
+            pass
+        time.sleep(1)
+    else:
+        pytest.fail(f"{crashed} did not rejoin after its crash")
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        out, err = engine.logs(access[crashed].container("mariadb"), 5000)
+    log = (out + err).decode("utf-8", "replace").splitlines()
+    after = log[max(i for i, line in enumerate(log) if "got signal 11" in line):]
+    print("after the crash:", *[line for line in after if re.search(r"IST|SST", line)], sep="\n  ")
+    asked = [line for line in after if "####### IST uuid:" in line]
+    assert asked and "uuid:00000000-0000-0000-0000-000000000000" not in asked[0], \
+        "the restart asked for the writesets after its recovered position, not for all of them"
+    assert any("Running IST" in line for line in after), "the member rejoined by an incremental state transfer"
+    assert not any("Cleaning the existing datadir" in line for line in after), "its data was not copied again"
+    node_sql.execute(access[names[0]], "DELETE FROM live.t WHERE id = 20")
+
+    # a changed service command: the running member runs on, its restart makes it again
+    member, component = access[names[1]], access[names[1]].container("mariadb")
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        before = engine.container(component)["Id"]
+        assert member.define_service("mariadb", [*server.SERVICE_COMMAND, "--log-warnings=3"], user="mysql")
+        assert engine.container(component)["Id"] == before and member.service("mariadb", "status") == "running"
+        member.service("mariadb", "restart")
+        made = engine.container(component)
+        assert made["Id"] != before and made["Config"]["Cmd"][-1] == "--log-warnings=3"
+    server.wait_ready(member, FakeTask())
+    for _ in range(60):
+        if node_sql.global_status(member, ["wsrep_local_state_comment"]) == {"wsrep_local_state_comment": "Synced"}:
+            break
+        time.sleep(1)
+    assert rows(names[1]) == ["1", "2"], "made again with its configuration, it rejoined"
 
     # every member stopped: deploy bootstraps from the furthest and keeps the data
     for member in names:
