@@ -144,6 +144,41 @@
         "MergeByDomain"
       ]
     },
+    "lib/cluster/node_sql.py": {
+      "pkg/sql/sql.go": [
+        "parseBool",
+        "SystemVariable",
+        "SetSystemVariable",
+        "GetReadOnly",
+        "IsSemiSyncMasterEnabled",
+        "SemiSyncMasterClients",
+        "SetGtidSlavePos",
+        "ResetGtidSlavePos",
+        "ResetMaster",
+        "WaitForReplicaGtid",
+        "parseThreadRunning",
+        "ReplicaStatus",
+        "HasConnectedReplicas",
+        "StartSlave",
+        "StopSlave",
+        "StopAllSlaves",
+        "ResetSlave",
+        "CreateUser",
+        "AlterUser",
+        "escapeWildcard",
+        "Grant",
+        "UserExists",
+        "DropUser",
+        "ChangeWsrepSSTAuth"
+      ],
+      "pkg/sql/error.go": [
+        "SQLConnectionNotExists",
+        "IgnoreNonExistingGrant"
+      ],
+      "pkg/controller/replication/user_sql.go": [
+        "reconcileReplUserSql"
+      ]
+    },
     "lib/cluster/replication_config.py": {
       "pkg/controller/replication/config.go": [
         "serverId",
@@ -208,6 +243,7 @@
     "pkg/galera/config",
     "pkg/galera/recovery",
     "pkg/replication",
+    "pkg/sql",
     "pkg/statefulset"
   ]
 }
