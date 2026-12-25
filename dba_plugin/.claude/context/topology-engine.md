@@ -292,6 +292,8 @@ to `dba_core/` unless they say otherwise.
     relay logs applied first; run again it finishes a half-done promotion).
     `rebuild` is the node command (`rebuild_member`: never the writer;
     donor an online replica, else the writer; `confirm` = the node).
+    The set's `start`/`restart` are its `start_set`/`restart_set` hooks
+    (see topology-manager.md, "Set and deployment commands").
   - Scaling: new members `join`; removed ones `leave` through
     `commands.plan_removal` / `remove_members` (`remove_member`: a replica
     stops replicating and forgets its primary), never the writer
@@ -339,7 +341,9 @@ to `dba_core/` unless they say otherwise.
   SST script checks its parent with `ps`). Node-command hooks: `check_node_command` (stop/restart refused without
   a majority of designed votes or the last online member), `remove_member`
   (clean stop, >= 3 votes left), `rebuild_member` (stop, empty the data dir,
-  initialize, start once with `wsrep_sst_donor`). The data directory
+  initialize, start once with `wsrep_sst_donor`). Set-command hooks `start_set`
+  (forms the primary component as deploy does) and `restart_set` (rolling,
+  quorum-checked, writes moved first): see topology-manager.md. The data directory
   marker (`server.INIT_MARKER`, from the async stream) is written again by
   `wait_synced` where a full state transfer emptied the directory, so a
   later deploy does not take the member's data for foreign. Tests:
