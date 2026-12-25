@@ -31,7 +31,7 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import engine, galera_set, galera_state, node_sql, server, tls
+from dba_plugin.dba_core.lib.cluster import commands, engine, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -775,3 +775,91 @@ def test_a_rebuild_that_would_cost_the_quorum_or_has_no_online_donor_is_refused(
     with pytest.raises(DbaError, match="The donor `nobody` is not online"):
         galera_set.rebuild_member(engine.Stages(FakeTask()), "main", SPEC, node_of(nodes, NAMES[1]), on, "nobody")
     assert sims[NAMES[1]].service == "running", "nothing was touched"
+
+
+# --- Start, stop and restart of the set -------------------------------------------------------
+
+
+def set_command(nodes, action) -> tuple:
+    """Runs a set command as the deployment does: the stages that did something, and the notes."""
+    on = engine_nodes(nodes)
+    commands.check_sets(action, ["main"], SETS, on)
+    done = engine.Stages(FakeTask())
+    notes = commands.run_sets(done, action, ["main"], SETS, on)
+    return [s["name"] for s in done.records if s["status"] == "succeeded"], notes
+
+
+def test_a_set_stops_its_writer_last_and_starts_again_from_its_last_position():
+    nodes, cluster, sims = deployed()
+    cluster.commit(4)
+    stopped, _ = set_command(nodes, "stop")
+    assert stopped == [f"Stop mariadb on {n}" for n in (NAMES[1], NAMES[2], NAMES[0])]
+    assert all(sims[n].service == "stopped" for n in NAMES) and sims[NAMES[0]].grastate.safe_to_bootstrap
+    assert read(nodes)["sets"]["main"]["state"] == "unavailable"
+
+    started, notes = set_command(nodes, "start")
+    assert started == [
+        f"Bootstrap `main` from node {NAMES[2]} at {cluster.uuid}:4",   # all at 4: the later member, as upstream
+        f"Start {NAMES[0]} and wait until it is synced", f"Start {NAMES[1]} and wait until it is synced",
+        "Keep one writer in `main`"] and notes == []
+    assert cluster.seqno == 4 and [sims[n].joins[-1] for n in NAMES[:2]] == ["ist", "ist"]
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"]
+    assert read(nodes)["state"] == "ok"
+    again, _ = set_command(nodes, "start")
+    assert again == [], "a set that runs is started"
+
+
+def test_starting_a_set_without_quorum_re_forms_it_on_the_survivor():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    started, _ = set_command(nodes, "start")
+    assert f"Re-form the quorum of `main` on {NAMES[0]}" in started and read(nodes)["state"] == "ok"
+
+
+def test_a_rolling_restart_restarts_the_readers_then_moves_the_writes_then_restarts_the_old_writer():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    sims[NAMES[1]].restart_mark = b"pending\n"   # an earlier deploy's file
+    restarted, notes = set_command(nodes, "restart")
+    assert restarted == [
+        f"Restart {NAMES[1]} and wait until it is synced", f"Restart {NAMES[2]} and wait until it is synced",
+        f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}", f"Restart {NAMES[0]} and wait until it is synced"]
+    assert notes == [f"The writes of `main` moved from {NAMES[0]} to {NAMES[1]}."]
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["1", "0", "1"]
+    assert [sims[n].joins[-1] for n in NAMES] == ["ist", "ist", "ist"] and cluster.seqno == 3
+    assert sims[NAMES[1]].restart_mark == b"", "it read its new option file"
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_rolling_restart_starts_a_stopped_member_first_and_restarts_it_no_more():
+    nodes, cluster, sims = deployed()
+    sims[NAMES[2]].access.service("mariadb", "stop")
+    restarted, _ = set_command(nodes, "restart")
+    assert restarted == [
+        f"Start {NAMES[2]} and wait until it is synced", f"Restart {NAMES[1]} and wait until it is synced",
+        f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}", f"Restart {NAMES[0]} and wait until it is synced"]
+
+
+def test_a_rolling_restart_needs_a_primary_component_and_keeps_its_majority(monkeypatch):
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match="No member of `main` is in a primary component, and a rolling restart keeps "
+                                       "one up: start the set, or deploy, to form it first."):
+        set_command(nodes, "restart")
+
+    nodes, cluster, sims = deployed()
+    # a member that drops out while the restart runs: the next restart would leave no majority
+    real = galera_set.rejoin
+
+    def rejoin(access, task):
+        result = real(access, task)
+        sims[NAMES[2]].access.service("mariadb", "kill")
+        return result
+
+    monkeypatch.setattr(galera_set, "rejoin", rejoin)
+    with pytest.raises(DbaError, match=f"To restart `{NAMES[0]}` would leave the primary component of `main` with 1 "
+                                       "of 3 votes"):
+        set_command(nodes, "restart")
+    assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writes stay where they are"

@@ -707,13 +707,21 @@ def _mark_restart(access, pending: bool) -> None:
     access.put_file(RESTART_PENDING, b"pending\n" if pending else b"", mode=0o644, component=cat.MARIADB)
 
 
+def _clear_restart_marks(survey: list) -> list:
+    """Takes the restart mark off the members started or restarted since
+    they were read, which read their option file then; answers whether each
+    member was marked."""
+    pending = vendor_lib.parallel(*[lambda m=m: _restart_pending(m.access) for m in survey])
+    for member, marked in zip(survey, pending):
+        if marked and member.started:
+            _mark_restart(member.access, False)
+    return pending
+
+
 def _rolling_restart(stages, set_name: str, survey: list) -> None:
     """Restarts the members that run an older option file than theirs, one
     at a time, readers first and the writer last, which keeps its role."""
-    pending = vendor_lib.parallel(*[lambda m=m: _restart_pending(m.access) for m in survey])
-    for member, marked in zip(survey, pending):
-        if marked and member.started:   # it read its new option file at its start
-            _mark_restart(member.access, False)
+    pending = _clear_restart_marks(survey)
     waiting = [m for m, marked in zip(survey, pending) if marked and not m.started]
     writable = [ro is False for ro in _read_only(survey)]
     writer = next((m for m, w in zip(survey, writable) if w), None)
@@ -952,4 +960,96 @@ def rebuild_member(stages, set_name: str, spec: dict, node: dict, nodes, donor: 
                + (f" from {donor}" if donor else ""), lambda: _start_once(access, stages.task, once, content))
     stages.run(f"Keep one writer in `{set_name}`",
                lambda: keep_writer([m for m in _survey(nodes, nodes.members(set_name)) if m.synced]))
+
+
+# --- Hooks of a set's start and restart (commands.run_sets) -------------------------------
+
+
+def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional[str]:
+    """The refusal of a set's command (``commands.check_sets``): a rolling
+    ``restart`` keeps the set up, so it needs a primary component to keep;
+    ``start`` forms one where none runs."""
+    members = nodes.members(set_name)
+    if action != "restart" or not members or any(_in_primary(nodes.access(n)) for n in members):
+        return None
+    return (f"No member of `{set_name}` is in a primary component, and a rolling restart keeps one up: start the "
+            "set, or deploy, to form it first.")
+
+
+def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
+    """Starts a set's servers: a primary component formed where none runs -
+    the quorum re-formed on the most advanced survivor, or the set
+    bootstrapped from its most advanced member, as deploy does - then every
+    other member started until it is synced, one at a time.
+
+    Raises:
+        DbaError: A member has no option file, its state cannot be read, or
+            the members disagree about the cluster's history.
+    """
+    members = nodes.members(set_name)
+    if not members:
+        return None
+    survey = _survey(nodes, members)
+    configs = dict(zip([m.name for m in survey],
+                       vendor_lib.parallel(*[lambda m=m: server.read_config(m.access) for m in survey])))
+    missing = [name for name, content in configs.items() if not content]
+    if missing:
+        raise DbaError(f"{', '.join(f'`{n}`' for n in missing)} has no option file: deploy sets it up first.")
+    _form_primary(stages, nodes, set_name, survey, configs, set())
+    if not any(m.primary for m in survey):
+        raise DbaError(f"`{set_name}` was started, but no member says it is in a primary component now: start it "
+                       "again to see the set as it is.")
+    _complete(stages, set_name, survey)
+    _clear_restart_marks(survey)
+    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey))
+    return None
+
+
+def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
+    """Restarts a set's servers one at a time, each until it is synced: the
+    members not synced first (a stopped one is started), then the readers,
+    then the writes moved to a reader and the old writer restarted last. A
+    restart that would cost the primary component its majority is refused
+    before it runs. Answers where the writes went.
+
+    Runs once :func:`check_set_command` allowed it (``commands.check_sets``).
+
+    Raises:
+        DbaError: A member's restart would leave no majority, or a member
+            did not come back; run again, it restarts every member again.
+    """
+    survey = _survey(nodes, nodes.members(set_name))
+    _complete(stages, set_name, survey)
+    writer = next((m for m, ro in zip(survey, _read_only(survey)) if ro is False), None)
+
+    def may_leave(member):
+        refused = _leave_refusal("restart", set_name, member.node, _votes(set_name, member.node, nodes))
+        if refused:
+            raise DbaError(refused)
+
+    def restart(member):
+        stages.run(f"Restart {member.name} and wait until it is synced", lambda: rejoin(member.access, stages.task))
+        member.started = True
+
+    for member in survey:
+        if member is not writer and not member.started:
+            may_leave(member)
+            restart(member)
+    note, new = None, writer
+    if writer is not None and not writer.started:
+        may_leave(writer)   # before its writes move: a refused restart leaves them where they are
+        new = next((m for m in survey if m is not writer), writer)
+        if new is not writer:
+
+            def move():
+                node_sql.set_read_only(writer.access, True)
+                node_sql.set_read_only(new.access, False)
+                return True
+
+            stages.run(f"Move the writes of `{set_name}` from {writer.name} to {new.name}", move)
+            note = f"The writes of `{set_name}` moved from {writer.name} to {new.name}."
+        restart(writer)
+    _clear_restart_marks(survey)
+    stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, new))
+    return note
 

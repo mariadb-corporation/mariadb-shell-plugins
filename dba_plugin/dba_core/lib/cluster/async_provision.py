@@ -155,8 +155,9 @@ def prepare(access) -> str:
 
 
 # operator: internal/controller/mariadb_controller_replica_recovery.go MariaDBReconciler.ensureReplicaRecovered
-def wait_recovered(access, task, seconds: float = RECOVERED_SECONDS) -> bool:
-    """Waits until a seeded replica replicates without an error.
+def wait_recovered(access, task, seconds: float = RECOVERED_SECONDS, after: str = "its seed") -> bool:
+    """Waits until a seeded replica - or one ``after`` something else -
+    replicates without an error.
 
     Raises:
         DbaError: It still has an error after ``seconds``.
@@ -168,7 +169,7 @@ def wait_recovered(access, task, seconds: float = RECOVERED_SECONDS) -> bool:
             return True
         if waited >= seconds:
             detail = (status.last_sql_error or status.last_io_error) if status else "It replicates from no one."
-            raise DbaError(f"`{access.node['name']}` does not replicate after its seed: {detail}")
+            raise DbaError(f"`{access.node['name']}` does not replicate after {after}: {detail}")
         task.sleep(1.0)
         waited += 1.0
 

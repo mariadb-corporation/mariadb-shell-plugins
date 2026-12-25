@@ -392,12 +392,19 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
             not_applied.append(entry)
     stages.run(f"Keep the replication account on the members of `{set_name}`",
                lambda: _keep_secret(nodes, names, password))
-    stages.run(f"Arm semi-sync on {writer}", lambda: async_topology.reconcile_semi_sync(
-        {n: nodes.access(n) for n in names if _answered(readings[n])}, writer))
-    stages.run(f"Make {writer} the writer of `{set_name}`", lambda: async_topology.ensure_read_only(primary, False))
+    _arm_writer(stages, set_name, nodes, names, readings, writer)
     if failed:
         raise _failures(set_name, failed, writer)
     return not_applied
+
+
+def _arm_writer(stages, set_name: str, nodes, names: list, readings: dict, writer: str) -> None:
+    """Gives the writer semi-sync's primary side - the other members that
+    answer, none - and then the writes."""
+    stages.run(f"Arm semi-sync on {writer}", lambda: async_topology.reconcile_semi_sync(
+        {n: nodes.access(n) for n in names if _answered(readings[n])}, writer))
+    stages.run(f"Make {writer} the writer of `{set_name}`",
+               lambda: async_topology.ensure_read_only(nodes.access(writer), False))
 
 
 def _replica_facts(reading) -> Optional[dict]:
@@ -486,10 +493,18 @@ def _promoting_facts(reading) -> Optional[dict]:
 # (stages, set_name, spec, nodes, *, node, options, confirm).
 
 
-def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=None) -> str:
-    """Moves the writer to a replica while every member is up: ``to``, or
-    the furthest advanced failover candidate."""
-    options = as_dict(options)
+def _not_replicating(nodes, names: list, readings: dict, writer: str, spec: dict, tolerated=(None,)) -> list:
+    """The answering members that do not replicate from the writer, beyond
+    the replication problems ``tolerated`` (:func:`.async_topology.replica_problem`;
+    the account's password plays no part in it)."""
+    repl, host = async_topology.account("", tls_lib.mode(spec)), _host(nodes, writer)
+    return [n for n in names if n != writer and _answered(readings[n])
+            and async_topology.replica_problem(readings[n].replica, host, repl) not in tolerated]
+
+
+def _switch(stages, set_name: str, spec: dict, nodes, to: Optional[str] = None) -> tuple:
+    """Moves the writer to ``to``, or to the furthest advanced failover
+    candidate, while every member is up; answers the old and the new writer."""
     names, readings = _members_read(set_name, nodes)
     down = [n for n in names if not _answered(readings[n])]
     if down:
@@ -499,15 +514,14 @@ def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confir
     if writer is None:
         raise DbaError(f"The set `{set_name}` has no writer to move: deploy makes the primary the writer again, or "
                        "promote a replica with the failover action where it is gone.")
-    password, _ = _password(nodes, names, writer)
-    repl = async_topology.account(password, tls_lib.mode(spec))
-    host = _host(nodes, writer)
-    replicas = [n for n in names if n != writer]
-    lagging = [n for n in replicas if async_topology.replica_problem(readings[n].replica, host, repl) is not None]
+    lagging = _not_replicating(nodes, names, readings, writer, spec)
     if lagging:
         raise DbaError(f"{', '.join(f'`{n}`' for n in lagging)} does not replicate from `{writer}`; deploy or rebuild "
                        "it before a switchover.")
-    to = _member(set_name, names, options.get("to"), "to")
+    password, _ = _password(nodes, names, writer)
+    repl = async_topology.account(password, tls_lib.mode(spec))
+    replicas = [n for n in names if n != writer]
+    to = _member(set_name, names, to, "to")
     if to == writer:
         raise DbaError(f"`{to}` is the writer of `{set_name}` already.")
     if to is None:
@@ -516,6 +530,13 @@ def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confir
     async_switchover.switchover(stages, writer, to, accesses, [n for n in replicas if n != to], repl)
     stages.run(f"Keep the replication account on the members of `{set_name}`",
                lambda: _keep_secret(nodes, names, password))
+    return writer, to
+
+
+def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=None) -> str:
+    """Moves the writer to a replica while every member is up: ``to``, or
+    the furthest advanced failover candidate."""
+    writer, to = _switch(stages, set_name, spec, nodes, as_dict(options).get("to"))
     return f"The writer of `{set_name}` moved from {writer} to {to}."
 
 
@@ -629,3 +650,113 @@ def rebuild_member(stages, set_name: str, spec: dict, node: dict, nodes, donor: 
     """Wipes a replica's data and seeds it again from ``donor`` (an online
     replica, else the writer, without it)."""
     _rebuild(stages, set_name, spec, nodes, node["name"], donor)
+
+
+# --- Hooks of a set's start and restart (commands.run_sets) -------------------------------
+
+
+def _wait_replicating(stages, nodes, name: str, writer: str) -> None:
+    """Waits until a member that (re)started replicates from the writer. One
+    that came up before its primary retries its connection only after
+    ``MASTER_CONNECT_RETRY`` (60 seconds): its replication is started again
+    at once."""
+    access = nodes.access(name)
+
+    def wait():
+        status = node_sql.replica_status(access)
+        if status is not None and status.io_state != "Yes" and not status.last_sql_errno:
+            node_sql.stop_replica(access)
+            node_sql.start_replica(access)
+        return async_provision.wait_recovered(access, stages.task, after="its start")
+
+    stages.run(f"Wait until {name} replicates from {writer}", wait)
+
+
+def _restart(stages, nodes, name: str, writer: Optional[str] = None) -> None:
+    """Restarts a member's server and waits until it answers - and, given
+    the ``writer``, until it replicates from it."""
+    access = nodes.access(name)
+    stages.run(f"Restart mariadb on {name}", lambda: server.restart(access))
+    stages.run(f"Wait until the server of {name} answers", lambda: server.wait_ready(access, stages.task))
+    if writer is not None:
+        _wait_replicating(stages, nodes, name, writer)
+
+
+def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional[str]:
+    """The refusal of a set's command (``commands.check_sets``): a rolling
+    ``restart`` of a set with several members moves the writer by a
+    switchover, so its writer must answer and every member that answers
+    replicate from it. A member that does not answer is started by it."""
+    names = [n["name"] for n in nodes.members(set_name)]
+    if action != "restart" or len(names) < 2:
+        return None
+    readings = _read(nodes, names)
+    try:
+        writer = _writer_answering(set_name, names, readings)
+    except DbaError as e:
+        return str(e)
+    if writer is None:
+        return (f"`{set_name}` has no writer that answers, and its rolling restart moves the writer by a switchover: "
+                "deploy makes the primary the writer again, or promote a replica with the failover action first.")
+    # a stopped replica's restart starts its replication
+    lagging = _not_replicating(nodes, names, readings, writer, spec, tolerated=(None, "stopped"))
+    if lagging:
+        return (f"{', '.join(f'`{n}`' for n in lagging)} does not replicate from `{writer}`: deploy or rebuild it "
+                f"before a rolling restart of `{set_name}`.")
+    return None
+
+
+def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
+    """Starts a set's servers, then gives the writes back to its primary:
+    every member of a set with several boots read-only, and the primary is
+    the one the others replicate from (:func:`writer_of`).
+
+    Raises:
+        DbaError: A server did not answer, or the set has no writer it can
+            tell - its primary is gone: failover.
+    """
+    members = nodes.members(set_name)
+    names = [n["name"] for n in members]
+    for name in names:
+        access = nodes.access(name)
+        stages.run(f"Start mariadb on {name}", lambda: server.start(access))
+    for name in names:
+        access = nodes.access(name)
+        stages.run(f"Wait until the server of {name} answers", lambda: server.wait_ready(access, stages.task))
+    if len(names) < 2:
+        return None
+    readings = _read(nodes, names)
+    writer = writer_of(set_name, nodes, names, readings)
+    if writer is None:
+        raise DbaError(_no_writer(set_name)["message"])
+    _arm_writer(stages, set_name, nodes, names, readings, writer)
+    for name in names:
+        if name != writer:
+            _wait_replicating(stages, nodes, name, writer)
+    return None
+
+
+def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
+    """Restarts a set's servers one at a time: the replicas, then a
+    switchover to the best of them, then the old writer, which replicates
+    from the new one. A set of one member restarts it. Answers where the
+    writer went.
+
+    Runs once :func:`check_set_command` allowed it (``commands.check_sets``).
+
+    Raises:
+        DbaError: A member did not come back; run again, it restarts every
+            member again.
+    """
+    names = [n["name"] for n in nodes.members(set_name)]
+    if len(names) < 2:
+        for name in names:
+            _restart(stages, nodes, name)
+        return None
+    writer = _writer_answering(set_name, names, _read(nodes, names))
+    for name in names:
+        if name != writer:
+            _restart(stages, nodes, name, writer)
+    _, new = _switch(stages, set_name, spec, nodes)
+    _restart(stages, nodes, writer, new)
+    return f"The writer of `{set_name}` moved from {writer} to {new}."

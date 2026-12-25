@@ -124,10 +124,17 @@ def test_a_managed_target_supports_none_of_it(kind):
 
 
 def test_a_scope_this_version_does_not_carry_out_yet():
-    refused = needs.refusal("stop", vendor="container", kind="async", capabilities=CONTAINERS, scope="set")
+    refused = needs.refusal("kill", vendor="container", kind="async", capabilities=CONTAINERS, scope="set")
     assert (refused.kind, refused.reason) == (
         NOT_YET, "this version carries it out for a node or a component, not for a set")
-    assert needs.refusal("stop", vendor="container", kind="async", capabilities=CONTAINERS, scope="node") is None
+    assert needs.refusal("kill", vendor="container", kind="async", capabilities=CONTAINERS, scope="node") is None
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_start_stop_and_restart_are_carried_out_for_every_scope(action):
+    for scope in ("deployment", "set", "node", "component"):
+        assert needs.refusal(action, vendor="container", kind="async", capabilities=CONTAINERS, scope=scope) is None
+    assert options.options()["actions"][action]["available_scopes"] == ["deployment", "set", "node", "component"]
 
 
 def test_the_offered_actions_read_the_table():
@@ -229,6 +236,59 @@ def test_a_component_not_set_up_is_refused():
     with engine_lib.Nodes(nodes.nodes, nodes.access) as handles, \
             pytest.raises(DbaError, match="`mariadb` is not set up on `shop-local-db-1`: deploy sets it up."):
         commands.run(engine_lib.Stages(FakeTask()), "stop", handles.node("shop-local-db-1"), None, handles)
+
+
+# --- Sets and the deployment on scripted nodes -------------------------------------------
+
+
+def test_a_set_stops_its_writer_last():
+    nodes = two_members()
+    FakeServer().stub_on(nodes["shop-local-db-1"])
+    FakeServer(read_only="1").stub_on(nodes["shop-local-db-2"])
+    for name in ("shop-local-db-2", "shop-local-db-1"):
+        nodes[name].stub("service", component="mariadb", action="status", answer="running")
+        nodes[name].expect("service", component="mariadb", action="stop")
+    stages = engine_lib.Stages(FakeTask())
+    with engine_lib.Nodes(nodes.nodes, nodes.access) as handles:
+        assert commands.run_sets(stages, "stop", ["main"], {"main": {"kind": "async"}}, handles) == []
+    assert [s["name"] for s in stages.records] == ["Stop mariadb on shop-local-db-2", "Stop mariadb on shop-local-db-1"]
+
+
+def test_the_deployment_stops_its_other_components_first_and_starts_them_last(monkeypatch):
+    nodes = FakeNodes([fake_node("shop-local-db-1", group="db", index=1, set="main", components=["mariadb", "agent"]),
+                       fake_node("shop-local-proxy-1", group="proxy", index=1, components=["nginx"])])
+    for access in (nodes["shop-local-db-1"], nodes["shop-local-proxy-1"]):
+        access.stub("service", action="status", answer=lambda call: "stopped" if ran else "running")
+        access.stub("service", action="stop", answer="stopped")
+        access.stub("service", action="start", answer="started")
+    ran = []
+    FakeServer().stub_on(nodes["shop-local-db-1"])
+    monkeypatch.setattr(async_set, "start_set", lambda stages, set_name, spec, nodes: stages.run(
+        f"Start the set {set_name}", lambda: True) and "Started.")
+    sets = {"main": {"kind": "async"}}
+    with engine_lib.Nodes(nodes.nodes, nodes.access) as handles:
+        stopping = engine_lib.Stages(FakeTask())
+        commands.run_sets(stopping, "stop", ["main"], sets, handles, others=True)
+        ran.append("stopped")
+        starting = engine_lib.Stages(FakeTask())
+        assert commands.run_sets(starting, "start", ["main"], sets, handles, others=True) == ["Started."]
+    assert [s["name"] for s in stopping.records] == [
+        "Stop agent on shop-local-db-1", "Stop nginx on shop-local-proxy-1", "Stop mariadb on shop-local-db-1"]
+    assert [s["name"] for s in starting.records] == [
+        "Start the set main", "Start agent on shop-local-db-1", "Start nginx on shop-local-proxy-1"]
+
+
+def test_a_set_command_its_kind_does_not_carry_out_is_not_offered(monkeypatch):
+    nodes = two_members()
+    handles = engine_lib.Nodes(nodes.nodes, nodes.access)
+    with pytest.raises(NotOffered, match="`stop` of a `raft` set is not available in this version yet"):
+        commands.check_sets("stop", ["main"], {"main": {"kind": "raft"}}, handles)
+    monkeypatch.delattr(async_set, "restart_set")
+    with pytest.raises(NotOffered, match="`restart` of a `async` set is not available in this version yet"):
+        commands.check_sets("restart", ["main"], {"main": {"kind": "async"}}, handles)
+    monkeypatch.setattr(async_set, "check_set_command", lambda *args: "no", raising=False)
+    with pytest.raises(DbaError, match="^no$"):
+        commands.check_sets("stop", ["main"], {"main": {"kind": "async"}}, handles)
 
 
 # --- Removing and rebuilding members ----------------------------------------------------
@@ -352,14 +412,10 @@ def test_stop_start_restart_and_kill_a_single_node(engine, single, files):
 def test_node_commands_are_refused_where_this_version_does_not_carry_them_out(engine, single, files, monkeypatch):
     serve(engine)
     deploy(single, files)
-    with pytest.raises(NotOffered, match="`stop` is not offered for `solo/local`: it is not available in this version "
-                                         "yet: this version carries it out for a node or a component, not for the "
-                                         "deployment. Offered: `deploy`, `switchover`, `failover`, `start`, `stop`, "
-                                         "`restart`, `kill`, `rebuild`."):
-        deployments.change_deployment("stop", single, "local", store=files)
     monkeypatch.delattr(async_set, "rebuild_member")
     with pytest.raises(NotOffered, match="`rebuild` is not offered for `solo/local`: it is not available in this "
-                                         "version yet: the engine does not do it for `async` sets yet"):
+                                         "version yet: the engine does not do it for `async` sets yet. Offered: "
+                                         "`deploy`, `switchover`, `failover`, `start`, `stop`, `restart`, `kill`."):
         deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, store=files)
     with pytest.raises(DbaError, match="The deployment has no node `solo-local-db-7`"):
         deployments.change_deployment("stop", single, "local", node="solo-local-db-7", store=files)
@@ -370,11 +426,75 @@ def test_node_commands_are_refused_where_this_version_does_not_carry_them_out(en
                                       store=files)
 
 
+def test_stop_start_and_restart_a_set_and_the_deployment(engine, single, files):
+    serve(engine)
+    deploy(single, files)
+    component = f"{SOLO}-mariadb"
+
+    stopped = act("stop", single, files)
+    assert node_containers(engine)[component]["State"]["Status"] == "exited" and stopped["state"] == "down"
+    assert stopped["summary"] == "`solo/local` is stopped; it is down."
+    assert [s["name"] for s in stopped["stages"]] == [f"Stop mariadb on {SOLO}"]
+
+    started = act("start", single, files, set_name="main")
+    assert started["state"] == "ok" and started["summary"] == "`main` is started; `solo/local` is ok."
+    assert [s["name"] for s in started["stages"]] == [f"Start mariadb on {SOLO}",
+                                                      f"Wait until the server of {SOLO} answers"]
+
+    restarted = act("restart", single, files)
+    assert restarted["state"] == "ok" and [s["name"] for s in restarted["stages"]] == [
+        f"Restart mariadb on {SOLO}", f"Wait until the server of {SOLO} answers"]
+
+    by_id = ended(deployments.change_deployment("stop", deployment_id=the_record(files)["deployment_id"],
+                                                set_name="main", store=files))
+    assert by_id["status"] == task_manager.COMPLETED and by_id["result"]["state"] == "down"
+    assert act("start", single, files)["state"] == "ok", "a set and a deployment already started are started"
+
+    history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
+    assert [(r["action"], r["scope"]) for r in history] == [   # the latest first
+        ("start", {}), ("stop", {"set": "main"}), ("restart", {}), ("start", {"set": "main"}), ("stop", {}),
+        ("deploy", {})]
+
+
+def test_a_set_the_topology_lacks_is_refused_before_anything_runs(engine, single, files):
+    serve(engine)
+    deploy(single, files)
+    with pytest.raises(DbaError, match="The topology has no database set `other`. It has: `main`."):
+        deployments.change_deployment("stop", single, "local", set_name="other", store=files)
+    with pytest.raises(DbaError, match="`solo/local` has no database set `other`. It has: `main`."):
+        deployments.change_deployment("stop", deployment_id=the_record(files)["deployment_id"], set_name="other",
+                                      store=files)
+    with pytest.raises(DbaError, match="`kill` applies to a node or a component, not to a set."):
+        deployments.change_deployment("kill", single, "local", set_name="main", store=files)
+    history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
+    assert [r["action"] for r in history] == ["deploy"]
+
+
+def test_the_policy_sees_the_set_of_a_set_command_and_none_of_the_deployments(engine, single, files):
+    serve(engine)
+    deploy(single, files)
+    seen = []
+
+    class Recording(Policy):
+        def check(self, request):
+            seen.append((request.action, request.action_class, request.labels.get("dba_set"), request.subject))
+            return Decision(ALLOW)
+
+    for kwargs in ({"set_name": "main"}, {}):
+        snapshot = ended(deployments.change_deployment("restart", single, "local", store=files, policy=Recording(),
+                                                       **kwargs))
+        assert snapshot["status"] == task_manager.COMPLETED, snapshot
+    assert seen == [("restart", "operate", "main", "`restart` of `main` in `solo/local`"),
+                    ("restart", "operate", None, "`restart` of `solo/local`")]
+
+
 def test_an_agent_may_stop_and_kill_without_being_asked(engine, single, files):
     serve(engine)
     deploy(single, files)
     act("stop", single, files, node=SOLO, caller=AN_AGENT, ask=lambda message: pytest.fail(message))
     act("kill", single, files, node=SOLO, caller=AN_AGENT, ask=lambda message: pytest.fail(message))
+    act("start", single, files, caller=AN_AGENT, ask=lambda message: pytest.fail(message))
+    act("stop", single, files, set_name="main", caller=AN_AGENT, ask=lambda message: pytest.fail(message))
 
 
 def test_an_agents_rebuild_needs_the_confirmation_and_is_asked(engine, single, files, monkeypatch):

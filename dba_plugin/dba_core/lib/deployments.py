@@ -1288,13 +1288,47 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
             commands_lib.rebuild_check(sets, node, handles, donor)
         else:
             commands_lib.check(action, node, scope.component, sets, handles)
+
+    def body(stages, handles):
+        node = handles.node(node_name)
+        if action == "rebuild":
+            commands_lib.rebuild(stages, sets, node, handles, donor)
+        else:
+            # checked again under the lock: the writer may have moved meanwhile
+            commands_lib.check(action, node, scope.component, sets, handles)
+            commands_lib.run(stages, action, node, scope.component, handles)
+        return lambda state: f"{what} is {_DONE[action]}; `{deployment.name}` is {state}."
+
+    return _locked_command(deployment, action, scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes),
+                           labels=deployment.labels(dba_set=node.get("set"), dba_group=node.get("group")),
+                           subject=f"`{action}` of {what} in `{deployment.name}`"
+                                   + (", which wipes its data" if row.policy == policy_lib.CLASS_DESTROY else ""),
+                           title=f"{action.capitalize()} {what.strip('`')} of {deployment.name}", body=body)
+
+
+def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options: dict, caller, policy, ask, store,
+                    context, owner, *, shared, labels, subject, title, body) -> dict:
+    """What a node or set command does once its own checks passed: refused
+    while someone holds the deployment's lock, the policy asked, then a task
+    under the lock with the task's own vendor, running ``body(stages,
+    handles)`` - which answers ``summary(state)`` - and answering the status
+    after it.
+
+    Args:
+        shared (tuple): The provider and nodes read with the shared vendor.
+        labels (dict): What the policy sees.
+        subject (str): How the policy's question names the call.
+        title (str): The task's title.
+        body: ``body(stages, handles)`` -> ``summary(state)``.
+    """
+    provider, nodes = shared
     lock = _read_lock(provider, store, deployment, nodes)
     if _operation(lock) and options.get("break_lock") is not True:
         raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
-    policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
-                          labels=deployment.labels(dba_set=node.get("set"), dba_group=node.get("group")), ask=ask,
-                          subject=f"`{action}` of {what} in `{deployment.name}`"
-                                  + (", which wipes its data" if row.policy == policy_lib.CLASS_DESTROY else ""))
+    policy_lib.check_call(policy, caller, "dba.change_deployment", needs.need(action).policy, action, labels=labels,
+                          ask=ask, subject=subject)
+    deployment_id = deployment.deployment_id
     vendor = _open_vendor(deployment, context)
     provider = _provider(vendor, deployment_id, deployment, store)
     try:
@@ -1307,22 +1341,53 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
     def work(task):
         stages = engine_lib.Stages(task)
         with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
-            node = handles.node(node_name)
-            if action == "rebuild":
-                commands_lib.rebuild(stages, sets, node, handles, donor)
-            else:
-                # checked again under the lock: the writer may have moved meanwhile
-                commands_lib.check(action, node, scope.component, sets, handles)
-                commands_lib.run(stages, action, node, scope.component, handles)
+            summary = body(stages, handles)
         status = _status(deployment, deployment_id, provider, None, revision, store=store)
-        done = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed",
-                "rebuild": "rebuilt"}[action]
-        summary = f"{what} is {done}; `{deployment.name}` is {status['state']}."
-        return {**status, "summary": summary, "stages": stages.records}
+        return {**status, "summary": summary(status["state"]), "stages": stages.records}
 
-    return _run_locked(action, f"{action.capitalize()} {what.strip('`')} of {deployment.name}", deployment_id,
-                       vendor, deployment.project, store, caller, owner, work,
+    return _run_locked(action, title, deployment_id, vendor, deployment.project, store, caller, owner, work,
                        break_lock=options.get("break_lock") is True, scope=scope.as_dict(), locks=locks)
+
+
+_DONE = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed", "rebuild": "rebuilt"}
+
+
+def _set_action(deployment: _Deployment, action: str, scope: _Scope, options: dict, caller, policy, ask, store,
+                context, owner) -> dict:
+    """``start``, ``stop`` or ``restart`` of a set or of the whole
+    deployment - its sets and its other components - as a task under the
+    deployment's lock (:func:`commands.run_sets`)."""
+    sets = _set_kinds(deployment)
+    if scope.scope == needs.SCOPE_SET:
+        scope.set_name = scope.set_name or (next(iter(sets)) if len(sets) == 1 else None)
+        if scope.set_name not in sets:
+            raise DbaError(f"`{deployment.name}` has no database set `{scope.set_name}`. It has: "
+                           f"{quoted(sets) or 'none'}.")
+    names = [scope.set_name] if scope.set_name else list(sets)
+    whole = scope.scope == needs.SCOPE_DEPLOYMENT
+    what = f"`{deployment.name}`" if whole else f"`{scope.set_name}`"
+    # what can be refused is refused before anyone is asked: read with the
+    # shared vendor, then the task's own is opened
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
+    nodes = provider.nodes()
+    capabilities = _capabilities(provider)
+    for name in names:
+        _refuse(deployment, action, kind=as_dict(sets[name]).get("kind"), capabilities=capabilities)
+    with engine_lib.Nodes(nodes, provider.access) as handles:
+        commands_lib.check_sets(action, names, sets, handles)
+    def body(stages, handles):
+        # checked again under the lock: the sets may have changed meanwhile
+        commands_lib.check_sets(action, names, sets, handles)
+        notes = commands_lib.run_sets(stages, action, names, sets, handles, others=whole)
+        return lambda state: " ".join([f"{what} is {_DONE[action]}; "
+                                       + (f"it is {state}." if whole else f"`{deployment.name}` is {state}."), *notes])
+
+    return _locked_command(deployment, action, scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes),
+                           labels=deployment.labels(**({} if whole else {"dba_set": scope.set_name})),
+                           subject=f"`{action}` of {what}" + ("" if whole else f" in `{deployment.name}`"),
+                           title=f"{action.capitalize()} {what.strip('`')}" + ("" if whole else f" of {deployment.name}"),
+                           body=body)
 
 
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
@@ -1389,6 +1454,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)
+    if action in commands_lib.SET_COMMANDS and scope.scope in (needs.SCOPE_DEPLOYMENT, needs.SCOPE_SET):
+        return _set_action(deployment, action, scope, options, caller, policy, ask, store, context, owner)
     return _node_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context, owner)
 
 

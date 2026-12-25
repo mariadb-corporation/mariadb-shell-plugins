@@ -87,6 +87,9 @@ class FakeServer:
             (None for an account without a password).
         on_set: Called with a variable's name and value after ``SET GLOBAL``;
             what it answers (an error's ``(code, message)``) is the answer.
+        retry_later (bool): A replica that failed to connect tries again
+            only once its replication is started again, as a real one waits
+            ``MASTER_CONNECT_RETRY``; off, it connects whenever asked.
     """
 
     def __init__(self, version: str = "11.8.10-MariaDB", **variables):
@@ -105,6 +108,8 @@ class FakeServer:
         self.statements = []
         self.status = {}
         self.on_set = None
+        self.retry_later = False
+        self.retrying = False       # waiting to connect again (retry_later)
         self.variables = {"version": version, "read_only": "0", "server_id": "1", "gtid_domain_id": "0",
                           "gtid_strict_mode": "1", "gtid_current_pos": "", "gtid_binlog_pos": "",
                           "gtid_binlog_state": "", "gtid_slave_pos": "", "rpl_semi_sync_master_enabled": "0"}
@@ -192,7 +197,8 @@ class FakeServer:
     def _primary(self):
         """The primary it replicates from and why it cannot: (server, errno)."""
         primary = self.resolve(self.master["host"])
-        if primary is None:
+        if primary is None or self.retrying:
+            self.retrying = self.retry_later
             return None, 2003
         if primary.users.get((self.master["user"], "%")) != node_sql.native_password_hash(self.master["password"]):
             return primary, 1045
@@ -243,16 +249,17 @@ class FakeServer:
         self.variables["rpl_semi_sync_master_enabled"] = "0" if "rpl_semi_sync_master_enabled=OFF" in config else (
             "1" if "rpl_semi_sync_master_enabled=ON" in config else "0")
         self.replicating = self.master is not None
+        self.retrying = False
 
     def _replication(self, text: str, upper: str):
         if upper in ("STOP REPLICA", "STOP ALL REPLICAS"):
             self.sync()
-            self.replicating = False
+            self.replicating = self.retrying = False
             return ""
         if upper == "START REPLICA":
             if self.master is None:
                 return False
-            self.replicating = True
+            self.replicating, self.retrying = True, False
             return ""
         if upper == "RESET REPLICA ALL":
             self.master, self.replicating = None, False
