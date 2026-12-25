@@ -27,7 +27,8 @@ engine never asks what kind of node it works on:
   ``mariadb`` client read by default: the client finds the server's socket
   there, so the engine's SQL (:mod:`.node_sql`) needs no option of its own;
 * ``mariadbd`` as the component's service, running as :data:`SERVER_USER`
-  (:meth:`NodeAccess.define_service`).
+  (:meth:`NodeAccess.define_service`), started by :data:`START_SCRIPT`,
+  which recovers a crashed Galera member's position first.
 
 Each function is one step a stage of the engine runs, safe to repeat: it
 compares what is there with what it wants and does only what is missing,
@@ -223,9 +224,31 @@ def read_config(access) -> Optional[str]:
     return None if data is None else data.decode("utf-8", "replace")
 
 
+# How the service starts ``mariadbd`` ("$@"), each time - the engine's start,
+# and the restart after a crash, which systemd (``Restart=on-abnormal``) or
+# Docker (``unless-stopped``) makes without the engine. A Galera member's
+# state file whose sequence number is -1 - a server that did not stop
+# cleanly - first has ``mariadbd --wsrep-recover`` find the last position
+# in its data, which the server is then started at
+# (``--wsrep-start-position``), so that it rejoins by an incremental state
+# transfer, not a full one: what MariaDB's own ``galera_recovery`` does for
+# its packages' unit. Where none is found, the server starts as it would
+# have. One line, as a service unit takes it.
+START_SCRIPT = " ".join((
+    f"s={DATA_DIR}/grastate.dat; p=;",
+    "if [ -f \"$s\" ] && grep -Eq '^seqno:[[:space:]]*-1[[:space:]]*$' \"$s\"; then",
+    "p=$(\"$@\" --wsrep-recover --disable-log-error 2>&1",
+    "| grep -oE 'Recovered position: *[0-9a-f-]{36}:[0-9]+' | tail -n 1 | grep -oE '[0-9a-f-]{36}:[0-9]+$');",
+    "fi;",
+    "exec \"$@\" ${p:+\"--wsrep-start-position=$p\"}",
+))
+SERVICE_COMMAND = ["/bin/sh", "-c", START_SCRIPT, "mariadbd", MARIADBD]
+"""The server's service command: :data:`START_SCRIPT` running ``mariadbd``."""
+
+
 def define(access) -> bool:
-    """The server's service: ``mariadbd`` as :data:`SERVER_USER`."""
-    return access.define_service(cat.MARIADB, [MARIADBD], user=SERVER_USER)
+    """The server's service: :data:`SERVICE_COMMAND` as :data:`SERVER_USER`."""
+    return access.define_service(cat.MARIADB, SERVICE_COMMAND, user=SERVER_USER)
 
 
 def configure(access, content: str) -> bool:

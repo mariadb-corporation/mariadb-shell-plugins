@@ -117,16 +117,21 @@ def _until_state(path, files, wanted: str, seconds: float) -> str:
     return state
 
 
-def _crash(vendor, vm: dict) -> None:
-    """Crashes a member's server as a fault would (SIGSEGV), over plain
-    SSH as the admin user, through the jump host where one is set."""
+def _admin(vendor, vm: dict, *argv) -> str:
+    """Runs a command as root over plain SSH as the admin user, through the
+    jump host where one is set; its output."""
     addresses = vendor.addresses("vms", vendor.current_status("vms", vm))
     address = addresses["private"] or addresses["public"]
     assert address, f"no address of {vm}"
     jump = ["-J", os.environ["DBA_TEST_PROXMOX_JUMP"]] if os.environ.get("DBA_TEST_PROXMOX_JUMP") else []
     options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
-    subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n", "systemctl", "kill",
-                    "--signal=SIGSEGV", "--", "dba-mariadb.service"], check=True, timeout=60)
+    return subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n", *argv],
+                          check=True, timeout=60, capture_output=True, text=True).stdout
+
+
+def _crash(vendor, vm: dict) -> None:
+    """Crashes a member's server as a fault would (SIGSEGV)."""
+    _admin(vendor, vm, "systemctl", "kill", "--signal=SIGSEGV", "--", "dba-mariadb.service")
 
 
 def _sweep(vendor, name: str) -> None:
@@ -205,10 +210,15 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
         assert repaired["state"] == "ok", repaired
         assert repaired["sets"]["main"]["state"] == "ok"
 
-        _crash(proxmox, next(vm for vm in vms if vm["name"] == f"{name}-lab-db-3"))
+        crashed = next(vm for vm in vms if vm["name"] == f"{name}-lab-db-3")
+        _crash(proxmox, crashed)
         time.sleep(2)
         assert _state(path, files) != "ok", "the crashed member is down until systemd starts it again"
         assert _until_state(path, files, "ok", 300) == "ok", "systemd started the crashed server again"
+        journal = _admin(proxmox, crashed, "journalctl", "-u", "dba-mariadb.service", "--no-pager", "-o", "cat")
+        after = journal[journal.rindex("got signal 11"):]
+        assert "Cleaning the existing datadir" not in after, \
+            "the start recovered the crashed member's position: it rejoined without a full state transfer"
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)

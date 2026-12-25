@@ -303,8 +303,9 @@ def _prepare_join(access) -> None:
     """What a stopped member needs before it joins: the leftovers of a
     broken state transfer gone and, after a crash (a state file with no
     position), its position recovered into the state file, so that it can
-    join by an incremental transfer (what a VM's service unit does with
-    ``--wsrep-recover`` before each start)."""
+    join by an incremental transfer (what the service's start does with
+    ``--wsrep-recover`` on a restart the engine does not make:
+    :data:`.server.START_SCRIPT`)."""
     _clean_up_sst(access)
     state = _grastate(access)
     if state is None or should_skip(state) or state.seqno >= 0:
