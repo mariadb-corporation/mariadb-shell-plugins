@@ -209,6 +209,43 @@
         "HasRelayLogEvents"
       ]
     },
+    "lib/cluster/async_provision.py": {
+      "internal/controller/mariadb_controller_replica_recovery.go": [
+        "MariaDBReconciler.reconcileReplicasToRecover",
+        "MariaDBReconciler.ensureReplicaRecovered"
+      ]
+    },
+    "lib/cluster/async_switchover.py": {
+      "pkg/controller/replication/switchover.go": [
+        "ReplicationReconciler.reconcileSwitchover",
+        "ReplicationReconciler.reconcileStaleSwitchover",
+        "ReplicationReconciler.setPrimaryReadOnly",
+        "ReplicationReconciler.waitForReplicaSync",
+        "ReplicationReconciler.waitForNewPrimarySync",
+        "ReplicationReconciler.configureNewPrimary",
+        "ReplicationReconciler.connectReplicasToNewPrimary",
+        "ReplicationReconciler.changePrimaryToReplica"
+      ],
+      "pkg/controller/replication/semi_sync.go": [
+        "ReplicationReconciler.reconcileSemiSyncSwitchover",
+        "ReplicationReconciler.disableNewPrimaryReadOnly"
+      ]
+    },
+    "lib/cluster/async_topology.py": {
+      "pkg/controller/replication/topology.go": [
+        "singleClusterTopology.ConfigurePrimary",
+        "singleClusterTopology.ConfigureReplica",
+        "singleClusterTopology.changeMaster",
+        "demoteToSlaveSupported"
+      ],
+      "pkg/controller/replication/semi_sync.go": [
+        "ReplicationReconciler.reconcileSemiSync",
+        "ReplicationReconciler.reconcileSemiSyncInPod"
+      ],
+      "pkg/controller/replication/controller.go": [
+        "ReplicationReconciler.replicationPodIndexes"
+      ]
+    },
     "lib/cluster/galera_config.py": {
       "pkg/galera/config/config.go": [
         "wrapIPAddress",
@@ -417,43 +454,6 @@
         "TestGtidDomainID",
         "TestServerIDStartIndex",
         "TestServerID"
-      ]
-    },
-    "lib/cluster/async_topology.py": {
-      "pkg/controller/replication/topology.go": [
-        "singleClusterTopology.ConfigurePrimary",
-        "singleClusterTopology.ConfigureReplica",
-        "singleClusterTopology.changeMaster",
-        "demoteToSlaveSupported"
-      ],
-      "pkg/controller/replication/semi_sync.go": [
-        "ReplicationReconciler.reconcileSemiSync",
-        "ReplicationReconciler.reconcileSemiSyncInPod"
-      ],
-      "pkg/controller/replication/controller.go": [
-        "ReplicationReconciler.replicationPodIndexes"
-      ]
-    },
-    "lib/cluster/async_switchover.py": {
-      "pkg/controller/replication/switchover.go": [
-        "ReplicationReconciler.reconcileSwitchover",
-        "ReplicationReconciler.reconcileStaleSwitchover",
-        "ReplicationReconciler.setPrimaryReadOnly",
-        "ReplicationReconciler.waitForReplicaSync",
-        "ReplicationReconciler.waitForNewPrimarySync",
-        "ReplicationReconciler.configureNewPrimary",
-        "ReplicationReconciler.connectReplicasToNewPrimary",
-        "ReplicationReconciler.changePrimaryToReplica"
-      ],
-      "pkg/controller/replication/semi_sync.go": [
-        "ReplicationReconciler.reconcileSemiSyncSwitchover",
-        "ReplicationReconciler.disableNewPrimaryReadOnly"
-      ]
-    },
-    "lib/cluster/async_provision.py": {
-      "internal/controller/mariadb_controller_replica_recovery.go": [
-        "MariaDBReconciler.reconcileReplicasToRecover",
-        "MariaDBReconciler.ensureReplicaRecovered"
       ]
     }
   },
