@@ -730,9 +730,13 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     if writer is None:
         raise DbaError(_no_writer(set_name)["message"])
     _arm_writer(stages, set_name, nodes, names, readings, writer)
+    # a member that replicates from no one (its deploy did not get that far) is deploy's to point at the writer
+    idle = [n for n in names if n != writer and readings[n].replica is None]
     for name in names:
-        if name != writer:
+        if name != writer and name not in idle:
             _wait_replicating(stages, nodes, name, writer)
+    if idle:
+        return f"{', '.join(f'`{n}`' for n in idle)} replicates from no one: deploy points it at {writer}."
     return None
 
 

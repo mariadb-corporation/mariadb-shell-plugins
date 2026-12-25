@@ -434,6 +434,16 @@ def test_a_rolling_restart_is_refused_without_a_writer_or_with_a_replica_elsewhe
     assert [r["action"] for r in history] == ["deploy", "deploy"], "refused before anything ran"
 
 
+def test_starting_a_set_leaves_a_member_that_replicates_from_no_one_to_deploy(engine, topology, files, deployed):
+    servers, _ = deployed
+    run("stop", topology, files)
+    servers[DB[2]].replicating, servers[DB[2]].master = False, None   # its deploy did not get that far
+    result = run("start", topology, files, set_name="main")
+    assert result["summary"].endswith(f"`{DB[2]}` replicates from no one: deploy points it at {DB[0]}.")
+    assert f"Wait until {DB[2]} replicates from {DB[0]}" not in names(result)
+    assert servers[DB[1]].replicating
+
+
 def test_a_start_that_fails_on_a_member_is_completed_by_running_it_again(engine, topology, files, deployed):
     run("stop", topology, files)
     engine.refuse_start.add(f"{DB[2]}-mariadb")
