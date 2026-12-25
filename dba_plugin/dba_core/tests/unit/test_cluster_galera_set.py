@@ -31,7 +31,7 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import commands, engine, galera_set, galera_state, node_sql, server, tls
+from dba_plugin.dba_core.lib.cluster import commands, engine, galera_arbiter, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -1061,3 +1061,124 @@ def test_members_further_on_than_a_confirmed_from_take_its_data_by_a_full_transf
     assert [sims[n].joins[-1] for n in (NAMES[0], NAMES[2])] == ["sst", "sst"]
     assert cluster.seqno == 0 and [sims[n].server.variables["read_only"] for n in NAMES] == ["1", "0", "1"]
     assert read(nodes)["state"] == "ok"
+
+
+# --- The arbitrator ---------------------------------------------------------------------------
+
+ARBITER = "shop-local-arb-1"
+
+
+class SimArbiter:
+    """An arbitrator's node: its garbd service, a vote in the primary component while it runs."""
+
+    def __init__(self, cluster: Cluster, access, shipped: bool = True):
+        self.cluster, self.access, self.shipped = cluster, access, shipped
+        self.service, self.command, self.starts = "missing", None, 0
+        access.is_container = True
+        for method in ("service", "define_service", "run"):
+            access.stub(method, answer=getattr(self, f"_{method}"))
+
+    def _run(self, call):
+        assert call["argv"] == ["test", "-x", galera_arbiter.GARBD], call["argv"]
+        return Result(0 if self.shipped else 1)
+
+    def _define_service(self, call):
+        assert call["component"] == "garbd" and call["user"] == "mysql"
+        changed = call["argv"] != self.command
+        self.command = call["argv"]
+        if self.service == "missing":
+            self.service = "stopped"
+        return changed
+
+    def _service(self, call):
+        assert call["component"] == "garbd"
+        if call["action"] == "status":
+            return self.service
+        if call["action"] in ("start", "restart"):
+            assert self.cluster.primary, "an arbitrator cannot form a primary component"
+            self.service, self.starts = "running", self.starts + 1
+        elif call["action"] == "stop":
+            self.service = "stopped"
+        return call["action"] + "ed"
+
+
+def with_arbiter(shipped: bool = True):
+    nodes = FakeNodes([*[fake_node(name, group="db", index=i, set="main", private_address=f"10.89.0.{i + 1}")
+                         for i, name in enumerate(NAMES[:2], 1)],
+                       fake_node(ARBITER, group="arb", index=1, set="main", components=["garbd"],
+                                 private_address="10.89.0.9")])
+    for node in nodes.nodes:
+        node["labels"] = {"dba_deployment": "dp-1"}
+    cluster = Cluster()
+    sims = {name: SimNode(cluster, nodes[name]) for name in NAMES[:2]}
+    return nodes, cluster, sims, SimArbiter(cluster, nodes[ARBITER], shipped)
+
+
+def test_the_arbitrators_command_joins_the_members_under_the_sets_name():
+    plain = galera_arbiter.command("main-dp-1", ["10.89.0.2", "10.89.0.3", "10.89.0.9"], ARBITER, "10.89.0.9", "off")
+    assert plain == [galera_arbiter.GARBD, "--address", "gcomm://10.89.0.2,10.89.0.3,10.89.0.9", "--group",
+                     "main-dp-1", "--name", ARBITER, "--options",
+                     "gmcast.listen_addr=tcp://0.0.0.0:4567;socket.ssl=false"]
+    secured = galera_arbiter.command("main-dp-1", ["10.89.0.2"], ARBITER, "10.89.0.9", "required")[-1]
+    assert secured == (f"gmcast.listen_addr=tcp://0.0.0.0:4567;socket.dynamic=false;socket.ssl=true;"
+                       f"socket.ssl_ca={tls.CA_FILE};socket.ssl_cert={tls.CERT_FILE};socket.ssl_key={tls.KEY_FILE}")
+
+
+def test_a_set_with_an_arbitrator_counts_it_in_the_cluster_address_and_starts_it_last():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    outcome = deploy(nodes)
+    assert all('wsrep_cluster_address="gcomm://10.89.0.2,10.89.0.3,10.89.0.9"' in sims[n].config for n in NAMES[:2])
+    assert ran(outcome)[-2:] == [f"Define the arbitrator of {ARBITER}", f"Start the arbitrator of {ARBITER}"]
+    assert arbiter.command[1:] == ["--address", "gcomm://10.89.0.2,10.89.0.3,10.89.0.9", "--group", "main-dp-1",
+                                   "--name", ARBITER, "--options",
+                                   "gmcast.listen_addr=tcp://0.0.0.0:4567;socket.ssl=false"]
+    assert outcome.not_applied == [] and arbiter.service == "running"
+    assert ran(deploy(nodes)) == [], "deploying again finds it running"
+    arbiter.service = "failed"
+    plan = engine.plan(SETS, engine_nodes(nodes), [])[0]
+    assert [(c["name"], c["reason"]) for c in plan] == [
+        (f"{ARBITER}/garbd", "Its arbitrator is failed: deploy starts it.")]
+    assert ran(deploy(nodes)) == [f"Start the arbitrator of {ARBITER}"]
+
+
+def test_a_changed_arbitrator_command_restarts_it():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    arbiter.command = arbiter.command[:-1] + ["something else"]
+    assert ran(deploy(nodes)) == [f"Define the arbitrator of {ARBITER}",
+                                  f"Restart the arbitrator of {ARBITER} with its new command"]
+    assert arbiter.starts == 2
+
+
+def test_a_server_package_without_garbd_leaves_the_arbitrator_out():
+    nodes, cluster, sims, arbiter = with_arbiter(shipped=False)
+    outcome = deploy(nodes)
+    message = (f"The server package on `{ARBITER}` has no `garbd`, so the arbitrator of `main` does not run: the set "
+               "counts on its database members' votes alone. A later server package brings it.")
+    assert outcome.not_applied == [{"what": "component", "name": f"{ARBITER}/garbd", "message": message}]
+    assert arbiter.service == "missing" and len(cluster.primary) == 2
+    changes, not_applied = engine.plan(SETS, engine_nodes(nodes), [])
+    assert changes == [] and not_applied == outcome.not_applied
+
+
+def test_a_new_arbitrator_is_planned():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    planned = [{"name": n["name"], "group": n["group"], "set": "main", "components": n["components"]}
+               for n in nodes.nodes]
+    changes, _ = engine.plan(SETS, engine.Nodes([], nodes.access), planned)
+    assert [(c["op"], c["name"]) for c in changes] == [
+        ("install", f"{NAMES[0]}/mariadb"), ("install", f"{NAMES[1]}/mariadb"), ("install", f"{ARBITER}/garbd")]
+
+
+def test_starting_or_recovering_the_set_starts_its_arbitrator_again():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    arbiter.service = "failed"   # it lost the primary component
+    set_command(nodes, "stop")
+    started, _ = set_command(nodes, "start")
+    assert started[-1] == f"Start the arbitrator of {ARBITER}" and arbiter.service == "running"
+    arbiter.service = "failed"
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "stop")
+    done, _ = recover(nodes)
+    assert done[-1] == f"Start the arbitrator of {ARBITER}"

@@ -222,10 +222,12 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         if module is None:
             not_applied.append(not_configured(set_name, kind))
             continue
-        new = [n for n in planned if n.get("set") == set_name and cat.MARIADB in (n.get("components") or [])]
+        # a set's new members, and its new arbitrators (Galera only, which validation sees to)
+        new = [n for n in planned if n.get("set") == set_name
+               and {cat.MARIADB, cat.GARBD} & set(n.get("components") or [])]
         found, skipped = module.plan(set_name, as_dict(spec), nodes, new)
         if tls.enabled(as_dict(spec)):
-            found += tls.plan(set_name, nodes, nodes.members(set_name),
+            found += tls.plan(set_name, nodes, nodes.members(set_name) + nodes.members(set_name, cat.GARBD),
                               [n for n in new if not n.get("keeps_volumes")])
         changes += found
         not_applied += skipped

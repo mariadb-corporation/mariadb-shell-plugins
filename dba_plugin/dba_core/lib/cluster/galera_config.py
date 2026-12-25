@@ -223,17 +223,31 @@ def _tls_files(tls: str, tls_files) -> dict:
     return files
 
 
+def _socket_options(tls: str, files: dict) -> dict:
+    if tls == "off":
+        return {OPT_SOCKET_SSL: "false"}
+    return {OPT_SOCKET_SSL: "true", OPT_SOCKET_SSL_CA: files["ca"], OPT_SOCKET_SSL_CERT: files["cert"],
+            OPT_SOCKET_SSL_KEY: files["key"],
+            # Plain connections are still accepted unless TLS is required.
+            OPT_SOCKET_DYNAMIC: "false" if tls == "required" else "true"}
+
+
+def arbiter_options(node_address: str, tls: str = "off", tls_files: Optional[dict] = None) -> str:
+    """The provider options of an arbitrator (``garbd --options``): where it
+    listens for the members, and the cluster's TLS as the members have it.
+
+    Raises:
+        DbaError: The address or the TLS files are not valid.
+    """
+    options = {OPT_GMCAST_LISTEN_ADDRESS: _gmcast_listen_address(node_address),
+               **_socket_options(tls, _tls_files(tls, tls_files))}
+    return provider_options_text(options)
+
+
 # operator: pkg/galera/config/config.go ConfigFile.getProviderOptions
 def _provider_options(node_address: str, tls: str, files: dict, extra) -> str:
     options = {OPT_GMCAST_LISTEN_ADDRESS: _gmcast_listen_address(node_address),
-               OPT_IST_RECEIVE_ADDRESS: _ist_receive_address(node_address)}
-    if tls == "off":
-        options[OPT_SOCKET_SSL] = "false"
-    else:
-        options.update({OPT_SOCKET_SSL: "true", OPT_SOCKET_SSL_CA: files["ca"], OPT_SOCKET_SSL_CERT: files["cert"],
-                        OPT_SOCKET_SSL_KEY: files["key"],
-                        # Plain connections are still accepted unless TLS is required.
-                        OPT_SOCKET_DYNAMIC: "false" if tls == "required" else "true"})
+               OPT_IST_RECEIVE_ADDRESS: _ist_receive_address(node_address), **_socket_options(tls, files)}
     for key, value in (extra or {}).items():
         if key in ENGINE_PROVIDER_OPTIONS:
             raise DbaError(f"The provider option `{key}` is set by the engine.")

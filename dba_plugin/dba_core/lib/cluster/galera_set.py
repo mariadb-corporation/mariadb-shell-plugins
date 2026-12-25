@@ -64,7 +64,8 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import CONTAINER_BIND_ADDRESS, NodeTimeout, NodeUnreachable
-from dba_plugin.dba_core.lib.cluster import async_set, engine as engine_lib, galera_config, galera_state, node_sql
+from dba_plugin.dba_core.lib.cluster import async_set, engine as engine_lib, galera_arbiter, galera_config, galera_state
+from dba_plugin.dba_core.lib.cluster import node_sql
 from dba_plugin.dba_core.lib.cluster import server, tls as tls_lib
 from dba_plugin.dba_core.lib.cluster.galera_recovery_state import RecoveryStatus, should_skip
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
@@ -684,11 +685,14 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     members = nodes.members(set_name)
     if not members:
         return []
+    arbiters = nodes.members(set_name, cat.GARBD)
     ids = async_set.server_ids([n["name"] for n in members], nodes, remembered)
     keep(ids)
     tls = tls_lib.enabled(spec)
     if tls:
         tls_lib.ensure(stages, nodes, members, _reload)
+        if arbiters:
+            tls_lib.ensure(stages, nodes, arbiters, galera_arbiter.restart, cat.GARBD)
     for node in members:
         access = nodes.access(node)
         stages.run(f"Define the server of {node['name']}", lambda: _define(access))
@@ -696,7 +700,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
-        content = configs[name] = member_config(set_name, spec, member.node, ids[name], members,
+        content = configs[name] = member_config(set_name, spec, member.node, ids[name], members + arbiters,
                                                 access.is_container)
         online = _online_options(access, content) if member.running else {}
         if online is None:
@@ -715,7 +719,10 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
     _rolling_restart(stages, set_name, nodes, survey)
-    return []
+    everyone = [_address(n) for n in members + arbiters]
+    commands = {n["name"]: galera_arbiter.command(cluster_name(set_name, n), everyone, n["name"], _address(n),
+                                                  tls_lib.mode(spec)) for n in arbiters}
+    return galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands)
 
 
 def _define(access) -> bool:
@@ -832,17 +839,20 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     """What deploy would do on the set's members: ``install`` where a
     member's server is not set up, ``configure`` where its option file
     differs from what the file asks for or its server does not run."""
-    members = nodes.members(set_name)
-    names = {n["name"] for n in members}
-    created = [n for n in new if n["name"] not in names]
+    new_arbiters = [n for n in new if cat.GARBD in (n.get("components") or [])]
+    new = [n for n in new if n not in new_arbiters]
+    members, arbiters = nodes.members(set_name), nodes.members(set_name, cat.GARBD)
+    names = {n["name"] for n in members + arbiters}
+    created = [n for n in new + new_arbiters if n["name"] not in names]
     changes = [engine_lib.change("install", f"{n['name']}/{cat.MARIADB}", set_name,
                                  "A new member: deploy sets it up, and it joins the set by a state transfer.")
                for n in new]
+    arbiter_changes, not_applied = galera_arbiter.plan(set_name, arbiters, nodes, new_arbiters)
     replaced = {n["name"] for n in new}
     kept = [n for n in members if n["name"] not in replaced]
     if not kept:
-        return changes, []
-    everyone = members + created
+        return changes + arbiter_changes, not_applied
+    everyone = members + arbiters + created
     ids = async_set.server_ids([n["name"] for n in kept], nodes, {})
     found = []
     for node in kept:
@@ -902,7 +912,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         else:
             continue
         changes.append(engine_lib.change("configure", name, set_name, reason))
-    return changes, []
+    return changes + arbiter_changes, not_applied
 
 
 def _in_primary(access) -> bool:
@@ -1080,7 +1090,7 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     survey = _survey(nodes, members)
     configs = _configs(survey)
     _form_primary(stages, nodes, set_name, survey, configs, set())
-    _bring_in(stages, set_name, survey, "started")
+    _bring_in(stages, set_name, nodes, survey, "started")
     return None
 
 
@@ -1098,10 +1108,10 @@ def _configs(survey: list) -> dict:
     return configs
 
 
-def _bring_in(stages, set_name: str, survey: list, done: str, writer: Optional[Member] = None) -> None:
+def _bring_in(stages, set_name: str, nodes, survey: list, done: str, writer: Optional[Member] = None) -> None:
     """Once a primary component was formed: every other member synced in
     it, the restart marks of those started taken off, one writer kept -
-    ``writer`` where none is.
+    ``writer`` where none is - and the arbitrators that do not run started.
 
     Raises:
         DbaError: No member says it is in a primary component.
@@ -1112,6 +1122,7 @@ def _bring_in(stages, set_name: str, survey: list, done: str, writer: Optional[M
     _complete(stages, set_name, survey)
     _clear_restart_marks(survey)
     stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, writer))
+    galera_arbiter.start(stages, nodes.members(set_name, cat.GARBD), nodes)
 
 
 # --- The recover action (contract 7.1, engine.act) ---------------------------------------------
@@ -1181,7 +1192,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
             summary = f"`{set_name}` was bootstrapped from {chosen.name}."
         if forced is not None:
             _overwrite(stages, survey, forced)
-    _bring_in(stages, set_name, survey, "recovered", forced)
+    _bring_in(stages, set_name, nodes, survey, "recovered", forced)
     return summary
 
 
