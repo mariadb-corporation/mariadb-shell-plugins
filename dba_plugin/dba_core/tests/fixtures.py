@@ -35,6 +35,8 @@ folders of their own, get the same fixtures and options.
   sshd containers they start on this machine's container engine
   (``--ssh``), those marked ``proxmox`` on a container they create at the
   Proxmox VE cluster of the stored ``proxmox`` key (``--proxmox``).
+* Tests marked ``go`` run upstream's Go code (the operator port's
+  differential test) and run only with ``--go``.
 """
 
 # cSpell:ignore mysqlsh MariaDB httpx
@@ -105,6 +107,12 @@ def pytest_addoption(parser):
         help="Also run the tests marked 'proxmox', on a container they create at the Proxmox VE cluster of "
         "the stored proxmox key.",
     )
+    parser.addoption(
+        "--go",
+        action="store_true",
+        default=False,
+        help="Also run the tests marked 'go': the operator port against upstream's Go code.",
+    )
 
 
 def pytest_configure(config):
@@ -134,6 +142,11 @@ def pytest_configure(config):
         "markers",
         "proxmox: test of node access on a Proxmox VE container. Skipped unless --proxmox is given.",
     )
+    config.addinivalue_line(
+        "markers",
+        "go: test running upstream's Go code (needs Go and a mariadb-operator checkout). "
+        "Skipped unless --go is given.",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
@@ -146,6 +159,7 @@ def pytest_collection_modifyitems(config, items):
          "a test on this machine's container engine: pass --containers to run it"),
         ("ssh", ("--ssh",), "a test against sshd containers: pass --ssh to run it"),
         ("proxmox", ("--proxmox",), "a test on a Proxmox VE container: pass --proxmox to run it"),
+        ("go", ("--go",), "a differential test against upstream's Go code: pass --go to run it"),
     ):
         if any(config.getoption(option) for option in options):
             continue

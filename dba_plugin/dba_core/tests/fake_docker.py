@@ -23,7 +23,10 @@ container is answered by :attr:`FakeDocker.commands` (a callable taking the
 container, the command, its stdin and user), else by the few commands node
 access itself runs (``ln``, ``mv``, ``rm``, ``chown``, ``test -e``,
 ``cat``), on the container's files. The connection an exec or an attach
-takes over is a :class:`FakeStream`.
+takes over is a :class:`FakeStream`. A command started by
+``ContainerAccess.start`` - ``setsid -w sh -c ... sh <argv>`` - says a
+process number first; ``sleep infinity`` runs until its group is killed,
+``cat`` without arguments until its input is closed.
 
 The ``docker`` fixture puts it under every engine client the code opens,
 with the endpoint found as ``unix:///fake/docker.sock``; ``packages``
@@ -32,12 +35,15 @@ publishes server packages of 11.8.10 and 12.3.3 that need no network.
 
 # cSpell:ignore mysqlsh MariaDB httpx
 
+import collections
 import hashlib
 import io
 import itertools
 import json
 import re
+import socket
 import tarfile
+import threading
 import urllib.parse
 
 import pytest
@@ -53,23 +59,36 @@ def frame(stream: int, data: bytes) -> bytes:
     return bytes([stream, 0, 0, 0]) + len(data).to_bytes(4, "big") + data
 
 
+def frames(out, err) -> list:
+    """The frames of a command's output; ``out`` may be a list of pieces,
+    each its own frame."""
+    pieces = out if isinstance(out, list) else [out]
+    return [frame(1, piece) for piece in pieces if piece] + ([frame(2, err)] if err else [])
+
+
 class _Socket:
     def __init__(self, stream):
         self.stream = stream
 
     def shutdown(self, how):
         self.stream.closed_write = True
+        self.stream.stdin_closed.set()
 
 
 class FakeStream:
     """The connection an exec's start or a container's attach takes over:
     what is written is the command's stdin; reading runs the command once
-    and answers its output, framed as the engine frames it."""
+    and answers its output, framed as the engine frames it.
+
+    ``run`` answers ``(code, out, err)``, or a list of what is read in
+    turn: bytes, an event waited for (a read timing out meanwhile), or a
+    function answering more of the list when it is reached."""
 
     def __init__(self, run):
         self.run = run
         self.stdin = b""
         self.closed_write = False
+        self.stdin_closed = threading.Event()
         self.output = None
 
     def write(self, data, timeout=None):
@@ -80,10 +99,23 @@ class FakeStream:
 
     def read(self, size, timeout=None):
         if self.output is None:
-            code, out, err = self.run(self.stdin if self.closed_write else None)
-            self.output = (frame(1, out) if out else b"") + (frame(2, err) if err else b"")
-        answer, self.output = self.output[:size], self.output[size:]
-        return answer
+            produced = self.run(self.stdin if self.closed_write else None)
+            self.output = collections.deque(produced if isinstance(produced, list) else frames(*produced[1:]))
+        while self.output:
+            head = self.output[0]
+            if isinstance(head, threading.Event):
+                if not head.wait(timeout):
+                    raise socket.timeout("timed out")
+                self.output.popleft()
+            elif callable(head):
+                self.output.popleft()
+                self.output.extendleft(reversed(head()))
+            elif len(head) > size:
+                self.output[0] = head[size:]
+                return head[:size]
+            else:
+                return self.output.popleft()
+        return b""
 
     def close(self):
         pass
@@ -116,7 +148,11 @@ class FakeDocker:
         self.requests = []
         self.commands = None
         self.refuse_start = set()
+        self.processes = {}
+        self.archive_gate = None
+        self.held_ports = set()
         self._ids = itertools.count(1)
+        self._pids = itertools.count(100)
 
     # --- Helpers for tests ------------------------------------------------------------
 
@@ -334,7 +370,7 @@ class FakeDocker:
                 return self._error(500, "driver failed programming external connectivity: port is already allocated")
             if state["Status"] == "running":
                 return self._json(None, 304)
-            state.update(Status="running", Running=True, ExitCode=0)
+            state.update(Status="running", Running=True, ExitCode=0, Starts=state.get("Starts", 0) + 1)
         elif action == "stop":
             if state["Status"] != "running":
                 return self._json(None, 304)
@@ -344,7 +380,7 @@ class FakeDocker:
                 return self._error(409, f"Container {name} is not running")
             state.update(Status="exited", Running=False, ExitCode=137)
         else:
-            state.update(Status="running", Running=True, ExitCode=0)
+            state.update(Status="running", Running=True, ExitCode=0, Starts=state.get("Starts", 0) + 1)
         import httpx2
 
         return httpx2.Response(204)
@@ -375,6 +411,13 @@ class FakeDocker:
     # commands
 
     def _run(self, details, argv, stdin, user, env):
+        if argv[:3] == ["sh", "-c", 'kill -9 "-$1"']:
+            process = self.processes.get(int(argv[4]))
+            if process is None or process["ended"].is_set():
+                return 1, b"", b"kill: No such process\n"
+            process["killed"] = True
+            process["ended"].set()
+            return 0, b"", b""
         if self.commands is not None:
             answer = self.commands(details, list(argv), stdin, user)
             if answer is not None:
@@ -432,15 +475,47 @@ class FakeDocker:
 
         details = self.execs[exec_id]
         container = self.containers[details["Container"]]
+        details["Running"] = True
 
         def run(stdin):
             code, out, err = self._run(container, details["Cmd"], stdin, details["User"], details["Env"])
-            details.update(ExitCode=code)
+            details.update(ExitCode=code, Running=False)
             self.exec_stdin[exec_id] = stdin
             return code, out, err
 
+        argv = details["Cmd"]
+        if argv[:4] != ["setsid", "-w", "sh", "-c"]:
+            stream = FakeStream(run)
+        else:
+            stream = FakeStream(lambda stdin: self._in_group(details, container, argv[6:], stream))
         return httpx2.Response(101, headers={"Content-Type": "application/vnd.docker.multiplexed-stream"},
-                               extensions={"network_stream": FakeStream(run)})
+                               extensions={"network_stream": stream})
+
+    def _in_group(self, details, container, argv, stream) -> list:
+        """A command started in a process group of its own: its number,
+        then the command, which may wait for its input or a kill."""
+        pid = next(self._pids)
+        process = self.processes[pid] = {"ended": threading.Event(), "argv": argv}
+
+        def end(code, out=b"", err=b""):
+            details.update(ExitCode=code, Running=False)
+            process["ended"].set()
+            return frames(out, err)
+
+        def finish():
+            if process.get("killed"):
+                return end(137)
+            code, out, err = self._run(container, argv, stream.stdin if stream.closed_write else None,
+                                       details["User"], details["Env"])
+            self.exec_stdin[details["ID"]] = stream.stdin if stream.closed_write else None
+            return end(code, out, err)
+
+        head = [frame(2, f"dba-pid:{pid}\n".encode())]
+        if argv == ["sleep", "infinity"]:
+            return head + [process["ended"], finish]
+        if argv == ["cat"]:
+            return head + [stream.stdin_closed, finish]
+        return head + [finish]
 
     def _attach(self, request, params, body, name):
         import httpx2
@@ -467,7 +542,12 @@ class FakeDocker:
         folder = params["path"]
         if folder.startswith("/missing"):
             return self._error(404, f"Could not find the file {folder} in container {name}")
-        with tarfile.open(fileobj=io.BytesIO(request.read())) as archive:
+        received = bytearray()
+        for chunk in request.stream:
+            received.extend(chunk)
+            if self.archive_gate is not None:
+                self.archive_gate.wait(10)
+        with tarfile.open(fileobj=io.BytesIO(bytes(received))) as archive:
             for member in archive:
                 details["files"][f"{folder.rstrip('/')}/{member.name}"] = {
                     "data": archive.extractfile(member).read(), "mode": member.mode, "uid": member.uid,
@@ -478,6 +558,8 @@ class FakeDocker:
         import httpx2
 
         details = self._container(name)
+        if details is None:
+            return self._error(404, f"No such container: {name}")
         found = details["files"].get(params["path"])
         if found is None:
             return self._error(404, f"Could not find the file {params['path']} in container {name}")
@@ -532,6 +614,11 @@ def docker(monkeypatch):
 
     fake = FakeDocker()
     monkeypatch.setattr(engine_lib, "_transport_factory", lambda endpoint: httpx2.MockTransport(fake.handle))
+    # no port of the machine running the tests is held for the fake engine;
+    # a test names those that are in held_ports
+    from dba_plugin.dba_core.lib.container import preflight
+
+    monkeypatch.setattr(preflight, "host_port_held", lambda port: port in fake.held_ports)
     monkeypatch.setenv("DOCKER_HOST", f"unix://{FAKE_SOCKET}")
     yield fake
 

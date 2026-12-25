@@ -449,7 +449,9 @@ def test_not_available_by_default():
     findings = validate(document, download_key=True)
     reported = [f for f in findings if f["code"] == "not_available"]
     assert all(f["severity"] == "warning" for f in reported)
-    assert len(reported) == 1 + len({c for g in document["design"]["groups"].values() for c in g["components"]})
+    kinds = {s["kind"] for s in document["design"]["sets"].values()} - cat.AVAILABLE_KINDS
+    components = {c for g in document["design"]["groups"].values() for c in g["components"]} - cat.AVAILABLE_COMPONENTS
+    assert len(reported) == len(kinds) + len(components)
     assert deployable(findings, "local")
 
 

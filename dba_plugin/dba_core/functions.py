@@ -485,7 +485,8 @@ def change_deployment(
         component (str): The component instance id, such as
             shop-test-db-2/mariadb.
         options (dict): The action's options.
-        confirm (str): For a forced choice: the name of the node chosen.
+        confirm (str): For a forced choice, and for rebuild: the name of the
+            node chosen.
 
     Returns:
         The task_id and status of the task.

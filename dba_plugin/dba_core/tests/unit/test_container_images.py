@@ -102,7 +102,7 @@ def test_the_image_is_built_once_from_the_checked_package(docker, packages):
         dockerfile = context.extractfile("Dockerfile").read().decode()
         assert context.extractfile("mariadb-server.tar").read() == b"the server package"
     assert dockerfile.startswith("FROM debian:13-slim\n")
-    assert "socat iproute2 rsync openssl" in dockerfile and "/opt/mariadb/bin/mariadbd --version" in dockerfile
+    assert "socat iproute2 rsync openssl procps" in dockerfile and "/opt/mariadb/bin/mariadbd --version" in dockerfile
     assert "Step 1/6 : FROM debian:13-slim" in lines
 
     assert images.ensure(client(), image) is False, "an image the engine has is used again"

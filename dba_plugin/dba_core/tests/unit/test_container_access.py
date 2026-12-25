@@ -18,9 +18,12 @@
 
 # cSpell:ignore mysqlsh MariaDB wsrep
 
+import threading
+
 import pytest
 
-from dba_plugin.dba_core.lib.access.base import FileExists, NodeTimeout, NodeUnreachable, Result
+from dba_plugin.dba_core.lib.access.base import (
+    COMMAND_STATE_KEYS, TRANSFER_STATE_KEYS, FileExists, FileMissing, NodeTimeout, NodeUnreachable, Result)
 from dba_plugin.dba_core.lib.access.container import ContainerAccess, component_state
 from dba_plugin.dba_core.lib.container import engine as engine_lib
 from dba_plugin.dba_core.lib.container.engine import Endpoint, EngineClient
@@ -123,7 +126,7 @@ def test_a_file_goes_into_a_stopped_container_as_it_is(docker, node):
 def test_a_missing_folder_or_file_is_said_so(node):
     with pytest.raises(DbaError, match="The folder /missing does not exist in `shop-local-db-1`"):
         node.put_file("/missing/x", b"x")
-    with pytest.raises(DbaError, match="There is no file /etc/none in `shop-local-db-1`"):
+    with pytest.raises(FileMissing, match="There is no file /etc/none in `shop-local-db-1`"):
         node.get_file("/etc/none")
 
 
@@ -183,9 +186,206 @@ def test_an_offline_command_needs_the_component_stopped(docker, node):
         node.run_offline("mariadb", ["mariadbd", "--wsrep-recover"])
 
 
+def test_an_offline_command_is_given_the_components_configuration(docker, node):
+    component = docker.add_container("shop-local-db-1-mariadb", image="mariadb-dba-node:11.8.10-abc", state="exited")
+    component["files"]["/etc/my.cnf"] = {"data": b"[mariadb]\nserver_id=10\n", "mode": 0o644, "uid": 0, "gid": 0}
+    seen = []
+    docker.commands = lambda container, argv, stdin, user: seen.append(dict(container["files"])) or (0, b"", b"")
+    node.run_offline("mariadb", ["mariadbd", "--wsrep-recover"])
+    assert seen[0]["/etc/my.cnf"]["data"] == b"[mariadb]\nserver_id=10\n"
+
+
+def test_a_service_is_the_components_container_in_the_nodes_namespace(docker, node):
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is True
+    component = docker.by_name("shop-local-db-1-mariadb")
+    node_id = docker.by_name("shop-local-db-1")["Id"]
+    assert component["State"]["Status"] == "created", "defined, not started"
+    assert component["Config"]["Image"] == "mariadb-dba-node:11.8.10-abc"
+    assert component["Config"]["Cmd"] == ["/opt/mariadb/bin/mariadbd"] and component["Config"]["User"] == "mysql"
+    assert component["Config"]["Labels"] == {**LABELS, "dba_component": "mariadb"}
+    assert component["HostConfig"]["NetworkMode"] == f"container:{node_id}"
+    assert component["HostConfig"]["VolumesFrom"] == ["shop-local-db-1"]
+    assert component["HostConfig"]["RestartPolicy"] == {"Name": "unless-stopped"}
+
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is False, "as defined"
+    assert docker.by_name("shop-local-db-1-mariadb")["Id"] == component["Id"]
+    node.service("mariadb", "start")
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd", "--verbose"], user="mysql") is True
+    again = docker.by_name("shop-local-db-1-mariadb")
+    assert again["Id"] != component["Id"] and again["Config"]["Cmd"][-1] == "--verbose"
+
+
+def test_a_service_joined_to_a_replaced_node_container_is_made_again(docker, node):
+    node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql")
+    before = docker.by_name("shop-local-db-1-mariadb")["Id"]
+    del docker.containers[docker.by_name("shop-local-db-1")["Id"]]
+    docker.add_container("shop-local-db-1", image="mariadb-dba-node:11.8.10-abc")
+    assert node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"], user="mysql") is True
+    assert docker.by_name("shop-local-db-1-mariadb")["Id"] != before
+
+
+def test_a_service_needs_its_node_container(docker, node):
+    del docker.containers[docker.by_name("shop-local-db-1")["Id"]]
+    with pytest.raises(NodeUnreachable, match="has no container"):
+        node.define_service("mariadb", ["/opt/mariadb/bin/mariadbd"])
+
+
 def test_without_a_components_container_the_offline_command_takes_the_node_containers_volumes(docker, node):
     # the node container runs - it always does - and holds no server
     seen = []
     docker.commands = lambda container, argv, stdin, user: seen.append(container["HostConfig"]) or (0, b"", b"")
     node.run_offline("mariadb", ["true"])
     assert seen[0]["VolumesFrom"] == ["shop-local-db-1"]
+
+
+def test_a_container_nodes_server_listens_on_every_address_of_its_namespace(node):
+    assert node.listen_address() == "0.0.0.0"
+# --- Streaming --------------------------------------------------------------------------
+
+
+def test_a_started_command_streams_its_output_without_the_process_number(docker, node):
+    docker.commands = lambda container, argv, stdin, user: (0, [b"one\n", b"two\n"], b"warn\n") \
+        if argv == ["mariadb-backup", "--backup"] else None
+    seen = []
+    command = node.start(["mariadb-backup", "--backup"], as_root=True,
+                         on_output=lambda stream, data: seen.append((stream, data)))
+    state = command.wait(5)
+    assert sorted(seen) == [("stderr", b"warn\n"), ("stdout", b"one\n"), ("stdout", b"two\n")]
+    assert tuple(state) == COMMAND_STATE_KEYS
+    assert (state["running"], state["exit_code"], state["exit_signal"], state["cancelled"]) == (False, 0, None, False)
+    assert (state["stdout_bytes"], state["stderr_bytes"]) == (8, 5) and state["last_output_at"] >= 0
+    [started] = [r for r in docker.requests if r["path"].endswith("/exec")]
+    assert started["json"]["Cmd"][:6] == ["setsid", "-w", "sh", "-c", 'echo "dba-pid:$$" >&2; exec "$@"', "sh"]
+    assert started["json"]["User"] == "0"
+
+
+def test_without_on_output_the_output_is_read_as_it_comes(docker, node):
+    command = node.start(["cat"])
+    assert command.read_new(0.05) == {"stdout": b"", "stderr": b"", "eof": False}
+    assert command.poll()["running"]
+    command.write(b"password\n")
+    command.close_stdin()
+    assert command.wait(5)["exit_code"] == 0
+    assert command.read_new() == {"stdout": b"password\n", "stderr": b"", "eof": True}
+
+
+def test_input_given_up_front_is_written_and_closed(docker, node):
+    command = node.start(["cat"], stdin=b"secret")
+    assert command.wait(5)["exit_code"] == 0
+    assert command.read_new()["stdout"] == b"secret"
+
+
+def test_a_failing_command_ends_with_its_code(node):
+    command = node.start(["no-such-program"])
+    state = command.wait(5)
+    assert state["exit_code"] == 127 and command.read_new()["stderr"] == b"no-such-program: not found\n"
+
+
+def test_wait_returns_none_when_the_time_passed(node):
+    command = node.start(["sleep", "infinity"])
+    assert command.wait(0.1) is None
+    command.cancel()
+    assert command.wait(5)["running"] is False
+
+
+def test_cancel_kills_the_process_group_and_the_waiting_thread_returns(docker, node):
+    command = node.start(["sleep", "infinity"])
+    states = []
+    waiting = threading.Thread(target=lambda: states.append(command.wait()))
+    waiting.start()
+    command.cancel()
+    waiting.join(5)
+    assert not waiting.is_alive()
+    [state] = states
+    assert (state["running"], state["cancelled"], state["exit_signal"], state["exit_code"]) == (False, True, "KILL",
+                                                                                                 None)
+    [process] = docker.processes.values()
+    assert process["argv"] == ["sleep", "infinity"] and process["killed"]
+
+
+def test_cancelling_an_ended_command_changes_nothing(node):
+    command = node.start(["true"])
+    command.wait(5)
+    command.cancel()
+    assert command.poll()["cancelled"] is False
+
+
+def test_a_command_in_a_container_that_does_not_run_is_unreachable(docker, node):
+    docker.by_name("shop-local-db-1")["State"]["Status"] = "exited"
+    with pytest.raises(NodeUnreachable, match="does not run"):
+        node.start(["true"])
+
+
+def test_a_local_file_is_streamed_aside_then_moved_into_place(docker, node, tmp_path):
+    local = tmp_path / "server.tar.gz"
+    local.write_bytes(b"x" * 3000)
+    progress = []
+    transfer = node.put_local_file(str(local), "/opt/mariadb-dba/server.tar.gz", mode=0o640, owner="mysql:mysql",
+                                   on_progress=lambda done, total: progress.append((done, total)))
+    state = transfer.wait(5)
+    assert tuple(state) == TRANSFER_STATE_KEYS
+    assert (state["state"], state["bytes_done"], state["bytes_total"], state["error"]) == ("done", 3000, 3000, None)
+    assert progress[-1] == (3000, 3000)
+    files = docker.files("shop-local-db-1")
+    assert list(files) == ["/opt/mariadb-dba/server.tar.gz"], "nothing is left aside"
+    placed = files["/opt/mariadb-dba/server.tar.gz"]
+    assert (placed["data"], placed["mode"], placed["owner"]) == (b"x" * 3000, 0o640, "mysql:mysql")
+
+
+def test_an_exclusive_local_file_is_created_once(docker, node, tmp_path):
+    local = tmp_path / "lock"
+    local.write_bytes(b"holder: anna")
+    assert node.put_local_file(str(local), "/var/lib/mariadb-dba/lock", exclusive=True).wait(5)["state"] == "done"
+    local.write_bytes(b"holder: ben")
+    with pytest.raises(FileExists, match="exists on `shop-local-db-1`"):
+        node.put_local_file(str(local), "/var/lib/mariadb-dba/lock", exclusive=True).wait(5)
+    assert docker.files("shop-local-db-1") == {"/var/lib/mariadb-dba/lock": {
+        "data": b"holder: anna", "mode": 0o600, "uid": 0, "gid": 0}}
+
+
+def test_a_cancelled_copy_leaves_nothing(docker, node, tmp_path, monkeypatch):
+    local = tmp_path / "big"
+    local.write_bytes(b"y" * 5000)
+    monkeypatch.setattr(engine_lib, "streamed_file_tar", _small_pieces(engine_lib.streamed_file_tar))
+    docker.archive_gate = threading.Event()
+    transfer = node.put_local_file(str(local), "/opt/big")
+    transfer.cancel()
+    docker.archive_gate.set()
+    state = transfer.wait(5)
+    assert state["state"] == "cancelled" and state["bytes_done"] < 5000
+    assert docker.files("shop-local-db-1") == {}
+
+
+def test_a_failed_copy_says_why_and_leaves_nothing(docker, node, tmp_path):
+    local = tmp_path / "x"
+    local.write_bytes(b"x")
+    transfer = node.put_local_file(str(local), "/missing/x")
+    with pytest.raises(DbaError, match="The folder /missing does not exist"):
+        transfer.wait(5)
+    assert transfer.poll()["state"] == "failed" and "/missing" in transfer.poll()["error"]
+
+
+def test_a_local_file_needs_the_container_running(docker, node, tmp_path):
+    local = tmp_path / "x"
+    local.write_bytes(b"x")
+    docker.by_name("shop-local-db-1")["State"]["Status"] = "exited"
+    with pytest.raises(DbaError, match="does not run on `shop-local-db-1`: start it"):
+        node.put_local_file(str(local), "/etc/x")
+
+
+def _small_pieces(streamed):
+    def small(name, path, mode, on_chunk, chunk_size=1024 * 1024):
+        return streamed(name, path, mode, on_chunk, chunk_size=1000)
+    return small
+
+
+def test_a_cancel_that_cannot_kill_says_so(node, monkeypatch):
+    command = node.start(["sleep", "infinity"])
+    real = node._exec
+    monkeypatch.setattr(node, "_exec", lambda container, argv, **kw: Result(1, b"", b"kill: not permitted\n", 0)
+                        if argv[:2] == ["sh", "-c"] else real(container, argv, **kw))
+    with pytest.raises(DbaError, match="cannot be cancelled: kill: not permitted"):
+        command.cancel()
+    monkeypatch.undo()
+    command.cancel()
+    assert command.wait(5)["cancelled"]

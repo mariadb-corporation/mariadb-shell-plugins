@@ -51,10 +51,13 @@ CAP_SERVICE = "service"
 CAP_LOGS = "logs"
 CAP_START = "start"                  # a command that runs on while its output streams
 CAP_PUT_LOCAL_FILE = "put_local_file"  # a local file copied with progress
+CAP_DEFINE_SERVICE = "define_service"   # a component's service made from its command
 CAPABILITIES = frozenset({CAP_RUN_OFFLINE, CAP_PUT_FILE, CAP_GET_FILE, CAP_SERVICE, CAP_LOGS, CAP_START,
-                          CAP_PUT_LOCAL_FILE})
+                          CAP_PUT_LOCAL_FILE, CAP_DEFINE_SERVICE})
 
 SERVICE_ACTIONS = ("start", "stop", "restart", "kill", "status")
+#: Where a container node's servers listen: every address of its namespace.
+CONTAINER_BIND_ADDRESS = "0.0.0.0"
 # What service(component, "status") answers: a component state of section 6.1.
 COMPONENT_STATES = ("running", "stopped", "failed", "missing", "unknown")
 
@@ -136,6 +139,8 @@ def _check_owner(owner) -> None:
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # A user or group by name, or by number (a container volume's files often have no named owner).
 _OWNER = re.compile(r"([a-z_][a-z0-9_.-]*|[0-9]+)(:([a-z_][a-z0-9_.-]*|[0-9]+))?", re.IGNORECASE)
+# A component's name: what a container's name and a service unit's name are made of.
+_COMPONENT = re.compile(r"[a-z][a-z0-9_]*")
 
 
 class NodeAccess:
@@ -147,6 +152,10 @@ class NodeAccess:
 
     #: What this implementation offers besides ``run``: some of :data:`CAPABILITIES`.
     capabilities: frozenset = frozenset()
+    #: Whether the node is a container on the user's own engine: its network
+    #: namespace is its own, so its servers listen on every address there
+    #: (a VM's on its private address), and it shares the user's machine.
+    is_container: bool = False
 
     def __init__(self, node: dict):
         self.node = node
@@ -239,6 +248,12 @@ class NodeAccess:
     def service(self, component: str, action: str) -> str:
         """Starts, stops, restarts or kills a component's service, or reads its state.
 
+        ``kill`` ends the service at once, without a clean shutdown
+        (SIGKILL: on containers the engine's kill, which its restart policy
+        leaves alone; on VMs ``systemctl kill -s KILL``, where the unit must
+        not restart on failure), and it stays down until a ``start``: a
+        simulated failure.
+
         Returns:
             For ``status`` a component state of :data:`COMPONENT_STATES`;
             otherwise what the service manager said.
@@ -251,6 +266,30 @@ class NodeAccess:
             raise DbaError(f"The state of `{component}` on `{self.node.get('name')}` was answered as "
                            f"{answer!r}, which is no component state.")
         return answer
+
+    def define_service(self, component: str, argv, *, user: Optional[str] = None) -> bool:
+        """Makes a component's service run a command, without starting it:
+        on a VM a service unit, on containers the component's container,
+        joining the node's network namespace and its volumes. A service
+        defined so already is left as it is; one defined otherwise is made
+        again - stopped first where it runs - and what was written into its
+        own file system then is gone (on containers), so the caller writes
+        its files after this.
+
+        Args:
+            component (str): The component, such as ``mariadb``.
+            argv: The command its service runs, never through a shell.
+            user (str): The user it runs as; root without one.
+
+        Returns:
+            bool: Whether the service was made or made again.
+        """
+        self._offers(CAP_DEFINE_SERVICE)
+        if not isinstance(component, str) or not _COMPONENT.fullmatch(component):
+            raise DbaError(f"A component is named in lowercase letters, digits and `_`, not {component!r}.")
+        if user is not None and not (isinstance(user, str) and _OWNER.fullmatch(user) and ":" not in user):
+            raise DbaError(f"A service's user is a user name or number, not {user!r}.")
+        return bool(self._define_service(component, _check_argv(argv), user=user))
 
     def logs(self, component: str, *, lines: int = 200) -> str:
         """The last lines of a component's log."""
@@ -322,6 +361,16 @@ class NodeAccess:
             raise DbaError("`on_progress` is a function taking the bytes done and the bytes in all.")
         return self._put_local_file(local_path, _check_path(path), mode=mode, owner=owner, component=component,
                                     exclusive=bool(exclusive), on_progress=on_progress)
+    def listen_address(self) -> Optional[str]:
+        """The address a server on the node listens on, the same for every
+        kind of set: a VM's private address, which its set's members and
+        the deployment's other nodes reach (its public address stays closed
+        to the servers); every address of a container's network namespace
+        (:data:`CONTAINER_BIND_ADDRESS`), which is the node's own, reached
+        only by the deployment's network and the ports published on
+        127.0.0.1, and where a server keeps listening when the engine gives
+        the node another address."""
+        return CONTAINER_BIND_ADDRESS if self.is_container else self.node.get("private_address")
 
     def close(self) -> None:
         """Lets go of the connection; the access is not used after it."""
@@ -346,6 +395,8 @@ class NodeAccess:
     def _logs(self, component: str, *, lines: int) -> str:
         raise NotImplementedError
 
+    def _define_service(self, component: str, argv: list, *, user) -> bool:
+        raise NotImplementedError
     def _start(self, argv: list, *, stdin, env, component, as_root, on_output) -> "RunningCommand":
         raise NotImplementedError
 

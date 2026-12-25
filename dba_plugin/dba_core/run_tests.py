@@ -22,6 +22,9 @@
 # credential helper, never in the OS secret store - the tests store and
 # delete API keys.
 #
+# --go also runs the operator port's differential test against upstream's Go
+# code (tests/unit/test_cluster_differential.py).
+#
 # --live also runs the tests against the vendors' real APIs, for each vendor
 # whose DBA_TEST_<VENDOR>_API_KEY environment variable is set.
 #
@@ -292,6 +295,11 @@ def main() -> int:
         "--proxmox", action="store_true", default=False,
         help="Also run the node access tests on a Proxmox VE container they create and delete.",
     )
+    parser.add_argument(
+        "--go", action="store_true", default=False,
+        help="Also run the operator port's differential test against upstream's Go code "
+        "(needs Go and a mariadb-operator checkout, see tests/unit/test_cluster_differential.py).",
+    )
     args = parser.parse_args()
 
     assert args.shell, "Could not find the MariaDB Shell binary. Set MARIADB_SHELL or pass --shell."
@@ -355,7 +363,8 @@ def main() -> int:
         flag
         for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy),
                             ("--containers", args.containers),
-                            ("--ssh", args.ssh), ("--proxmox", args.proxmox))
+                            ("--ssh", args.ssh), ("--proxmox", args.proxmox),
+                            ("--go", args.go))
         if given
     )
     command = (

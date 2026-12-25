@@ -150,6 +150,8 @@ class DefaultPolicy(Policy):
                 billed=True,
             )
         if request.action_class == CLASS_DESTROY:
+            if request.subject:
+                return Decision(ASK, f"An agent asks for the {request.subject}. Allow it?")
             labels = request.labels
             name = (f"`{labels['dba_topology']}/{labels['dba_target']}`"
                     if labels.get("dba_topology") and labels.get("dba_target") else "a deployment")

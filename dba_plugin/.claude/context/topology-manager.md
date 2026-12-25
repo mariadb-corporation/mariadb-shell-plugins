@@ -64,12 +64,30 @@ files, commits or PRs.
   the target's `fixed_while_deployed` settings; a series never goes back.
   `add_set`/`remove_set`/`add_link`/`remove_link` are reserved.
 - **Options and actions** (`lib/topology/options.py`): `ACTIONS` (scopes,
-  policy class, kinds, options) is the action table of
+  kinds, options, what it does) is the action table of
   `dba.change_deployment`; `COMMON_OPTIONS` adds `break_lock`.
-  `AVAILABLE_ACTIONS` is empty, so every action is refused through
-  `offered_actions` with the message a target that cannot do it will give.
   `options()` is `dba.get_topology`'s `detail: "options"`; fields have the
-  `dba.get_vendor_object_settings_info` shape (key, position, defaults).
+  `dba.get_vendor_object_settings_info` shape (key, position, defaults);
+  each action has `class`, `available` (offered for a set of some kind
+  somewhere) and `available_scopes`.
+- **What each action and detail needs** (`lib/topology/needs.py`): one
+  table `NEEDS`, keyed `(ACTION|DETAIL|TOOL, name)` (the tool row is
+  `delete_deployment`), rows `Need(target, engine, policy, scopes, file,
+  confirm, deployed)`: `target` = `PROVISION` (not a managed service) plus
+  provisioner capabilities (`node_access`, ...), `engine` = None,
+  `ENGINE_KIND` (a module for the set's kind), `ENGINE_ACTION` (the action
+  is in the kind module's `ACTIONS`: `switchover`, `failover`, run by
+  `deployments._engine_action` -> `engine.act`) or a hook name, `policy` the
+  class, `scopes` those this version carries out (none = not built),
+  `confirm` = `CONFIRM_NODE`. `needs.refusal(name, what, vendor=, kind=,
+  capabilities=, scope=)` judges only what is given, in this order:
+  vendor (managed -> "not supported by this target"), not built, missing
+  capability (`COMING` = node_access -> "not available yet", else not
+  supported), scope, engine for the kind (not yet). `options.offered_actions
+  (kind, vendor, capabilities, file)`, the status's per-set `actions`
+  (`status.build(capabilities=)`), `deployments._refuse` (both tools and the
+  delete) read it; messages: "`<action>` is not offered for `<name>`: it is
+  not available in this version yet: ... Offered: ...".
 - **Policy** (`lib/policy.py`): action classes read/operate/change/
   provision/destroy live here. `check_call(policy, caller, tool, class,
   action, labels=, billed=, subject=, ask=)` (a person and `DefaultPolicy`
@@ -111,9 +129,10 @@ files, commits or PRs.
     "components come with the engine" entry), `resources`, `status`
     (`_status` gathers the document's parts, the lock's operation and
     `provider.nodes()` for the status builder, and sets each set's summary to
-    `ENGINE_SET_SUMMARY`), `history`. Reads use `operations.shared_vendor`.
-    Logs, the list at a vendor and every other target stay `NotOffered`.
-  - `deploy` (the only action offered: `options.PROVISIONER_ACTIONS`): plan,
+    `ENGINE_SET_SUMMARY`), `history`, `logs` (where node access exists:
+    `{component, lines}`, at most 10000). Reads use
+    `operations.shared_vendor`. The list at a vendor stays `NotOffered`.
+  - `deploy`: plan,
     refuse `blocked`, policy again with `billed`, `_remember` the record,
     then `_run_locked` -> a task that plans again under the lock (refuses if
     the changes differ), applies, writes `design_revision` to the record and
@@ -134,6 +153,39 @@ files, commits or PRs.
     `cancelled`, `lock_taken_over` when it broke one), a renewal thread
     (`_renewing`, once a minute), lock released in `finally`; the task kind
     is `<action>_deployment`, claimed on `("deployments", id)`.
+- **Node commands** (`lib/cluster/commands.py`, `deployments._node_action`,
+  contract 7.1): `start`, `stop`, `restart`, `kill` of a node or one
+  component (`node` / `component` arguments), each a task
+  `<action>_deployment` under the lock with history (`scope`: set, node,
+  component) and stages; the result is the status after it plus `summary`.
+  They act on the components' services (`NodeAccess.service`), never on the
+  VM or node container: server first up, last down, `wait_ready` after a
+  server's start/restart; a service already where the command leaves it is
+  `skipped`; `kill` = SIGKILL (containers: engine kill, which the restart
+  policy leaves alone). Before anyone is asked (shared vendor): the node
+  (by name), its set's kind as labelled, capabilities, the writer check,
+  the lock; then the policy (labels `dba_set`/`dba_group` of the node), then
+  the task's own vendor; the writer check runs again under the lock.
+  Writer check (`default_check`, a kind may replace it with
+  `check_node_command(action, set_name, node, nodes)`): stop/restart of the
+  writer of a set with other members is refused ("switch over first"); a
+  one-member set may stop its writer; `may_be_writer` fails closed (read_only
+  unreadable while the server runs = writer). Galera needs its own check
+  (every member has read_only off). `rebuild`: class `destroy` (wipes data;
+  analysis 17.2), `confirm` = the node, an agent's is asked; runs the kind's
+  `rebuild_member(stages, set_name, spec, node, nodes, donor)` (async:
+  seed from a replica, else the writer, never the writer; Galera: wipe,
+  initialize, start once with `wsrep_sst_donor`); refused "not available
+  yet" for a kind without one. Removing members
+  by name: `deploy` with `remove_nodes`; where the engine runs the kind the
+  plan has a `leave` per member and blocks the last members, the writer
+  (`may_be_writer`) and a kind without `remove_member(stages, set_name,
+  spec, node, nodes)` (async and Galera have one); the task runs the hooks before
+  `provider.apply`. Kinds the engine does not run are removed as before.
+  Hooks are optional module attributes looked up by `commands.hook`, so
+  `engine.py` is unchanged. Tests: `tests/unit/test_node_commands.py`;
+  live `run_tests.py --containers -k test_node_commands_on_a_single_node`
+  (publishes nothing).
 - **Status builder** (`lib/topology/status.py`, contract 6.1): pure, no
   vendor or node; the provisioner's caller and the engine both hand it what
   they read. `build(..., nodes, group_counts, sets, readings)`: readings are
@@ -154,7 +206,9 @@ files, commits or PRs.
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
   `options.offered_actions(kind, vendor)`, the same `change_deployment`
   refuses with, and none for a set whose kind is not one of `cat.KINDS`
-  (its state is `unknown`). `not_deployed` shares the answer skeleton `_answer`.
+  (its state is `unknown`); it reads `needs` with the provisioner's
+  capabilities, and without the file leaves out what needs it (deploy).
+  `not_deployed` shares the answer skeleton `_answer`.
 - **Lock** (`Store.get/take/update/release_lock`, contract 10.2): one
   protocol in `lib/lock_file.py` (`LockFile` over `Files`: create, read,
   link, rename, overwrite, remove; `LocalFiles` here, `SftpFiles` on a
@@ -241,9 +295,16 @@ files, commits or PRs.
   symlink, one rename), `install_os_packages` (socat, iproute2, rsync,
   openssl; dpkg-query first, apt via `start` with the task's cancel),
   `ensure_service_user` (`mysql`), `install_unit` (`mariadbd_unit()`:
-  `current/bin/mariadbd --defaults-file=/etc/mariadb-dba/my.cnf`, User
-  mysql, RuntimeDirectory `mariadb-dba`, 900 s start/stop, SendSIGKILL=no,
-  Restart=on-abnormal; written only when changed, then daemon-reload);
+  `current/bin/mariadbd --defaults-file=/etc/my.cnf`, User mysql,
+  RuntimeDirectory `mysqld`, 900 s start/stop, SendSIGKILL=no, `Restart=no`
+  (decided 2026-12-24, to review: the engine, not systemd, repairs members
+  - no automatic failover, a deploy starts what is down - and a node
+  command `kill` stays killed); written only when changed, then
+  daemon-reload); `select_server` also points the engine's `/opt/mariadb`
+  at `current`, so the VM layout is the engine's (`/etc/my.cnf`,
+  `/run/mysqld`, `/opt/mariadb/bin/mariadbd` for `--wsrep-recover` through
+  `SshAccess.run_offline`, a plain command once the unit is stopped;
+  checked live by `--ssh`);
   `install_server` runs them all. The config and the data folder are the
   engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
   systemd notification). `/var/lib/mariadb-dba` is `dba`'s (0700); the TLS
@@ -372,6 +433,35 @@ files, commits or PRs.
     module with markers needs its `PORTMAP.json` entry.
     `tools/operator_port/check.py [--checkout] [--from] [--to] [--diff]
     [--no-fetch]` (repo root) reports what changed upstream since the pin.
+  - Differential test (2026-12-24): `tests/unit/test_cluster_differential.py`
+    runs 34 ported functions and their Go originals
+    (`tools/operator_port/differential`: `main.go` reads JSON vectors on
+    stdin; `overlay/*.go.txt` reach unexported functions via `go build
+    -overlay`; `build.py` points a copy of `go.mod` at the checkout, which
+    stays untouched) on 3000 inputs each (galera config file 2000; edges
+    plus random, seed 20261224). Run: `cd dba_plugin/dba_core &&
+    MARIADB_OPERATOR_DIR=<checkout at the pin> mariadb-shell --py -f
+    run_tests.py --go -k differential` (Go on PATH, `GO`, or
+    `/usr/local/go/bin/go`; default checkout `../mariadb-operator`; skipped
+    without either, fails on a checkout at another commit). Run it after
+    every upstream sync (README there, check.py's notes).
+  - Its `DEVIATIONS` table (each difference accepted only for the inputs a
+    row names): lone GTID of another domain not taken (parse_for_domain,
+    relay log, promotion); canonical UUIDs only; IPv4-mapped IPv6 in
+    brackets and `::` (upstream bug: To4() writes it unbracketed); empty
+    provider option parts skipped (upstream fails on a trailing `;`);
+    update_config checks the address first (upstream writes it unchecked);
+    Galera file: typed inputs, values breaking the file, engine provider
+    options, no mysqldump refused, client cert/key default to the node's
+    (upstream writes empty tcert/tkey); node names `-<digits>`, server id
+    1..2^32-1 and start >= 0; replication options' ranges and log base
+    name; Gtid.diff past 2^63-1 (upstream bug: int overflow). Not compared:
+    `BootstrapSource.__str__` (own format), `server_ids` (no upstream).
+  - Port bugs it found, fixed "as the operator does" (`lib/cluster/go_text.py`
+    has Go's TrimSpace, Fields, ScanLines, Atoi): Python's
+    strip/split/splitlines took \x1c-\x1f, \v, \f, \x85, \u2028 as space or
+    line breaks; a lone GTID was trimmed; seqno and node index had no
+    64-bit bound; an IPv6 zone (`fe80::1%eth0`) passed as an address.
 - **Container backend** (phase 3 start, no engine yet; analysis 6,
   `lib/container/`, `lib/access/container.py`, `../vendor_container/`):
   - `engine.EngineClient`: Docker Engine API over httpx2 on Unix sockets and
@@ -398,7 +488,19 @@ files, commits or PRs.
     `ln` (exclusive) or `mv -T`, a stopped container gets the archive in
     place (owner by number); run_offline = one-off container with
     VolumesFrom, no network, refused only while the component's own
-    container runs.
+    container runs; get_file raises `FileMissing`. start =
+    `EngineClient.start_exec` (stdin attached, the connection held as an
+    `ExecSession`) of `setsid -w sh -c 'echo "dba-pid:$$" >&2; exec "$@"'`:
+    the marker line is taken out of stderr, cancel kills the group with
+    the shell's `kill -9 "-<pid>"` (images without procps have no kill
+    program; dash's kill takes no `--`); output moves while a thread
+    waits, polls or reads, no thread of its own. Over TLS `close_stdin`
+    is refused: input given at start goes through a file
+    (`_reading_file`). put_local_file = a thread streaming a tar
+    (`streamed_file_tar`, Content-Length known) to `.dba-put-<hex>` in
+    the target folder, then the same placement as put_file (`_placed`);
+    a running container only. Live-checked on colima
+    (`test_commands_stream_and_files_copy_into_a_container`).
   - Containers are a vendor (`vendor_container`, `api_key_required =
     False`, types containers/volumes/networking in feature set
     `Containers`) plus `ContainerProvider(NodeProvider)` named by the
@@ -480,10 +582,155 @@ files, commits or PRs.
     `mariadb-backup`): a three-node cluster ran on them, so analysis 6.5's
     "published packages were built before the PR" is out of date.
 
+- **The engine** (phase 3, `lib/cluster/engine.py`, `server.py`,
+  `async_set.py`): task stages each safe to repeat (`engine.Stages`: a
+  step answers whether it changed anything, else the stage is `skipped`;
+  the records go into the history's `stages`), written only against
+  `Node` + `NodeAccess` (`engine.Nodes` opens each node's access once).
+  `deployments.py` drives it where the provider offers `node_access`
+  (`provider.CAP_NODE_ACCESS`: containers; VMs with `SshAccess`):
+  `_plan` adds `engine.plan`'s member/component changes (`install`,
+  `configure`) and `not_applied` (sets of a kind without a module, TLS
+  until 10.3 is built), `deploy`
+  runs `engine.deploy` after `provider.apply` and remembers the server ids
+  (`record.server_ids`, by set and node, written before any server gets
+  one) and the set kinds (`record.sets`, for the status by id), `_status`
+  hands `engine.read`'s readings to `status.build`. A kind's module
+  (`engine.handler(kind)`) has `plan`, `deploy`, `read`; Galera adds its
+  own. On a node: `/opt/mariadb` (package), `/var/lib/mysql`, one
+  `/etc/my.cnf` read by `mariadbd` and the client (socket
+  `/run/mysqld/mysqld.sock`), `mariadbd` as `mysql` through
+  `NodeAccess.define_service` (containers: `<node>-mariadb` from the node
+  image, `NetworkMode container:<node id>`, `VolumesFrom` the node, not
+  started; made again when the node container was replaced);
+  `mariadb-install-db --auth-root-authentication-method=socket` through
+  `run_offline`, whose one-off container gets the component's `/etc/my.cnf`
+  (`layout.CONFIG_FILES`). A set of one member is `ok` while online.
+  Tests: `FakeNodes`/`fake_node` (`access/fake.py`), `tests/fake_server.py`
+  (`FakeServer` answering node_sql's SQL; `serve(docker)` puts one behind
+  each fake container node), `test_cluster_engine.py`; live:
+  `run_tests.py --containers -k test_the_engine_deploys_a_single_node`
+  (publishes 3310, or the next free port where a server of the user's
+  holds it).
+
+- **Async sets on the engine** (phase 3, `async_set.py` with the group B
+  ports `async_topology.py`, `async_switchover.py`, `async_provision.py`;
+  markers and `not_ported` reasons in `operator/PORTMAP.json`):
+  - Every member: `replication_config` plus `log_slave_updates=ON` (every
+    binary log holds the set's history, so replicas are pointed at a new
+    primary at their own position, `MASTER_DEMOTE_TO_SLAVE` where their
+    binary log is not empty), GTID strict mode; with more than one member
+    semi-sync `AFTER_SYNC` and `semi_sync_boot_as_replica` (every member
+    boots read-only, primary side off). Going from one member to several
+    or back changes the configuration, so the servers restart.
+  - Bind (shared with Galera): `NodeAccess.listen_address()`: a VM's
+    private address; `0.0.0.0` where `is_container`.
+  - Server ids: `replication_config.server_ids`, kept from the option
+    files, remembered in `record.server_ids` for nodes that do not answer.
+  - Writer (`writer_of`): the member with `read_only` off; else the one
+    the replicas replicate from once it answers (a restarted primary); else
+    for a new set the one holding transactions, or the first. None (a
+    `not_applied` "no writer: failover") where the primary is gone. Two
+    writers, or several holding transactions with no replication, are
+    refused with what to do.
+  - Replication account `dba_replication@'%'` (mysql_native_password),
+    its password kept on each member in `/var/lib/mysql/.dba-replication`
+    (0600, root), never in a record; checked by hash against the writer's
+    account (`node_sql.account_has_password`); a new one re-points the
+    replicas.
+  - Joining (`_join`, from `replica_problem`): a member holding
+    transactions is demoted onto the writer; a fresh one replicates from an
+    empty start where the writer's binary logs reach back
+    (`node_sql.binary_logs_complete`), else it is seeded; `broken` (1236,
+    SQL errors) is a `not_applied` asking for `rebuild`. A member that
+    fails does not stop the others: the writer is armed again, then deploy
+    fails naming the member.
+  - Seed (`async_provision.seed`): server stopped (also a restarting one),
+    data directory emptied (marker first), the member listens with `socat`
+    on 4444 piping into `mbstream -x`, the donor runs `mariadb-backup
+    --backup --stream=mbstream` into `socat` (both under `timeout`, socat
+    `-T 600`), `--prepare --use-memory=64M`, `chown`, marker, start, and the
+    seeded binary log started at the backup's GTID (`RESET MASTER`,
+    `gtid_binlog_state`), so that made the primary it serves the others and
+    its binary logs do not count as reaching back. A primary counts its
+    binary log as applied (`configure_primary`: `gtid_slave_pos` set to
+    `gtid_binlog_pos`); else `gtid_current_pos`, which mariadb-backup
+    records, misses each domain whose last transaction another server
+    wrote, and a seed from it would start from nothing (found live).
+  - Data directory marker `/var/lib/mysql/.dba-initialized`: without it a
+    directory with a running server is adopted, an empty one initialized,
+    one with only install-db or unfinished-seed leftovers wiped and done
+    again, anything else refused.
+  - Actions (`async_set.ACTIONS`, run by `engine.act`, offered through
+    `needs.NEEDS` rows with `ENGINE_ACTION` where the provisioner offers
+    `node_access`): `switchover` (undone on failure before the new primary
+    takes the writes), `failover` (no automatic failover; refused while a
+    writer answers or the old primary answers again, unless confirmed;
+    relay logs applied first; run again it finishes a half-done promotion).
+    `rebuild` is the node command (`rebuild_member`: never the writer;
+    donor an online replica, else the writer; `confirm` = the node).
+  - Scaling: new members `join`; removed ones `leave` through
+    `commands.plan_removal` / `remove_members` (`remove_member`: a replica
+    stops replicating and forgets its primary), never the writer
+    (`commands.may_be_writer`); `engine.plan(removed=)` only plans the sets
+    without the removed nodes. `check_node_command` uses the default.
+  - Tests: `tests/unit/test_container_async.py` (deploy 3, failover and
+    rejoin, switchover and its undo, rebuild, seeded primary, scale,
+    hooks), `test_cluster_async.py`; `FakeServer` models replication,
+    accounts, binary log state and seeds. Live: `run_tests.py --containers
+    -k test_the_engine_runs_an_async_set` (publishes from 3340).
+- **The Galera engine** (phase 4, `lib/cluster/galera_set.py`, kind
+  `galera` in `engine._kinds()` and `AVAILABLE_KINDS`; branch
+  `dba/engine-galera`): every member's option file from `galera_config`
+  (package provider, members' private addresses as `gcomm://`, cluster
+  name `<set>-<deployment id>`, `wsrep_sst_method=mariabackup` reading the
+  donor as `mysql` over the socket - no `wsrep_sst_auth`; 11.8's donor makes
+  its own temporary SST user), `read_only=ON` at boot and one writer kept by
+  deploy (the first member with `read_only` off, else the first member;
+  kept across a rolling restart), on containers `bind_address=0.0.0.0` and
+  `gcache.size=32M` (`NodeAccess.is_container`), on VMs the private
+  address. Deploy, each stage safe to repeat, no monitor (user decision):
+  define, write configs (a running member whose file changes is marked
+  `/etc/my.cnf.restart` first), initialize; then `_form_primary`: nothing
+  to do if a member is primary; refuse if a member's state is unknown or a
+  running server does not answer; stop failed members (restart policy);
+  survivors outside a primary component -> `pc.bootstrap` on the one with
+  the highest `wsrep_last_committed` only if all survivors share the
+  cluster uuid and no stopped member (grastate, else `--wsrep-recover`) is
+  further on or of another uuid, else stop them and recover; nobody runs ->
+  a new cluster on the first member only if no member has history
+  (grastate/galera.cache, or `--wsrep-recover` on data this deploy did not
+  initialize), else `RecoveryStatus.bootstrap_source` (grastate, else
+  `--wsrep-recover` on all; tie -> the later node, as upstream), refusing
+  different cluster uuids; every member read again right before the
+  bootstrap or `pc.bootstrap`. The bootstrap writes `safe_to_bootstrap`
+  and the position, starts with `wsrep_new_cluster` and puts the plain
+  option file back as soon as the server answers (fails if it cannot).
+  Then every other member started one at a time until SYNCED (crashed ones
+  get the recovered seqno into grastate.dat first, so they join by IST);
+  one outside the component restarted; rolling restart of marked members,
+  readers first. 11.8 loads Galera as the `wsrep_provider` plugin and
+  refuses `wsrep_provider_options` changes: `pc.bootstrap` is
+  `SET GLOBAL wsrep_provider_pc_bootstrap=ON` (fallback to the options on
+  servers without the plugin). The node image has `procps` (the joiner's
+  SST script checks its parent with `ps`). Node-command hooks for
+  `dba/node-commands`: `check_node_command` (stop/restart refused without
+  a majority of designed votes or the last online member), `remove_member`
+  (clean stop, >= 3 votes left), `rebuild_member` (stop, empty the data dir,
+  initialize, start once with `wsrep_sst_donor`). The data directory
+  marker (`server.INIT_MARKER`, from the async stream) is written again by
+  `wait_synced` where a full state transfer emptied the directory, so a
+  later deploy does not take the member's data for foreign. Tests:
+  `test_cluster_galera_set.py` (a simulated cluster behind `FakeAccess`),
+  `FakeServer` with wsrep status and a refusing `on_set`; live:
+  `run_tests.py --containers -k test_the_engine_deploys_and_repairs_a_galera_set`
+  (deploy, kill one -> degraded -> rejoin, stop all -> recover with rows
+  kept, kill two -> no_quorum -> re-form, delete; about 2 minutes).
+
 ## Files that matter
 
 - `lib/topology/document.py`, `catalogue.py`, `validation.py`, `edits.py`,
-  `options.py`, `status.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
+  `options.py`, `needs.py`, `status.py`; `lib/cluster/commands.py`; `lib/policy.py`, `lib/store.py`, `lib/deployments.py`;
   `lib/server_packages.py`;
   `lib/general.py` (`quoted`, `is_int`, `as_dict`, `NotOffered`);
   `lib/provider.py`; `lib/access/base.py`, `fake.py`, `ssh.py`,
@@ -519,7 +766,8 @@ files, commits or PRs.
   functions; stub index and download, no network). The real download is
   `mcp_plugin`'s e2e `test_a_sandbox_really_runs_a_downloaded_server`
   (`run_tests.py --e2e`). `tests/unit/test_cluster_*.py`: the upstream Go
-  tests as tables, plus `test_cluster_port_map.py`.
+  tests as tables, plus `test_cluster_port_map.py` and
+  `test_cluster_differential.py` (`--go`, marker `go`).
 - `../docs/topology-manager-analysis.md`, `../docs/topology-manager-contract.md`.
 
 ## Integration branch and live tests
@@ -531,7 +779,26 @@ files, commits or PRs.
   each kept for its own PR). New streams (the engine on containers, Galera,
   node commands, `SshAccess`) branch from it. Its own commits: the
   `node_sql.py` entry in `operator/PORTMAP.json` (markers one function per
-  line, standing alone), contract 10.1 recorded as verified.
+  line, standing alone), contract 10.1 recorded as verified;
+  `dba/ssh-access` merged on 2026-12-24 (decisions a-d: servers unpacked
+  to `<version>-<sha12>`, the CA key under `/etc/mariadb-dba/ca/`,
+  `activating`/`deactivating` stay `unknown`, host keys stored in the
+  record by the engine), then `ContainerAccess` streaming (`start`,
+  `put_local_file`). On 2026-12-24 the engine branches, merged `--no-ff`:
+  `dba/engine-async` (4deced35), `dba/engine-galera` (ec13dc94),
+  `dba/node-commands` (7e8f518d). Resolutions (to review): the needs table
+  wins - async's `options.KIND_ACTIONS`/`AVAILABLE_ACTIONS`, the
+  catalogue's `"engine"` flag and `cat.engine_runs`, `engine.writers`,
+  `async_set.writers`, the `leave` changes of `engine.plan` and the writer
+  blocking in `_plan` are gone; `switchover`/`failover` are `NEEDS` rows
+  with `ENGINE_ACTION` (scope set) routed to `_engine_action` (refusals,
+  lock, policy, history scope); async's `rebuild` action became the node
+  command through `rebuild_member` (now needs `confirm` = the node);
+  `engine.act` lost its `node` argument. One `CONTAINER_BIND_ADDRESS`
+  (`access.base`), used by Galera; Galera's `check_node_command` has the
+  real signature `(action, set_name, node, nodes)`. `FakeServer.users` is
+  one dict `(user, host) -> hash` for both kinds. Then the VM unit got
+  `Restart=no` and the engine's layout (see VM install step).
 - Live test vendor for engine work: the user's Proxmox VE cluster first
   (free; tokens under vendor `proxmox`, projects `default` (limited, pool
   `dba`, fixed address range), `status` (read-only), `admin` (setup only);
@@ -547,14 +814,16 @@ files, commits or PRs.
    (decided 2026-12-24), so later sessions are strict; the engine chooses
    between the store's lock and `NodeLock` in `_run_locked` (the node lock
    for VM and Proxmox targets, the store's on containers, contract 10.2).
-1. (b) The engine on containers (phase 3): single node, then async
-   replication, on `ContainerAccess` and the cluster modules; the
-   component containers it creates join the node container's namespace.
-   Open: a node container replaced for new ports loses the namespace its
-   components joined; the TLS stdin path and Windows named pipes; the
-   preflight memory figures. A helper mapping node names to `FakeAccess`
-   comes with the first engine test.
-1. (c) `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
+1. The engine on containers (phases 3 and 4): single node, async
+   replication (`dba/engine-async`), Galera (`dba/engine-galera`) and the
+   node commands (`dba/node-commands`) are built. Open: concurrent
+   deployments racing for the same host ports between plan and start; a
+   node container replaced for new ports loses the namespace its components
+   joined; the seed's listener is unauthenticated on the private network
+   (TLS with section 10.3); a legacy data directory without the marker and
+   with user tables in `ibdata1` would be wiped as an unfinished init; the
+   TLS stdin path and Windows named pipes; the preflight memory figures.
+2. `--proxmox` ran green on 2026-12-24 (one LXC on pve3, bootstrap of
    `dba`, node lock raced by two processes, install step with the 11.8
    package and its unit; deleted after). This Mac reaches the cluster only
    through a VPN (`utun9`) that routes the Proxmox hosts but not new guest
@@ -562,59 +831,80 @@ files, commits or PRs.
    as jump host, `~/.ssh/id_rsa`). The engine will need the same: a target
    setting for a jump host (`private_nodes` is still reserved). Never touch
    CTs 9101-9103 or templates 210/1212.
-2. The live checks of the provider above (UpCloud, Hetzner). When the engine lands,
-   one table of what each action and detail needs (provisioner or engine)
-   in place of `AVAILABLE_ACTIONS`, `PROVISIONER_ACTIONS` and
-   `_require_provisioned`.
-3. With the engine: run `vm_install.install_server` with the package
-   `fetch_package` keeps (the node's architecture from `uname -m` or its
-   size), write the config and data folder, and move the REST Daemon's
-   download next to it in phase 6. `ContainerAccess` (container-backend
-   branch) needs `_start` and `_put_local_file` at the merge.
+3. The live checks of the provider above (UpCloud, Hetzner).
+3. (b) Node commands next: `start`/`stop`/`restart` of a set and the
+   deployment (rolling, with switchover), which flip their `scopes` in
+   `needs.NEEDS`. Open: a host policy that asks on `change` asks twice per
+   deploy (change first, then the plan's class).
+4. The engine on VMs (the next stream; Proxmox LXC as the live target).
+   Done: `SshAccess`, the install step, `Restart=no`, the engine's layout on
+   VMs. Missing, in order: (a) `NodeProvider.capabilities()` adds
+   `node_access` once the rest is there (it flips every engine row of
+   `NEEDS` for VM vendors; the VM tests in `test_deployments.py` and
+   `test_node_commands.py` expect "not available yet" today); (b)
+   `SshAccess` offers `CAP_DEFINE_SERVICE` (`vm_install.install_unit`; the
+   engine's `server.define`) and the deploy runs `vm_install.install_server`
+   per node first, with the package `fetch_package` keeps (architecture
+   from `uname -m`); (c) a target setting for a jump host (Proxmox through
+   pve1) and `NodeProvider.access(jump=)` from it; (d) host keys kept in
+   the record (item 0); (e) `NodeLock` in `_run_locked` for VM targets.
+   Move the REST Daemon's download next to it in phase 6.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs
    `Type=exec`, not `notify`; the unit must run `--wsrep-recover` before a
    start, or a node restarted after a crash takes a full state transfer
-   instead of an incremental one; Debian's container template has no `sudo`
-   (the SSH bootstrap installs it).
-4. With the engine: `node_sql.read_member` / `set_reading` fill
+   instead of an incremental one (the engine's deploy runs it itself on a
+   crashed member before it joins); Debian's container template has no
+   `sudo` (the SSH bootstrap installs it).
+5. Done for async sets: `node_sql.read_member` / `set_reading` fill
    `status.build`'s `readings`, the failover candidate count comes from
-   `cluster/async_failover.py` (using `ReplicaStatus.gtid_io_pos`,
-   `gtid_current_pos` and `gtid_positions()["domain_id"]`), and
-   `ENGINE_SET_SUMMARY` goes. Server ids (decided 2026-12-23: the
+   `cluster/async_failover.py`. Server ids (decided 2026-12-23: the
    engine numbers a set's members; MariaDB has no UUID server id, only the
    read-only `server_uid` hash): `replication_config.server_ids(members,
    existing)` keeps every id a member holds and gives new members the
    lowest free one; the engine passes the ids read from the nodes plus
    those remembered for nodes that did not answer, so it must remember
    them (record or labels).
-5. Engine defaults decided 2026-12-23: a node binds to its private address
-   (on containers, the deployment network), not upstream's
-   `bind_address=*`; async sets default to semi-sync with `AFTER_SYNC` and
+6. Engine defaults decided 2026-12-23: a node binds to its private address
+   (refined: on containers `0.0.0.0` of the node's own namespace), not
+   upstream's `bind_address=*`; async sets default to semi-sync with `AFTER_SYNC` and
    `semi_sync_boot_as_replica=True` (the port keeps upstream's False as the
    function default, so the engine passes True); no automatic failover,
    switchover and failover are actions only. To be discussed with the user:
    the licence questions (the operator's MIT notice in the shell's
    third-party notices).
-6. To verify in phase 4: a `mariabackup` state transfer as root without
-   `wsrep_sst_auth`; `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
+7. Verified in phase 4 (live, 11.8 containers): a `mariabackup` state
+   transfer without `wsrep_sst_auth` (the donor makes its own temporary
+   user). Still to verify: `wsrep_slave_threads` still the name on 11.8/12.3/13.x;
    node certificates with both serverAuth and clientAuth (one certificate
    serves both sides of the state transfer); `SST_PRIVILEGES` in a full
    state transfer under that account (only checked with `mariadb-backup
    --galera-info`); the SST account is `'user'@'localhost'` and
    `wsrep_sst_auth` reads back as `********`.
-7. Open points: contract section 12. The three decisions of section 10
+8. Open points: contract section 12. The three decisions of section 10
    (engine SQL through the node's client with `--xml`, the node lock, TLS
    with a deployment-internal authority whose key stays on the nodes) were
    agreed on 2026-12-23; build against them.
-8. Planned: an optional performance run (sysbench OLTP) offered after a
+9. Planned: an optional performance run (sysbench OLTP) offered after a
    successful deployment, results kept in the operation history
    (analysis section 11, phase 5).
-9. Proxmox VE private layout (analysis 7.1), with the management node
+10. Proxmox VE private layout (analysis 7.1), with the management node
    (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
    Workbench LXC template, the management node as NAT gateway and jump
    host; first a live check that an unprivileged container can forward and
    masquerade (risk 36). Open for review: an opt-in letting that node hold
    the limited token (risk 38).
-10. Run engine work live on the Proxmox VE cluster first (see the index's
+11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
+11. Galera, open (decided provisionally on 2026-12-24, for review):
+   right after members are killed the survivor may stay primary for
+   `evs.inactive_timeout` (15 s): a deploy then tries joins that fail, and
+   the next deploy repairs; one unreachable node blocks every repair (the
+   survey raises); redefining a member's service (new image) force-removes
+   every running member at once - should move into the rolling restart;
+   async sets still bind the private address on containers too (Galera
+   binds 0.0.0.0); the `recover` action with a forced `from`; garbd; TLS;
+   VMs (`run_offline` is containers-only, so recovery there needs
+   `SshAccess`'s equivalent); `rebuild_member` not yet run live; the
+   other members' cluster address keeps a removed member until the next
+   deploy's rolling restart.

@@ -1,6 +1,64 @@
 {
   "about": "Which file of dba_core (key) is translated from which upstream Go files and functions; every function listed carries the marker `# operator: <Go file> <function>` above its translation. `not_ported` names what of a mapped file is left out, and why. `watch` are the upstream folders tools/operator_port/check.py reports new and removed files of.",
   "not_ported": {
+    "cmd/init/galera.go": {
+      "functions": [
+        "configureGalera",
+        "updateGaleraConfig",
+        "cleanupGaleraStateForVolumeSnapshot",
+        "getPreviousPodName",
+        "waitForPodReady"
+      ],
+      "why": "The configuration is written by deploy's own stage; there are no volume snapshots; members start one at a time within one deploy, so there is no previous pod to wait for."
+    },
+    "pkg/agent/handler/galera/galera.go": {
+      "functions": [
+        "GaleraHandler.GetState",
+        "GaleraHandler.IsBootstrapEnabled",
+        "GaleraHandler.DisableBootstrap",
+        "GaleraHandler.decodeAndValidateBootstrap",
+        "NewGaleraHandler",
+        "GaleraHandler.SetupRoutes"
+      ],
+      "why": "No agent: the engine reads grastate.dat and writes the option file through node access, and the bootstrap is off again as soon as the member is synced."
+    },
+    "pkg/controller/galera/controller.go": {
+      "functions": [
+        "GaleraReconciler.Reconcile",
+        "GaleraReconciler.reconcileMultiCluster",
+        "shouldReconcileSwitchover",
+        "shouldReconcileMultiCluster",
+        "GaleraReconciler.patchStatus",
+        "NewGaleraReconciler"
+      ],
+      "why": "The reconcile loop is deploy itself (no monitor, user decision); switchover and multi-cluster replication come with their actions."
+    },
+    "pkg/controller/galera/init.go": {
+      "functions": [
+        "GaleraReconciler.ReconcileInit",
+        "GaleraReconciler.createJob",
+        "GaleraReconciler.reconcileConfigMap",
+        "GaleraReconciler.reconcilePVC",
+        "GaleraReconciler.initCleanup"
+      ],
+      "why": "The data directory is initialized by server.initialize (mariadb-install-db through run_offline), not by an init job and its entrypoint."
+    },
+    "pkg/controller/galera/recovery.go": {
+      "functions": [
+        "GaleraReconciler.getPods",
+        "GaleraReconciler.disableBootstrapInPod",
+        "GaleraReconciler.patchStatefulSetReplicas",
+        "GaleraReconciler.ensurePodHealthy",
+        "GaleraReconciler.ensureJob",
+        "GaleraReconciler.pollUntilPodHealthy",
+        "GaleraReconciler.pollUntilPodDeleted",
+        "GaleraReconciler.pollUntilPodSynced",
+        "GaleraReconciler.getJobLogs",
+        "GaleraReconciler.resetRecovery",
+        "GaleraReconciler.patchRecoveryStatus"
+      ],
+      "why": "Kubernetes plumbing: pods, jobs, StatefulSet scaling and the status patch. The engine stops and starts the members through node access, runs --wsrep-recover with run_offline and keeps no recovery status between deploys: a deploy reads the members again. The bootstrap timeout is the wait for the synced state."
+    },
     "pkg/controller/galera/recovery_status.go": {
       "functions": [
         "getPodNames"
@@ -63,6 +121,80 @@
     },
     "pkg/sql/sql.go": {
       "why": "The connection code (DSN, TLS, connect), creating and dropping databases, the MaxScale configuration and FLUSH TABLES WITH READ LOCK (released when the one-shot client exits) are not the engine's SQL on a node; IsReplicationPrimaryReplica serves replication between clusters, which version 1 of the topology file does not have."
+    },
+    "pkg/controller/replication/switchover.go": {
+      "functions": [
+        "isSwitchoverStale",
+        "shouldReconcileSwitchover",
+        "ReplicationReconciler.lockPrimaryWithReadLock",
+        "ReplicationReconciler.waitSync",
+        "ReplicationReconciler.configureReplicaOpts",
+        "ReplicationReconciler.currentPrimaryReady"
+      ],
+      "why": "A switchover is an action a person or agent starts, not a reconcile of a requested primary, so there is no stale or pending request to detect; the engine reads the writer from the nodes. Each of the engine's SQL calls is its own client session, which would drop FLUSH TABLES WITH READ LOCK at once: read_only stops the writes. Every member logs what it applies (log_slave_updates), so replicas are pointed at the new primary at their own position, not at the tip of its binary log (configureReplicaOpts). waitSync's two branches are the switchover and failover functions."
+    },
+    "pkg/controller/replication/topology.go": {
+      "functions": [
+        "WithGtidSlavePos",
+        "WithResetGtidSlavePos",
+        "WithChangeMasterOpts",
+        "NewTopologyManager",
+        "TopologyManager.TopologyForMariaDB",
+        "newSingleClusterTopology",
+        "newMultiClusterTopology",
+        "multiClusterTopology.ConfigurePrimary",
+        "multiClusterTopology.ConfigureReplica",
+        "multiClusterTopology.configurePrimaryReplica",
+        "multiClusterTopology.configurePrimaryReplicaConnection",
+        "multiClusterTopology.configureSecondaryReplica"
+      ],
+      "why": "The option builders are keyword arguments; multi-cluster replication between clusters is not in version 1 of the topology file."
+    },
+    "pkg/controller/replication/semi_sync.go": {
+      "functions": [
+        "ReplicationReconciler.reconcileSemiSyncWhenReplicasAvailable",
+        "ReplicationReconciler.ReconcileSemiSyncWhenReplicasAvailable"
+      ],
+      "why": "The engine arms semi-sync at the end of each deploy and action, once the replicas point at the primary, not on a reconcile loop."
+    },
+    "pkg/controller/replication/controller.go": {
+      "functions": [
+        "WithRefResolver",
+        "WithSecretReconciler",
+        "WithServiceReconciler",
+        "NewReplicationReconciler",
+        "ReconcileRequest.Close",
+        "ReplicationReconciler.NewReconcileRequest",
+        "ReplicationReconciler.Reconcile",
+        "ReplicationReconciler.reconcileReplication",
+        "ReplicationReconciler.shouldReconcileReplication",
+        "WithForceReplicaConfiguration",
+        "WithVolumeSnapshotKey",
+        "WithPrimaryPodIndex",
+        "ReplicationReconciler.ReconcileReplicationInPod",
+        "ReplicationReconciler.getReplicaOpts",
+        "ReplicationReconciler.patchStatus",
+        "shouldWaitForPrimaryRole",
+        "shouldSkipPrimaryReconciliation"
+      ],
+      "why": "The Kubernetes reconcile loop and its status roles: async_set.deploy configures the members in one pass, reading the roles from the nodes, and a seeded member's GTID comes from its backup, not from an agent or a volume snapshot."
+    },
+    "internal/controller/mariadb_controller_replica_recovery.go": {
+      "functions": [
+        "shouldReconcileReplicaRecovery",
+        "MariaDBReconciler.reconcileReplicaRecovery",
+        "MariaDBReconciler.reconcileReplicaRecoveryError",
+        "MariaDBReconciler.reconcileJobReplicaRecovery",
+        "MariaDBReconciler.reconcileSnapshotReplicaRecovery",
+        "MariaDBReconciler.isPodInitializing",
+        "MariaDBReconciler.ensurePodInitializing",
+        "MariaDBReconciler.reconcileAndWaitForRecoveryJob",
+        "MariaDBReconciler.setReplicaRecoveredAndCleanup",
+        "MariaDBReconciler.resetReplicaRecovery",
+        "getReplicasToRecover",
+        "isRecoverableError"
+      ],
+      "why": "Recovery is not automatic: a broken replica (I/O error 1236 or an SQL error) is reported, and the rebuild action, started by a person or an agent, seeds it. The seed streams a mariadb-backup from a donor member over the private network instead of a PhysicalBackup job or a volume snapshot."
     }
   },
   "ports": {
@@ -75,6 +207,43 @@
       ],
       "pkg/controller/replication/relay_log.go": [
         "HasRelayLogEvents"
+      ]
+    },
+    "lib/cluster/async_provision.py": {
+      "internal/controller/mariadb_controller_replica_recovery.go": [
+        "MariaDBReconciler.reconcileReplicasToRecover",
+        "MariaDBReconciler.ensureReplicaRecovered"
+      ]
+    },
+    "lib/cluster/async_switchover.py": {
+      "pkg/controller/replication/switchover.go": [
+        "ReplicationReconciler.reconcileSwitchover",
+        "ReplicationReconciler.reconcileStaleSwitchover",
+        "ReplicationReconciler.setPrimaryReadOnly",
+        "ReplicationReconciler.waitForReplicaSync",
+        "ReplicationReconciler.waitForNewPrimarySync",
+        "ReplicationReconciler.configureNewPrimary",
+        "ReplicationReconciler.connectReplicasToNewPrimary",
+        "ReplicationReconciler.changePrimaryToReplica"
+      ],
+      "pkg/controller/replication/semi_sync.go": [
+        "ReplicationReconciler.reconcileSemiSyncSwitchover",
+        "ReplicationReconciler.disableNewPrimaryReadOnly"
+      ]
+    },
+    "lib/cluster/async_topology.py": {
+      "pkg/controller/replication/topology.go": [
+        "singleClusterTopology.ConfigurePrimary",
+        "singleClusterTopology.ConfigureReplica",
+        "singleClusterTopology.changeMaster",
+        "demoteToSlaveSupported"
+      ],
+      "pkg/controller/replication/semi_sync.go": [
+        "ReplicationReconciler.reconcileSemiSync",
+        "ReplicationReconciler.reconcileSemiSyncInPod"
+      ],
+      "pkg/controller/replication/controller.go": [
+        "ReplicationReconciler.replicationPodIndexes"
       ]
     },
     "lib/cluster/galera_config.py": {
@@ -120,6 +289,30 @@
         "recoveryStatus.bootstrapSource"
       ]
     },
+    "lib/cluster/galera_set.py": {
+      "cmd/init/galera.go": [
+        "hasGaleraState",
+        "cleanupPreviousSST",
+        "waitForPreviousPod",
+        "configureGaleraBootstrap"
+      ],
+      "pkg/agent/handler/galera/galera.go": [
+        "GaleraHandler.EnableBootstrap",
+        "GaleraHandler.setSafeToBootstrap"
+      ],
+      "pkg/controller/galera/controller.go": [
+        "GaleraReconciler.disableBootstrap"
+      ],
+      "pkg/controller/galera/recovery.go": [
+        "GaleraReconciler.ensurePodSynced",
+        "GaleraReconciler.enableBootstrapWithSource",
+        "GaleraReconciler.reconcileRecovery",
+        "GaleraReconciler.recoverCluster",
+        "GaleraReconciler.getGaleraState",
+        "GaleraReconciler.recoverGaleraState",
+        "GaleraReconciler.restartPods"
+      ]
+    },
     "lib/cluster/galera_state.py": {
       "pkg/galera/recovery/recovery.go": [
         "GaleraState.Compare",
@@ -155,7 +348,8 @@
         "SQLConnectionNotExists",
         "SQLNonexistingGrant",
         "SQLUnknownSystemVariable",
-        "IgnoreNonExistingGrant"
+        "IgnoreNonExistingGrant",
+        "IsGtidSlavePosNoValueForDomain"
       ],
       "pkg/sql/sql.go": [
         "parseBool",
@@ -264,6 +458,9 @@
     }
   },
   "watch": [
+    "cmd/init",
+    "internal/controller",
+    "pkg/agent/handler/galera",
     "pkg/controller/galera",
     "pkg/controller/replication",
     "pkg/galera/config",

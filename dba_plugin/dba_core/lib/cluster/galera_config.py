@@ -33,6 +33,10 @@ released servers (MDEV-40688), and the package has no ``mariadb-dump``.
 
 A file with ``sst_password`` holds a secret: it goes on the node with mode
 0600, as ``NodeAccess.put_file`` writes by default.
+
+Unlike upstream, ``bind_address`` can be left out (``bind_address=None``):
+the engine binds a node to its private address on VMs (decided
+2026-12-23) and writes that line itself.
 """
 
 # cSpell:ignore MariaDB wsrep mariabackup gcomm galera libgalera smm gmcast tcert tkey tca autoinc
@@ -43,6 +47,7 @@ import posixpath
 import re
 from typing import Optional
 
+from dba_plugin.dba_core.lib.cluster.go_text import scan_lines, trim_space
 from dba_plugin.dba_core.lib.general import DbaError, is_int
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -94,9 +99,10 @@ def provider_path(package_root: str) -> str:
 
 
 def _ip(address):
-    # ip_address() takes a number as well (5 is 0.0.0.5); an address here is text.
+    # ip_address() takes a number as well (5 is 0.0.0.5), and an IPv6 address
+    # with a zone (fe80::1%eth0), which upstream's net.ParseIP does not.
     try:
-        if not isinstance(address, str):
+        if not isinstance(address, str) or "%" in address:
             raise ValueError
         return ipaddress.ip_address(address)
     except ValueError:
@@ -152,12 +158,12 @@ def parse_option_line(text: str) -> tuple:
     Raises:
         DbaError: It is empty or has no ``=``.
     """
-    text = text.strip()
+    text = trim_space(text)
     if not text:
         raise DbaError("An option was expected and the line is empty.")
     if "=" not in text:
         raise DbaError(f"{text!r} is no option: it has no `=`.")
-    key, value = (part.strip() for part in text.split("=", 1))
+    key, value = (trim_space(part) for part in text.split("=", 1))
     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
         return key, value[1:-1], True
     return key, value, False
@@ -185,11 +191,12 @@ def parse_provider_options(text: str) -> dict:
     Raises:
         DbaError: It is empty, or a part has no ``=``.
     """
-    if not text.strip():
+    text = trim_space(text)
+    if not text:
         raise DbaError("The provider options are empty.")
     options = {}
-    for part in text.strip().split(_PROVIDER_OPTIONS_DELIMITER):
-        if part.strip():
+    for part in text.split(_PROVIDER_OPTIONS_DELIMITER):
+        if trim_space(part):
             key, value, _quoted = parse_option_line(part)
             options[key] = value
     return options
@@ -264,7 +271,7 @@ def cluster_address(addresses) -> str:
 def config_file(*, cluster_name: str, members, node_name: str, node_address: str, provider: str,
                 replica_threads: int = 1, sst_method: str = SST_MARIABACKUP, sst_user: Optional[str] = None,
                 sst_password: str = "", provider_options: Optional[dict] = None, tls: str = "off",
-                tls_files: Optional[dict] = None, encrypt_sst: bool = True) -> str:
+                tls_files: Optional[dict] = None, encrypt_sst: bool = True, bind_address: Optional[str] = "*") -> str:
     """The Galera configuration of one node, as an option file.
 
     Args:
@@ -292,6 +299,9 @@ def config_file(*, cluster_name: str, members, node_name: str, node_address: str
             transfer's side (``cert`` and ``key`` without them).
         encrypt_sst (bool): With TLS, whether the state transfer is
             encrypted too (the ``[sst]`` group).
+        bind_address (str): ``bind_address``; upstream's ``*`` by default.
+            None leaves the line out, for an engine that writes where the
+            server listens itself (:func:`.server.config_file`).
 
     Returns:
         The file's content, ending in a line break.
@@ -309,9 +319,10 @@ def config_file(*, cluster_name: str, members, node_name: str, node_address: str
     if not isinstance(provider, str) or not _PATH.fullmatch(provider):
         raise DbaError(f"The provider is the absolute path of the library on the node, not {provider!r}.")
     files = _tls_files(tls, tls_files)
+    bind = [f"bind_address={_safe(bind_address, 'The bind address')}"] if bind_address else []
     lines = [
         "[mariadb]",
-        "bind_address=*",
+        *bind,
         "default_storage_engine=InnoDB",
         "binlog_format=row",
         "innodb_autoinc_lock_mode=2",
@@ -374,4 +385,4 @@ def update_config(config: str, node_address: str) -> str:
             cannot be read.
     """
     _ip(node_address)
-    return "\n".join(_updated_line(line, node_address) for line in config.splitlines())
+    return "\n".join(_updated_line(line, node_address) for line in scan_lines(config))

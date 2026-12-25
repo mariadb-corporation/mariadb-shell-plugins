@@ -23,8 +23,8 @@ node access agree on.
   Kubernetes pod: the node container, named as the node, holds the
   namespace and the node's address and runs nothing but an idle process;
   each component runs in a container of its own, ``<node>-<component>``,
-  which joins the node container's namespace. Component containers come
-  with the engine.
+  which joins the node container's namespace and its volumes; the engine
+  makes it (``NodeAccess.define_service``).
 * A node hosting a database server has a named volume ``<node>-data``,
   mounted at :data:`DATA_DIR` by the node container and later by the
   server's.
@@ -35,6 +35,8 @@ the container vendor lists only what the dba plugin made.
 """
 
 # cSpell:ignore MariaDB
+
+from dba_plugin.dba_core.lib.cluster import server
 
 # Every object the container vendor creates carries it; the vendor lists
 # nothing else, so no container, volume or network of another program is
@@ -48,7 +50,10 @@ LABEL_OFFLINE = "dba_offline"
 
 # Where a node's data volume is mounted, in the node container and in the
 # server's: the server's data directory.
-DATA_DIR = "/var/lib/mysql"
+DATA_DIR = server.DATA_DIR
+# A component's configuration, in its own container: what a one-off
+# container running beside it is given (NodeAccess.run_offline).
+CONFIG_FILES = (server.CONFIG_FILE,)
 DATA_VOLUME_SUFFIX = "-data"
 
 # The port each component listens on inside its node, for what the

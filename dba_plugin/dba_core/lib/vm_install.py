@@ -31,6 +31,13 @@ to repeat - a stage finds its work done and skips it.
 5. :func:`install_unit` - our own systemd unit for ``mariadbd`` (the
    packages ship none), reading :data:`CONFIG_PATH`, which the engine writes.
 
+The layout is the engine's (:mod:`.cluster.server`): the option file
+:data:`CONFIG_PATH` is its ``/etc/my.cnf``, the socket's folder
+``/run/mysqld``, and :func:`select_server` points its server home
+``/opt/mariadb`` at ``current`` too, so that the engine's commands - such as
+``mariadbd --wsrep-recover`` beside a stopped server - are the same on a VM
+as in a container.
+
 :func:`install_server` runs them in order. Long stages report to a task
 (``stage_started``, ``progress``, ``stage_finished``) and stop when it is
 cancelled: the copy and the OS package install are cancelled with it.
@@ -43,13 +50,14 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeAccess, Result
 from dba_plugin.dba_core.lib.access.ssh import WORK_DIR, unit_name
+from dba_plugin.dba_core.lib.cluster import server as engine_server
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.server_packages import file_sha256
 
 PACKAGES_DIR = f"{WORK_DIR}/packages"
 SERVER_ROOT = "/opt/mariadb-dba/server"
 CURRENT_SERVER = f"{SERVER_ROOT}/current"
-CONFIG_PATH = "/etc/mariadb-dba/my.cnf"
+CONFIG_PATH = engine_server.CONFIG_FILE
 PACKAGE_MARKER = ".dba-package-sha256"
 STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
 SERVICE_USER = "mysql"
@@ -78,10 +86,13 @@ mv -T -- "$tmp" "$target"
 echo unpacked
 """
 
-# Points current at a server folder, in one rename: $1 the server root, $2 the folder's name.
+# Points current at a server folder, in one rename: $1 the server root, $2 the
+# folder's name; and $3, the engine's server home, at current.
 _SELECT = r"""set -eu
 ln -sfnT -- "$2" "$1/.current.new"
 mv -fT -- "$1/.current.new" "$1/current"
+ln -sfnT -- "$1/current" "$3.new"
+mv -fT -- "$3.new" "$3"
 """
 
 # Installs Debian packages as root, waiting for another apt to finish.
@@ -100,7 +111,9 @@ def mariadbd_unit(server_dir: str = CURRENT_SERVER, config_path: str = CONFIG_PA
     """The systemd unit of ``mariadbd``: the server in ``server_dir`` with its
     one configuration file. Long start and stop timeouts, since a Galera
     state transfer or a large buffer pool takes time, never killed on stop,
-    and restarted only after a crash. The package's ``bin`` comes first on
+    and never restarted by systemd: the engine repairs a member (a deploy
+    starts what is down; no automatic failover), and a node command
+    ``kill`` - a failure on purpose - stays killed. The package's ``bin`` comes first on
     the PATH, for the state transfer scripts and ``mariadb-backup``."""
     return f"""[Unit]
 Description=MariaDB server (dba)
@@ -113,7 +126,7 @@ User={user}
 Group={user}
 ExecStart={server_dir}/bin/mariadbd --defaults-file={config_path}
 Environment=PATH={server_dir}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-RuntimeDirectory=mariadb-dba
+RuntimeDirectory=mysqld
 RuntimeDirectoryPreserve=yes
 LimitNOFILE=32768
 LimitMEMLOCK=524288
@@ -121,8 +134,7 @@ TimeoutStartSec=900
 TimeoutStopSec=900
 SendSIGKILL=no
 KillMode=process
-Restart=on-abnormal
-RestartSec=5
+Restart=no
 UMask=007
 PrivateTmp=false
 
@@ -245,7 +257,8 @@ def select_server(access: NodeAccess, folder: str) -> None:
     parent, name = os.path.split(folder)
     if parent != SERVER_ROOT or not name or name.startswith(".") or name == "current":
         raise DbaError(f"{folder!r} is no server folder.")
-    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name], f"Selecting the server {name}")
+    _root(access, ["sh", "-c", _SELECT, "sh", SERVER_ROOT, name, engine_server.SERVER_HOME],
+          f"Selecting the server {name}")
 
 
 def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *, task=None) -> bool:

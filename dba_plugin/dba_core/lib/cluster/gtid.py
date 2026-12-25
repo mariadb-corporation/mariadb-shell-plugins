@@ -30,6 +30,7 @@ are not ordered, so comparing them raises.
 from dataclasses import dataclass
 from typing import Optional
 
+from dba_plugin.dba_core.lib.cluster.go_text import fields, trim_space
 from dba_plugin.dba_core.lib.general import DbaError
 
 _MAX_32 = 2**32 - 1
@@ -142,8 +143,9 @@ def parse_for_domain(raw: str, domain_id: int) -> Gtid:
     which holds one per domain, separated by commas. Parts that are empty or
     not GTIDs are skipped; where a domain appears twice, the first counts.
 
-    Unlike upstream, a position of a single GTID of another domain is not
-    taken for the domain asked for.
+    A position without a comma is one GTID, not trimmed. Unlike upstream,
+    a position of a single GTID of another domain is not taken for the
+    domain asked for.
 
     Args:
         raw (str): The position.
@@ -152,10 +154,8 @@ def parse_for_domain(raw: str, domain_id: int) -> Gtid:
     Raises:
         DbaError: The position has no GTID of that domain.
     """
-    for part in (raw.split(",") if isinstance(raw, str) else ()):
-        part = part.strip()
-        if not part:
-            continue
+    lone = not isinstance(raw, str) or "," not in raw
+    for part in [raw] if lone else map(trim_space, raw.split(",")):
         try:
             gtid = parse(part)
         except DbaError:
@@ -177,17 +177,18 @@ def raw_gtid_in_binlog_info(data: bytes) -> str:
     Raises:
         DbaError: The file is empty or has fewer than three fields.
     """
-    fields = data.decode("utf-8", "replace").split()
-    if not fields:
+    found = fields(data.decode("utf-8", "replace"))
+    if not found:
         raise DbaError("The backup's binary log file is empty.")
-    if len(fields) < 3:
+    if len(found) < 3:
         raise DbaError("The backup's binary log file has no GTID position: it has fewer than three fields.")
-    return fields[2]
+    return found[2]
 
 
 # operator: pkg/replication/gtid.go ParseAllGtids
 def parse_all(raw: str) -> list:
-    """Every GTID of a position, in its order; empty parts are skipped.
+    """Every GTID of a position, in its order; empty parts are skipped. A
+    position without a comma is one GTID, not trimmed.
 
     Args:
         raw (str): The position, GTIDs separated by commas.
@@ -197,7 +198,9 @@ def parse_all(raw: str) -> list:
     """
     if not isinstance(raw, str) or not raw:
         raise DbaError("A GTID position was expected and none was given.")
-    return [parse(part.strip()) for part in raw.split(",") if part.strip()]
+    if "," not in raw:
+        return [parse(raw)]
+    return [parse(part) for part in map(trim_space, raw.split(",")) if part]
 
 
 # operator: pkg/replication/gtid.go FilterByDomain

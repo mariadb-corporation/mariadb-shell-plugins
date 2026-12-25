@@ -162,7 +162,8 @@ def test_the_options_say_what_is_offered_yet():
     assert answer["package_sources"]["enterprise"] == {"needs_download_key": True, "usable": False,
                                                       "versions": []}
     assert answer["package_sources"]["community"]["versions"] == []
-    assert answer["actions"]["switchover"]["available"] is False
+    assert answer["actions"]["switchover"]["available"] is True
+    assert answer["actions"]["recover"]["available"] is False
     assert answer["actions"]["failover"]["kinds"] == ["async"]
     assert "break_lock" in answer["actions"]["deploy"]["options"]
     assert answer["edits"]["add_set"] == {"reserved": True}
@@ -372,7 +373,7 @@ def test_create_writes_a_new_file_in_a_folder(tmp_path, files):
     assert answer["changed_targets"] == ["local"]
     assert answer["targets"]["local"]["deployable"] is True
     assert answer["targets"]["local"]["deployed"] is False
-    assert {f["code"] for f in answer["validation"]} == {"not_available"}
+    assert answer["validation"] == [], "a Galera set of three nodes is deployable"
     assert doc_lib.load(path)["design"]["sets"]["main"]["kind"] == "galera"
     assert "*.topology.history.jsonl" in (tmp_path / ".gitignore").read_text(encoding="utf-8")
     with pytest.raises(DbaError, match="exists already"):
@@ -396,7 +397,7 @@ def test_create_takes_the_newest_published_series_by_default(tmp_path, files):
     answer = deployments.edit_topology("create", str(tmp_path), name="shop", store=files)
     newest = server_packages.newest_series()
     assert newest and answer["document"]["design"]["sets"]["main"]["version"] == newest
-    assert {f["code"] for f in answer["validation"]} == {"not_available"}
+    assert answer["validation"] == []
 
 
 def test_create_without_a_published_series_asks_for_one(tmp_path, files, monkeypatch):
@@ -500,7 +501,8 @@ def test_a_managed_target_has_no_plan(project, files):
     document = doc_lib.load(project)
     document["targets"]["cloud"] = {"vendor": "mariadb_cloud", "service": "shop"}
     doc_lib.save(project, document)
-    with pytest.raises(NotOffered, match="The plan of a deployment on `mariadb_cloud` is not available"):
+    with pytest.raises(NotOffered, match="The plan of `shop/cloud` is not offered: this target does not support it: "
+                                         "it is a service its vendor runs"):
         deployments.get_deployment(project, "cloud", detail="plan", store=files)
 
 
@@ -558,8 +560,9 @@ def test_change_deployment_checks_its_arguments(deployed, files, arguments, mess
 
 
 def test_an_action_on_a_deployment_is_not_offered_yet(deployed, files):
-    with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`. Offered: `deploy`."):
-        deployments.change_deployment("switchover", deployed, "test", store=files)
+    with pytest.raises(NotOffered, match="`recover` is not offered for `shop/test`: it is not available in this "
+                                         r"version yet: a later version brings it. Offered: `deploy`."):
+        deployments.change_deployment("recover", deployed, "test", store=files)
     with pytest.raises(DbaError, match="`shop/local` is not deployed. Deploy it first"):
         deployments.change_deployment("restart", deployed, "local", store=files)
     with pytest.raises(DbaError, match="`deploy` works from the project file"):
@@ -628,5 +631,5 @@ def test_the_history_of_a_deployment_made_elsewhere_is_empty_here(project, files
 
 
 def test_a_set_action_by_id_needs_no_set(deployed, files):
-    with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`"):
-        deployments.change_deployment("switchover", deployment_id="dp-00000001", store=files)
+    with pytest.raises(NotOffered, match="`recover` is not offered for `shop/test`"):
+        deployments.change_deployment("recover", deployment_id="dp-00000001", store=files)
