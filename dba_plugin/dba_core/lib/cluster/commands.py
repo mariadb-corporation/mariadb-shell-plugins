@@ -182,7 +182,7 @@ def _service_step(access, action: str, component: str):
     return step
 
 
-def run(stages, action: str, node: dict, component: Optional[str], nodes, sets: Optional[dict] = None) -> list:
+def run(stages, action: str, node: dict, component: Optional[str], nodes, sets: dict) -> list:
     """Carries out a node command, a stage per component (and a stage
     waiting for a started server, then its kind's ``node_started``);
     answers the components it touched.

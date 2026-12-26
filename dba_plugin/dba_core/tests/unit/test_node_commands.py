@@ -209,7 +209,7 @@ def test_starting_a_server_waits_until_it_answers_and_takes_its_restart_mark_off
     FakeServer().stub_on(access)
     stages = engine_lib.Stages(FakeTask())
     with engine_lib.Nodes(nodes.nodes, nodes.access) as handles:
-        assert commands.run(stages, "start", handles.node("shop-local-db-1"), None, handles) == ["mariadb"]
+        assert commands.run(stages, "start", handles.node("shop-local-db-1"), None, handles, {}) == ["mariadb"]
     assert [(s["name"], s["status"]) for s in stages.records] == [
         ("Start mariadb on shop-local-db-1", "succeeded"),
         ("Wait until the server of shop-local-db-1 answers", "skipped")]
@@ -227,7 +227,7 @@ def test_a_service_already_where_the_command_leaves_it_is_skipped(action, state,
         access.expect("service", component="agent", action=call)
     stages = engine_lib.Stages(FakeTask())
     with engine_lib.Nodes(nodes.nodes, nodes.access) as handles:
-        commands.run(stages, action, handles.node("shop-local-db-1"), None, handles)
+        commands.run(stages, action, handles.node("shop-local-db-1"), None, handles, {})
     assert stages.records[0]["status"] == ("succeeded" if calls else "skipped")
     nodes.assert_done()
 
@@ -237,7 +237,7 @@ def test_a_component_not_set_up_is_refused():
     nodes["shop-local-db-1"].expect("service", component="mariadb", action="status", answer="missing")
     with engine_lib.Nodes(nodes.nodes, nodes.access) as handles, \
             pytest.raises(DbaError, match="`mariadb` is not set up on `shop-local-db-1`: deploy sets it up."):
-        commands.run(engine_lib.Stages(FakeTask()), "stop", handles.node("shop-local-db-1"), None, handles)
+        commands.run(engine_lib.Stages(FakeTask()), "stop", handles.node("shop-local-db-1"), None, handles, {})
 
 
 # --- Sets and the deployment on scripted nodes -------------------------------------------

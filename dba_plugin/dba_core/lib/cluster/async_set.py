@@ -682,6 +682,27 @@ def _restart(stages, nodes, name: str, writer: Optional[str] = None) -> None:
         _wait_replicating(stages, nodes, name, writer)
 
 
+def _after_start(stages, set_name: str, nodes, names: list, started: set) -> tuple:
+    """What a set of several members needs once some of its servers
+    (``started``) started: a started writer - every member boots read-only
+    - takes the writes again, and the replicas of a started writer, or the
+    started replicas, replicate from it again at once. Answers the writer
+    (None where the primary is gone: failover) and the replicas among
+    those that replicate from no one, which deploy points at it."""
+    readings = _read(nodes, names)
+    writer = writer_of(set_name, nodes, names, readings)
+    if writer is None:
+        return None, []
+    if writer in started:
+        _arm_writer(stages, set_name, nodes, names, readings, writer)
+    replicas = [n for n in names if n != writer and (writer in started or n in started)]
+    idle = [n for n in replicas if readings[n].replica is None]
+    for name in replicas:
+        if name not in idle and _answered(readings[name]):
+            _wait_replicating(stages, nodes, name, writer)
+    return writer, idle
+
+
 def node_started(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
     """A member a node command started (``commands.run``): the primary -
     the one the others replicate from - booted read-only, so it takes the
@@ -690,18 +711,8 @@ def node_started(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
     replicates. Nothing in a set of one, or where the primary is gone
     (failover)."""
     names = [n["name"] for n in nodes.members(set_name)]
-    if len(names) < 2:
-        return
-    readings = _read(nodes, names)
-    writer = writer_of(set_name, nodes, names, readings)
-    if writer is None:
-        return
-    if writer == node["name"]:
-        _arm_writer(stages, set_name, nodes, names, readings, writer)
-    for name in names:
-        if name != writer and (name == node["name"] or writer == node["name"]) \
-                and _answered(readings[name]) and readings[name].replica is not None:
-            _wait_replicating(stages, nodes, name, writer)
+    if len(names) > 1:
+        _after_start(stages, set_name, nodes, names, {node["name"]})
 
 
 def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional[str]:
@@ -747,16 +758,9 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
         stages.run(f"Wait until the server of {name} answers", lambda: server.wait_ready(access, stages.task))
     if len(names) < 2:
         return None
-    readings = _read(nodes, names)
-    writer = writer_of(set_name, nodes, names, readings)
+    writer, idle = _after_start(stages, set_name, nodes, names, set(names))
     if writer is None:
         raise DbaError(_no_writer(set_name)["message"])
-    _arm_writer(stages, set_name, nodes, names, readings, writer)
-    # a member that replicates from no one (its deploy did not get that far) is deploy's to point at the writer
-    idle = [n for n in names if n != writer and readings[n].replica is None]
-    for name in names:
-        if name != writer and name not in idle:
-            _wait_replicating(stages, nodes, name, writer)
     if idle:
         return f"{', '.join(f'`{n}`' for n in idle)} replicates from no one: deploy points it at {writer}."
     return None

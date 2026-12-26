@@ -171,8 +171,14 @@ class AskOnce:
     def __init__(self, ask):
         self.ask, self.confirmed = ask, set()
 
-    def __call__(self, message: str) -> bool:
-        return self.ask(message)
+    def confirm(self, action_class: str, message: str) -> bool:
+        """Whether the user confirms ``message`` for ``action_class``:
+        asked the first time only."""
+        if (action_class, message) not in self.confirmed:
+            if not self.ask(message):
+                return False
+            self.confirmed.add((action_class, message))
+        return True
 
 
 def check_call(policy, caller, tool: str, action_class: str, action=None, *, labels=None, billed=False,
@@ -205,17 +211,14 @@ def enforce(policy: Policy, request: PolicyRequest, ask=None) -> None:
     if decision.outcome == ALLOW:
         return
     if decision.outcome == ASK:
-        asked = (request.action_class, decision.message)
-        if isinstance(ask, AskOnce) and asked in ask.confirmed:
-            return
         if ask is None:
             raise PolicyRefusal(f"{decision.message} This needs the user's confirmation, which cannot be "
                                 "asked here. Nothing was done.")
-        if not ask(decision.message):
+        confirmed = (ask.confirm(request.action_class, decision.message) if isinstance(ask, AskOnce)
+                     else ask(decision.message))
+        if not confirmed:
             raise PolicyRefusal(f"{decision.message} The user did not confirm it, or the client cannot ask. "
                                 "Nothing was done.")
-        if isinstance(ask, AskOnce):
-            ask.confirmed.add(asked)
         return
     message = decision.message or "The policy refused this call."
     raise BilledRefusal(message) if decision.billed else PolicyRefusal(message)
