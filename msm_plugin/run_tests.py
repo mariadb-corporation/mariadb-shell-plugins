@@ -47,6 +47,16 @@ import sqlite3
 import zipfile
 
 
+def _quote(value) -> str:
+    """Quote one argument for the platform's command shell.
+
+    The commands run with shell=True: through /bin/sh on POSIX, through
+    cmd.exe on Windows, which does not strip POSIX single quotes.
+    """
+    value = str(value)
+    return subprocess.list2cmdline([value]) if os.name == "nt" else shlex.quote(value)
+
+
 def _install_test_dependencies(shell: str, requirements: Path, target: Path, env: dict) -> int:
     """Installs the test dependencies into a folder of their own.
 
@@ -94,8 +104,8 @@ def _install_test_dependencies(shell: str, requirements: Path, target: Path, env
 
     command = (
         f"{shell} --pym pip install --disable-pip-version-check "
-        f"--target {shlex.quote(str(target))} -r {shlex.quote(str(requirements))} "
-        f"-c {shlex.quote(str(constraints))}"
+        f"--target {_quote(target)} -r {_quote(requirements)} "
+        f"-c {_quote(constraints)}"
     )
     print(command)
     completed = subprocess.run(command, shell=True, env=env)
@@ -340,7 +350,7 @@ if args.verbose is not None or args.debug is not None:
     LOGS = "-sv"
 
 if args.only is not None:
-    PATTERN = f"-k {shlex.quote(args.only)}"
+    PATTERN = f"-k {_quote(args.only)}"
 
 with pushd(paths.source.plugin):
     env = os.environ.copy()
@@ -355,13 +365,17 @@ with pushd(paths.source.plugin):
     # site-packages: see _install_test_dependencies.
     test_deps = _temporary_folder("test_python_deps_") / "site"
     returncode = _install_test_dependencies(
-        paths.shell, paths.source.plugin / "requirements.txt", test_deps, env
+        _quote(paths.shell), paths.source.plugin / "requirements.txt", test_deps, env
     )
     if returncode != 0:
         exit(returncode)
     _with_pythonpath(env, test_deps)
 
-    command = f"{paths.shell} --pym pytest --cov={paths.source.code} --cov-append -vv -c {paths.source.pytest_config} {LOGS} {paths.source.plugin} {PATTERN} -W ignore::DeprecationWarning"
+    command = (
+        f"{_quote(paths.shell)} --pym pytest --cov={_quote(paths.source.code)} --cov-append -vv "
+        f"-c {_quote(paths.source.pytest_config)} {LOGS} {_quote(paths.source.plugin)} {PATTERN} "
+        f"-W ignore::DeprecationWarning"
+    )
     print(command)
     shell = subprocess.run(command, shell=True, env=env)
 
