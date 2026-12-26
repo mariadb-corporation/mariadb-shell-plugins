@@ -86,6 +86,8 @@ GRASTATE_VERSION = "2.1"
 # How long a member may take to be synced after its start (a full state
 # transfer included), and its position's recovery.
 SYNC_SECONDS = 900
+# evs.inactive_timeout's default (PT15S) and a margin: how long a running member may still count a killed one
+STALE_VIEW_SECONDS = 30
 RECOVER_SECONDS = 600
 # The gcache of a member on a container: the containers share the user's machine.
 CONTAINER_GCACHE = "32M"
@@ -681,6 +683,7 @@ def _survivors(stages, set_name: str, survey: list) -> list:
 def _form_primary(stages, nodes, set_name: str, survey: list, configs: dict, fresh: set) -> Optional[str]:
     """Makes sure a primary component runs, by the cheapest safe way;
     answers how, None where one ran."""
+    _await_view(stages, set_name, nodes, survey, nodes.members(set_name, cat.GARBD))
     if any(m.primary for m in survey):
         return None
     survivors = _survivors(stages, set_name, survey)
@@ -723,6 +726,49 @@ def _complete(stages, set_name: str, survey: list) -> None:
                        lambda: rejoin(access, stages.task))
             member.started = True
         member.state = "running"
+
+
+def _running_arbiters(nodes, arbiters: list) -> int:
+    """How many of the arbitrators run; one that does not answer counts as
+    not running."""
+    def one(node):
+        try:
+            return nodes.access(node).service(cat.GARBD, "status") == "running"
+        except NodeUnreachable:
+            return False
+    return sum(vendor_lib.parallel(*[lambda n=n: one(n) for n in arbiters]))
+
+
+def _await_view(stages, set_name: str, nodes, survey: list, arbiters: list) -> None:
+    """Where members are stopped while a running member's primary
+    component still counts more votes than run, waits until it drops them
+    (or loses its primary component), up to :data:`STALE_VIEW_SECONDS`,
+    and reads the running members' Galera state again: right after a kill,
+    a survivor stays primary until ``evs.inactive_timeout`` passes, and
+    joins started then fail when it leaves its primary component under
+    them."""
+    running = [m for m in survey if m.running]
+    if len(running) == len(survey) or not any(m.primary and (m.wsrep.cluster_size or 0) > len(running)
+                                              for m in survey):
+        return
+    up = len(running) + _running_arbiters(nodes, arbiters)
+    stale = next((m for m in running if m.primary and m.wsrep.cluster_size > up), None)
+    if stale is None:
+        return
+
+    def dropped(access) -> bool:
+        wsrep = _wsrep(access)
+        return wsrep.view != "primary" or (wsrep.cluster_size or 0) <= up
+
+    def wait():
+        server.wait_ready(stale.access, stages.task, STALE_VIEW_SECONDS, until=dropped,
+                          what="drop the stopped members from its primary component")
+        for member, wsrep in zip(running, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in running])):
+            member.wsrep = wsrep
+        return True
+
+    stages.run(f"Wait until {stale.name} drops the stopped members of `{set_name}` from its primary component",
+               wait)
 
 
 def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> list:
