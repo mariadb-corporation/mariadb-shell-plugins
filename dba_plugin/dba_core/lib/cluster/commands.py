@@ -202,10 +202,12 @@ def run(stages, action: str, node: dict, component: Optional[str], nodes, sets: 
         if name == cat.MARIADB and action in ("start", "restart"):
             stages.run(f"Wait until the server of {node['name']} answers",
                        lambda: server.wait_ready(access, stages.task))
-            spec = as_dict(as_dict(sets).get(node.get("set")))
-            started = hook(spec.get("kind"), HOOK_NODE_STARTED)
-            if started is not None:
-                started(stages, node["set"], spec, node, nodes)
+    # after every component started: a hook that fails leaves none of them stopped
+    if cat.MARIADB in touched and action in ("start", "restart") and node.get("set") is not None:
+        spec = as_dict(as_dict(sets).get(node["set"]))
+        started = hook(spec.get("kind"), HOOK_NODE_STARTED)
+        if started is not None:
+            started(stages, node["set"], spec, node, nodes)
     return touched
 
 

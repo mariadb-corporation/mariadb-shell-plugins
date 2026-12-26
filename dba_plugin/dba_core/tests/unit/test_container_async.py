@@ -427,6 +427,15 @@ def test_a_node_command_starting_a_replica_waits_until_it_replicates(engine, top
     assert servers[DB[1]].variables["read_only"] == "1" and servers[DB[1]].replicating
 
 
+def test_a_node_command_start_leaves_a_set_whose_writer_cannot_be_told_as_it_is(engine, topology, files, deployed):
+    servers, _ = deployed
+    kill(engine, DB[1])
+    servers[DB[2]].variables["read_only"] = "0"   # two members take writes
+    result = run("start", topology, files, node=DB[1])
+    assert names(result) == [f"Start mariadb on {DB[1]}", f"Wait until the server of {DB[1]} answers"], \
+        "started, and nothing done to a set whose writer cannot be told"
+
+
 def test_a_rolling_restart_restarts_the_replicas_then_moves_the_writer_then_restarts_it(engine, topology, files,
                                                                                          deployed):
     servers, _ = deployed

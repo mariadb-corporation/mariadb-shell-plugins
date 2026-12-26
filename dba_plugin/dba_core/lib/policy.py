@@ -162,7 +162,8 @@ class DefaultPolicy(Policy):
 class AskOnce:
     """``ask`` for the checks of one call that checks more than once (a
     deploy: before its plan, and with the plan's class): a question the user
-    confirmed for an action class is not put again for that class.
+    confirmed for an action class is not put again for that class, even
+    where the second check words it otherwise (it sees other labels).
 
     Args:
         ask: ``ask(message) -> bool``, which puts a question to the user.
@@ -173,11 +174,11 @@ class AskOnce:
 
     def confirm(self, action_class: str, message: str) -> bool:
         """Whether the user confirms ``message`` for ``action_class``:
-        asked the first time only."""
-        if (action_class, message) not in self.confirmed:
+        asked the first time the class is asked about only."""
+        if action_class not in self.confirmed:
             if not self.ask(message):
                 return False
-            self.confirmed.add((action_class, message))
+            self.confirmed.add(action_class)
         return True
 
 

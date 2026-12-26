@@ -554,15 +554,15 @@ def test_a_policy_asking_on_change_is_asked_once_per_deploy_and_again_for_anothe
 
     class Asking(policy_lib.Policy):
         def check(self, request):
-            classes.append(request.action_class)
-            return policy_lib.Decision(policy_lib.ASK, "Allow it?")
+            classes.append(request.action_class)   # the question names the labels, which differ between the checks
+            return policy_lib.Decision(policy_lib.ASK, f"Allow it on {sorted(request.labels)}?")
 
     asked = []
     deploy(project, files, policy=Asking(), ask=lambda message: asked.append(message) or True)
-    assert classes == ["change", "provision"] and asked == ["Allow it?", "Allow it?"], "another class is asked"
+    assert classes == ["change", "provision"] and len(asked) == 2, "another class is asked"
     classes.clear(), asked.clear()
     deploy(project, files, policy=Asking(), ask=lambda message: asked.append(message) or True)
-    assert classes == ["change", "change"] and asked == ["Allow it?"], "the same question is put once"
+    assert classes == ["change", "change"] and len(asked) == 1, "a class confirmed is not asked about again"
 
 
 def _private_keys(settings) -> list:

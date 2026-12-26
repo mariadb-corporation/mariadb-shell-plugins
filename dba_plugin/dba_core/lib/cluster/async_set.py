@@ -682,15 +682,24 @@ def _restart(stages, nodes, name: str, writer: Optional[str] = None) -> None:
         _wait_replicating(stages, nodes, name, writer)
 
 
-def _after_start(stages, set_name: str, nodes, names: list, started: set) -> tuple:
+def _after_start(stages, set_name: str, nodes, names: list, started: set, strict: bool = True) -> tuple:
     """What a set of several members needs once some of its servers
     (``started``) started: a started writer - every member boots read-only
     - takes the writes again, and the replicas of a started writer, or the
     started replicas, replicate from it again at once. Answers the writer
     (None where the primary is gone: failover) and the replicas among
-    those that replicate from no one, which deploy points at it."""
+    those that replicate from no one, which deploy points at it. Without
+    ``strict``, a writer that cannot be told (several take writes, or hold
+    transactions while none replicates) is left to deploy, which refuses
+    it naming the fix: answers None.
+    """
     readings = _read(nodes, names)
-    writer = writer_of(set_name, nodes, names, readings)
+    try:
+        writer = writer_of(set_name, nodes, names, readings)
+    except DbaError:
+        if strict:
+            raise
+        return None, []
     if writer is None:
         return None, []
     if writer in started:
@@ -708,11 +717,12 @@ def node_started(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
     the one the others replicate from - booted read-only, so it takes the
     writes again, and its replicas replicate again at once rather than
     after their ``MASTER_CONNECT_RETRY``; a replica waits until it
-    replicates. Nothing in a set of one, or where the primary is gone
-    (failover)."""
+    replicates. Nothing in a set of one, where the primary is gone
+    (failover), or where the writer cannot be told (deploy names the fix):
+    the server runs."""
     names = [n["name"] for n in nodes.members(set_name)]
     if len(names) > 1:
-        _after_start(stages, set_name, nodes, names, {node["name"]})
+        _after_start(stages, set_name, nodes, names, {node["name"]}, strict=False)
 
 
 def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional[str]:
