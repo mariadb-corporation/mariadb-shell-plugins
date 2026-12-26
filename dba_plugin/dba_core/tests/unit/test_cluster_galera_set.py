@@ -52,6 +52,7 @@ class Cluster:
         self.primary = []
         self.users = {}   # accounts replicate to every member: (user, host) -> password hash
         self.provider_plugin = True   # Galera loaded as the wsrep_provider plugin (11.x)
+        self.arbiters = 0   # running arbitrators: votes in the primary component that keep no data
 
     def commit(self, count: int = 1) -> None:
         """Writes that every member of the primary component applies."""
@@ -237,7 +238,7 @@ class SimNode:
             "wsrep_local_state_comment": "Synced" if primary else "Initialized",
             "wsrep_cluster_state_uuid": self.cluster.uuid or galera_state.ZERO_UUID,
             "wsrep_last_committed": str(self.seqno), "wsrep_ready": "ON" if primary else "OFF",
-            "wsrep_connected": "ON", "wsrep_cluster_size": str(len(self.cluster.primary) if primary else 1),
+            "wsrep_connected": "ON", "wsrep_cluster_size": str(len(self.cluster.primary) + self.cluster.arbiters if primary else 1),
         }
 
 
@@ -1073,14 +1074,23 @@ class SimArbiter:
 
     def __init__(self, cluster: Cluster, access, shipped: bool = True):
         self.cluster, self.access, self.shipped = cluster, access, shipped
-        self.service, self.command, self.starts = "missing", None, 0
+        self.service, self.command, self.starts, self.marked = "missing", None, 0, False
         access.is_container = True
         for method in ("service", "define_service", "run"):
             access.stub(method, answer=getattr(self, f"_{method}"))
 
     def _run(self, call):
-        assert call["argv"] == ["test", "-x", galera_arbiter.GARBD], call["argv"]
-        return Result(0 if self.shipped else 1)
+        argv = call["argv"]
+        if argv == ["test", "-x", galera_arbiter.GARBD]:
+            return Result(0 if self.shipped else 1)
+        if argv == ["test", "-s", galera_arbiter.RESTART_PENDING]:
+            return Result(0 if self.marked else 1)
+        if argv == ["rm", "-f", galera_arbiter.RESTART_PENDING]:
+            self.marked = False
+            return Result(0)
+        assert argv[:2] == ["sh", "-c"] and argv[2].endswith(f"> {galera_arbiter.RESTART_PENDING}"), argv
+        self.marked = True
+        return Result(0)
 
     def _define_service(self, call):
         assert call["component"] == "garbd" and call["user"] == "mysql"
@@ -1096,8 +1106,10 @@ class SimArbiter:
             return self.service
         if call["action"] in ("start", "restart"):
             assert self.cluster.primary, "an arbitrator cannot form a primary component"
+            self.cluster.arbiters += self.service != "running"
             self.service, self.starts = "running", self.starts + 1
         elif call["action"] == "stop":
+            self.cluster.arbiters -= self.service == "running"
             self.service = "stopped"
         return call["action"] + "ed"
 
@@ -1148,7 +1160,7 @@ def test_tls_reaches_the_members_and_the_arbitrators_in_one_pass(monkeypatch):
     nodes, cluster, sims, arbiter = with_arbiter()
     passes, reloaded = [], []
     monkeypatch.setattr(galera_set, "_reload", lambda access: reloaded.append(("reload", access.node["name"])))
-    monkeypatch.setattr(galera_arbiter, "restart", lambda access: reloaded.append(("restart", access.node["name"])))
+    monkeypatch.setattr(galera_arbiter, "reload", lambda access: reloaded.append(("restart", access.node["name"])))
 
     def ensure(stages, nodes_, members, reload):
         passes.append([n["name"] for n in members])
@@ -1167,8 +1179,40 @@ def test_a_changed_arbitrator_command_restarts_it():
     deploy(nodes)
     arbiter.command = arbiter.command[:-1] + ["something else"]
     assert ran(deploy(nodes)) == [f"Define the arbitrator of {ARBITER}",
-                                  f"Restart the arbitrator of {ARBITER} with its new command"]
+                                  f"Restart the arbitrator of {ARBITER} with its new command or certificate"]
     assert arbiter.starts == 2
+
+
+def test_an_arbitrator_restart_waits_for_a_majority_without_its_vote_and_keeps_its_mark():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    on = engine.Nodes(nodes.nodes, nodes.access)
+    arbiters = on.members("main", "garbd")
+    changed = {ARBITER: arbiter.command[:-1] + ["something else"]}
+    stages_ = engine.Stages(FakeTask())
+    not_applied = galera_arbiter.deploy(stages_, "main", arbiters, on, changed, lambda node: "no majority.")
+    assert arbiter.marked and arbiter.starts == 1, "not restarted, still marked"
+    assert not_applied == [{"what": "component", "name": f"{ARBITER}/garbd", "message": (
+        f"The arbitrator of `{ARBITER}` goes on with its older command or certificate: no majority. A later deploy "
+        "restarts it.")}]
+    plan = engine.plan(SETS, engine_nodes(nodes), [])[0]
+    assert (f"{ARBITER}/garbd", "Its arbitrator runs an older command or certificate: deploy restarts it while the "
+            "set keeps a majority without its vote.") in [(c["name"], c["reason"]) for c in plan]
+    # with every member up the set keeps 2 of 3 votes without it: the real refusal lets it restart
+    assert galera_set._arbiter_restart_refusal("main", on.node(ARBITER), on) is None
+    sims[NAMES[1]].service = "failed"
+    cluster.primary.remove(sims[NAMES[1]])
+    assert "with 1 of 3 votes, no majority" in galera_set._arbiter_restart_refusal("main", on.node(ARBITER), on)
+
+
+def test_a_marked_arbitrator_is_restarted_by_the_next_deploy_and_a_tls_reload_only_marks_it():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    assert galera_arbiter.reload(nodes[ARBITER]) is True and arbiter.marked and arbiter.starts == 1
+    assert ran(deploy(nodes)) == [f"Restart the arbitrator of {ARBITER} with its new command or certificate"]
+    assert not arbiter.marked and arbiter.starts == 2
+    arbiter.service = "stopped"
+    assert galera_arbiter.reload(nodes[ARBITER]) is False and not arbiter.marked, "its next start takes the files"
 
 
 def test_a_server_package_without_garbd_leaves_the_arbitrator_out():

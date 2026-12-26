@@ -102,6 +102,18 @@ def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine,
     assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
 
 
+def test_an_arbitrator_node_gets_a_tls_volume_but_no_data_volume(engine, project, files):
+    # garbd runs in a container of its own, which sees the node's TLS files only through the node's volumes
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = 2
+    document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
+    doc_lib.save(project, document)
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["blocked"] == [], plan["blocked"]
+    volumes = [c["name"] for c in plan["changes"] if c["what"] == "volume"]
+    assert "shop-local-arb-1-tls" in volumes and "shop-local-arb-1-data" not in volumes
+
+
 def test_what_the_engine_cannot_host_blocks_the_plan(engine, project, files):
     engine.memory = 1024 ** 3
     engine.add_container("someone-elses", ports={3306: 13307})

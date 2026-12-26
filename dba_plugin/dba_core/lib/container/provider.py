@@ -245,10 +245,15 @@ class ContainerProvider(provider_lib.NodeProvider):
                 node_labels[provider_lib.LABEL_SET] = node["set"]
             settings = {"name": name, "image": image.tag if image is not None else None, "network": prefix,
                         "labels": node_labels}
-            if cat.MARIADB in node["components"]:
-                data, keys = layout.data_volume(name), layout.tls_volume(name)
-                settings["volumes"] = [f"{data}:{layout.DATA_DIR}", f"{keys}:{layout.TLS_MOUNT}"]
-                for volume, what in ((data, "data volume"), (keys, "TLS volume")):
+            # the TLS volume for every member component (mariadb, garbd): it reaches their own containers
+            # only as a volume of the node container; the data volume for the database server only
+            volumes = [(layout.data_volume(name), layout.DATA_DIR, "data volume")] \
+                if cat.MARIADB in node["components"] else []
+            if set(cat.SET_MEMBERS) & set(node["components"]):
+                volumes.append((layout.tls_volume(name), layout.TLS_MOUNT, "TLS volume"))
+            if volumes:
+                settings["volumes"] = [f"{volume}:{mount}" for volume, mount, _ in volumes]
+                for volume, _, what in volumes:
                     wanted.append(ContainerChange(provider_lib.OP_CREATE, types.VOLUMES, volume,
                                                   {"name": volume, "labels": node_labels},
                                                   f"The {what} of {name}.", node["group"], name))

@@ -700,7 +700,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     if tls:
         # one pass, so that the arbitrators trust a new authority before any member's certificate is renewed
         tls_lib.ensure(stages, nodes, members + arbiters,
-                       lambda access: (galera_arbiter.restart if engine_lib.member_component(access.node) == cat.GARBD
+                       lambda access: (galera_arbiter.reload if engine_lib.member_component(access.node) == cat.GARBD
                                        else _reload)(access))
     for node in members:
         stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))
@@ -730,7 +730,8 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     commands = {n["name"]: galera_arbiter.command(cluster_name(set_name, n), everyone, n["name"], _address(n),
                                                   tls_lib.mode(spec)) for n in arbiters}
     # the arbitrators before the rolling restart: their votes keep the majority each restart is checked against
-    not_applied = galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands)
+    not_applied = galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands,
+                                         lambda node: _arbiter_restart_refusal(set_name, node, nodes))
     _rolling_restart(stages, set_name, nodes, survey)
     return not_applied
 
@@ -947,6 +948,17 @@ def _votes(set_name: str, node: dict, nodes) -> _Votes:
     sizes = [m.wsrep.cluster_size for m in in_primary if m.wsrep.cluster_size]
     return _Votes(total, max(sizes) if sizes else len(in_primary), [m for m in survey if m.synced],
                   next((m for m in survey if m.name == node["name"]), None))
+
+
+def _arbiter_restart_refusal(set_name: str, node: dict, nodes) -> Optional[str]:
+    """Why restarting a running arbitrator would be refused: its vote gone,
+    the primary component would hold no majority of the set's votes."""
+    votes = _votes(set_name, node, nodes)
+    left = votes.primary - 1
+    if 2 * left <= votes.total:
+        return (f"restarting it now would leave the primary component of `{set_name}` with {left} of {votes.total} "
+                "votes, no majority.")
+    return None
 
 
 def _leave_refusal(what: str, set_name: str, node: dict, votes: _Votes, total: Optional[int] = None) -> Optional[str]:
