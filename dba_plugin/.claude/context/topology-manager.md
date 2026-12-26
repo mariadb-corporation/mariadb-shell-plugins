@@ -94,7 +94,11 @@ files, commits or PRs.
   without them) -> `enforce(policy, PolicyRequest, ask)`;
   `Decision(outcome, message, billed)`. `PolicyRequest.billed` may be a
   function, read only through the cached `is_billed` (it may ask the
-  vendor); `subject` names the call in messages. `DefaultPolicy(allow_billed)`:
+  vendor); `subject` names the call in messages. A deploy checks twice
+  (`change` before planning, then the plan's class, with other labels):
+  `change_deployment` wraps `ask` in `AskOnce`, whose `confirm` asks about
+  an action class once per call (keyed by the class alone, so a question
+  worded otherwise is not put again). `DefaultPolicy(allow_billed)`:
   a person may do anything; an agent may not provision billed objects unless
   allowed (`BilledRefusal`, a `BilledObjectError` too, so the MCP
   `BILLED_HINT` applies), and an agent's destroy is asked. Callers: the
@@ -252,9 +256,7 @@ See [topology-live-tests.md](topology-live-tests.md).
    limit is not declared (ours stays under 4 KiB); the replacement of an
    exposed key not yet run live on UpCloud.
 1. The engine on containers (phases 3 and 4): single node, async
-   replication, Galera and the node commands are built. Open: a
-   node container replaced for new ports loses the namespace its components
-   joined; the seed's listener is unauthenticated only where TLS is
+   replication, Galera and the node commands are built. Open: the seed's listener is unauthenticated only where TLS is
    `off` (containers only); the TLS stdin path and Windows named pipes;
    the preflight memory figures; an arbitrator node container made before
    it got a TLS volume gets it only when replaced.
@@ -264,10 +266,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    take it as the target's `jump_host`). The cluster also holds the user's own
    guests and templates: tests touch only guests of their own topology.
 3. The live checks of the provider above on UpCloud.
-3b. Open: a host policy that asks on `change` asks twice per deploy
-   (change first, then the plan's class). The STOP/START REPLICA nudge
-   lives only in the set's start: a node command starting a primary leaves
-   its replicas to their 60 s retry. `_engine_action` could share
+3b. Open: the status builder reports `ok` for an async set where two
+   members have `read_only` off (deploy refuses it, naming the fix).
+   `_engine_action` could share
    `_locked_command` once its order (own vendor first) is aligned. On an authority
    change, a running garbd trusts the new authority only after its
    restart, which comes after the members' new certificates: its vote can
