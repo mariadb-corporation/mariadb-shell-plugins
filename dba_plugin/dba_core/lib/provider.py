@@ -588,6 +588,8 @@ class NodeProvider:
             if engine.handler(as_dict(spec).get("kind")) is None:
                 continue  # the engine sets up nothing on its nodes
             members = nodes.members(set_name)
+            if not members:
+                continue  # nothing to install on
             for node in members:
                 access = nodes.access(node)
                 stages.run(f"Wait until {node['name']} lets node access in",

@@ -462,7 +462,8 @@ def test_an_unfinished_init_with_only_views_beside_it_is_wiped():
     access = nodes[NODE]
     access.expect("run", argv=MARKED, component=None, answer=1)
     access.expect("service", component="mariadb", action="status", answer="stopped")
-    access.expect("run", argv=LISTED, component=None, as_root=True, answer=b"ibdata1\nmysql\nmysql/user.frm\n")
+    access.expect("run", argv=LISTED, component=None, as_root=True,
+                  answer=b"ibdata1\nmysql\nmysql/user.frm\nmysql/gtid_slave_pos.frm\n")   # its .ibd never made
     access.expect("run", argv=["grep", "-L", "-e", "^TYPE=VIEW", "--", f"{server.DATA_DIR}/mysql/user.frm"],
                   component=None, as_root=True, answer=Result(1))
     access.expect("run", argv=["rm", "-f", server.INIT_MARKER], component=None, as_root=True, answer=0)

@@ -67,7 +67,8 @@ def shipped(access) -> bool:
 
 
 def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
-           refusal: Callable[[dict], Optional[str]]) -> list:
+           refusal: Callable[[dict], Optional[str]],
+           rejoined: Optional[Callable[[dict], bool]] = None) -> list:
     """Sets up and starts the arbitrators, once the set has a primary
     component; answers the ``not_applied`` entries of those whose server
     package has none.
@@ -97,6 +98,9 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
             continue
         stages.run(f"Restart the arbitrator of {name} with its new command or certificate",
                    lambda access=access: server.restart(access, cat.GARBD))
+        if rejoined is not None:
+            stages.run(f"Wait until the set counts the vote of the arbitrator of {name} again",
+                       lambda node=node: rejoined(node))
     return not_applied
 
 

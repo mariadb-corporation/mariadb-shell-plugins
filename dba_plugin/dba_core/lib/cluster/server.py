@@ -371,7 +371,10 @@ def _bare_definitions(entries: list) -> list:
         if top in ("mysql", "sys") and "." in below:
             stem, _, ext = below.rpartition(".")
             stems.setdefault(f"{top}/{stem}", set()).add(ext)
-    return sorted(f"{stem}.frm" for stem, exts in stems.items() if exts == {"frm"})
+    # mariadb-install-db's own InnoDB tables leave a bare .frm where it was
+    # stopped before their .ibd: what an unfinished init leaves
+    own = {f"{top}/{table.removesuffix('.ibd')}" for top, tables in _INSTALL_DB_INNODB.items() for table in tables}
+    return sorted(f"{stem}.frm" for stem, exts in stems.items() if exts == {"frm"} and stem not in own)
 
 
 def _tables_in_system_tablespace(access, entries: list) -> Optional[str]:

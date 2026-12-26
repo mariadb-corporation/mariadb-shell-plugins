@@ -727,8 +727,16 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     commands = {n["name"]: galera_arbiter.command(cluster_name(set_name, n), everyone, n["name"], _address(n),
                                                   tls_lib.mode(spec)) for n in arbiters}
     # the arbitrators before the rolling restart: their votes keep the majority each restart is checked against
-    not_applied = galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands,
-                                         lambda node: _arbiter_restart_refusal(set_name, node, nodes))
+    before = {}   # the votes in the primary component before an arbitrator's restart
+
+    def refusal(node):
+        votes = _votes(set_name, node, nodes)
+        before[node["name"]] = votes.primary
+        return _arbiter_restart_refusal(set_name, votes)
+
+    not_applied = galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands, refusal,
+                                        lambda node: _arbiter_rejoined(set_name, nodes, stages.task,
+                                                                       before.get(node["name"], 0)))
     _rolling_restart(stages, set_name, nodes, survey)
     return not_applied
 
@@ -917,6 +925,7 @@ class _Votes:
     primary: int    # the votes in the primary component now (wsrep_cluster_size)
     online: list    # the database members synced in it
     member: Optional[Member]  # the node's member, as read
+    members_in_primary: int = 0  # the database members in the primary component
 
 
 def _votes(set_name: str, node: dict, nodes) -> _Votes:
@@ -934,7 +943,7 @@ def _votes(set_name: str, node: dict, nodes) -> _Votes:
     in_primary = [m for m in survey if m.primary]
     sizes = [m.wsrep.cluster_size for m in in_primary if m.wsrep.cluster_size]
     return _Votes(total, max(sizes) if sizes else len(in_primary), [m for m in survey if m.synced],
-                  next((m for m in survey if m.name == node["name"]), None))
+                  next((m for m in survey if m.name == node["name"]), None), len(in_primary))
 
 
 def _without_majority(votes: _Votes, total: int) -> Optional[int]:
@@ -944,15 +953,29 @@ def _without_majority(votes: _Votes, total: int) -> Optional[int]:
     return left if 2 * left <= total else None
 
 
-def _arbiter_restart_refusal(set_name: str, node: dict, nodes) -> Optional[str]:
+def _arbiter_restart_refusal(set_name: str, votes: _Votes) -> Optional[str]:
     """Why restarting a running arbitrator would be refused: its vote gone,
     the primary component would hold no majority of the set's votes."""
-    votes = _votes(set_name, node, nodes)
+    if votes.primary <= votes.members_in_primary:
+        return None   # no arbitrator's vote is in the primary component: restarting it costs none
     left = _without_majority(votes, votes.total)
     if left is not None:
         return (f"restarting it now would leave the primary component of `{set_name}` with {left} of {votes.total} "
                 "votes, no majority.")
     return None
+
+
+def _arbiter_rejoined(set_name: str, nodes, task, before: int) -> bool:
+    """Waits until the primary component counts ``before`` votes again
+    after an arbitrator's restart, so that the rolling restart right after
+    is checked against its vote too. True, for a stage."""
+    member = next((m for m in _votes(set_name, {"name": None}, nodes).online if m.primary), None)
+    if member is None:
+        return True   # no member to ask: the rolling restart's checks read the votes as they are
+    server.wait_ready(member.access, task, SYNC_SECONDS,
+                      until=lambda a: (_wsrep(a).cluster_size or 0) >= before,
+                      what="count the arbitrator's vote again")
+    return True
 
 
 def _leave_refusal(what: str, set_name: str, node: dict, votes: _Votes, total: Optional[int] = None) -> Optional[str]:

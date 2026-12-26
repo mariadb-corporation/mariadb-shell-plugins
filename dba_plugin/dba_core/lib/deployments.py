@@ -991,10 +991,12 @@ def _check_unchanged(provider, deployment, plan, remove_nodes) -> None:
 def _shared_lock(store, provider, caller, task, plan):
     """Holds the provider's :meth:`~.provider.NodeProvider.shared_lock` in
     the store while the block runs, where the plan creates something,
-    waiting while another deploy holds it."""
+    waiting while another deploy holds it; yields whether it took it.
+    A replaced container publishes its host ports again, as a created one
+    does."""
     name = provider.shared_lock()
-    if name is None or not any(c.op == provider_lib.OP_CREATE for c in plan.changes):
-        yield
+    if name is None or not any(c.op in (provider_lib.OP_CREATE, provider_lib.OP_REPLACE) for c in plan.changes):
+        yield False
         return
     waited = 0
     while True:
@@ -1013,7 +1015,7 @@ def _shared_lock(store, provider, caller, task, plan):
             waited += _SHARED_LOCK_POLL_SECONDS
     try:
         with _renewing(store, name, lock["token"]):
-            yield
+            yield True
     finally:
         store.release_lock(name, lock["token"])
 
@@ -1246,8 +1248,9 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         before = dict(provider.login.host_keys)
         # another deployment on the same engine picks host ports too: planned
         # again and applied under the engine's lock, one deploy at a time
-        with _shared_lock(store, provider, caller, task, plan):
-            _check_unchanged(provider, deployment, plan, remove_nodes)
+        with _shared_lock(store, provider, caller, task, plan) as locked:
+            if locked:   # another deployment may have taken the ports this plan chose
+                _check_unchanged(provider, deployment, plan, remove_nodes)
             provider.apply(plan.changes, task)
         # forgotten once made again: a deploy that fails before keeps them,
         # and a node it did make again then refuses the next contact - but

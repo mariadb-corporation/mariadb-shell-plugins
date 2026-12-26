@@ -1185,7 +1185,8 @@ def test_a_changed_arbitrator_command_restarts_it():
     deploy(nodes)
     arbiter.command = arbiter.command[:-1] + ["something else"]
     assert ran(deploy(nodes)) == [f"Define the arbitrator of {ARBITER}",
-                                  f"Restart the arbitrator of {ARBITER} with its new command or certificate"]
+                                  f"Restart the arbitrator of {ARBITER} with its new command or certificate",
+                                  f"Wait until the set counts the vote of the arbitrator of {ARBITER} again"]
     assert arbiter.starts == 2
 
 
@@ -1205,17 +1206,21 @@ def test_an_arbitrator_restart_waits_for_a_majority_without_its_vote_and_keeps_i
     assert (f"{ARBITER}/garbd", "Its arbitrator runs an older command or certificate: deploy restarts it while the "
             "set keeps a majority without its vote.") in [(c["name"], c["reason"]) for c in plan]
     # with every member up the set keeps 2 of 3 votes without it: the real refusal lets it restart
-    assert galera_set._arbiter_restart_refusal("main", on.node(ARBITER), on) is None
+    def refusal():
+        return galera_set._arbiter_restart_refusal("main", galera_set._votes("main", on.node(ARBITER), on))
+
+    assert refusal() is None
     sims[NAMES[1]].service = "failed"
     cluster.primary.remove(sims[NAMES[1]])
-    assert "with 1 of 3 votes, no majority" in galera_set._arbiter_restart_refusal("main", on.node(ARBITER), on)
+    assert "with 1 of 3 votes, no majority" in refusal()
 
 
 def test_a_marked_arbitrator_is_restarted_by_the_next_deploy_and_a_tls_reload_only_marks_it():
     nodes, cluster, sims, arbiter = with_arbiter()
     deploy(nodes)
     assert galera_arbiter.reload(nodes[ARBITER]) is True and arbiter.marked and arbiter.starts == 1
-    assert ran(deploy(nodes)) == [f"Restart the arbitrator of {ARBITER} with its new command or certificate"]
+    assert ran(deploy(nodes)) == [f"Restart the arbitrator of {ARBITER} with its new command or certificate",
+                                  f"Wait until the set counts the vote of the arbitrator of {ARBITER} again"]
     assert not arbiter.marked and arbiter.starts == 2
     arbiter.service = "stopped"
     assert galera_arbiter.reload(nodes[ARBITER]) is False and not arbiter.marked, "its next start takes the files"
