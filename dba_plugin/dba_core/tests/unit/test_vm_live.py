@@ -30,6 +30,7 @@ end, whatever happened.
 import json
 import os
 import secrets
+import shlex
 import subprocess
 import time
 
@@ -125,7 +126,9 @@ def _admin(vendor, vm: dict, *argv) -> str:
     assert address, f"no address of {vm}"
     jump = ["-J", os.environ["DBA_TEST_PROXMOX_JUMP"]] if os.environ.get("DBA_TEST_PROXMOX_JUMP") else []
     options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
-    return subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n", *argv],
+    # ssh joins its arguments into one command line for the remote shell: each is quoted for it
+    return subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n",
+                           *map(shlex.quote, argv)],
                           check=True, timeout=60, capture_output=True, text=True).stdout
 
 
