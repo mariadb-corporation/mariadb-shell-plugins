@@ -319,6 +319,38 @@ def _left_by_install_db(entries: list) -> Optional[str]:
     return None
 
 
+def _bare_definitions(entries: list) -> list:
+    """The ``.frm`` files in mysql/ and sys/ with no data file of their own
+    beside them: views - or tables whose rows are kept in the system
+    tablespace (``ibdata1``), which a listing does not show."""
+    stems = {}
+    for entry in entries:
+        top, _, below = entry.partition("/")
+        if top in ("mysql", "sys") and "." in below:
+            stem, _, ext = below.rpartition(".")
+            stems.setdefault(f"{top}/{stem}", set()).add(ext)
+    return sorted(f"{stem}.frm" for stem, exts in stems.items() if exts == {"frm"})
+
+
+def _tables_in_system_tablespace(access, entries: list) -> Optional[str]:
+    """The first ``.frm`` of ``entries`` that defines a table kept in the
+    system tablespace - one mariadb-install-db never makes - rather than a
+    view; None where there is none.
+
+    Raises:
+        DbaError: The definitions cannot be read.
+    """
+    bare = _bare_definitions(entries)
+    if not bare:
+        return None
+    # a view's definition starts with TYPE=VIEW; -L lists the files that do not
+    result = access.run(["grep", "-L", "-e", "^TYPE=VIEW", "--", *(f"{DATA_DIR}/{f}" for f in bare)], as_root=True)
+    if result.stderr.strip():
+        raise DbaError(f"The data directory of `{access.node['name']}` cannot be read: " + tail(result.stderr))
+    tables = result.stdout.decode("utf-8", "replace").split()
+    return tables[0].removeprefix(f"{DATA_DIR}/") if tables else None
+
+
 def initialize(access) -> bool:
     """Creates the system tables in the data directory, with ``root``
     logging in over the Unix socket only: the engine's account, which no
@@ -332,7 +364,8 @@ def initialize(access) -> bool:
     * holding only what an unfinished ``mariadb-install-db`` leaves, or an
       unfinished seed (a copy of another member, with mariadb-backup's
       files): wiped and initialized again;
-    * holding anything else: refused, so that no data is ever lost.
+    * holding anything else - also a table in mysql/ or sys/ whose rows
+      are kept in ``ibdata1`` - refused, so that no data is ever lost.
 
     Raises:
         DbaError: The data directory holds data the engine did not set up,
@@ -350,6 +383,8 @@ def initialize(access) -> bool:
     entries = [e for e in listed.stdout.decode("utf-8", "replace").splitlines() if e and e != "lost+found"]
     if entries:
         foreign = _left_by_install_db(entries)
+        if foreign is None and not any(_BACKUP_FILES.fullmatch(e) for e in entries):
+            foreign = _tables_in_system_tablespace(access, entries)
         if foreign is not None:
             raise DbaError(
                 f"The data directory {DATA_DIR} of `{node}` holds `{foreign}`, which no setup by the engine left, "

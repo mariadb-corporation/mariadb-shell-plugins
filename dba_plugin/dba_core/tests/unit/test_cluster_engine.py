@@ -406,6 +406,38 @@ def test_a_data_directory_with_other_data_and_no_marker_is_refused(foreign):
     nodes.assert_done()
 
 
+def test_a_table_kept_in_the_system_tablespace_is_refused_but_views_are_not():
+    # with innodb_file_per_table off a table in mysql/ or sys/ leaves only its .frm: its rows are in ibdata1
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, answer=1)
+    access.expect("service", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, answer=b"ibdata1\nmysql\nmysql/db.MAD\nmysql/db.MAI\nmysql/db.frm\n"
+                                              b"mysql/user.frm\nsys\nsys/version.frm\nsys/orders.frm\n")
+    access.expect("run", argv=["grep", "-L", "-e", "^TYPE=VIEW", "--", f"{server.DATA_DIR}/mysql/user.frm",
+                               f"{server.DATA_DIR}/sys/orders.frm", f"{server.DATA_DIR}/sys/version.frm"],
+                  as_root=True, answer=f"{server.DATA_DIR}/sys/orders.frm\n".encode())
+    with pytest.raises(DbaError, match="holds `sys/orders.frm`, which no setup by the engine left"):
+        server.initialize(access)
+    nodes.assert_done()
+
+
+def test_an_unfinished_init_with_only_views_beside_it_is_wiped():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, component=None, answer=1)
+    access.expect("service", component="mariadb", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, component=None, as_root=True, answer=b"ibdata1\nmysql\nmysql/user.frm\n")
+    access.expect("run", argv=["grep", "-L", "-e", "^TYPE=VIEW", "--", f"{server.DATA_DIR}/mysql/user.frm"],
+                  component=None, as_root=True, answer=Result(1))
+    access.expect("run", argv=["rm", "-f", server.INIT_MARKER], component=None, as_root=True, answer=0)
+    access.expect("run", argv=WIPED, component=None, as_root=True, answer=0)
+    access.expect("run_offline", component="mariadb", as_root=True, answer=0, argv=INSTALL)
+    access.expect("put_file", path=server.INIT_MARKER, component=None, owner="mysql")
+    assert server.initialize(access) is True
+    nodes.assert_done()
+
+
 def test_a_running_server_without_the_marker_gets_it():
     nodes = one_node()
     access = nodes[NODE]
