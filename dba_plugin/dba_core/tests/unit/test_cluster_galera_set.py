@@ -471,14 +471,15 @@ def test_deploy_right_after_one_kill_waits_until_the_majority_drops_it_then_it_r
     assert read(nodes)["state"] == "ok"
 
 
-def test_a_view_that_keeps_counting_the_killed_members_fails_the_deploy_before_any_join(monkeypatch):
+def test_a_view_that_still_counts_a_member_the_engine_cannot_reach_is_waited_for_then_deploy_goes_on(monkeypatch):
     monkeypatch.setattr(galera_set, "STALE_VIEW_SECONDS", 0)
     nodes, cluster, sims = deployed()
-    cluster.linger = 1000
-    sims[NAMES[2]].access.service("mariadb", "kill")
-    with pytest.raises(DbaError, match="drop the stopped members from its primary component within 0 seconds"):
-        deploy(nodes)
-    assert sims[NAMES[2]].joins == ["sst"], "no join into a view that still counts the killed member"
+    cut_off(sims[NAMES[2]])
+    cluster.primary.append(sims[NAMES[2]])   # still in the primary component, only the engine cannot reach it
+    sims[NAMES[1]].access.service("mariadb", "stop")
+    outcome = deploy(nodes)
+    assert ran(outcome) == [dropped_by(NAMES[0]), f"Start {NAMES[1]} and wait until it is synced"]
+    assert [e["name"] for e in outcome.not_applied] == [f"{NAMES[2]}/mariadb"]
 
 
 def test_a_stopped_member_the_running_arbitrator_accounts_for_is_not_waited_for():
@@ -1001,14 +1002,38 @@ def test_deploy_goes_on_without_a_member_that_does_not_answer_while_a_primary_co
     assert {sims[n] for n in NAMES[:2]} <= set(cluster.primary)
 
 
-def test_a_stopped_set_starts_from_the_members_that_answer_where_they_hold_a_majority():
+def test_a_crashed_set_starts_from_the_members_that_answer_where_they_hold_a_majority():
     nodes, cluster, sims = deployed()
     for name in NAMES:
-        sims[name].access.service("mariadb", "stop")
+        sims[name].access.service("mariadb", "kill")
     cut_off(sims[NAMES[2]])
     done, notes = set_command(nodes, "start")
     assert set(cluster.primary) == {sims[n] for n in NAMES[:2]}
     assert f"`main` was started while `{NAMES[2]}` does not answer." in str(notes)
+
+
+def test_a_recovery_from_a_chosen_member_that_does_not_answer_is_refused():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "kill")
+    cut_off(sims[NAMES[1]])
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}`, the member chosen to recover `main` from, does not answer"):
+        recover(nodes, **{"from": NAMES[1]}, confirm=NAMES[1])
+    assert all(sims[n].service == "failed" for n in (NAMES[0], NAMES[2])), "nothing was touched"
+
+
+def test_a_repair_is_refused_where_a_member_that_answers_left_cleanly_since_one_left_out_may_have_gone_on():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "stop")
+    cluster.commit(5)   # the last member, alone, still commits
+    sims[NAMES[2]].access.service("mariadb", "kill")
+    cut_off(sims[NAMES[2]])
+    with pytest.raises(DbaError, match=f"`{NAMES[0]}`, `{NAMES[1]}` of `main` left the primary component cleanly"):
+        set_command(nodes, "start")
+    with pytest.raises(DbaError, match="left the primary component cleanly"):
+        deploy(nodes)
+    assert all(sims[n].service == "stopped" for n in NAMES[:2])
 
 
 def test_a_repair_is_refused_where_the_members_that_answer_hold_no_majority():

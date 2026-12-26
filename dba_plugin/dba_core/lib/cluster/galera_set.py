@@ -224,7 +224,8 @@ def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: lis
     """Whether a repair may go on without the members ``gone`` (user
     decision 2026-12-26): where a member that answers is in a primary
     component, which is the set's history; or where those that answer hold
-    a majority of the set's votes, so no member left out formed a primary
+    a majority of the set's votes and none of them left the primary
+    component cleanly, so no member left out formed or kept a primary
     component of its own after them.
 
     Raises:
@@ -238,6 +239,15 @@ def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: lis
         raise DbaError(f"{_not_answering(gone)}, and no member of `{set_name}` that answers is in a primary "
                        f"component: the {len(survey)} that answer hold no majority of the set's {total} votes, so "
                        "one left out could be further on. Bring it back, or remove it from the set, and run again.")
+    # a clean stop shrinks the primary component: those left - one alone, even - go on committing without it
+    stopped = [m for m in survey if not m.running]
+    states = vendor_lib.parallel(*[lambda m=m: _grastate(m.access) for m in stopped])
+    clean = [m.name for m, state in zip(stopped, states)
+             if state is not None and state.seqno >= 0 and not state.safe_to_bootstrap]
+    if clean:
+        raise DbaError(f"{_not_answering(gone)}, and {', '.join(f'`{n}`' for n in clean)} of `{set_name}` left the "
+                       "primary component cleanly: the members that went on after it could be further on, one left "
+                       "out too. Bring it back, or remove it from the set, and run again.")
 
 
 def _answering(stages, set_name: str, nodes, members: list, among: Optional[list] = None) -> tuple:
@@ -766,7 +776,8 @@ def _await_view(stages, set_name: str, nodes, survey: list) -> None:
     and reads the running members' Galera state again: right after a kill,
     a survivor stays primary until ``evs.inactive_timeout`` passes, and
     joins started then fail when it leaves its primary component under
-    them."""
+    them. Goes on as it is after that time: what the view still counts
+    then is in it (a member only the engine cannot reach)."""
     running = [m for m in survey if m.running]
     over = [m for m in running if m.primary and (m.wsrep.cluster_size or 0) > len(running)]
     if len(running) == len(survey) or not over:   # no member to start, or no view that counts more than run
@@ -784,8 +795,11 @@ def _await_view(stages, set_name: str, nodes, survey: list) -> None:
         return wsrep.view != "primary" or (wsrep.cluster_size or 0) <= up
 
     def wait():
-        server.wait_ready(stale.access, stages.task, STALE_VIEW_SECONDS, until=dropped,
-                          what="drop the stopped members from its primary component")
+        try:
+            server.wait_ready(stale.access, stages.task, STALE_VIEW_SECONDS, until=dropped,
+                              what="drop the stopped members from its primary component")
+        except DbaError:
+            pass   # past evs.inactive_timeout, those it counts are in it: members the engine cannot reach, say
         _reread(running)
         return True
 
@@ -1311,6 +1325,9 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
     if primary:
         raise DbaError(f"`{set_name}` has a primary component ({', '.join(primary)}): there is nothing to recover. "
                        "Start the set, or deploy, to bring the other members in.")
+    if source is not None and any(n["name"] == source for n in gone):
+        raise DbaError(f"`{source}`, the member chosen to recover `{set_name}` from, does not answer: nothing was "
+                       "recovered. Bring it back, or choose another member, and run again.")
     forced = next((m for m in survey if m.name == source), None)
     configs = _configs(survey)   # before any member is stopped: one without an option file is refused first
     at = _position(forced) if forced is not None else None   # before it changes: the others are measured by it
@@ -1343,7 +1360,8 @@ def _overwrite(stages, survey: list, source: Member, at: Optional[galera_state.B
     its state, for an incremental transfer where the donor's cache still
     holds what it lacks. :func:`_complete` then starts them."""
     others = [m for m in survey if m is not source and not m.primary]
-    positions = vendor_lib.parallel(*[lambda m=m: _position(m) for m in others])
+    # a member whose server is not there has no position to recover: it takes a full state transfer
+    positions = vendor_lib.parallel(*[lambda m=m: None if m.state == "missing" else _position(m) for m in others])
     why = f"so that it takes the data of {source.name} by a full state transfer"
     for member, position in zip(others, positions):
         if at is not None and position is not None and position.uuid == at.uuid and position.seqno <= at.seqno:
