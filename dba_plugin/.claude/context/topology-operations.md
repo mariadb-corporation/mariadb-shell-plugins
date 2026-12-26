@@ -133,6 +133,7 @@ Paths are relative to `dba_core/` unless they say otherwise.
   deploy that made the nodes since, so another process does not lock a
   node beside it). A deploy avoids nodes its plan creates, replaces or
   deletes; a delete holds the lock on a node it deletes (the release fails
-  quietly; the lock goes with the node). The history names `lock_node`; a
+  quietly; the lock goes with the node), whose VM `destroy(last=)`
+  deletes after the other VMs. The history names `lock_node`; a
   node lock that cannot be released is a warning (runs out in 15 min);
   `update_lock(task_id)` runs inside the task before the renewals.

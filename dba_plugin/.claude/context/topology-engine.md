@@ -204,7 +204,8 @@ to `dba_core/` unless they say otherwise.
   runs `engine.deploy` after `provider.apply` and remembers the server ids
   (`record.server_ids`, by set and node, written before any server gets
   one) and the set kinds (`record.sets`, for the status by id), `_status`
-  hands `engine.read`'s readings to `status.build`. A kind's module
+  hands `engine.read`'s readings to `status.build` (a node answering with
+  another host key is a finding there, see topology-nodes.md). A kind's module
   (`engine.handler(kind)`) has `plan`, `deploy`, `read`; Galera adds its
   own. A set's nodes are those hosting a `cat.SET_MEMBERS` component
   (`Nodes.set_nodes`, `engine.is_set_node`, `engine.member_component`):

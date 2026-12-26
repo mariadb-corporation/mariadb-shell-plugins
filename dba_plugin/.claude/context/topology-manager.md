@@ -245,7 +245,8 @@ See [topology-live-tests.md](topology-live-tests.md).
    deploy writes one first thing; a stale record of another id at the same
    path is ignored; `label_conflicts` costs two vendor listings per plan;
    `wsrep_cluster_name` length (28 at most) not checked against a Galera
-   limit. Host keys: a Proxmox node first reached while planning (a deploy
+   limit. Host keys: a machine without the record trusts on first use
+   again after any redeploy elsewhere (keys tied to the file's revision); a Proxmox node first reached while planning (a deploy
    that failed between create and prepare) gets its admin user then and
    keeps its own key by TOFU, never a made one; UpCloud's user data size
    limit is not declared (ours stays under 4 KiB); the replacement of an
@@ -286,12 +287,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    lock on a node it deletes while a first deploy elsewhere would use the
    store; a set of mixed architectures gets the release chosen on one
    member's, which the other may not have published; the release is
-   chosen in `prepare`, so the plan does not show it; a by-id call on a
-   machine without the record trusts on first use every time (with the
-   record, made keys are checked through its copy); HostKeyChanged
-   during a status read shows as unknown, not as a finding; management and
-   proxy nodes get no install or wait step yet; forgetting a key is not
-   named in the confirmation's subject.
+   chosen in `prepare`, so the plan does not show it; management and
+   proxy nodes get the wait and the host key replacement but no install
+   of their components yet.
    Move the REST Daemon's download next to it in phase 6.
    From a manual Galera install in Proxmox containers (13.2.1 CI package):
    the package's `mariadbd` sends no systemd notification, so our unit needs
