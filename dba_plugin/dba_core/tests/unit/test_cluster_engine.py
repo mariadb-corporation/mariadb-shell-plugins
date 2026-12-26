@@ -22,6 +22,7 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+from dba_plugin.dba_core.lib.access.ssh import host_key_changed
 from dba_plugin.dba_core.lib.cluster import async_set, engine, server
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
@@ -378,6 +379,22 @@ def test_a_member_whose_server_does_not_run_is_read_without_asking_it(answer, ex
     nodes.assert_done()
     [member] = readings["sets"]["main"]["members"]
     assert (member["state"], member["detail"]) == expected
+
+
+def test_a_node_with_another_host_key_is_a_finding_that_says_how_to_forget_it():
+    nodes = one_node()
+    nodes[NODE].expect("service", component="mariadb", action="status",
+                       raises=host_key_changed(f"`{NODE}` (10.0.0.5:22):"))
+    readings = engine.read({"main": {"kind": "async"}}, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert readings["components"] == {f"{NODE}/mariadb": "unknown"}
+    [finding] = readings["findings"]
+    assert finding["severity"] == "error" and finding["node"] == NODE
+    assert "forget_host_keys" in finding["message"]
+    built = status.build(deployment_id="dp-1", name="shop/local", vendor="container", vendor_name="Containers",
+                         deployed_revision="r", file_revision="r", read_at="now", operation=None,
+                         nodes=nodes.nodes, sets=SETS, readings=readings)
+    assert built["findings"] == [finding] and built["state"] != "ok"
 
 
 def test_a_member_whose_server_is_down_while_its_service_runs_is_offline():

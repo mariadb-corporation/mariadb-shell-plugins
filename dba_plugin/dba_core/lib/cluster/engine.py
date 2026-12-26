@@ -51,8 +51,10 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
+from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
+from dba_plugin.dba_core.lib.topology.validation import ERROR
 from dba_plugin.dba_core.lib.cluster import tls
 
 try:  # the shell's task manager; tests run without it too
@@ -345,20 +347,33 @@ def component_state(access, component: str) -> str:
 def read(sets: dict, nodes: Nodes) -> dict:
     """What the nodes say: the readings of
     :func:`~dba_plugin.dba_core.lib.topology.status.build`. Never raises
-    for a node that does not answer: its members are ``unreachable``.
+    for a node that does not answer: its members are ``unreachable``. A
+    node that answers with another host key than the kept one is a finding
+    of its own, saying how to forget the key, its components ``unknown``.
 
     Args:
         sets (dict): The sets, by name, each with its ``kind`` at least.
         nodes (Nodes): The deployment's nodes.
     """
     def components_of(node):
-        access = nodes.access(node)
-        return {f"{node['name']}/{c}": component_state(access, c) for c in node.get("components") or []}
+        access, names = nodes.access(node), [f"{node['name']}/{c}" for c in node.get("components") or []]
+        states = {}
+        for name in names:
+            try:
+                states[name] = access.service(name.split("/", 1)[1], "status")
+            except HostKeyChanged as e:   # the next read is refused the same way: none is sent
+                return dict.fromkeys(names, "unknown"), str(e)
+            except DbaError:
+                states[name] = "unknown"
+        return states, None
 
-    components = {}
-    for found in vendor_lib.parallel(*[lambda node=node: components_of(node) for node in nodes.nodes]):
-        components.update(found)
-    readings = {"sets": {}, "components": components, "findings": []}
+    components, findings = {}, []
+    for node, (states, changed) in zip(nodes.nodes, vendor_lib.parallel(
+            *[lambda node=node: components_of(node) for node in nodes.nodes])):
+        components.update(states)
+        if changed:
+            findings.append({"severity": ERROR, "node": node["name"], "message": changed})
+    readings = {"sets": {}, "components": components, "findings": findings}
     for set_name, spec in sets.items():
         kind = as_dict(spec).get("kind")
         module = handler(kind)
