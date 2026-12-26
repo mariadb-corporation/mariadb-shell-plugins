@@ -408,9 +408,11 @@ files, commits or PRs.
    right after members are killed the survivor may stay primary for
    `evs.inactive_timeout` (15 s): a deploy then tries joins that fail, and
    the next deploy repairs; one unreachable node blocks every repair (the
-   survey raises). garbd waits for the server packages to ship
-   `bin/garbd` (mariadb-shell's Linux builder, analysis 16.2; Boost
-   program options linked statically, risk 29): then run
+   survey raises). garbd waits for a garbd package of its own from
+   mariadb-shell's Linux builder (analysis 16.2), then needs its install on
+   VMs and containers and its catalogue entry (see "garbd gets a package of
+   its own" in [topology-galera.md](topology-galera.md), with the open
+   placement question); then run
    `test_a_galera_set_with_an_arbitrator_node` again, which checks a
    cluster size of 3. A recovery on VMs (`SshAccess.run_offline` runs
    `--wsrep-recover` once the unit is stopped) is not yet run live on
