@@ -388,6 +388,12 @@ class _Deployment:
         None for a target on a local vendor, and in a file from before the ids."""
         return _entry(self.document, self.target).get("deployment_id") if self.document is not None else None
 
+    @property
+    def file_revision(self):
+        """The design revision the file's entry says the target was last
+        deployed at; None where it says none."""
+        return _entry(self.document, self.target).get("design_revision") if self.document is not None else None
+
     def labels(self, **more) -> dict:
         """The labels the policy is asked with: those the vendor objects carry."""
         labels = {"dba_topology": self.topology, "dba_target": self.target}
@@ -472,31 +478,44 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
 
     A host key met for the first time is kept in the record at once, so
     that every later session requires it; where this machine has no record
-    of the deployment yet, it is required for the rest of the call only.
+    of the deployment (one deployed from another machine), in the store's
+    host keys of deployments without a record (``Store.keep_host_key``),
+    for as long as the file's entry names the design revision they were met
+    under: a deploy elsewhere may make the nodes again.
     A key met for a host that has another one kept meanwhile - by another
     session of this call, or another process - is refused, never kept.
     No host key is made with it: :func:`_making_host_keys` says to.
     """
-    record = (store.get_record(deployment_id) if deployment_id else None) or {}
+    def held(current) -> dict:
+        """The host keys this machine holds for the deployment: in its
+        record, else those kept without one."""
+        if current is not None or not deployment_id:
+            return as_dict(current)
+        return store.get_host_keys(deployment_id, deployment.file_revision)
+
+    current = store.get_record(deployment_id) if deployment_id else None
+    record, keys = current or {}, held(current)
     known = _access_settings(deployment) or record or deployment.record or {}
     made_keys = {node: host_keys_lib.fingerprint(key)
                  for node, key in _made_host_keys(store, deployment, deployment_id, record).items()}
-    met = {node: key for node, key in as_dict(record.get("host_keys")).items() if node not in made_keys}
+    met = {node: key for node, key in as_dict(keys.get("host_keys")).items() if node not in made_keys}
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
                                host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
-                               jump_host_keys=dict(as_dict(record.get("jump_host_keys"))))
+                               jump_host_keys=dict(as_dict(keys.get("jump_host_keys"))))
 
     def keep(node, host, key):
         field, name = ("jump_host_keys", host) if host else ("host_keys", node)
         with _HOST_KEYS:
             kept = getattr(login, field)
             current = store.get_record(deployment_id) if deployment_id else None
-            first = kept.get(name) or as_dict(as_dict(current).get(field)).get(name)
+            first = kept.get(name) or as_dict(held(current).get(field)).get(name)
             if first is not None and first != key:
                 raise host_key_changed(f"Connecting to `{name}`:")
             kept[name] = key
             if current is not None and first is None:
                 store.put_record(deployment_id, {**current, field: {**as_dict(current.get(field)), name: key}})
+            elif first is None and deployment_id:
+                store.keep_host_key(deployment_id, deployment.file_revision, field, name, key)
 
     return dataclasses.replace(login, keep=keep)
 
@@ -564,6 +583,7 @@ def _forget_host_keys(store, deployment_id: str, names, login=None, deployment=N
                     getattr(login, field, {}).pop(name, None)
         current = store.get_record(deployment_id)
         if current is None:
+            store.forget_host_keys(deployment_id, names)
             return
         changed = {field: {name: key for name, key in as_dict(current.get(field)).items() if name not in forgotten}
                    for field, forgotten in names.items()}
@@ -1127,14 +1147,17 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
 def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
     """Puts the deployment's record in this machine's store - from the file
     where a colleague made it, or new at its first deploy - so that its
-    history has a place."""
+    history has a place. It takes over the host keys this machine met
+    without it, at the file's design revision."""
     if store.get_record(deployment_id) is None:
         endpoint = deployment.vendor_endpoint
+        met = store.get_host_keys(deployment_id, deployment.file_revision)   # the record keeps them from now on
         store.put_record(deployment_id, {
             "topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
             "project": deployment.project, "topology_path": deployment.topology_path,
             "design_revision": (deployment.record or {}).get("design_revision"),
             "created": store_lib.timestamp(), **({"endpoint": endpoint} if endpoint else {}),
+            **{field: met[field] for field in ("host_keys", "jump_host_keys") if met.get(field)},
             **_access_settings(deployment)})
 
 
@@ -1185,6 +1208,14 @@ def _changes_text(plan) -> str:
         for op, whats in counts.items())
 
 
+def _deploy_subject(deployment: _Deployment, options: dict) -> str:
+    """How the policy's question names a deploy: with the host keys it
+    forgets, which lets the next contact accept any key."""
+    forget = options.get("forget_host_keys")
+    names = quoted(forget) if isinstance(forget, list) else ""
+    return f"`deploy` of `{deployment.name}`" + (f", forgetting the kept host keys of {names}" if names else "")
+
+
 def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, context, owner) -> dict:
     remove_nodes = options.get("remove_nodes")
     if remove_nodes is not None and (not isinstance(remove_nodes, list)
@@ -1205,7 +1236,8 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                            + " ".join(b["message"] for b in answer["blocked"]))
         # checked again, now that the plan says whether it creates or deletes billed objects
         policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
-                              labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed)
+                              labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed,
+                              subject=_deploy_subject(deployment, options))
         _remember(store, deployment, deployment_id)
         # a node made again, or gone, has a new host key, or none
         renewed = [change.node for change in plan.changes if change.node and change.node == change.name
@@ -1500,7 +1532,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     _refuse(deployment, action, kind=scope.kind, scope=scope.scope)
     if action == "deploy":
         policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
-                              labels=deployment.labels(dba_set=scope.set_name), ask=ask)
+                              labels=deployment.labels(dba_set=scope.set_name), ask=ask,
+                              subject=_deploy_subject(deployment, options))
         return _deploy(deployment, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
@@ -1618,7 +1651,8 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
         raise
 
     def work(task):
-        kept = provider.destroy(task, keep_volumes=not delete_data)
+        kept = provider.destroy(task, keep_volumes=not delete_data,
+                                last=None if locks is store else locks.node_name)
         summary = (f"`{deployment.name}` is deleted at {vendor.display_name}"
                    + (f"; its data volumes {quoted(kept)} are kept, and the next deploy of the target takes them "
                       "again." if kept else "."))

@@ -563,7 +563,8 @@ class NodeProvider:
 
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """What a VM needs before the engine sets up its components: node
-        access once it lets one in, and on each database member the server
+        access once it lets one in and the host key its user data exposed
+        replaced, on every node, and on each database member the server
         of its set's version (:func:`.vm_install.ensure_server`, run as a
         stage per node). Containers have it in their image.
 
@@ -599,22 +600,23 @@ class NodeProvider:
                 gone.add(access.node["name"])
             return False
 
+        # every node, also a management or proxy node whose components are not installed yet: its user data's
+        # host key is replaced all the same
+        for node in nodes.nodes:
+            access = nodes.access(node)
+            stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
+            if node["name"] in gone:
+                not_applied.append(_not_applied("node", node["name"], (
+                    f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once it "
+                    "answers.")))
+                continue
+            stages.run(f"Replace the host key {node['name']} got in its user data",
+                       lambda access=access: self._replace_exposed_host_key(access))
         for set_name, spec in sets.items():
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
                 continue  # the engine sets up nothing on its nodes
-            members = nodes.members(set_name)
-            for node in members:
-                access = nodes.access(node)
-                stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
-                if node["name"] in gone:
-                    not_applied.append(_not_applied("node", node["name"], (
-                        f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once "
-                        "it answers.")))
-                    continue
-                stages.run(f"Replace the host key {node['name']} got in its user data",
-                           lambda access=access: self._replace_exposed_host_key(access))
-            members = [n for n in members if n["name"] not in gone]
+            members = [n for n in nodes.members(set_name) if n["name"] not in gone]
             if not members:
                 continue  # nothing to install on
             # one release for the set, once every member lets node access in
@@ -1188,12 +1190,14 @@ class NodeProvider:
 
     # --- Deleting a deployment -----------------------------------------------------------
 
-    def destroy(self, task, *, keep_volumes: bool = True) -> list:
+    def destroy(self, task, *, keep_volumes: bool = True, last: Optional[str] = None) -> list:
         """Deletes every object carrying the deployment's label: the VMs
-        first, the network last, the objects of one type side by side. Kept
-        volumes keep their labels, so that a later deploy of the target
-        takes them again and a later destroy without ``keep_volumes``
-        deletes them.
+        first, the network last, the objects of one type side by side - but
+        the VM of the node ``last``, the one holding the deployment's lock,
+        after the other VMs, so that the lock outlasts their deletion and
+        no one else starts on the deployment meanwhile. Kept volumes keep
+        their labels, so that a later deploy of the target takes them again
+        and a later destroy without ``keep_volumes`` deletes them.
 
         Returns:
             list: The names of the volumes kept.
@@ -1206,9 +1210,12 @@ class NodeProvider:
             if object_type == types.VOLUMES and keep_volumes:
                 continue
             objects = existing.get(object_type, [])
-            for obj in objects:
-                task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
-            vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in objects])
+            held = object_type == types.VMS and last is not None
+            for batch in ([obj for obj in objects if not held or obj.get("node") != last],
+                          [obj for obj in objects if held and obj.get("node") == last]):
+                for obj in batch:
+                    task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
+                vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in batch])
         return [obj["name"] for obj in existing.get(types.VOLUMES, [])] if keep_volumes else []
 
     def _delete(self, object_type: str, obj: dict) -> None:

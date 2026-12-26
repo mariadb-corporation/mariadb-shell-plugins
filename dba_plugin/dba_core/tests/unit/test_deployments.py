@@ -33,6 +33,7 @@ from dba_plugin.dba_core.lib.access.base import FileMissing, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess
 from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
+from dba_plugin.dba_core.lib import policy as policy_lib
 from dba_plugin.dba_core.lib.policy import BilledRefusal, DefaultPolicy
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop, ssh_key
@@ -479,6 +480,75 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
         deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
 
 
+def test_a_machine_without_the_record_keeps_the_host_keys_it_meets_outside_the_records(cloud, project, files,
+                                                                                       tmp_path):
+    deploy(project, files)
+    _as_if_not_made(project, files)
+    other = store_lib.FileStore(str(tmp_path / "other" / "deployments.json"))   # a machine the file came to
+    deployment = deployments._find(other, project, "test")
+    deployment_id = deployment.deployment_id
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-1", None, "SHA256:one")
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-2", "192.0.2.1:22", "SHA256:jump")
+    later = deployments._login(deployment, deployment_id, other)
+    assert later.host_keys == {"shop-test-db-1": "SHA256:one"}, "the next call requires it, no first use again"
+    assert later.jump_host_keys == {"192.0.2.1:22": "SHA256:jump"}
+    with pytest.raises(HostKeyChanged, match="forget_host_keys"):
+        later.keep("shop-test-db-1", None, "SHA256:other")
+    assert other.list_records() == [], "this machine still has no record of the deployment"
+    deployments._forget_host_keys(other, deployment_id, ["shop-test-db-1"])
+    assert deployments._login(deployment, deployment_id, other).host_keys == {}
+    other.delete_record(deployment_id)
+    assert other.get_host_keys(deployment_id, deployment.file_revision) == {}
+
+
+def test_the_record_a_machine_makes_takes_over_the_host_keys_it_met_without_one(cloud, project, files, tmp_path):
+    deploy(project, files)
+    _as_if_not_made(project, files)
+    other = store_lib.FileStore(str(tmp_path / "other" / "deployments.json"))
+    deployment = deployments._find(other, project, "test")
+    deployment_id = deployment.deployment_id
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-1", None, "SHA256:one")
+    deployments._remember(other, deployment, deployment_id)
+    assert other.get_record(deployment_id)["host_keys"] == {"shop-test-db-1": "SHA256:one"}
+    assert other.get_host_keys(deployment_id, deployment.file_revision) == {}, "kept in one place only"
+    later = deployments._login(deployment, deployment_id, other)
+    assert later.host_keys == {"shop-test-db-1": "SHA256:one"}, "the record's first call still requires it"
+    with pytest.raises(HostKeyChanged):
+        later.keep("shop-test-db-1", None, "SHA256:other")
+
+
+def test_the_host_keys_met_without_a_record_go_once_the_file_names_another_deploy(cloud, project, files, tmp_path):
+    deploy(project, files)
+    _as_if_not_made(project, files)
+    other = store_lib.FileStore(str(tmp_path / "other" / "deployments.json"))
+    deployment = deployments._find(other, project, "test")
+    deployment_id = deployment.deployment_id
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-1", None, "SHA256:one")
+    # deleted and deployed again from the other machine: the same id, another revision
+    deployments._edit_file_entry(project, "test", lambda entry: {**entry, "design_revision": "another"})
+    again = deployments._find(other, project, "test")
+    login = deployments._login(again, deployment_id, other)
+    assert login.host_keys == {}, "a key met before that deploy does not count"
+    login.keep("shop-test-db-1", None, "SHA256:new")
+    assert deployments._login(again, deployment_id, other).host_keys == {"shop-test-db-1": "SHA256:new"}
+
+
+def test_the_policy_is_asked_about_a_deploy_by_name_with_the_host_keys_it_forgets(cloud, project, files):
+    deploy(project, files)
+    seen = []
+
+    class Recording(policy_lib.Policy):
+        def check(self, request):
+            seen.append(request.subject)
+            return policy_lib.Decision(policy_lib.ALLOW)
+
+    deploy(project, files, policy=Recording(), options={"forget_host_keys": ["shop-test-db-1", "192.0.2.1"]})
+    assert set(seen) == {"`deploy` of `shop/test`, forgetting the kept host keys of `shop-test-db-1`, `192.0.2.1`"}
+    seen.clear()
+    deploy(project, files, policy=Recording())
+    assert set(seen) == {"`deploy` of `shop/test`"}
+
+
 def _private_keys(settings) -> list:
     """The host keys a VM's cloud-init user data hands it."""
     user_data = settings.get("user_data") or ""
@@ -623,3 +693,5 @@ def test_a_lock_on_a_node_the_delete_deletes_goes_with_it(cloud, project, files,
     snapshot = ended(answer)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert not [m for m in snapshot["messages"] if m["level"] == "warning"] and lock.closed
+    vms = [m["text"] for m in snapshot["messages"] if m["text"].startswith("Deleting the vm ")]
+    assert vms[-1] == "Deleting the vm shop-test-db-1.", "the node holding the lock is deleted after the other VMs"

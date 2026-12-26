@@ -40,11 +40,23 @@ unless they say otherwise.
   else the record's `ssh_keys`/`jump_host`, kept by `_remember` and each
   deploy) and `keep` writes a first key under `_HOST_KEYS`, refusing one
   that differs from the key kept in memory or in the record (another
-  session or process); without a local record keys are kept for the call
-  only. Forgotten: nodes a deploy creates, replaces or deletes, after
+  session or process). A machine without the deployment's record (one
+  reaching a colleague's deployment through its project file) keeps them
+  in the store's `host-keys.json` (`Store.get_host_keys` /
+  `keep_host_key` / `forget_host_keys`, by deployment id), tied to the
+  design revision of the file's entry (`_Deployment.file_revision`): a
+  delete keeps the id in the file, so after a redeploy elsewhere those
+  keys stop counting and the next contact trusts on first use again
+  (decided 2026-12-26; any redeploy elsewhere does this, not only a
+  recreate). `_remember` copies them into the record it makes;
+  `put_record` of a new record and `delete_record` drop the entry.
+  Forgotten: nodes a deploy creates, replaces or deletes, after
   `provider.apply`; the deploy option `forget_host_keys` (node names, jump
   hosts `host[:port]`), inside the task, so a refused deploy forgets
-  nothing. **Made host keys** (decision (d)): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
+  nothing; the policy's question names them (`_deploy_subject`). A status
+  read meeting another key than the kept one (`engine.read`) makes the
+  node's components `unknown` and adds an error finding naming the node,
+  whose message says how to forget the key; no further read goes to it. **Made host keys** (decision (d)): `access/host_keys.py` (`new_pair()` ed25519 via `cryptography`,
   OpenSSH private format; `fingerprint(public)` = the shell's
   `SHA256:<b64>`). A deploy, in its task under the lock
   (`deployments._making_host_keys` sets `Login.made`; never while
@@ -69,7 +81,8 @@ unless they say otherwise.
   create with metadata) - the vendors' APIs do not return it. So the
   first checked session replaces it: `NodeProvider.prepare`'s stage
   "Replace the host key <node> got in its user data" (after the wait for
-  node access, database members only) calls
+  node access, on every node: management and proxy nodes too, before the
+  server install of the database members) calls
   `SshAccess.replace_exposed_host_key`: `_EXPOSED_HOST_KEY` answers
   `exposed` where the served ed25519 public key is in
   `/var/lib/cloud/instance/user-data.txt`, then `_HOST_KEY` installs a new
@@ -198,7 +211,9 @@ unless they say otherwise.
     step's objects side by side but the changes of one object in turn
     (vendors lock an object while an action runs), then
     `operations.wait_ready` for created VMs. `destroy` keeps volumes unless
-    asked; `access` answers `SshAccess` (see above).
+    asked, and deletes the VM of `last` (the node holding the deployment's
+    lock; None when the store holds it) after the other VMs, so the lock
+    outlasts them; `access` answers `SshAccess` (see above).
   - A VM's own `firewall_rules` (UpCloud, no firewall objects):
     `_read_vm_rules` reads the status of the VMs the plan keeps with rules
     (side by side), puts the rules into their `properties`, and `_diff`

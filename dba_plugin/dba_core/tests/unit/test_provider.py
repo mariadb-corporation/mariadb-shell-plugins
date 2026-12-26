@@ -676,6 +676,16 @@ def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():
     assert provider.resources() == {}
 
 
+def test_destroy_deletes_the_vm_holding_the_lock_after_the_other_vms():
+    vendor = fake_vendor()
+    provider = deployed(vendor)
+    holder = provider.nodes()[0]["name"]
+    provider.destroy(FakeTask(), last=holder)
+    vms = [name for t, name in vendor.deleted if t == "vms"]
+    assert len(vms) == 4 and vms[-1] == holder, "the lock outlasts the deletion of the other VMs"
+    assert [t for t, _ in vendor.deleted][:4] == ["vms"] * 4
+
+
 def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the_node():
     made = []
     login = provider_lib.Login(public_keys=(ssh_key(),), host_keys={"shop-test-db-1": "SHA256:made"},
@@ -689,6 +699,46 @@ def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the
     plain = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(public_keys=(ssh_key(),)))
     deployed(plain.vendor)
     assert plain.access(plain.nodes()[0])._on_host_key_made is None, "outside a deploy nothing is replaced"
+
+
+def test_prepare_lets_every_node_in_and_replaces_its_exposed_host_key_also_where_nothing_is_installed(monkeypatch):
+    from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    nodes = FakeNodes([fake_node("shop-test-mgmt-1", group="mgmt", index=1, components=["monitoring"]),
+                       fake_node("shop-test-proxy-1", group="proxy", index=1, components=["maxscale"])])
+    waited, replaced = [], []
+    monkeypatch.setattr(NodeProvider, "_wait_for_access",
+                        staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
+    monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key",
+                        staticmethod(lambda access: replaced.append(access.node["name"]) or True))
+    stages = engine.Stages(FakeTask())
+    assert NodeProvider(fake_vendor(), DEPLOYMENT).prepare(FakeTask(), stages, {}, engine.Nodes(
+        nodes.nodes, nodes.access)) == []
+    assert waited == replaced == ["shop-test-mgmt-1", "shop-test-proxy-1"]
+    assert [s["name"] for s in stages.records if s["status"] == "succeeded"] == [
+        "Replace the host key shop-test-mgmt-1 got in its user data",
+        "Replace the host key shop-test-proxy-1 got in its user data"]
+
+
+def test_prepare_waits_for_the_nodes_it_made_and_passes_over_another_that_does_not_answer(monkeypatch):
+    from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    nodes = FakeNodes([fake_node("shop-test-mgmt-1", group="mgmt", index=1, components=["monitoring"]),
+                       fake_node("shop-test-proxy-1", group="proxy", index=1, components=["maxscale"])])
+    def unreachable():
+        raise NodeUnreachable("no route")
+    nodes["shop-test-proxy-1"].connect = unreachable
+    waited = []
+    monkeypatch.setattr(NodeProvider, "_wait_for_access",
+                        staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
+    monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key", staticmethod(lambda access: False))
+    not_applied = NodeProvider(fake_vendor(), DEPLOYMENT).prepare(
+        FakeTask(), engine.Stages(FakeTask()), {}, engine.Nodes(nodes.nodes, nodes.access), {"shop-test-mgmt-1"})
+    assert waited == ["shop-test-mgmt-1"], "only the node the deploy made is waited for"
+    assert not_applied == [{"what": "node", "name": "shop-test-proxy-1", "message": (
+        "`shop-test-proxy-1` does not answer: nothing was installed on it. A later deploy does it once it answers.")}]
 
 
 def test_prepare_waits_for_the_members_it_made_and_passes_over_another_that_does_not_answer(monkeypatch):
