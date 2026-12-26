@@ -144,10 +144,13 @@ unless they say otherwise.
   `select_server` also links `PROGRAMS` (`mariadb`, `mariadb-backup`,
   `mbstream`) into `/usr/local/bin` through `/opt/mariadb` (sudo's PATH;
   the container image has them on PATH) - a file or link of another
-  origin there is left alone. `ensure_server(access, version, task=)` is
+  origin there is left alone. `ensure_server(access, release, task=)` is
   the engine's install step (`NodeProvider.prepare`, per database member,
-  after "Wait until X lets node access in", up to 300 s): platform from
-  `uname -m`, `images.release` for the series, package from
+  once every member passed "Wait until X lets node access in", up to
+  300 s): the set's one release from `set_release` (an exact version as
+  it is; for a series the release a member runs where it is of the series,
+  else the newest on the first answering member's platform; members read
+  in parallel; a set with no members is skipped), platform from `uname -m`, package from
   `fetch_package`, stages 1-4 where no server is selected; a node with
   another server keeps it and the plan's `not_applied` says to upgrade.
   `install_server` (all stages) stays for the `--ssh` test. The config and

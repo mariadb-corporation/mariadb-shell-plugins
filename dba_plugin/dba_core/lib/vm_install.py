@@ -57,7 +57,7 @@ import re
 from typing import Optional
 
 from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
-from dba_plugin.dba_core.lib.access.base import NodeAccess, Result
+from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.ssh import WORK_DIR, unit_name
 from dba_plugin.dba_core.lib.cluster import server as engine_server
 from dba_plugin.dba_core.lib.container import images
@@ -443,6 +443,42 @@ def selected_server(access: NodeAccess) -> Optional[str]:
     return os.path.basename(name) if answer.ok and name else None
 
 
+def set_release(version: str, accesses: list) -> str:
+    """The one release a set's members install for its ``version``: an
+    exact version as it is; for a series, the release a member runs already
+    where it belongs to the series - so a member added later gets what the
+    others run, not a newer release published meanwhile - else the
+    series' newest release on the first answering member's architecture.
+
+    Args:
+        version (str): The set's ``version``.
+        accesses (list): The set's members' node access; those that do not
+            answer are passed over.
+
+    Raises:
+        DbaError: No member answers, or nothing of the series is published.
+    """
+    major, minor, patch = server_packages.parse_version(version)
+    if patch is not None:
+        return f"{major}.{minor}.{patch}"
+
+    def read(access):
+        try:
+            return selected_server(access), node_platform(access)
+        except (NodeUnreachable, NodeTimeout):
+            return None
+
+    found = [r for r in vendor_lib.parallel(*[lambda a=a: read(a) for a in accesses]) if r is not None]
+    for current, _ in found:
+        running = current.rsplit("-", 1)[0] if current else None
+        if running and running.startswith(f"{major}.{minor}."):
+            return running
+    if not found:
+        raise DbaError(f"No member answers, so the release of MariaDB {version} to install cannot be chosen.")
+    platform = found[0][1]
+    return images.release(version, platform)
+
+
 def ensure_server(access: NodeAccess, version: str, *, task=None) -> tuple:
     """The engine's install step on one node: the release a set's version
     stands for on the node's architecture (a series as its newest published
@@ -456,7 +492,7 @@ def ensure_server(access: NodeAccess, version: str, *, task=None) -> tuple:
 
     Args:
         access (NodeAccess): The node.
-        version (str): The set's ``version``: a series or an exact release.
+        version (str): The release to install: :func:`set_release`'s.
         task: Told the stages and the bytes copied; its cancel stops the copy
             and the OS package install.
 

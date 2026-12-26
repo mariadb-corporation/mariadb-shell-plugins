@@ -587,15 +587,22 @@ class NodeProvider:
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
                 continue  # the engine sets up nothing on its nodes
-            for node in nodes.members(set_name):
+            members = nodes.members(set_name)
+            if not members:
+                continue  # nothing to install on
+            for node in members:
                 access = nodes.access(node)
                 stages.run(f"Wait until {node['name']} lets node access in",
                            lambda access=access: self._wait_for_access(access, task))
                 stages.run(f"Replace the host key {node['name']} got in its user data",
                            lambda access=access: self._replace_exposed_host_key(access))
+            # one release for the set, once every member lets node access in
+            release = vm_install.set_release(str(version), [nodes.access(n) for n in members])
+            for node in members:
+                access = nodes.access(node)
 
                 def install(access=access):
-                    changed, note = vm_install.ensure_server(access, str(version), task=task)
+                    changed, note = vm_install.ensure_server(access, release, task=task)
                     if note:
                         not_applied.append(_not_applied("server", access.node["name"], note))
                     return changed
@@ -627,6 +634,13 @@ class NodeProvider:
                                    f"{SSH_READY_SECONDS} seconds: {e}") from e
             task.sleep(_SSH_POLL_SECONDS)
             waited += _SSH_POLL_SECONDS
+
+    def shared_lock(self) -> Optional[str]:
+        """The name of a lock that deploys of different deployments on the
+        same place take from their plan until their objects exist, where
+        they would take the same things otherwise (a container engine's
+        host ports); None where they cannot clash."""
+        return None
 
     def node_lock(self, nodes: list, sets, avoid=()) -> Optional[object]:
         """The deployment lock on a node (contract 10.2): on the lowest index

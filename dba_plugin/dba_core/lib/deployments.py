@@ -975,6 +975,51 @@ def _lock(store, deployment_id: str, caller, action: str, break_lock: bool) -> t
     return lock, store.take_lock(deployment_id, lock, break_lock=break_lock)
 
 
+SHARED_LOCK_WAIT_SECONDS = 30 * 60
+_SHARED_LOCK_POLL_SECONDS = 2
+
+
+def _check_unchanged(provider, deployment, plan, remove_nodes) -> None:
+    """Refuses a deploy whose plan no longer matches what exists."""
+    current = provider.plan(deployment.document, deployment.target, remove_nodes)
+    if [c.as_dict() for c in current.changes] != [c.as_dict() for c in plan.changes]:
+        raise DbaError(f"What exists of `{deployment.name}` changed since the deploy was planned. "
+                       "Read the plan again and deploy again.")
+
+
+@contextlib.contextmanager
+def _shared_lock(store, provider, caller, task, plan):
+    """Holds the provider's :meth:`~.provider.NodeProvider.shared_lock` in
+    the store while the block runs, where the plan creates something,
+    waiting while another deploy holds it; yields whether it took it.
+    A replaced container publishes its host ports again, as a created one
+    does."""
+    name = provider.shared_lock()
+    if name is None or not any(c.op in (provider_lib.OP_CREATE, provider_lib.OP_REPLACE) for c in plan.changes):
+        yield False
+        return
+    waited = 0
+    while True:
+        try:
+            lock, _ = _lock(store, name, caller, "deploy", False)
+            break
+        except store_lib.LockHeld as e:
+            if waited >= SHARED_LOCK_WAIT_SECONDS:
+                raise DbaError(f"Another deploy on the same container engine has held its ports for "
+                               f"{SHARED_LOCK_WAIT_SECONDS // 60} minutes ({store_lib.lock_text(e.lock)}): "
+                               f"deploy again once it ended. {store_lib.LOCK_HELD_HINT}") from e
+            if not waited:
+                task.message(f"Waiting for another deploy on the same container engine to create its containers "
+                             f"({store_lib.lock_text(e.lock)}).")
+            task.sleep(_SHARED_LOCK_POLL_SECONDS)
+            waited += _SHARED_LOCK_POLL_SECONDS
+    try:
+        with _renewing(store, name, lock["token"]):
+            yield True
+    finally:
+        store.release_lock(name, lock["token"])
+
+
 @contextlib.contextmanager
 def _renewing(store, deployment_id: str, token: str):
     """Renews the lock every :data:`LOCK_RENEW_SECONDS` while the block runs,
@@ -1189,10 +1234,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                          + ": the next contact accepts the key it meets.", "warning")
         # planned again under the lock: what exists may have changed while
         # the user was asked or another operation held the lock
-        current = provider.plan(deployment.document, deployment.target, remove_nodes)
-        if [c.as_dict() for c in current.changes] != [c.as_dict() for c in plan.changes]:
-            raise DbaError(f"What exists of `{deployment.name}` changed since the deploy was planned. "
-                           "Read the plan again and deploy again.")
+        _check_unchanged(provider, deployment, plan, remove_nodes)
         task.message(_changes_text(plan))
         engine = _engine_runs(provider)
         stages = []
@@ -1204,7 +1246,12 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                 commands_lib.remove_members(leaving, deployment.sets(), handles, removed)
             stages += leaving.records
         before = dict(provider.login.host_keys)
-        provider.apply(plan.changes, task)
+        # another deployment on the same engine picks host ports too: planned
+        # again and applied under the engine's lock, one deploy at a time
+        with _shared_lock(store, provider, caller, task, plan) as locked:
+            if locked:   # another deployment may have taken the ports this plan chose
+                _check_unchanged(provider, deployment, plan, remove_nodes)
+            provider.apply(plan.changes, task)
         # forgotten once made again: a deploy that fails before keeps them,
         # and a node it did make again then refuses the next contact - but
         # for the keys the apply made for the nodes it created

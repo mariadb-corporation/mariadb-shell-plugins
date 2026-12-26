@@ -26,7 +26,7 @@ from mysqlsh import task_manager
 from dba_plugin.dba_core.lib import deployments
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import async_set, commands, engine as engine_lib
+from dba_plugin.dba_core.lib.cluster import async_set, commands, engine as engine_lib, server
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.policy import ALLOW, Decision, Policy, PolicyRefusal
 from dba_plugin.dba_core.lib.provider import CAP_FIREWALLS, CAP_HOST_SPREADING, CAP_NODE_ACCESS, CAP_VOLUMES
@@ -199,11 +199,13 @@ def test_a_node_command_runs_the_server_first_up_and_last_down():
         commands.components(node, "stop", "nginx")
 
 
-def test_starting_a_server_waits_until_it_answers():
+def test_starting_a_server_waits_until_it_answers_and_takes_its_restart_mark_off():
     nodes = FakeNodes([fake_node("shop-local-db-1", set="main")])
     access = nodes["shop-local-db-1"]
     access.expect("service", component="mariadb", action="status", answer="stopped")
     access.expect("service", component="mariadb", action="start", answer="started")
+    access.expect("get_file", path=server.RESTART_PENDING, answer="pending\n")   # it read its new files
+    access.expect("put_file", path=server.RESTART_PENDING, data=b"")
     FakeServer().stub_on(access)
     stages = engine_lib.Stages(FakeTask())
     with engine_lib.Nodes(nodes.nodes, nodes.access) as handles:

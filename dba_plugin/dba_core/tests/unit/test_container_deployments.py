@@ -19,6 +19,8 @@ provisioner, against the engine of :mod:`..fake_docker`."""
 
 # cSpell:ignore mysqlsh MariaDB
 
+import os
+
 import pytest
 from mysqlsh import task_manager
 
@@ -102,6 +104,18 @@ def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine,
     assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
 
 
+def test_an_arbitrator_node_gets_a_tls_volume_but_no_data_volume(engine, project, files):
+    # garbd runs in a container of its own, which sees the node's TLS files only through the node's volumes
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = 2
+    document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
+    doc_lib.save(project, document)
+    plan = deployments.get_deployment(project, "local", detail="plan", store=files)
+    assert plan["blocked"] == [], plan["blocked"]
+    volumes = [c["name"] for c in plan["changes"] if c["what"] == "volume"]
+    assert "shop-local-arb-1-tls" in volumes and "shop-local-arb-1-data" not in volumes
+
+
 def test_what_the_engine_cannot_host_blocks_the_plan(engine, project, files):
     engine.memory = 1024 ** 3
     engine.add_container("someone-elses", ports={3306: 13307})
@@ -179,6 +193,26 @@ def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project,
 
 
 # --- Deploy ----------------------------------------------------------------------------
+
+
+def test_a_deploy_holds_the_engines_port_lock_until_its_containers_exist_and_waits_for_anothers(
+        engine, project, files, monkeypatch):
+    deploy(project, files)
+    folder = os.path.join(os.path.dirname(files.records_path), store_lib.LOCKS_FOLDER)
+    [name] = {f.split(".")[0] for f in os.listdir(folder) if f.startswith("container-engine-")}
+    assert files.get_lock(name) is None, "taken by the deploy, released once its containers exist"
+
+    # another deploy on the same engine holds it: this one waits, then gives up
+    files.take_lock(name, {"token": "other", "holder": "someone@elsewhere", "action": "deploy",
+                           "started": store_lib.timestamp(), "expires": "2999-01-01T00:00:00Z"})
+    monkeypatch.setattr(deployments, "SHARED_LOCK_WAIT_SECONDS", 0)
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = 4
+    doc_lib.save(project, document)
+    snapshot = ended(deployments.change_deployment("deploy", project, "local", store=files))
+    assert snapshot["status"] != task_manager.COMPLETED
+    assert "Another deploy on the same container engine has held its ports" in str(snapshot), snapshot
+    assert "shop-local-db-4" not in node_containers(engine), "nothing created without the lock"
 
 
 def test_deploy_runs_the_node_containers_and_records_the_deployment(engine, project, files, packages):

@@ -21,12 +21,16 @@ package (:data:`GARBD`), joining the set's cluster by the members'
 addresses under the set's cluster name, with the set's TLS. It has no state,
 so deploy only defines its service and starts it once the set has a primary
 component (an arbitrator cannot form one), and restarts it where its
-command or its certificate changed. A server package without the
+command or its certificate changed - marked (:data:`.server.RESTART_MARKS`) when
+the change is made, and done once the set keeps a majority without its
+vote, so that neither a failed deploy nor a refused restart loses it. A server package without the
 arbitrator leaves it out, as a ``not_applied`` entry: the set then counts on
 its database members' votes alone.
 """
 
 # cSpell:ignore garbd gcomm
+
+from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import galera_config, server, tls as tls_lib
@@ -62,7 +66,9 @@ def shipped(access) -> bool:
     return access.run(["test", "-x", GARBD]).ok
 
 
-def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict) -> list:
+def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
+           refusal: Callable[[dict], Optional[str]],
+           rejoined: Optional[Callable[[dict], bool]] = None) -> list:
     """Sets up and starts the arbitrators, once the set has a primary
     component; answers the ``not_applied`` entries of those whose server
     package has none.
@@ -79,11 +85,22 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict) -> list
             not_applied.append(_missing(set_name, name))
             continue
         argv = commands[name]
-        changed = stages.run(f"Define the arbitrator of {name}",
-                             lambda: access.define_service(cat.GARBD, argv, user=server.SERVER_USER))
-        if not stages.run(f"Start the arbitrator of {name}", lambda: server.start(access, cat.GARBD)) and changed:
-            stages.run(f"Restart the arbitrator of {name} with its new command",
-                       lambda: server.restart(access, cat.GARBD))
+        stages.run(f"Define the arbitrator of {name}",
+                   lambda access=access, argv=argv: server.define(access, cat.GARBD, argv))
+        if stages.run(f"Start the arbitrator of {name}", lambda access=access: server.start(access, cat.GARBD)) \
+                or not server.restart_pending(access, cat.GARBD):
+            continue
+        refused = refusal(node)
+        if refused is not None:
+            not_applied.append({"what": "component", "name": f"{name}/{cat.GARBD}", "message": (
+                f"The arbitrator of `{name}` goes on with its older command or certificate: {refused} A later "
+                "deploy restarts it.")})
+            continue
+        stages.run(f"Restart the arbitrator of {name} with its new command or certificate",
+                   lambda access=access: server.restart(access, cat.GARBD))
+        if rejoined is not None:
+            stages.run(f"Wait until the set counts the vote of the arbitrator of {name} again",
+                       lambda node=node: rejoined(node))
     return not_applied
 
 
@@ -97,13 +114,17 @@ def start(stages, arbiters: list, nodes) -> None:
         except (NodeUnreachable, NodeTimeout):
             continue   # the set runs without its vote; a later start or deploy starts it
         if state in ("stopped", "failed"):
-            stages.run(f"Start the arbitrator of {name}", lambda: server.start(access, cat.GARBD))
+            stages.run(f"Start the arbitrator of {name}", lambda access=access: server.start(access, cat.GARBD))
 
 
-def restart(access) -> bool:
+def reload(access) -> bool:
     """A running arbitrator takes its new TLS files (``tls.ensure``'s
-    reload): it reads them at its start only."""
-    return server.restart(access, cat.GARBD)
+    reload): it reads them at its start only, so it is marked for the
+    restart :func:`deploy` does once the set keeps a majority without it."""
+    if access.service(cat.GARBD, "status") != "running":
+        return False   # its next start takes them
+    server.mark_restart(access, True, cat.GARBD)
+    return True
 
 
 def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:
@@ -138,5 +159,9 @@ def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:
         elif state != "running":
             changes.append(engine_lib.change("configure", f"{name}/{cat.GARBD}", set_name,
                                              f"Its arbitrator is {state}: deploy starts it."))
+        elif server.restart_pending(access, cat.GARBD):
+            changes.append(engine_lib.change("configure", f"{name}/{cat.GARBD}", set_name,
+                                             "Its arbitrator runs an older command or certificate: deploy restarts "
+                                             "it while the set keeps a majority without its vote."))
     return changes, not_applied
 

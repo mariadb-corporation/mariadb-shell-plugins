@@ -246,9 +246,51 @@ SERVICE_COMMAND = ["/bin/sh", "-c", START_SCRIPT, "mariadbd", MARIADBD]
 """The server's service command: :data:`START_SCRIPT` running ``mariadbd``."""
 
 
-def define(access) -> bool:
-    """The server's service: :data:`SERVICE_COMMAND` as :data:`SERVER_USER`."""
-    return access.define_service(cat.MARIADB, SERVICE_COMMAND, user=SERVER_USER)
+# The engine's own folder on a node (TLS files, marks): a container node
+# keeps it in its TLS volume, which its components' containers see too.
+DBA_DIR = "/etc/mariadb-dba"
+# A component's restart mark: "pending" while it runs on with an older
+# option file, service, command or certificate (NodeAccess.define_service),
+# written before what changes them, so that a deploy failing in between - or
+# a restart refused for now - still restarts it. Each start or restart takes
+# it off (:func:`after_start`). The path, and the container the file is
+# read in (None: the node's): the server's beside its option file, garbd's
+# in the engine's folder.
+RESTART_MARKS = {cat.MARIADB: (f"{CONFIG_FILE}.restart", cat.MARIADB),
+                 cat.GARBD: (f"{DBA_DIR}/garbd.restart", None)}
+RESTART_PENDING = RESTART_MARKS[cat.MARIADB][0]
+
+
+def restart_pending(access, component: str = cat.MARIADB) -> bool:
+    """Whether the server - or ``component`` - is marked to restart."""
+    path, holder = RESTART_MARKS[component]
+    try:
+        return bool(access.get_file(path, component=holder).strip())
+    except NodeUnreachable:
+        raise
+    except DbaError:
+        return False   # no mark
+
+
+def mark_restart(access, pending: bool, component: str = cat.MARIADB) -> None:
+    """Sets or clears the restart mark of the server - or ``component``."""
+    path, holder = RESTART_MARKS[component]
+    if pending and holder is None:
+        access.run(["mkdir", "-p", DBA_DIR], as_root=True)
+    access.put_file(path, b"pending\n" if pending else b"", mode=0o644, component=holder)
+
+
+def define(access, component: str = cat.MARIADB, argv: Optional[list] = None, *,
+           running: Optional[bool] = None) -> bool:
+    """The service of the server - :data:`SERVICE_COMMAND` - or of
+    ``component`` (``argv``), as :data:`SERVER_USER`. A running one goes on
+    with the old service until it restarts, so it is marked to restart right
+    away; ``running`` says whether it runs where that is known already."""
+    if not access.define_service(component, argv or SERVICE_COMMAND, user=SERVER_USER):
+        return False
+    if running if running is not None else access.service(component, "status") == "running":
+        mark_restart(access, True, component)
+    return True
 
 
 def configure(access, content: str) -> bool:
@@ -319,6 +361,41 @@ def _left_by_install_db(entries: list) -> Optional[str]:
     return None
 
 
+def _bare_definitions(entries: list) -> list:
+    """The ``.frm`` files in mysql/ and sys/ with no data file of their own
+    beside them: views - or tables whose rows are kept in the system
+    tablespace (``ibdata1``), which a listing does not show."""
+    stems = {}
+    for entry in entries:
+        top, _, below = entry.partition("/")
+        if top in ("mysql", "sys") and "." in below:
+            stem, _, ext = below.rpartition(".")
+            stems.setdefault(f"{top}/{stem}", set()).add(ext)
+    # mariadb-install-db's own InnoDB tables leave a bare .frm where it was
+    # stopped before their .ibd: what an unfinished init leaves
+    own = {f"{top}/{table.removesuffix('.ibd')}" for top, tables in _INSTALL_DB_INNODB.items() for table in tables}
+    return sorted(f"{stem}.frm" for stem, exts in stems.items() if exts == {"frm"} and stem not in own)
+
+
+def _tables_in_system_tablespace(access, entries: list) -> Optional[str]:
+    """The first ``.frm`` of ``entries`` that defines a table kept in the
+    system tablespace - one mariadb-install-db never makes - rather than a
+    view; None where there is none.
+
+    Raises:
+        DbaError: The definitions cannot be read.
+    """
+    bare = _bare_definitions(entries)
+    if not bare:
+        return None
+    # a view's definition starts with TYPE=VIEW; -L lists the files that do not
+    result = access.run(["grep", "-L", "-e", "^TYPE=VIEW", "--", *(f"{DATA_DIR}/{f}" for f in bare)], as_root=True)
+    if result.stderr.strip():
+        raise DbaError(f"The data directory of `{access.node['name']}` cannot be read: " + tail(result.stderr))
+    tables = result.stdout.decode("utf-8", "replace").split()
+    return tables[0].removeprefix(f"{DATA_DIR}/") if tables else None
+
+
 def initialize(access) -> bool:
     """Creates the system tables in the data directory, with ``root``
     logging in over the Unix socket only: the engine's account, which no
@@ -332,7 +409,8 @@ def initialize(access) -> bool:
     * holding only what an unfinished ``mariadb-install-db`` leaves, or an
       unfinished seed (a copy of another member, with mariadb-backup's
       files): wiped and initialized again;
-    * holding anything else: refused, so that no data is ever lost.
+    * holding anything else - also a table in mysql/ or sys/ whose rows
+      are kept in ``ibdata1`` - refused, so that no data is ever lost.
 
     Raises:
         DbaError: The data directory holds data the engine did not set up,
@@ -350,6 +428,8 @@ def initialize(access) -> bool:
     entries = [e for e in listed.stdout.decode("utf-8", "replace").splitlines() if e and e != "lost+found"]
     if entries:
         foreign = _left_by_install_db(entries)
+        if foreign is None and not any(_BACKUP_FILES.fullmatch(e) for e in entries):
+            foreign = _tables_in_system_tablespace(access, entries)
         if foreign is not None:
             raise DbaError(
                 f"The data directory {DATA_DIR} of `{node}` holds `{foreign}`, which no setup by the engine left, "
@@ -370,7 +450,15 @@ def start(access, component: str = cat.MARIADB) -> bool:
     if access.service(component, "status") == "running":
         return False
     access.service(component, "start")
+    after_start(access, component)
     return True
+
+
+def after_start(access, component: str) -> None:
+    """A component that started reads its files and service: a restart
+    marked for it is done."""
+    if component in RESTART_MARKS and restart_pending(access, component):
+        mark_restart(access, False, component)
 
 
 def stop(access) -> bool:
@@ -394,6 +482,7 @@ def restart(access, component: str = cat.MARIADB) -> bool:
     """Restarts the server - or ``component`` - so that it reads its
     configuration again."""
     access.service(component, "restart")
+    after_start(access, component)
     return True
 
 

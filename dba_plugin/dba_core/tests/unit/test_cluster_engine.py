@@ -128,6 +128,14 @@ WIPED = ["find", server.DATA_DIR, "-mindepth", "1", "-not", "-name", "lost+found
 INSTALL = [server.INSTALL_DB, "--user=mysql", "--auth-root-authentication-method=socket", "--skip-test-db"]
 
 
+def expect_marked_restart(access):
+    """A server found marked: restarted, which takes the mark off."""
+    access.expect("get_file", path=server.RESTART_PENDING, answer="pending\n")
+    access.expect("service", action="restart", answer="restarted")
+    access.expect("get_file", path=server.RESTART_PENDING, answer="pending\n")
+    access.expect("put_file", path=server.RESTART_PENDING, data=b"")
+
+
 def expect_initialize(access, *, listed=b"", wiped=False):
     """The calls that initialize a data directory without the marker."""
     access.expect("run", argv=MARKED, component=None, answer=1)
@@ -145,13 +153,14 @@ def test_a_single_member_is_set_up_stage_by_stage():
     access = nodes[NODE]
     db = FakeServer(read_only=1).stub_on(access)
     no_file(access)  # its server id: none yet
-    access.expect("define_service", component="mariadb", argv=server.SERVICE_COMMAND, user="mysql", answer=True)
     access.expect("service", component="mariadb", action="status", answer="missing")
+    access.expect("define_service", component="mariadb", argv=server.SERVICE_COMMAND, user="mysql", answer=True)
     no_file(access)
     access.expect("put_file", path=CONFIG, component="mariadb", mode=0o644, data=wanted().encode())
     expect_initialize(access)
     access.expect("service", component="mariadb", action="status", answer="stopped")
     access.expect("service", component="mariadb", action="start", answer="started")
+    access.expect("get_file", path=server.RESTART_PENDING, component="mariadb", raises=DbaError("no file"))
     remembered = []
     outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access), remember=remembered.append)
     nodes.assert_done()
@@ -170,12 +179,13 @@ def test_deploying_again_finds_everything_done():
     access = nodes[NODE]
     FakeServer().stub_on(access)
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
-    access.expect("define_service", answer=False)
     access.expect("service", action="status", answer="running")
+    access.expect("define_service", answer=False)
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("run", argv=MARKED, answer=0)
     access.expect("service", action="status", answer="running")
+    access.expect("get_file", path=server.RESTART_PENDING, component="mariadb", raises=DbaError("no file"))
     outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
     nodes.assert_done()
     assert {s["status"] for s in outcome.stages} == {"skipped"}
@@ -186,13 +196,14 @@ def test_a_changed_service_restarts_a_running_server_into_it():
     access = nodes[NODE]
     FakeServer().stub_on(access)
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
-    access.expect("define_service", answer=True)   # e.g. a new image: the running server keeps the old one
     access.expect("service", action="status", answer="running")
+    access.expect("define_service", answer=True)   # e.g. a new image: the running server keeps the old one
+    access.expect("put_file", path=server.RESTART_PENDING, data=b"pending\n")   # right away: see below
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
     access.expect("run", argv=MARKED, answer=0)
     access.expect("service", action="status", answer="running")
-    access.expect("service", action="restart", answer="restarted")
+    expect_marked_restart(access)
     outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
     nodes.assert_done()
     assert [s["name"] for s in outcome.stages if s["status"] == "succeeded"] == [
@@ -205,17 +216,37 @@ def test_a_new_configuration_restarts_a_running_server():
     FakeServer().stub_on(access)
     old = wanted().replace("innodb_buffer_pool_size=64M", "innodb_buffer_pool_size=32M")
     access.expect("get_file", path=CONFIG, answer=old)
-    access.expect("define_service", answer=False)
     access.expect("service", action="status", answer="running")
+    access.expect("define_service", answer=False)
     access.expect("get_file", path=CONFIG, answer=old)
+    access.expect("put_file", path=server.RESTART_PENDING, data=b"pending\n")   # before the file
     access.expect("get_file", path=CONFIG, answer=old)
     access.expect("put_file", path=CONFIG, data=wanted().encode())
     access.expect("run", argv=MARKED, answer=0)
     access.expect("service", action="status", answer="running")
-    access.expect("service", action="restart", answer="restarted")
+    expect_marked_restart(access)
     outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
     nodes.assert_done()
     assert f"Restart the server of {NODE} with its new configuration" in [s["name"] for s in outcome.stages]
+
+
+def test_a_restart_a_failed_deploy_left_marked_is_done_by_the_next():
+    # the configuration was written, then the deploy failed before the restart: the file is as wanted now
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    access.expect("get_file", path=CONFIG, answer=wanted())
+    access.expect("service", action="status", answer="running")
+    access.expect("define_service", answer=False)
+    access.expect("get_file", path=CONFIG, answer=wanted())
+    access.expect("get_file", path=CONFIG, answer=wanted())
+    access.expect("run", argv=MARKED, answer=0)
+    access.expect("service", action="status", answer="running")
+    expect_marked_restart(access)
+    outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert [s["name"] for s in outcome.stages if s["status"] == "succeeded"] == [
+        f"Restart the server of {NODE} with its new configuration"]
 
 
 def test_a_server_id_a_member_holds_or_was_given_is_kept():
@@ -232,7 +263,7 @@ def test_the_ids_are_remembered_before_a_stage_fails():
     nodes = one_node()
     access = nodes[NODE]
     access.expect("get_file", path=CONFIG, raises=NodeUnreachable("gone"))
-    access.expect("define_service", raises=NodeUnreachable("gone"))
+    access.expect("service", raises=NodeUnreachable("gone"))
     remembered = []
     with pytest.raises(NodeUnreachable):
         engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access), remembered={"main": {NODE: 12}},
@@ -286,17 +317,21 @@ def test_the_plan_of_a_new_member_installs_its_server():
     assert not_applied == []
 
 
-@pytest.mark.parametrize("state, config, expected", [
-    ("running", wanted(), []),
-    ("stopped", wanted(), [("configure", "Its server is stopped: deploy starts it.")]),
-    ("running", wanted().replace("64M", "32M"), [("configure", "Its configuration differs from what the file "
-                                                               "asks for: deploy writes it and restarts the server.")]),
-    ("missing", None, [("install", "Its server is not set up yet.")]),
+@pytest.mark.parametrize("state, config, mark, expected", [
+    ("running", wanted(), False, []),
+    ("running", wanted(), True, [("configure", "Its server runs an older configuration or service, which an earlier "
+                                               "deploy wrote: deploy restarts it.")]),
+    ("stopped", wanted(), False, [("configure", "Its server is stopped: deploy starts it.")]),
+    ("running", wanted().replace("64M", "32M"), False, [
+        ("configure", "Its configuration differs from what the file asks for: deploy writes it and restarts the "
+                      "server.")]),
+    ("missing", None, False, [("install", "Its server is not set up yet.")]),
 ])
-def test_the_plan_of_a_member_compares_its_server(state, config, expected):
+def test_the_plan_of_a_member_compares_its_server(state, config, mark, expected):
     nodes = one_node()
     access = nodes[NODE]
     access.stub("get_file", path=CONFIG, **({"answer": config} if config else {"raises": DbaError("no file")}))
+    access.stub("get_file", path=server.RESTART_PENDING, answer="pending\n" if mark else "")
     access.expect("service", action="status", answer=state)
     changes, _ = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])
     nodes.assert_done()
@@ -403,6 +438,39 @@ def test_a_data_directory_with_other_data_and_no_marker_is_refused(foreign):
     access.expect("run", argv=LISTED, answer=b"ibdata1\nmysql\n" + foreign)
     with pytest.raises(DbaError, match="which no setup by the engine left"):
         server.initialize(access)
+    nodes.assert_done()
+
+
+def test_a_table_kept_in_the_system_tablespace_is_refused_but_views_are_not():
+    # with innodb_file_per_table off a table in mysql/ or sys/ leaves only its .frm: its rows are in ibdata1
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, answer=1)
+    access.expect("service", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, answer=b"ibdata1\nmysql\nmysql/db.MAD\nmysql/db.MAI\nmysql/db.frm\n"
+                                              b"mysql/user.frm\nsys\nsys/version.frm\nsys/orders.frm\n")
+    access.expect("run", argv=["grep", "-L", "-e", "^TYPE=VIEW", "--", f"{server.DATA_DIR}/mysql/user.frm",
+                               f"{server.DATA_DIR}/sys/orders.frm", f"{server.DATA_DIR}/sys/version.frm"],
+                  as_root=True, answer=f"{server.DATA_DIR}/sys/orders.frm\n".encode())
+    with pytest.raises(DbaError, match="holds `sys/orders.frm`, which no setup by the engine left"):
+        server.initialize(access)
+    nodes.assert_done()
+
+
+def test_an_unfinished_init_with_only_views_beside_it_is_wiped():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.expect("run", argv=MARKED, component=None, answer=1)
+    access.expect("service", component="mariadb", action="status", answer="stopped")
+    access.expect("run", argv=LISTED, component=None, as_root=True,
+                  answer=b"ibdata1\nmysql\nmysql/user.frm\nmysql/gtid_slave_pos.frm\n")   # its .ibd never made
+    access.expect("run", argv=["grep", "-L", "-e", "^TYPE=VIEW", "--", f"{server.DATA_DIR}/mysql/user.frm"],
+                  component=None, as_root=True, answer=Result(1))
+    access.expect("run", argv=["rm", "-f", server.INIT_MARKER], component=None, as_root=True, answer=0)
+    access.expect("run", argv=WIPED, component=None, as_root=True, answer=0)
+    access.expect("run_offline", component="mariadb", as_root=True, answer=0, argv=INSTALL)
+    access.expect("put_file", path=server.INIT_MARKER, component=None, owner="mysql")
+    assert server.initialize(access) is True
     nodes.assert_done()
 
 
