@@ -1198,6 +1198,14 @@ def _changes_text(plan) -> str:
         for op, whats in counts.items())
 
 
+def _deploy_subject(deployment: _Deployment, options: dict) -> str:
+    """How the policy's question names a deploy: with the host keys it
+    forgets, which lets the next contact accept any key."""
+    forget = options.get("forget_host_keys")
+    names = ", ".join(f"`{n}`" for n in forget) if isinstance(forget, list) else ""
+    return f"`deploy` of `{deployment.name}`" + (f", forgetting the kept host keys of {names}" if names else "")
+
+
 def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, context, owner) -> dict:
     remove_nodes = options.get("remove_nodes")
     if remove_nodes is not None and (not isinstance(remove_nodes, list)
@@ -1218,7 +1226,8 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                            + " ".join(b["message"] for b in answer["blocked"]))
         # checked again, now that the plan says whether it creates or deletes billed objects
         policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
-                              labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed)
+                              labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed,
+                              subject=_deploy_subject(deployment, options))
         _remember(store, deployment, deployment_id)
         # a node made again, or gone, has a new host key, or none
         renewed = [change.node for change in plan.changes if change.node and change.node == change.name
@@ -1513,7 +1522,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     _refuse(deployment, action, kind=scope.kind, scope=scope.scope)
     if action == "deploy":
         policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
-                              labels=deployment.labels(dba_set=scope.set_name), ask=ask)
+                              labels=deployment.labels(dba_set=scope.set_name), ask=ask,
+                              subject=_deploy_subject(deployment, options))
         return _deploy(deployment, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,

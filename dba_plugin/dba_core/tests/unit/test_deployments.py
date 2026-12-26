@@ -33,6 +33,7 @@ from dba_plugin.dba_core.lib.access.base import FileMissing, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess
 from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
+from dba_plugin.dba_core.lib import policy as policy_lib
 from dba_plugin.dba_core.lib.policy import BilledRefusal, DefaultPolicy
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import fake_vendor, shop, ssh_key
@@ -498,6 +499,22 @@ def test_a_machine_without_the_record_keeps_the_host_keys_it_meets_outside_the_r
     assert deployments._login(deployment, deployment_id, other).host_keys == {}
     other.delete_record(deployment_id)
     assert other.get_host_keys(deployment_id) == {}
+
+
+def test_the_policy_is_asked_about_a_deploy_by_name_with_the_host_keys_it_forgets(cloud, project, files):
+    deploy(project, files)
+    seen = []
+
+    class Recording(policy_lib.Policy):
+        def check(self, request):
+            seen.append(request.subject)
+            return policy_lib.Decision(policy_lib.ALLOW)
+
+    deploy(project, files, policy=Recording(), options={"forget_host_keys": ["shop-test-db-1", "192.0.2.1"]})
+    assert set(seen) == {"`deploy` of `shop/test`, forgetting the kept host keys of `shop-test-db-1`, `192.0.2.1`"}
+    seen.clear()
+    deploy(project, files, policy=Recording())
+    assert set(seen) == {"`deploy` of `shop/test`"}
 
 
 def _private_keys(settings) -> list:
