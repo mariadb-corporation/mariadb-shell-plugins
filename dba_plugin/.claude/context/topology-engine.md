@@ -200,7 +200,11 @@ to `dba_core/` unless they say otherwise.
   one) and the set kinds (`record.sets`, for the status by id), `_status`
   hands `engine.read`'s readings to `status.build`. A kind's module
   (`engine.handler(kind)`) has `plan`, `deploy`, `read`; Galera adds its
-  own. On a node: `/opt/mariadb` (package), `/var/lib/mysql`, one
+  own. A set's nodes are those hosting a `cat.SET_MEMBERS` component
+  (`Nodes.set_nodes`, `engine.is_set_node`, `engine.member_component`):
+  nothing in the engine names `mariadb`/`garbd` for that. `engine.member`
+  checks an action option that names a member, for every kind. A failed
+  command is worded with `server.tail`. On a node: `/opt/mariadb` (package), `/var/lib/mysql`, one
   `/etc/my.cnf` read by `mariadbd` and the client (socket
   `/run/mysqld/mysqld.sock`), `mariadbd` as `mysql` through
   `NodeAccess.define_service` (containers: `<node>-mariadb` from the node
@@ -333,6 +337,9 @@ to `dba_core/` unless they say otherwise.
   - Reload without restart: async `FLUSH SSL`; Galera `FLUSH SSL` plus
     `wsrep_provider_socket_ssl_reload=1` (11.8 plugin variable), falling
     back to the provider option, else the rolling-restart mark.
+    `tls.ensure` reloads a node whose member component
+    (`engine.member_component`) runs; one call covers all of a set's nodes,
+    so every node trusts a new authority before any certificate changes.
   - Containers: `/etc/mariadb-dba` is each node's TLS volume
     `<node>-tls` (`layout.tls_volume`, `TLS_MOUNT`), beside the data
     volume and kept, listed and deleted like it (`delete_data`). The
