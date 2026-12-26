@@ -16,7 +16,16 @@ Paths are relative to `dba_core/` unless they say otherwise.
   VM or node container: server first up, last down, `wait_ready` after a
   server's start/restart; a service already where the command leaves it is
   `skipped`; `kill` = SIGKILL (containers: engine kill, which the restart
-  policy leaves alone). Before anyone is asked (shared vendor): the node
+  policy leaves alone). After every component of a start/restart that
+  started a set member's server, the kind's `node_started(stages,
+  set_name, spec, node, nodes)` runs (`commands.run` takes the sets); async:
+  `_after_start` (shared with the set's start, non-strict here): a started
+  writer is armed again (it booted read-only) and its replicas get the
+  STOP/START nudge; a started replica waits until it replicates; a writer
+  that cannot be told is left to deploy, the start succeeds. A node
+  container made again for new ports gets its component containers made
+  again in its namespace by `define_service` (checked live by
+  `test_a_node_container_made_again_keeps_its_tls_files`). Before anyone is asked (shared vendor): the node
   (by name), its set's kind as labelled, capabilities, the writer check,
   the lock; then the policy (labels `dba_set`/`dba_group` of the node), then
   the task's own vendor; the writer check runs again under the lock.
@@ -57,7 +66,8 @@ Paths are relative to `dba_core/` unless they say otherwise.
   node's non-`mariadb` components (`_service_step`): stopped before the
   sets (sets in reverse design order), started/restarted after them.
   Re-running a failed restart restarts every member again (safe, not
-  minimal). Async (`async_set`): start = start all, wait ready, `writer_of`
+  minimal). Async (`async_set`): start = start all, wait ready, then
+  `_after_start` (strict): `writer_of`
   (the member the replicas replicate from; all boot read-only), arm it
   (`_arm_writer`, shared with deploy), then `_wait_replicating` - a replica
   whose I/O thread is not `Yes` gets STOP/START REPLICA, since a replica up

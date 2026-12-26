@@ -1379,7 +1379,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
         else:
             # checked again under the lock: the writer may have moved meanwhile
             commands_lib.check(action, node, scope.component, sets, handles)
-            commands_lib.run(stages, action, node, scope.component, handles)
+            commands_lib.run(stages, action, node, scope.component, handles, sets)
         return lambda state: f"{what} is {_DONE[action]}; `{deployment.name}` is {state}."
 
     return _locked_command(deployment, action, scope, options, caller, policy, ask, store, context, owner,
@@ -1531,6 +1531,7 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
         raise DbaError(f"`{deployment.name}` is not deployed. Deploy it first with the deploy action.")
     _refuse(deployment, action, kind=scope.kind, scope=scope.scope)
     if action == "deploy":
+        ask = policy_lib.AskOnce(ask) if ask is not None else None   # checked again with the plan's class
         policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
                               labels=deployment.labels(dba_set=scope.set_name), ask=ask,
                               subject=_deploy_subject(deployment, options))

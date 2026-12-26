@@ -396,6 +396,46 @@ def test_starting_a_set_whose_replica_came_up_first_starts_its_replication_again
     assert starts == DB[1:], "each replica connects at once, not after MASTER_CONNECT_RETRY"
 
 
+def test_a_node_command_starting_the_primary_gives_it_the_writes_and_its_replicas_reconnect_at_once(
+        engine, topology, files, deployed):
+    servers, _ = deployed
+    kill(engine, DB[0])
+    starts = []
+    real = async_set.node_sql.start_replica
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(async_set.node_sql, "start_replica", lambda access, *a, **k: starts.append(
+            access.node["name"]) or real(access, *a, **k))
+        for name in DB[1:]:
+            servers[name].retry_later = True
+        assert roles(status(topology, files))[DB[1]] == ("reader", "error"), "its primary is gone: refused"
+        result = run("start", topology, files, node=DB[0])
+    assert result["state"] == "ok", result["sets"]
+    assert names(result) == [f"Start mariadb on {DB[0]}", f"Wait until the server of {DB[0]} answers",
+                             f"Arm semi-sync on {DB[0]}", f"Make {DB[0]} the writer of `main`",
+                             *[f"Wait until {n} replicates from {DB[0]}" for n in DB[1:]]]
+    assert servers[DB[0]].variables["read_only"] == "0", "it booted read-only and takes the writes again"
+    assert starts == DB[1:], "each replica connects at once, not after MASTER_CONNECT_RETRY"
+
+
+def test_a_node_command_starting_a_replica_waits_until_it_replicates(engine, topology, files, deployed):
+    servers, _ = deployed
+    kill(engine, DB[1])
+    result = run("start", topology, files, node=DB[1])
+    assert result["state"] == "ok"
+    assert names(result) == [f"Start mariadb on {DB[1]}", f"Wait until the server of {DB[1]} answers",
+                             f"Wait until {DB[1]} replicates from {DB[0]}"]
+    assert servers[DB[1]].variables["read_only"] == "1" and servers[DB[1]].replicating
+
+
+def test_a_node_command_start_leaves_a_set_whose_writer_cannot_be_told_as_it_is(engine, topology, files, deployed):
+    servers, _ = deployed
+    kill(engine, DB[1])
+    servers[DB[2]].variables["read_only"] = "0"   # two members take writes
+    result = run("start", topology, files, node=DB[1])
+    assert names(result) == [f"Start mariadb on {DB[1]}", f"Wait until the server of {DB[1]} answers"], \
+        "started, and nothing done to a set whose writer cannot be told"
+
+
 def test_a_rolling_restart_restarts_the_replicas_then_moves_the_writer_then_restarts_it(engine, topology, files,
                                                                                          deployed):
     servers, _ = deployed

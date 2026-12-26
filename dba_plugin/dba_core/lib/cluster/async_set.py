@@ -682,6 +682,49 @@ def _restart(stages, nodes, name: str, writer: Optional[str] = None) -> None:
         _wait_replicating(stages, nodes, name, writer)
 
 
+def _after_start(stages, set_name: str, nodes, names: list, started: set, strict: bool = True) -> tuple:
+    """What a set of several members needs once some of its servers
+    (``started``) started: a started writer - every member boots read-only
+    - takes the writes again, and the replicas of a started writer, or the
+    started replicas, replicate from it again at once. Answers the writer
+    (None where the primary is gone: failover) and the replicas among
+    those that replicate from no one, which deploy points at it. Without
+    ``strict``, a writer that cannot be told (several take writes, or hold
+    transactions while none replicates) is left to deploy, which refuses
+    it naming the fix: answers None.
+    """
+    readings = _read(nodes, names)
+    try:
+        writer = writer_of(set_name, nodes, names, readings)
+    except DbaError:
+        if strict:
+            raise
+        return None, []
+    if writer is None:
+        return None, []
+    if writer in started:
+        _arm_writer(stages, set_name, nodes, names, readings, writer)
+    replicas = [n for n in names if n != writer and (writer in started or n in started)]
+    idle = [n for n in replicas if readings[n].replica is None]
+    for name in replicas:
+        if name not in idle and _answered(readings[name]):
+            _wait_replicating(stages, nodes, name, writer)
+    return writer, idle
+
+
+def node_started(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
+    """A member a node command started (``commands.run``): the primary -
+    the one the others replicate from - booted read-only, so it takes the
+    writes again, and its replicas replicate again at once rather than
+    after their ``MASTER_CONNECT_RETRY``; a replica waits until it
+    replicates. Nothing in a set of one, where the primary is gone
+    (failover), or where the writer cannot be told (deploy names the fix):
+    the server runs."""
+    names = [n["name"] for n in nodes.members(set_name)]
+    if len(names) > 1:
+        _after_start(stages, set_name, nodes, names, {node["name"]}, strict=False)
+
+
 def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional[str]:
     """The refusal of a set's command (``commands.check_sets``): a rolling
     ``restart`` of a set with several members moves the writer by a
@@ -725,16 +768,9 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
         stages.run(f"Wait until the server of {name} answers", lambda: server.wait_ready(access, stages.task))
     if len(names) < 2:
         return None
-    readings = _read(nodes, names)
-    writer = writer_of(set_name, nodes, names, readings)
+    writer, idle = _after_start(stages, set_name, nodes, names, set(names))
     if writer is None:
         raise DbaError(_no_writer(set_name)["message"])
-    _arm_writer(stages, set_name, nodes, names, readings, writer)
-    # a member that replicates from no one (its deploy did not get that far) is deploy's to point at the writer
-    idle = [n for n in names if n != writer and readings[n].replica is None]
-    for name in names:
-        if name != writer and name not in idle:
-            _wait_replicating(stages, nodes, name, writer)
     if idle:
         return f"{', '.join(f'`{n}`' for n in idle)} replicates from no one: deploy points it at {writer}."
     return None

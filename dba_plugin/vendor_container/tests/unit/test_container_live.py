@@ -865,6 +865,18 @@ def test_set_commands_on_an_async_set(opened, run, tmp_path):
         assert all(node_sql.replica_status(access[m]).io_state == "Yes" for m in db if m != new)
         node_sql.execute(access[new], "INSERT INTO shop.t VALUES (3)")
         replicated(new, 3)
+
+        # the writer killed and started by a node command: it takes the writes again, its replicas connect at once
+        _action("kill", path, files, node=new)
+        since = time.monotonic()
+        started = _action("start", path, files, node=new)
+        took = time.monotonic() - since
+        assert started["state"] == "ok" and started["sets"]["main"]["writer"] == new, _roles(started)
+        print(f"node start took {took:.1f} s:", [s["name"] for s in started["stages"] if s["status"] == "succeeded"])
+        assert took < 60 and node_sql.read_only(access[new]) is False
+        assert all(node_sql.replica_status(access[m]).io_state == "Yes" for m in db if m != new)
+        node_sql.execute(access[new], "INSERT INTO shop.t VALUES (4)")
+        replicated(new, 4)
     finally:
         if deployment_id is not None:
             _delete(path, name, files, deployment_id)

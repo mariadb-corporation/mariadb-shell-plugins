@@ -292,9 +292,15 @@ def test_a_changed_port_creates_the_node_container_again(engine, project, files)
         ("install", f"{n}/mariadb") for n in NODES], "the keys and certificates stay on the TLS volumes"
     kept = {n: engine.files(n)[tls.KEY_FILE]["data"] for n in NODES}
     authority = engine.files(NODES[0])[tls.AUTHORITY_KEY]["data"]
-    deploy(project, files)
-    assert node_containers(engine)["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
+    result = deploy(project, files)
+    assert result["state"] == "ok", result
+    containers = node_containers(engine)
+    assert containers["shop-local-db-2"]["HostConfig"]["PortBindings"] == {
         "3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "23307"}]}
+    for n in NODES:   # the components join the new node container's namespace, and run in it
+        component = containers[f"{n}-mariadb"]
+        assert component["HostConfig"]["NetworkMode"] == f"container:{containers[n]['Id']}"
+        assert component["State"]["Status"] == "running"
     assert {n: engine.files(n)[tls.KEY_FILE]["data"] for n in NODES} == kept
     assert engine.files(NODES[0])[tls.AUTHORITY_KEY]["data"] == authority, "the same authority"
 
