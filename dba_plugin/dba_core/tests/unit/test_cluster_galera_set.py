@@ -85,6 +85,7 @@ class SimNode:
         self.server.on_set = self._on_set
         self.server.users = cluster.users
         self.service = "missing"
+        self.unreachable = False   # its node does not answer
         self.config = None
         self.initialized = False
         self.grastate = None
@@ -144,6 +145,10 @@ class SimNode:
 
     def _run(self, call):
         argv = call["argv"]
+        if argv == ["true"]:   # whether the node answers
+            if self.unreachable:
+                raise NodeUnreachable(f"{self.name} does not answer")
+            return Result(0)
         if argv == node_sql.LOCAL.argv():
             if self.service != "running":
                 return Result(1, b"", NO_SERVER)

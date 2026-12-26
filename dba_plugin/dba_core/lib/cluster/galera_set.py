@@ -209,6 +209,55 @@ def _survey(nodes, members: list) -> list:
     return vendor_lib.parallel(*[lambda node=node: one(node) for node in members])
 
 
+def _reachable(nodes, members: list) -> tuple:
+    """The members whose node answers, and those whose node does not."""
+    def answers(node):
+        try:
+            nodes.access(node).run(["true"], timeout=30)
+            return True
+        except (NodeUnreachable, NodeTimeout):
+            return False
+
+    found = vendor_lib.parallel(*[lambda n=n: answers(n) for n in members])
+    return [n for n, ok in zip(members, found) if ok], [n for n, ok in zip(members, found) if not ok]
+
+
+def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: list) -> None:
+    """Whether a repair may go on without the members ``gone`` (user
+    decision 2026-12-26): where a member that answers is in a primary
+    component, which is the set's history; or where those that answer hold
+    a majority of the set's votes, so no member left out formed a primary
+    component of its own after them.
+
+    Raises:
+        DbaError: Neither holds.
+    """
+    if not gone or any(m.primary for m in survey):
+        return
+    total = len(members) + len(nodes.members(set_name, cat.GARBD))
+    if 2 * len(survey) <= total:
+        names = ", ".join(f"`{n['name']}`" for n in gone)
+        raise DbaError(f"{names} of `{set_name}` does not answer, and no member that answers is in a primary "
+                       f"component: the {len(survey)} that answer hold no majority of the set's {total} votes, so "
+                       "one left out could be further on. Bring it back, or remove it from the set, and run again.")
+
+
+def _answering(set_name: str, nodes, members: list) -> tuple:
+    """The members that answer, surveyed, and the nodes of those that do
+    not, where a repair may go on without them (:func:`_check_left_out`)."""
+    reach, gone = _reachable(nodes, members)
+    survey = _survey(nodes, reach)
+    _check_left_out(set_name, nodes, members, survey, gone)
+    return survey, gone
+
+
+def _left_out(set_name: str, gone: list) -> list:
+    """The ``not_applied`` entries of the members a repair went on without."""
+    return [{"what": "component", "name": f"{n['name']}/{cat.MARIADB}", "message": (
+        f"`{n['name']}` does not answer: `{set_name}` was set up without it. A later deploy brings it in once it "
+        "answers.")} for n in gone]
+
+
 def _wsrep(access) -> node_sql.WsrepStatus:
     return node_sql.wsrep_status(access, info=False, timeout=30)
 
@@ -699,9 +748,11 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members + arbiters,
                        lambda access: (galera_arbiter.reload if engine_lib.member_component(access.node) == cat.GARBD
                                        else _reload)(access))
-    for node in members:
+    reach, gone = _reachable(nodes, members)
+    for node in reach:
         stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))
-    survey = _survey(nodes, members)
+    survey = _survey(nodes, reach)
+    _check_left_out(set_name, nodes, members, survey, gone)
     configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
@@ -738,7 +789,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                                         lambda node: _arbiter_rejoined(set_name, nodes, stages.task,
                                                                        before.get(node["name"], 0)))
     _rolling_restart(stages, set_name, nodes, survey)
-    return not_applied
+    return _left_out(set_name, gone) + not_applied
 
 
 def _online_options(access, content: str) -> Optional[dict]:
@@ -1100,11 +1151,12 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     members = nodes.members(set_name)
     if not members:
         return None
-    survey = _survey(nodes, members)
+    survey, gone = _answering(set_name, nodes, members)
     configs = _configs(survey)
     _form_primary(stages, nodes, set_name, survey, configs, set())
     _bring_in(stages, set_name, nodes, survey, "started")
-    return None
+    return (f"`{set_name}` was started without {', '.join(n['name'] for n in gone)}, which does not answer."
+            if gone else None)
 
 
 def _configs(survey: list) -> dict:
@@ -1178,7 +1230,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
         raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: what "
                        "they committed after it is lost, as they take its data by a full state transfer. To do it, "
                        f"pass `confirm`: \"{source}\".")
-    survey = _survey(nodes, members)
+    survey, gone = _answering(set_name, nodes, members)
     primary = [m.name for m in survey if m.primary]
     if primary:
         raise DbaError(f"`{set_name}` has a primary component ({', '.join(primary)}): there is nothing to recover. "
@@ -1198,6 +1250,8 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
         if forced is not None:
             _overwrite(stages, survey, forced)
     _bring_in(stages, set_name, nodes, survey, "recovered", forced)
+    if gone:
+        summary += f" {', '.join(n['name'] for n in gone)} does not answer: a later deploy brings it in."
     return summary
 
 
