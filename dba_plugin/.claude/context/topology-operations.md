@@ -68,14 +68,13 @@ Paths are relative to `dba_core/` unless they say otherwise.
   without an answering writer or with an answering replica not replicating
   from it (`_not_replicating`, password-free account; `stopped` tolerated).
   Galera (`galera_set`): start = `_form_primary` with the nodes' own option
-  files and no fresh members, then `_bring_in` (`_complete`, marks
-  cleared, `keep_writer`, stopped arbitrators started); restart =
+  files and no fresh members, then `_bring_in` (`_complete`,
+  `keep_writer`, stopped arbitrators started); restart =
   `_complete` first, then `_roll` over every member (the loop deploy's
   rolling restart uses too: quorum checked before each, writes moved
-  before the old writer); refused without a primary component. An async
-  member whose service changed while it ran is restarted by deploy in
-  place (no persistent mark: a deploy failing between the define and the
-  restart leaves it on the old service). Tests:
+  before the old writer); refused without a primary component. Every start or
+  restart - deploy's, a set's, a node command's (`commands._service_step`)
+  - takes the component's restart mark off (`server.after_start`). Tests:
   `test_node_commands.py`, `test_container_async.py`,
   `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
   models the connect retry. Live: `run_tests.py --containers -k

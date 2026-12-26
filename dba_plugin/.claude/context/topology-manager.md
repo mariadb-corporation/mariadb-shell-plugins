@@ -315,13 +315,12 @@ files, commits or PRs.
    limit is not declared (ours stays under 4 KiB); the replacement of an
    exposed key not yet run live on UpCloud.
 1. The engine on containers (phases 3 and 4): single node, async
-   replication, Galera and the node commands are built. Open: concurrent
-   deployments racing for the same host ports between plan and start; a
+   replication, Galera and the node commands are built. Open: a
    node container replaced for new ports loses the namespace its components
    joined; the seed's listener is unauthenticated only where TLS is
-   `off` (containers only); a legacy data directory without the marker and
-   with user tables in `ibdata1` would be wiped as an unfinished init; the
-   TLS stdin path and Windows named pipes; the preflight memory figures.
+   `off` (containers only); the TLS stdin path and Windows named pipes;
+   the preflight memory figures; an arbitrator node container made before
+   it got a TLS volume gets it only when replaced.
 2. `--proxmox` live tests: where this machine reaches the Proxmox hosts
    but not new guest addresses, run them with
    `DBA_TEST_PROXMOX_JUMP=root@<a Proxmox host>` (the engine's live tests
@@ -332,11 +331,10 @@ files, commits or PRs.
    (change first, then the plan's class). The STOP/START REPLICA nudge
    lives only in the set's start: a node command starting a primary leaves
    its replicas to their 60 s retry. `_engine_action` could share
-   `_locked_command` once its order (own vendor first) is aligned. An
-   async member's changed service has no restart mark (see "Set and
-   deployment commands"); the arbitrator's restart for a new command or
-   certificate is not checked against the majority (safe after
-   `_complete`, but the TLS reload runs before it).
+   `_locked_command` once its order (own vendor first) is aligned. On an authority
+   change, a running garbd trusts the new authority only after its
+   restart, which comes after the members' new certificates: its vote can
+   drop out until the arbitrator step of the same deploy restarts it.
 4. The engine on VMs: `node_access` where the design has SSH keys (every engine
    row of `NEEDS` now on VM vendors too), `SshAccess.define_service`
    through `vm_install`, `ensure_server` in `NodeProvider.prepare`, the
@@ -350,8 +348,9 @@ files, commits or PRs.
    SIGSEGV over SSH -> systemd starts it again -> ok, delete) in ~5 min.
    Open: a delete taking the
    lock on a node it deletes while a first deploy elsewhere would use the
-   store; a set given as a series can install a newer release on a new
-   member than the others run (resolve once per set); a by-id call on a
+   store; a set of mixed architectures gets the release chosen on one
+   member's, which the other may not have published; the release is
+   chosen in `prepare`, so the plan does not show it; a by-id call on a
    machine without the record trusts on first use every time (with the
    record, made keys are checked through its copy); HostKeyChanged
    during a status read shows as unknown, not as a finding; management and

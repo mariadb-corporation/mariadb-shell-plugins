@@ -119,6 +119,12 @@ to `dba_core/` unless they say otherwise.
     so nothing is relabelled: the record holds the revision. Different
     ports/volumes = replace (data and TLS volumes kept); another image is
     `not_applied` (upgrade action); volumes left by a scale-down are kept.
+  - Port lock (user decision 2026-12-26): `NodeProvider.shared_lock()`
+    names a lock in the store (containers: `container-engine-<sha256 of
+    the endpoint URL>`); `deployments._shared_lock` holds it, waiting up to
+    30 min, around the second plan check and `provider.apply` where the
+    plan creates or replaces something, so two deployments never pick the
+    same free host port.
   - The vendor lists, finds and deletes only `dba_managed` objects; it
     refuses `vendor_settings` setting HostConfig/Labels/NetworkingConfig,
     mounts only volumes it made, refuses a volume name the engine has.
@@ -287,7 +293,18 @@ to `dba_core/` unless they say otherwise.
   - Data directory marker `/var/lib/mysql/.dba-initialized`: without it a
     directory with a running server is adopted, an empty one initialized,
     one with only install-db or unfinished-seed leftovers wiped and done
-    again, anything else refused.
+    again, anything else refused - also a table in mysql/ or sys/ kept in
+    `ibdata1` (a bare `.frm` that is no view, `grep -L ^TYPE=VIEW`;
+    install-db's own InnoDB tables count as leftovers; checked against a
+    real 13.1 data directory: its bare `.frm` are all views).
+  - Restart marks (`server.RESTART_MARKS`, user decision 2026-12-26: a
+    persistent mark for every kind): `/etc/my.cnf.restart` for the server,
+    `/etc/mariadb-dba/garbd.restart` (node container, TLS volume) for
+    garbd. Written before what makes a running component stale: by
+    `server.define` (a changed service of a running one) and by the kind
+    before a write needing a restart; each start or restart takes it off
+    (`server.after_start`). Async `_set_up` restarts a marked server it did
+    not start; its plan says "runs an older configuration or service".
   - Actions (`async_set.ACTIONS`, run by `engine.act`, offered through
     `needs.NEEDS` rows with `ENGINE_ACTION` where the provisioner offers
     `node_access`): `switchover` (undone on failure before the new primary
@@ -340,8 +357,10 @@ to `dba_core/` unless they say otherwise.
     `tls.ensure` reloads a node whose member component
     (`engine.member_component`) runs; one call covers all of a set's nodes,
     so every node trusts a new authority before any certificate changes.
-  - Containers: `/etc/mariadb-dba` is each node's TLS volume
-    `<node>-tls` (`layout.tls_volume`, `TLS_MOUNT`), beside the data
+  - Containers: `/etc/mariadb-dba` (`server.DBA_DIR`) is the TLS volume
+    of each node hosting a member component (mariadb or garbd: garbd's own
+    container sees the files only through it), `<node>-tls`
+    (`layout.tls_volume`, `TLS_MOUNT`), beside the data
     volume and kept, listed and deleted like it (`delete_data`). The
     `-mariadb` container takes it with the node container's volumes, so no
     copy step; the authority's folder is visible there too, root-only

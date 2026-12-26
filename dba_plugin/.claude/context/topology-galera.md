@@ -17,9 +17,8 @@ unless they say otherwise.
   on containers `bind_address=0.0.0.0` and
   `gcache.size=32M` (`NodeAccess.is_container`), on VMs the private
   address. Deploy, each stage safe to repeat, no monitor (user decision):
-  define (a running member whose service changed is marked
-  `/etc/my.cnf.restart` inside the define stage, since it keeps the old
-  service until restarted), write configs (a running member whose file
+  define (`server.define` marks a running member whose service changed,
+  since it keeps the old service until restarted), write configs (a running member whose file
   changes in more than run-time and start-only options is marked first;
   run-time ones are set before the write), initialize; then `_form_primary`: nothing
   to do if a member is primary; `_survivors` refuses if a member's state is
@@ -90,11 +89,15 @@ unless they say otherwise.
   (`gmcast.listen_addr`, the set's `socket.ssl*`). Deploy, after `_complete`
   and before the rolling restart (its vote counts in `_votes`): `test -x`
   (missing -> a `not_applied` entry, which deploy reports as a task
-  warning; votes still count it as designed), define, start, restart where
-  the command changed. TLS: one `tls.ensure` pass over members and
-  arbitrators, so the arbitrators trust a new authority before any
-  certificate is renewed; the reload callback picks `galera_arbiter.restart`
-  or `_reload` by `engine.member_component`, which is also what
+  warning; votes still count it as designed), define (marks a running one
+  whose command changed), start, and a marked running one restarted only
+  where `_arbiter_restart_refusal` allows (its vote not in the primary
+  component, or a majority left without it; else a `not_applied` entry and
+  the mark kept), then `_arbiter_rejoined` waits until the primary
+  component counts its vote again before the rolling restart. TLS: one
+  `tls.ensure` pass over members and arbitrators; the reload callback
+  picks `galera_arbiter.reload` (marks a running garbd: it reads its files
+  at its start only) or `_reload` by `engine.member_component`, which is also what
   `tls._server` reads to decide whether to reload. `engine.plan` passes the
   new nodes hosting any `cat.SET_MEMBERS` component (`engine.is_set_node`;
   TLS plan over `Nodes.set_nodes`); `galera_set.plan` splits the garbd ones
