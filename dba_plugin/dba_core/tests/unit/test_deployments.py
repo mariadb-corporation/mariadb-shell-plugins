@@ -479,6 +479,27 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
         deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
 
 
+def test_a_machine_without_the_record_keeps_the_host_keys_it_meets_outside_the_records(cloud, project, files,
+                                                                                       tmp_path):
+    deploy(project, files)
+    _as_if_not_made(project, files)
+    other = store_lib.FileStore(str(tmp_path / "other" / "deployments.json"))   # a machine the file came to
+    deployment = deployments._find(other, project, "test")
+    deployment_id = deployment.deployment_id
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-1", None, "SHA256:one")
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-2", "192.0.2.1:22", "SHA256:jump")
+    later = deployments._login(deployment, deployment_id, other)
+    assert later.host_keys == {"shop-test-db-1": "SHA256:one"}, "the next call requires it, no first use again"
+    assert later.jump_host_keys == {"192.0.2.1:22": "SHA256:jump"}
+    with pytest.raises(HostKeyChanged, match="forget_host_keys"):
+        later.keep("shop-test-db-1", None, "SHA256:other")
+    assert other.list_records() == [], "this machine still has no record of the deployment"
+    deployments._forget_host_keys(other, deployment_id, ["shop-test-db-1"])
+    assert deployments._login(deployment, deployment_id, other).host_keys == {}
+    other.delete_record(deployment_id)
+    assert other.get_host_keys(deployment_id) == {}
+
+
 def _private_keys(settings) -> list:
     """The host keys a VM's cloud-init user data hands it."""
     user_data = settings.get("user_data") or ""

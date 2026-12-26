@@ -54,6 +54,7 @@ HISTORY_LIMIT = 500
 RECORDS_FILE = "deployments.json"
 LOCKS_FOLDER = "locks"
 CERTIFICATES_FOLDER = "certificates"
+HOST_KEYS_FILE = "host-keys.json"
 _LOCAL_FILES = LocalFiles()
 
 # The files are read, changed and written back by the tasks of this process
@@ -133,6 +134,21 @@ class Store:
         trust (public, PEM) as a file for SQL clients (contract 10.3);
         answers its path, None where the store keeps no files."""
         return None
+
+    def get_host_keys(self, deployment_id: str) -> dict:
+        """The host keys this machine met for a deployment it has no record
+        of (one deployed from another machine, reached through its project
+        file): ``host_keys`` by node, ``jump_host_keys`` by ``host:port``.
+        A record keeps its own; empty where the store keeps none."""
+        return {}
+
+    def keep_host_key(self, deployment_id: str, field: str, name: str, key: str) -> None:
+        """Keeps a host key met for a deployment without a record: ``field``
+        ``host_keys`` or ``jump_host_keys``; one kept already stays."""
+
+    def forget_host_keys(self, deployment_id: str, names: dict) -> None:
+        """Drops host keys kept by :meth:`keep_host_key`: ``names`` holds
+        the names to drop, by field."""
 
 
 def companion_path(topology_path: str, suffix: str) -> str:
@@ -222,6 +238,45 @@ class FileStore(Store):
             _write_text(self.records_path, dumps({"records": records}))
         with contextlib.suppress(FileNotFoundError):
             os.remove(self._trusted_path(deployment_id))
+        kept = self._host_keys()
+        if kept.pop(deployment_id, None) is not None:
+            _write_text(self._host_keys_path, dumps({"deployments": kept}))
+
+    # --- host keys of deployments without a record ----------------------------------
+
+    @property
+    def _host_keys_path(self) -> str:
+        return os.path.join(os.path.dirname(os.path.abspath(self.records_path)), HOST_KEYS_FILE)
+
+    def _host_keys(self) -> dict:
+        text = _read_text(self._host_keys_path)
+        if text is None:
+            return {}
+        try:
+            return as_dict(as_dict(json.loads(text)).get("deployments"))
+        except json.JSONDecodeError as e:
+            raise StoreError(f"{self._host_keys_path} cannot be read: {e}") from e
+
+    def get_host_keys(self, deployment_id: str) -> dict:
+        return as_dict(self._host_keys().get(deployment_id))
+
+    @_guarded
+    def keep_host_key(self, deployment_id: str, field: str, name: str, key: str) -> None:
+        kept = self._host_keys()
+        mine = as_dict(kept.get(deployment_id))
+        if as_dict(mine.get(field)).get(name) is None:
+            kept[deployment_id] = {**mine, field: {**as_dict(mine.get(field)), name: key}}
+            _write_text(self._host_keys_path, dumps({"deployments": kept}))
+
+    @_guarded
+    def forget_host_keys(self, deployment_id: str, names: dict) -> None:
+        kept = self._host_keys()
+        mine = as_dict(kept.get(deployment_id))
+        left = {field: {name: key for name, key in as_dict(keys).items() if name not in names.get(field, ())}
+                for field, keys in mine.items()}
+        if left != mine:
+            kept[deployment_id] = left
+            _write_text(self._host_keys_path, dumps({"deployments": kept}))
 
     def _trusted_path(self, deployment_id: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", str(deployment_id)) or str(deployment_id).startswith("."):

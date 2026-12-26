@@ -472,7 +472,8 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
 
     A host key met for the first time is kept in the record at once, so
     that every later session requires it; where this machine has no record
-    of the deployment yet, it is required for the rest of the call only.
+    of the deployment (one deployed from another machine), in the store's
+    host keys of deployments without a record (``Store.keep_host_key``).
     A key met for a host that has another one kept meanwhile - by another
     session of this call, or another process - is refused, never kept.
     No host key is made with it: :func:`_making_host_keys` says to.
@@ -481,22 +482,33 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     known = _access_settings(deployment) or record or deployment.record or {}
     made_keys = {node: host_keys_lib.fingerprint(key)
                  for node, key in _made_host_keys(store, deployment, deployment_id, record).items()}
-    met = {node: key for node, key in as_dict(record.get("host_keys")).items() if node not in made_keys}
+    elsewhere = store.get_host_keys(deployment_id) if deployment_id and not record else {}
+
+    def kept_in(where: dict, field: str) -> dict:
+        return dict(as_dict(where.get(field)))
+
+    met = {node: key for node, key in {**kept_in(elsewhere, "host_keys"), **kept_in(record, "host_keys")}.items()
+           if node not in made_keys}
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
                                host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
-                               jump_host_keys=dict(as_dict(record.get("jump_host_keys"))))
+                               jump_host_keys={**kept_in(elsewhere, "jump_host_keys"),
+                                               **kept_in(record, "jump_host_keys")})
 
     def keep(node, host, key):
         field, name = ("jump_host_keys", host) if host else ("host_keys", node)
         with _HOST_KEYS:
             kept = getattr(login, field)
             current = store.get_record(deployment_id) if deployment_id else None
-            first = kept.get(name) or as_dict(as_dict(current).get(field)).get(name)
+            first = kept.get(name) or kept_in(as_dict(current), field).get(name) or (
+                kept_in(store.get_host_keys(deployment_id), field).get(name)
+                if deployment_id and current is None else None)
             if first is not None and first != key:
                 raise host_key_changed(f"Connecting to `{name}`:")
             kept[name] = key
-            if current is not None and first is None:
+            if first is None and current is not None:
                 store.put_record(deployment_id, {**current, field: {**as_dict(current.get(field)), name: key}})
+            elif first is None and deployment_id:
+                store.keep_host_key(deployment_id, field, name, key)
 
     return dataclasses.replace(login, keep=keep)
 
@@ -564,6 +576,7 @@ def _forget_host_keys(store, deployment_id: str, names, login=None, deployment=N
                     getattr(login, field, {}).pop(name, None)
         current = store.get_record(deployment_id)
         if current is None:
+            store.forget_host_keys(deployment_id, names)
             return
         changed = {field: {name: key for name, key in as_dict(current.get(field)).items() if name not in forgotten}
                    for field, forgotten in names.items()}
