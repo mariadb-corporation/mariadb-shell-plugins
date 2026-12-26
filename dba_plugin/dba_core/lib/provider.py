@@ -61,7 +61,7 @@ from typing import Callable, Optional, TypedDict
 
 from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access import host_keys
-from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeUnreachable
+from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import (AuthenticationFailed, HostKeyChanged, SshAccess, find_key_file,
                                                 jump_name)
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, key_material, quoted
@@ -561,7 +561,7 @@ class NodeProvider:
 
     # --- The engine's part on VMs -------------------------------------------------------
 
-    def prepare(self, task, stages, sets: dict, nodes) -> list:
+    def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """What a VM needs before the engine sets up its components: node
         access once it lets one in, and on each database member the server
         of its set's version (:func:`.vm_install.ensure_server`, run as a
@@ -572,9 +572,15 @@ class NodeProvider:
             stages (Stages): Where the stages run.
             sets (dict): The design's sets, by name.
             nodes (Nodes): The deployment's nodes, with their access.
+            new: The names of the nodes this deploy made: each is waited
+                for (:data:`SSH_READY_SECONDS`), as a new VM may not let one
+                in yet. Another node that does not answer is passed over,
+                for the engine to go on without it where it may. None: every
+                node is waited for.
 
         Returns:
-            list: ``not_applied`` entries: nodes that run another server.
+            list: ``not_applied`` entries: nodes that run another server,
+            and nodes passed over.
 
         Raises:
             DbaError: A node does not let node access in, or a stage failed.
@@ -582,20 +588,35 @@ class NodeProvider:
         from dba_plugin.dba_core.lib import vm_install
         from dba_plugin.dba_core.lib.cluster import engine
 
-        not_applied = []
+        not_applied, gone = [], set()
+
+        def reach(access) -> bool:
+            if new is None or access.node["name"] in new:
+                return self._wait_for_access(access, task)
+            try:
+                access.connect()
+            except (NodeUnreachable, NodeTimeout):
+                gone.add(access.node["name"])
+            return False
+
         for set_name, spec in sets.items():
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
                 continue  # the engine sets up nothing on its nodes
             members = nodes.members(set_name)
-            if not members:
-                continue  # nothing to install on
             for node in members:
                 access = nodes.access(node)
-                stages.run(f"Wait until {node['name']} lets node access in",
-                           lambda access=access: self._wait_for_access(access, task))
+                stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
+                if node["name"] in gone:
+                    not_applied.append(_not_applied("node", node["name"], (
+                        f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once "
+                        "it answers.")))
+                    continue
                 stages.run(f"Replace the host key {node['name']} got in its user data",
                            lambda access=access: self._replace_exposed_host_key(access))
+            members = [n for n in members if n["name"] not in gone]
+            if not members:
+                continue  # nothing to install on
             # one release for the set, once every member lets node access in
             release = vm_install.set_release(str(version), [nodes.access(n) for n in members])
             for node in members:

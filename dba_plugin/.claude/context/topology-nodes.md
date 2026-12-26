@@ -146,8 +146,11 @@ unless they say otherwise.
   the container image has them on PATH) - a file or link of another
   origin there is left alone. `ensure_server(access, release, task=)` is
   the engine's install step (`NodeProvider.prepare`, per database member,
-  once every member passed "Wait until X lets node access in", up to
-  300 s): the set's one release from `set_release` (an exact version as
+  once every member passed "Wait until X lets node access in" - up to
+  300 s for a node the deploy made (`new`, from the plan's creates and
+  replaces); another node gets one connect, and one that does not answer
+  is passed over with a `not_applied` entry and no install, so that the
+  engine can go on without it): the set's one release from `set_release` (an exact version as
   it is; for a series the release a member runs where it is of the series,
   else the newest on the first answering member's platform; members read
   in parallel; a set with no members is skipped), platform from `uname -m`, package from

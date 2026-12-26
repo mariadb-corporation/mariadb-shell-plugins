@@ -691,6 +691,32 @@ def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the
     assert plain.access(plain.nodes()[0])._on_host_key_made is None, "outside a deploy nothing is replaced"
 
 
+def test_prepare_waits_for_the_members_it_made_and_passes_over_another_that_does_not_answer(monkeypatch):
+    from dba_plugin.dba_core.lib import vm_install
+    from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    nodes = FakeNodes([fake_node(f"shop-test-db-{i}", group="db", index=i, set="main") for i in (1, 2)])
+
+    def unreachable():
+        raise NodeUnreachable("no route")
+    nodes["shop-test-db-2"].connect = unreachable
+    waited, installed = [], []
+    monkeypatch.setattr(NodeProvider, "_wait_for_access",
+                        staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
+    monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key", staticmethod(lambda access: False))
+    monkeypatch.setattr(vm_install, "set_release", lambda version, accesses: [a.node["name"] for a in accesses])
+    monkeypatch.setattr(vm_install, "ensure_server",
+                        lambda access, release, task=None: installed.append((access.node["name"], release)) or (True, None))
+    not_applied = NodeProvider(fake_vendor(), DEPLOYMENT).prepare(
+        FakeTask(), engine.Stages(FakeTask()), {"main": {"kind": "galera", "version": "11.8"}},
+        engine.Nodes(nodes.nodes, nodes.access), {"shop-test-db-1"})
+    assert waited == ["shop-test-db-1"], "only the member the deploy made is waited for"
+    assert installed == [("shop-test-db-1", ["shop-test-db-1"])], "the release is chosen and installed without it"
+    assert not_applied == [{"what": "node", "name": "shop-test-db-2", "message": (
+        "`shop-test-db-2` does not answer: nothing was installed on it. A later deploy does it once it answers.")}]
+
+
 def test_prepare_replaces_a_host_key_only_on_node_access_that_can():
     class Replacing:
         def replace_exposed_host_key(self):
