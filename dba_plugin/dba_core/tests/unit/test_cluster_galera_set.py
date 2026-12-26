@@ -85,7 +85,6 @@ class SimNode:
         self.server.on_set = self._on_set
         self.server.users = cluster.users
         self.service = "missing"
-        self.unreachable = False   # its node does not answer
         self.config = None
         self.initialized = False
         self.grastate = None
@@ -146,8 +145,6 @@ class SimNode:
     def _run(self, call):
         argv = call["argv"]
         if argv == ["true"]:   # whether the node answers
-            if self.unreachable:
-                raise NodeUnreachable(f"{self.name} does not answer")
             return Result(0)
         if argv == node_sql.LOCAL.argv():
             if self.service != "running":
@@ -912,6 +909,46 @@ def recover(nodes, confirm=None, **options) -> tuple:
     """Runs the recover action as engine.act does: the stages that did something, and its summary."""
     outcome = engine.act(FakeTask(), "recover", "main", SPEC, engine_nodes(nodes), options=options, confirm=confirm)
     return ran(outcome), outcome.summary
+
+
+def cut_off(sim) -> None:
+    """Its node stops answering, its server as it was (gone with it, or running on unseen)."""
+    sim.cluster.primary = [n for n in sim.cluster.primary if n is not sim]
+    for method in ("service", "run", "get_file", "put_file", "define_service"):
+        sim.access.stub(method, raises=NodeUnreachable(f"`{sim.name}` does not answer"))
+
+
+def test_deploy_goes_on_without_a_member_that_does_not_answer_while_a_primary_component_runs():
+    nodes, cluster, sims = deployed()
+    cut_off(sims[NAMES[2]])
+    outcome = deploy(nodes)
+    assert outcome.not_applied == [{"what": "component", "name": f"{NAMES[2]}/mariadb", "message": (
+        f"`{NAMES[2]}` does not answer: `main` was set up without it. A later deploy brings it in once it answers.")}]
+    assert {sims[n] for n in NAMES[:2]} <= set(cluster.primary)
+
+
+def test_a_stopped_set_starts_from_the_members_that_answer_where_they_hold_a_majority():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    cut_off(sims[NAMES[2]])
+    done, notes = set_command(nodes, "start")
+    assert set(cluster.primary) == {sims[n] for n in NAMES[:2]}
+    assert f"`main` was started without {NAMES[2]}, which does not answer." in str(notes)
+
+
+def test_a_repair_is_refused_where_the_members_that_answer_hold_no_majority():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    cut_off(sims[NAMES[1]])
+    cut_off(sims[NAMES[2]])
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}`, `{NAMES[2]}` of `main` do not answer, and no member that "
+                                       "answers is in a primary component: the 1 that answer hold no majority of "
+                                       "the set's 3 votes"):
+        deploy(nodes)
+    with pytest.raises(DbaError, match="hold no majority"):
+        recover(nodes)
 
 
 def test_recover_is_the_galera_sets_action():

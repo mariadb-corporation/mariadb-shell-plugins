@@ -237,7 +237,8 @@ def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: lis
     total = len(members) + len(nodes.members(set_name, cat.GARBD))
     if 2 * len(survey) <= total:
         names = ", ".join(f"`{n['name']}`" for n in gone)
-        raise DbaError(f"{names} of `{set_name}` does not answer, and no member that answers is in a primary "
+        verb = "does" if len(gone) == 1 else "do"
+        raise DbaError(f"{names} of `{set_name}` {verb} not answer, and no member that answers is in a primary "
                        f"component: the {len(survey)} that answer hold no majority of the set's {total} votes, so "
                        "one left out could be further on. Bring it back, or remove it from the set, and run again.")
 
