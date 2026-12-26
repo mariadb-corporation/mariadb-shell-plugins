@@ -144,7 +144,9 @@ class Store:
 
     def keep_host_key(self, deployment_id: str, field: str, name: str, key: str) -> None:
         """Keeps a host key met for a deployment without a record: ``field``
-        ``host_keys`` or ``jump_host_keys``; one kept already stays."""
+        ``host_keys`` or ``jump_host_keys``; one kept already stays. The
+        deployment's record, once :meth:`put_record` makes it, takes them
+        over."""
 
     def forget_host_keys(self, deployment_id: str, names: dict) -> None:
         """Drops host keys kept by :meth:`keep_host_key`: ``names`` holds
@@ -176,6 +178,22 @@ def _read_text(path: str) -> str | None:
         return None
     except (OSError, UnicodeDecodeError) as e:
         raise StoreError(f"{path} cannot be read: {e}") from e
+
+
+def _read_json(path: str, key: str) -> dict:
+    """The object under ``key`` in a JSON file of the store; empty where the
+    file does not exist."""
+    text = _read_text(path)
+    if text is None:
+        return {}
+    try:
+        return as_dict(as_dict(json.loads(text)).get(key))
+    except json.JSONDecodeError as e:
+        raise StoreError(f"{path} cannot be read: {e}") from e
+
+
+def _write_json(path: str, key: str, value: dict) -> None:
+    _write_text(path, dumps({key: value}))
 
 
 def _write_text(path: str, text: str) -> None:
@@ -211,14 +229,12 @@ class FileStore(Store):
 
     # --- records -----------------------------------------------------------------
 
+    @property
+    def _folder(self) -> str:
+        return os.path.dirname(os.path.abspath(self.records_path))
+
     def _records(self) -> dict:
-        text = _read_text(self.records_path)
-        if text is None:
-            return {}
-        try:
-            return as_dict(as_dict(json.loads(text)).get("records"))
-        except json.JSONDecodeError as e:
-            raise StoreError(f"{self.records_path} cannot be read: {e}") from e
+        return _read_json(self.records_path, "records")
 
     def get_record(self, deployment_id: str) -> dict | None:
         return self._records().get(deployment_id)
@@ -226,36 +242,35 @@ class FileStore(Store):
     @_guarded
     def put_record(self, deployment_id: str, record: dict) -> None:
         records = self._records()
-        record = {**record, "deployment_id": deployment_id}
+        kept = self._host_keys() if deployment_id not in records else {}
+        met = as_dict(kept.pop(deployment_id, None))   # a new record takes over the keys met without one
+        record = {**record, "deployment_id": deployment_id,
+                  **{field: {**as_dict(keys), **as_dict(record.get(field))} for field, keys in met.items()}}
         if records.get(deployment_id) != record:
             records[deployment_id] = record
-            _write_text(self.records_path, dumps({"records": records}))
+            _write_json(self.records_path, "records", records)
+        if met:
+            _write_json(self._host_keys_path, "deployments", kept)
 
     @_guarded
     def delete_record(self, deployment_id: str) -> None:
         records = self._records()
         if records.pop(deployment_id, None) is not None:
-            _write_text(self.records_path, dumps({"records": records}))
+            _write_json(self.records_path, "records", records)
         with contextlib.suppress(FileNotFoundError):
             os.remove(self._trusted_path(deployment_id))
         kept = self._host_keys()
         if kept.pop(deployment_id, None) is not None:
-            _write_text(self._host_keys_path, dumps({"deployments": kept}))
+            _write_json(self._host_keys_path, "deployments", kept)
 
     # --- host keys of deployments without a record ----------------------------------
 
     @property
     def _host_keys_path(self) -> str:
-        return os.path.join(os.path.dirname(os.path.abspath(self.records_path)), HOST_KEYS_FILE)
+        return os.path.join(self._folder, HOST_KEYS_FILE)
 
     def _host_keys(self) -> dict:
-        text = _read_text(self._host_keys_path)
-        if text is None:
-            return {}
-        try:
-            return as_dict(as_dict(json.loads(text)).get("deployments"))
-        except json.JSONDecodeError as e:
-            raise StoreError(f"{self._host_keys_path} cannot be read: {e}") from e
+        return _read_json(self._host_keys_path, "deployments")
 
     def get_host_keys(self, deployment_id: str) -> dict:
         return as_dict(self._host_keys().get(deployment_id))
@@ -266,7 +281,7 @@ class FileStore(Store):
         mine = as_dict(kept.get(deployment_id))
         if as_dict(mine.get(field)).get(name) is None:
             kept[deployment_id] = {**mine, field: {**as_dict(mine.get(field)), name: key}}
-            _write_text(self._host_keys_path, dumps({"deployments": kept}))
+            _write_json(self._host_keys_path, "deployments", kept)
 
     @_guarded
     def forget_host_keys(self, deployment_id: str, names: dict) -> None:
@@ -276,12 +291,12 @@ class FileStore(Store):
                 for field, keys in mine.items()}
         if left != mine:
             kept[deployment_id] = left
-            _write_text(self._host_keys_path, dumps({"deployments": kept}))
+            _write_json(self._host_keys_path, "deployments", kept)
 
     def _trusted_path(self, deployment_id: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", str(deployment_id)) or str(deployment_id).startswith("."):
             raise StoreError(f"{deployment_id!r} is no deployment id.")
-        return os.path.join(os.path.dirname(os.path.abspath(self.records_path)), CERTIFICATES_FOLDER,
+        return os.path.join(self._folder, CERTIFICATES_FOLDER,
                             f"{deployment_id}-ca.pem")
 
     def keep_trusted(self, deployment_id: str, certificates: str) -> str | None:
@@ -358,7 +373,7 @@ class FileStore(Store):
     def _lock_path(self, deployment_id: str) -> str:
         if not isinstance(deployment_id, str) or not deployment_id or os.sep in deployment_id or "/" in deployment_id:
             raise StoreError(f"`{deployment_id}` is no deployment id.")
-        return os.path.join(os.path.dirname(os.path.abspath(self.records_path)), LOCKS_FOLDER,
+        return os.path.join(self._folder, LOCKS_FOLDER,
                             f"{deployment_id}.lock")
 
     def _lock(self, deployment_id: str) -> LockFile:

@@ -1210,8 +1210,9 @@ class NodeProvider:
             if object_type == types.VOLUMES and keep_volumes:
                 continue
             objects = existing.get(object_type, [])
-            holder = [obj for obj in objects if object_type == types.VMS and last and obj.get("node") == last]
-            for batch in ([obj for obj in objects if obj not in holder], holder):
+            held = object_type == types.VMS and last is not None
+            for batch in ([obj for obj in objects if not held or obj.get("node") != last],
+                          [obj for obj in objects if held and obj.get("node") == last]):
                 for obj in batch:
                     task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
                 vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in batch])

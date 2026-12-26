@@ -356,16 +356,15 @@ def read(sets: dict, nodes: Nodes) -> dict:
         nodes (Nodes): The deployment's nodes.
     """
     def components_of(node):
-        access, names = nodes.access(node), [f"{node['name']}/{c}" for c in node.get("components") or []]
-        states = {}
-        for name in names:
+        access, states, changed = nodes.access(node), {}, None
+        for c in node.get("components") or []:
             try:
-                states[name] = access.service(name.split("/", 1)[1], "status")
+                states[c] = "unknown" if changed else access.service(c, "status")
             except HostKeyChanged as e:   # the next read is refused the same way: none is sent
-                return dict.fromkeys(names, "unknown"), str(e)
+                states[c], changed = "unknown", str(e)
             except DbaError:
-                states[name] = "unknown"
-        return states, None
+                states[c] = "unknown"
+        return {f"{node['name']}/{c}": state for c, state in states.items()}, changed
 
     components, findings = {}, []
     for node, (states, changed) in zip(nodes.nodes, vendor_lib.parallel(

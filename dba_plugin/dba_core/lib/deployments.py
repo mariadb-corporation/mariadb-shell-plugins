@@ -478,34 +478,33 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     session of this call, or another process - is refused, never kept.
     No host key is made with it: :func:`_making_host_keys` says to.
     """
-    record = (store.get_record(deployment_id) if deployment_id else None) or {}
+    def held(current) -> dict:
+        """The host keys this machine holds for the deployment: in its
+        record, else those kept without one."""
+        if current is not None or not deployment_id:
+            return as_dict(current)
+        return store.get_host_keys(deployment_id)
+
+    current = store.get_record(deployment_id) if deployment_id else None
+    record, keys = current or {}, held(current)
     known = _access_settings(deployment) or record or deployment.record or {}
     made_keys = {node: host_keys_lib.fingerprint(key)
                  for node, key in _made_host_keys(store, deployment, deployment_id, record).items()}
-    elsewhere = store.get_host_keys(deployment_id) if deployment_id and not record else {}
-
-    def kept_in(where: dict, field: str) -> dict:
-        return dict(as_dict(where.get(field)))
-
-    met = {node: key for node, key in {**kept_in(elsewhere, "host_keys"), **kept_in(record, "host_keys")}.items()
-           if node not in made_keys}
+    met = {node: key for node, key in as_dict(keys.get("host_keys")).items() if node not in made_keys}
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
                                host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
-                               jump_host_keys={**kept_in(elsewhere, "jump_host_keys"),
-                                               **kept_in(record, "jump_host_keys")})
+                               jump_host_keys=dict(as_dict(keys.get("jump_host_keys"))))
 
     def keep(node, host, key):
         field, name = ("jump_host_keys", host) if host else ("host_keys", node)
         with _HOST_KEYS:
             kept = getattr(login, field)
             current = store.get_record(deployment_id) if deployment_id else None
-            first = kept.get(name) or kept_in(as_dict(current), field).get(name) or (
-                kept_in(store.get_host_keys(deployment_id), field).get(name)
-                if deployment_id and current is None else None)
+            first = kept.get(name) or as_dict(held(current).get(field)).get(name)
             if first is not None and first != key:
                 raise host_key_changed(f"Connecting to `{name}`:")
             kept[name] = key
-            if first is None and current is not None:
+            if current is not None and first is None:
                 store.put_record(deployment_id, {**current, field: {**as_dict(current.get(field)), name: key}})
             elif first is None and deployment_id:
                 store.keep_host_key(deployment_id, field, name, key)
@@ -1202,7 +1201,7 @@ def _deploy_subject(deployment: _Deployment, options: dict) -> str:
     """How the policy's question names a deploy: with the host keys it
     forgets, which lets the next contact accept any key."""
     forget = options.get("forget_host_keys")
-    names = ", ".join(f"`{n}`" for n in forget) if isinstance(forget, list) else ""
+    names = quoted(forget) if isinstance(forget, list) else ""
     return f"`deploy` of `{deployment.name}`" + (f", forgetting the kept host keys of {names}" if names else "")
 
 
