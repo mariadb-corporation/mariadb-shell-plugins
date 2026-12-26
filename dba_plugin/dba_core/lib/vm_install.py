@@ -458,20 +458,24 @@ def set_release(version: str, accesses: list) -> str:
     Raises:
         DbaError: No member answers, or nothing of the series is published.
     """
-    if server_packages.parse_version(version)[2] is not None:
-        return version
-    platform = None
-    for access in accesses:
+    major, minor, patch = server_packages.parse_version(version)
+    if patch is not None:
+        return f"{major}.{minor}.{patch}"
+
+    def read(access):
         try:
-            current = selected_server(access)
-            platform = platform or node_platform(access)
+            return selected_server(access), node_platform(access)
         except (NodeUnreachable, NodeTimeout):
-            continue
+            return None
+
+    found = [r for r in vendor_lib.parallel(*[lambda a=a: read(a) for a in accesses]) if r is not None]
+    for current, _ in found:
         running = current.rsplit("-", 1)[0] if current else None
-        if running and running.startswith(version + "."):
+        if running and running.startswith(f"{major}.{minor}."):
             return running
-    if platform is None:
+    if not found:
         raise DbaError(f"No member answers, so the release of MariaDB {version} to install cannot be chosen.")
+    platform = found[0][1]
     return images.release(version, platform)
 
 
@@ -488,7 +492,7 @@ def ensure_server(access: NodeAccess, version: str, *, task=None) -> tuple:
 
     Args:
         access (NodeAccess): The node.
-        version (str): The set's ``version``: a series or an exact release.
+        version (str): The release to install: :func:`set_release`'s.
         task: Told the stages and the bytes copied; its cancel stops the copy
             and the OS package install.
 

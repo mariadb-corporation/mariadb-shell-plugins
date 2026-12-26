@@ -1069,6 +1069,9 @@ def test_members_further_on_than_a_confirmed_from_take_its_data_by_a_full_transf
 ARBITER = "shop-local-arb-1"
 
 
+MARK = server.RESTART_MARKS["garbd"][0]
+
+
 class SimArbiter:
     """An arbitrator's node: its garbd service, a vote in the primary component while it runs."""
 
@@ -1076,21 +1079,24 @@ class SimArbiter:
         self.cluster, self.access, self.shipped = cluster, access, shipped
         self.service, self.command, self.starts, self.marked = "missing", None, 0, False
         access.is_container = True
-        for method in ("service", "define_service", "run"):
+        for method in ("service", "define_service", "run", "get_file", "put_file"):
             access.stub(method, answer=getattr(self, f"_{method}"))
 
+    def _get_file(self, call):
+        assert call["path"] == MARK, call["path"]
+        if not self.marked:
+            raise DbaError(f"There is no file {MARK}.")
+        return b"pending\n"
+
+    def _put_file(self, call):
+        assert call["path"] == MARK, call["path"]
+        self.marked = bool(call["data"].strip())
+
     def _run(self, call):
-        argv = call["argv"]
-        if argv == ["test", "-x", galera_arbiter.GARBD]:
-            return Result(0 if self.shipped else 1)
-        if argv == ["test", "-s", galera_arbiter.RESTART_PENDING]:
-            return Result(0 if self.marked else 1)
-        if argv == ["rm", "-f", galera_arbiter.RESTART_PENDING]:
-            self.marked = False
+        if call["argv"] == ["mkdir", "-p", server.DBA_DIR]:
             return Result(0)
-        assert argv[:2] == ["sh", "-c"] and argv[2].endswith(f"> {galera_arbiter.RESTART_PENDING}"), argv
-        self.marked = True
-        return Result(0)
+        assert call["argv"] == ["test", "-x", galera_arbiter.GARBD], call["argv"]
+        return Result(0 if self.shipped else 1)
 
     def _define_service(self, call):
         assert call["component"] == "garbd" and call["user"] == "mysql"

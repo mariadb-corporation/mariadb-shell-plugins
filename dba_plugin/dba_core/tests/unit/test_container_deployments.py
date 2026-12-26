@@ -19,6 +19,8 @@ provisioner, against the engine of :mod:`..fake_docker`."""
 
 # cSpell:ignore mysqlsh MariaDB
 
+import os
+
 import pytest
 from mysqlsh import task_manager
 
@@ -195,17 +197,10 @@ def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project,
 
 def test_a_deploy_holds_the_engines_port_lock_until_its_containers_exist_and_waits_for_anothers(
         engine, project, files, monkeypatch):
-    names = []
-    real = deployments._shared_lock
-
-    def watched(store, provider, caller, task):
-        names.append(provider.shared_lock())
-        return real(store, provider, caller, task)
-
-    monkeypatch.setattr(deployments, "_shared_lock", watched)
     deploy(project, files)
-    [name] = names
-    assert name.startswith("container-engine-") and files.get_lock(name) is None, "released once deployed"
+    folder = os.path.join(os.path.dirname(files.records_path), store_lib.LOCKS_FOLDER)
+    [name] = {f.split(".")[0] for f in os.listdir(folder) if f.startswith("container-engine-")}
+    assert files.get_lock(name) is None, "taken by the deploy, released once its containers exist"
 
     # another deploy on the same engine holds it: this one waits, then gives up
     files.take_lock(name, {"token": "other", "holder": "someone@elsewhere", "action": "deploy",

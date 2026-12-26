@@ -64,7 +64,7 @@ from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 OFF, ON, REQUIRED = cat.TLS_MODES
 
-BASE_DIR = "/etc/mariadb-dba"
+BASE_DIR = server.DBA_DIR
 AUTHORITY_DIR = f"{BASE_DIR}/ca"
 AUTHORITY_KEY = f"{AUTHORITY_DIR}/ca-key.pem"
 AUTHORITY_CERT = f"{AUTHORITY_DIR}/ca.pem"

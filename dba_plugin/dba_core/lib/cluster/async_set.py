@@ -187,14 +187,15 @@ def _set_up(stages, access, content: str) -> None:
     (:data:`.server.RESTART_PENDING`) before the define or the write that
     calls for it, so that a deploy failing in between still restarts it."""
     node = access.node["name"]
-    stages.run(f"Define the server of {node}", lambda: server.define(access))
     running = access.service(cat.MARIADB, "status") == "running"
+    stages.run(f"Define the server of {node}", lambda: server.define(access, running=running))
     online = _online_options(access, content) if running else None
     if online:
         stages.run(f"Set the changed options on the running server of {node}",
                    lambda: server.set_online(access, online))
-    stages.run(f"Write the configuration of {node}",
-               lambda: server.configure(access, content, restart_running=running and online is None))
+    elif running and online is None:
+        server.mark_restart(access, True)   # before the write: a deploy failing after it still restarts
+    stages.run(f"Write the configuration of {node}", lambda: server.configure(access, content))
     stages.run(f"Initialize the data directory of {node}", lambda: server.initialize(access))
     started = stages.run(f"Start the server of {node}", lambda: server.start(access))
     # a running server goes on with an older option file, or service, until it restarts

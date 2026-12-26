@@ -93,9 +93,6 @@ CONTAINER_GCACHE = "32M"
 # a server without that plugin.
 PC_BOOTSTRAP = "wsrep_provider_pc_bootstrap"
 UNKNOWN_VARIABLE = 1193
-# A member whose option file deploy changed while its server ran: the server
-# still runs the old one until the rolling restart, which a deploy that failed
-# before it finds here (the option file alone no longer differs).
 # The options whose value in the option file matters at the start only, so
 # that a change in them needs nothing on a running member: the members to
 # join (a running member knows the set's view), the bootstrap flag, and
@@ -746,22 +743,17 @@ def _online_options(access, content: str) -> Optional[dict]:
     return server.online_options(current, content, BOOT_ONLY)
 
 
-def _clear_restart_marks(survey: list) -> list:
-    """Takes the restart mark off the members started or restarted since
-    they were read, which read their option file then; answers whether each
-    member was marked."""
-    pending = vendor_lib.parallel(*[lambda m=m: server.restart_pending(m.access) for m in survey])
-    for member, marked in zip(survey, pending):
-        if marked and member.started:
-            server.mark_restart(member.access, False)
-    return pending
+def _marked(members: list) -> list:
+    """Whether each member is marked to restart; a start or restart since
+    took its mark off (:func:`.server.after_start`)."""
+    return vendor_lib.parallel(*[lambda m=m: server.restart_pending(m.access) for m in members])
 
 
 def _rolling_restart(stages, set_name: str, nodes, survey: list) -> None:
     """Restarts the members that run an older option file or service than
     theirs (:data:`.server.RESTART_PENDING`) as :func:`_roll` does."""
-    pending = _clear_restart_marks(survey)
-    waiting = [m for m, marked in zip(survey, pending) if marked and not m.started]
+    idle = [m for m in survey if not m.started]
+    waiting = [m for m, marked in zip(idle, _marked(idle)) if marked]
     _roll(stages, set_name, nodes, survey, waiting, "with its new configuration")
 
 
@@ -787,12 +779,7 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -
             raise DbaError(refused)
 
     def restart(member):
-        def run():
-            rejoin(member.access, stages.task)
-            server.mark_restart(member.access, False)
-            return True
-
-        stages.run(f"Restart {member.name} {why}", run)
+        stages.run(f"Restart {member.name} {why}", lambda: rejoin(member.access, stages.task))
         member.started = True
 
     for member in waiting:
@@ -950,12 +937,19 @@ def _votes(set_name: str, node: dict, nodes) -> _Votes:
                   next((m for m in survey if m.name == node["name"]), None))
 
 
+def _without_majority(votes: _Votes, total: int) -> Optional[int]:
+    """The votes left in the primary component without one of them, where
+    that is no majority of ``total``; None where it is."""
+    left = votes.primary - 1
+    return left if 2 * left <= total else None
+
+
 def _arbiter_restart_refusal(set_name: str, node: dict, nodes) -> Optional[str]:
     """Why restarting a running arbitrator would be refused: its vote gone,
     the primary component would hold no majority of the set's votes."""
     votes = _votes(set_name, node, nodes)
-    left = votes.primary - 1
-    if 2 * left <= votes.total:
+    left = _without_majority(votes, votes.total)
+    if left is not None:
         return (f"restarting it now would leave the primary component of `{set_name}` with {left} of {votes.total} "
                 "votes, no majority.")
     return None
@@ -968,8 +962,8 @@ def _leave_refusal(what: str, set_name: str, node: dict, votes: _Votes, total: O
     if votes.member is None or not votes.member.primary:
         return None
     total = votes.total if total is None else total
-    left = votes.primary - 1
-    if 2 * left <= total:
+    left = _without_majority(votes, total)
+    if left is not None:
         return (f"To {what} `{node['name']}` would leave the primary component of `{set_name}` with {left} of {total} "
                 "votes, no majority: start or add a member first.")
     if not [m for m in votes.online if m.name != node["name"]]:
@@ -1116,7 +1110,6 @@ def _bring_in(stages, set_name: str, nodes, survey: list, done: str, writer: Opt
         raise DbaError(f"`{set_name}` was {done}, but no member says it is in a primary component now: look at its "
                        "status, and run again.")
     _complete(stages, set_name, survey)
-    _clear_restart_marks(survey)
     stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, writer))
     galera_arbiter.start(stages, nodes.members(set_name, cat.GARBD), nodes)
 
@@ -1248,7 +1241,6 @@ def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     """
     survey = _survey(nodes, nodes.members(set_name))
     _complete(stages, set_name, survey)
-    _clear_restart_marks(survey)
     return _roll(stages, set_name, nodes, survey, [m for m in survey if not m.started],
                  "and wait until it is synced")
 

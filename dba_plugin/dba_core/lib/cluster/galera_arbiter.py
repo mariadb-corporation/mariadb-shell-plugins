@@ -21,7 +21,7 @@ package (:data:`GARBD`), joining the set's cluster by the members'
 addresses under the set's cluster name, with the set's TLS. It has no state,
 so deploy only defines its service and starts it once the set has a primary
 component (an arbitrator cannot form one), and restarts it where its
-command or its certificate changed - marked (:data:`RESTART_PENDING`) when
+command or its certificate changed - marked (:data:`.server.RESTART_MARKS`) when
 the change is made, and done once the set keeps a majority without its
 vote, so that neither a failed deploy nor a refused restart loses it. A server package without the
 arbitrator leaves it out, as a ``not_applied`` entry: the set then counts on
@@ -38,10 +38,6 @@ from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 GARBD = f"{server.SERVER_HOME}/bin/garbd"
-# "pending" while a running arbitrator goes on with an older command or
-# certificate: in the TLS folder, which a container node keeps in its TLS
-# volume, so that the arbitrator's own container sees the same files.
-RESTART_PENDING = f"{tls_lib.BASE_DIR}/garbd.restart"
 
 
 def command(cluster_name: str, addresses: list, name: str, address: str, tls: str) -> list:
@@ -70,37 +66,6 @@ def shipped(access) -> bool:
     return access.run(["test", "-x", GARBD]).ok
 
 
-def restart_pending(access) -> bool:
-    """Whether the arbitrator is marked to restart."""
-    return access.run(["test", "-s", RESTART_PENDING]).ok
-
-
-def mark_restart(access) -> bool:
-    """Marks a running arbitrator to restart; False where it does not run
-    (its next start takes the change)."""
-    if access.service(cat.GARBD, "status") != "running":
-        return False
-    result = access.run(["sh", "-c", f"mkdir -p {tls_lib.BASE_DIR} && echo pending > {RESTART_PENDING}"],
-                        as_root=True)
-    if not result.ok:
-        raise DbaError(f"The arbitrator of `{access.node['name']}` could not be marked to restart: "
-                       + server.tail(result.stderr or result.stdout))
-    return True
-
-
-def _clear(access) -> None:
-    access.run(["rm", "-f", RESTART_PENDING], as_root=True)
-
-
-def _start(access) -> bool:
-    """Starts the arbitrator where it does not run: it takes its command and
-    certificate as they are now, so its mark comes off."""
-    if not server.start(access, cat.GARBD):
-        return False
-    _clear(access)
-    return True
-
-
 def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
            refusal: Callable[[dict], Optional[str]]) -> list:
     """Sets up and starts the arbitrators, once the set has a primary
@@ -119,16 +84,10 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
             not_applied.append(_missing(set_name, name))
             continue
         argv = commands[name]
-
-        def define(access=access, argv=argv) -> bool:
-            if not access.define_service(cat.GARBD, argv, user=server.SERVER_USER):
-                return False
-            mark_restart(access)
-            return True
-
-        stages.run(f"Define the arbitrator of {name}", define)
-        if stages.run(f"Start the arbitrator of {name}", lambda access=access: _start(access)) \
-                or not restart_pending(access):
+        stages.run(f"Define the arbitrator of {name}",
+                   lambda access=access, argv=argv: server.define(access, cat.GARBD, argv))
+        if stages.run(f"Start the arbitrator of {name}", lambda access=access: server.start(access, cat.GARBD)) \
+                or not server.restart_pending(access, cat.GARBD):
             continue
         refused = refusal(node)
         if refused is not None:
@@ -136,13 +95,8 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
                 f"The arbitrator of `{name}` goes on with its older command or certificate: {refused} A later "
                 "deploy restarts it.")})
             continue
-
-        def restart(access=access) -> bool:
-            server.restart(access, cat.GARBD)
-            _clear(access)
-            return True
-
-        stages.run(f"Restart the arbitrator of {name} with its new command or certificate", restart)
+        stages.run(f"Restart the arbitrator of {name} with its new command or certificate",
+                   lambda access=access: server.restart(access, cat.GARBD))
     return not_applied
 
 
@@ -156,14 +110,17 @@ def start(stages, arbiters: list, nodes) -> None:
         except (NodeUnreachable, NodeTimeout):
             continue   # the set runs without its vote; a later start or deploy starts it
         if state in ("stopped", "failed"):
-            stages.run(f"Start the arbitrator of {name}", lambda access=access: _start(access))
+            stages.run(f"Start the arbitrator of {name}", lambda access=access: server.start(access, cat.GARBD))
 
 
 def reload(access) -> bool:
     """A running arbitrator takes its new TLS files (``tls.ensure``'s
     reload): it reads them at its start only, so it is marked for the
     restart :func:`deploy` does once the set keeps a majority without it."""
-    return mark_restart(access)
+    if access.service(cat.GARBD, "status") != "running":
+        return False   # its next start takes them
+    server.mark_restart(access, True, cat.GARBD)
+    return True
 
 
 def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:
@@ -198,7 +155,7 @@ def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:
         elif state != "running":
             changes.append(engine_lib.change("configure", f"{name}/{cat.GARBD}", set_name,
                                              f"Its arbitrator is {state}: deploy starts it."))
-        elif restart_pending(access):
+        elif server.restart_pending(access, cat.GARBD):
             changes.append(engine_lib.change("configure", f"{name}/{cat.GARBD}", set_name,
                                              "Its arbitrator runs an older command or certificate: deploy restarts "
                                              "it while the set keeps a majority without its vote."))
