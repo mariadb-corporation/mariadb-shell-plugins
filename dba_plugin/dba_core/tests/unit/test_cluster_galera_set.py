@@ -1142,6 +1142,26 @@ def test_a_set_with_an_arbitrator_counts_it_in_the_cluster_address_and_starts_it
     assert ran(deploy(nodes)) == [f"Start the arbitrator of {ARBITER}"]
 
 
+def test_tls_reaches_the_members_and_the_arbitrators_in_one_pass(monkeypatch):
+    # one pass: the authorities are written everywhere before any certificate is issued, so that an
+    # arbitrator trusts a new authority before the members' renewed certificates reach it
+    nodes, cluster, sims, arbiter = with_arbiter()
+    passes, reloaded = [], []
+    monkeypatch.setattr(galera_set, "_reload", lambda access: reloaded.append(("reload", access.node["name"])))
+    monkeypatch.setattr(galera_arbiter, "restart", lambda access: reloaded.append(("restart", access.node["name"])))
+
+    def ensure(stages, nodes_, members, reload):
+        passes.append([n["name"] for n in members])
+        for node in members:
+            reload(nodes_.access(node))
+        return False
+
+    monkeypatch.setattr(tls, "ensure", ensure)
+    engine.deploy(FakeTask(), {"main": {**SPEC, "tls": "on"}}, engine.Nodes(nodes.nodes, nodes.access))
+    assert passes[0] == [*NAMES[:2], ARBITER] and len(passes) == 1
+    assert reloaded[:3] == [("reload", NAMES[0]), ("reload", NAMES[1]), ("restart", ARBITER)]
+
+
 def test_a_changed_arbitrator_command_restarts_it():
     nodes, cluster, sims, arbiter = with_arbiter()
     deploy(nodes)

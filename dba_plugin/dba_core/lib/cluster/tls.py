@@ -435,11 +435,14 @@ def _issue(access, holder, names: list) -> bool:
     return True
 
 
-def _server(access, component: str = cat.MARIADB) -> Optional[str]:
-    """The state of a node's server - or ``component`` - (``missing``
-    before it is made); None where it cannot be read."""
+def _server(access) -> Optional[str]:
+    """The state of the member component that uses a node's files - the
+    server, or garbd on an arbitrator - (``missing`` before it is made);
+    None where it cannot be read."""
+    from dba_plugin.dba_core.lib.cluster import engine as engine_lib
+
     try:
-        return access.service(component, "status")
+        return access.service(engine_lib.member_component(access.node), "status")
     except DbaError:
         return None
 
@@ -458,7 +461,7 @@ def _state(found: Optional[Authority], access) -> Optional[NodeState]:
     return state
 
 
-def ensure(stages, nodes, members: list, reload: Callable, component: str = cat.MARIADB) -> bool:
+def ensure(stages, nodes, members: list, reload: Callable) -> bool:
     """Gives each member the trusted authorities and a valid certificate,
     stage by stage, reloading the running servers: the authorities first,
     so that no member refuses a certificate another got meanwhile. A
@@ -468,10 +471,9 @@ def ensure(stages, nodes, members: list, reload: Callable, component: str = cat.
     Args:
         stages (Stages): Where the stages run.
         nodes (Nodes): The deployment's nodes.
-        members (list): The members' nodes.
-        reload: ``reload(access)``: a running server takes its new files.
-        component (str): The component on the members that uses the files:
-            ``reload`` is for those where it runs.
+        members (list): The set's nodes: its members, and any arbitrators.
+        reload: ``reload(access)``: a node's running member component
+            takes its new files.
     """
     found = authority(stages, nodes)
     trusted = found.trusted_pem
@@ -484,7 +486,7 @@ def ensure(stages, nodes, members: list, reload: Callable, component: str = cat.
 
     def phase(changed: list, what: str) -> None:
         for name, access in changed:
-            if _server(access, component) == "running":
+            if _server(access) == "running":
                 stages.run(f"Reload the {what} of {name}", lambda access=access: reload(access) or True)
 
     written = []

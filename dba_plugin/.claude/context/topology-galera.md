@@ -61,7 +61,7 @@ unless they say otherwise.
   stops; `method` `auto` = `_form_primary`, `quorum` = `_reform` on a running
   member only (refused with no survivor or a stopped member further on),
   `full` = `_bootstrap` after stopping the survivors. `from` (checked with
-  `async_set.member`) needs `confirm` naming it; it skips the comparison
+  `engine.member`) needs `confirm` naming it; it skips the comparison
   (`_reform`/`_recover` on it, its own `_last_position`) and `_overwrite`
   then stops every other member outside the primary component and removes
   its `grastate.dat`, so it joins by a full SST: one further on - a later
@@ -92,9 +92,13 @@ unless they say otherwise.
   and before the rolling restart (its vote counts in `_votes`): `test -x`
   (missing -> a `not_applied` entry, which deploy reports as a task
   warning; votes still count it as designed), define, start, restart where
-  the command changed. TLS: `tls.ensure(..., galera_arbiter.restart,
-  cat.GARBD)` (the component decides whether to reload). `engine.plan`
-  passes new `garbd` nodes with the new members; `galera_set.plan` splits
-  them off to `galera_arbiter.plan`. Live:
+  the command changed. TLS: one `tls.ensure` pass over members and
+  arbitrators, so the arbitrators trust a new authority before any
+  certificate is renewed; the reload callback picks `galera_arbiter.restart`
+  or `_reload` by `engine.member_component`, which is also what
+  `tls._server` reads to decide whether to reload. `engine.plan` passes the
+  new nodes hosting any `cat.SET_MEMBERS` component (`engine.is_set_node`;
+  TLS plan over `Nodes.set_nodes`); `galera_set.plan` splits the garbd ones
+  off to `galera_arbiter.plan`. Live:
   `test_a_galera_set_with_an_arbitrator_node` (the not-applied path until
   the package has garbd).

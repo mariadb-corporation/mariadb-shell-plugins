@@ -148,6 +148,12 @@ class Nodes:
         return sorted((n for n in self.nodes if n.get("set") == set_name and component in (n.get("components") or [])),
                       key=lambda n: (str(n.get("group")), n.get("index") or 0, n["name"]))
 
+    def set_nodes(self, set_name: str) -> list:
+        """The nodes of a set hosting any member component
+        (:data:`catalogue.SET_MEMBERS`): its database members, then any other
+        member components' nodes."""
+        return [n for component in cat.SET_MEMBERS for n in self.members(set_name, component)]
+
     def close(self) -> None:
         for access in self._opened.values():
             try:
@@ -222,12 +228,10 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         if module is None:
             not_applied.append(not_configured(set_name, kind))
             continue
-        # a set's new members, and its new arbitrators (Galera only, which validation sees to)
-        new = [n for n in planned if n.get("set") == set_name
-               and {cat.MARIADB, cat.GARBD} & set(n.get("components") or [])]
+        new = [n for n in planned if n.get("set") == set_name and is_set_node(n)]
         found, skipped = module.plan(set_name, as_dict(spec), nodes, new)
         if tls.enabled(as_dict(spec)):
-            found += tls.plan(set_name, nodes, nodes.members(set_name) + nodes.members(set_name, cat.GARBD),
+            found += tls.plan(set_name, nodes, nodes.set_nodes(set_name),
                               [n for n in new if not n.get("keeps_volumes")])
         changes += found
         not_applied += skipped
@@ -271,6 +275,32 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
     if authority is not None:
         outcome.trusted = authority.trusted_pem.decode()
     return outcome
+
+
+def is_set_node(node: dict) -> bool:
+    """Whether a node hosts a member component of its set."""
+    return bool(set(cat.SET_MEMBERS) & set(node.get("components") or []))
+
+
+def member_component(node: dict) -> str:
+    """The member component a set's node hosts: ``mariadb`` on a database
+    member, else the other one (``garbd`` on an arbitrator)."""
+    return next((c for c in cat.SET_MEMBERS if c in (node.get("components") or [])), cat.MARIADB)
+
+
+def member(set_name: str, names: list, name: Optional[str], what: str) -> Optional[str]:
+    """``name``, an action's option naming a member of the set; None
+    without one.
+
+    Raises:
+        DbaError: It names none of ``names``.
+    """
+    if name is None:
+        return None
+    if name not in names:
+        raise DbaError(f"`{what}` names `{name}`, which is no member of `{set_name}`. Its members: "
+                       + ", ".join(f"`{n}`" for n in names) + ".")
+    return name
 
 
 def actions(kind) -> list:

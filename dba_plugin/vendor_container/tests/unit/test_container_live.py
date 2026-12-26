@@ -976,7 +976,7 @@ def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path):
         provider = ContainerProvider(opened[-1], deployment_id)
         access = {n["name"]: provider.access(n) for n in provider.nodes()}
         arbiter = f"{name}-local-arb-1"
-        shipped = access[arbiter].run(["test", "-x", galera_arbiter.GARBD]).ok
+        shipped = galera_arbiter.shipped(access[arbiter])
         print("garbd shipped:", shipped)
         for member in names:
             assert node_sql.global_status(access[member], ["wsrep_local_state_comment"]) == {

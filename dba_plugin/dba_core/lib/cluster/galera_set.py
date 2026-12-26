@@ -244,15 +244,10 @@ def _grastate(access) -> Optional[galera_state.GaleraState]:
     if not result.ok:
         if b"No such file" in result.stderr:
             return None
-        raise DbaError(f"{GRASTATE} of `{access.node['name']}` cannot be read: {_failure(result)}")
+        raise DbaError(f"{GRASTATE} of `{access.node['name']}` cannot be read: {server.tail(result.stderr or result.stdout)}")
     if not result.stdout.strip():
         return None
     return galera_state.parse_grastate(result.stdout)
-
-
-def _failure(result) -> str:
-    """What a command that failed said, or its exit code."""
-    return result.stderr.decode("utf-8", "replace").strip() or f"exit code {result.exit_code}"
 
 
 # operator: cmd/init/galera.go hasGaleraState
@@ -704,9 +699,10 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     keep(ids)
     tls = tls_lib.enabled(spec)
     if tls:
-        tls_lib.ensure(stages, nodes, members, _reload)
-        if arbiters:
-            tls_lib.ensure(stages, nodes, arbiters, galera_arbiter.restart, cat.GARBD)
+        # one pass, so that the arbitrators trust a new authority before any member's certificate is renewed
+        tls_lib.ensure(stages, nodes, members + arbiters,
+                       lambda access: (galera_arbiter.restart if engine_lib.member_component(access.node) == cat.GARBD
+                                       else _reload)(access))
     def define(access) -> bool:
         if not server.define(access):
             return False
@@ -1174,7 +1170,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
     members = nodes.members(set_name)
     names = [n["name"] for n in members]
     source = options.get("from")
-    if async_set.member(set_name, names, source, "from") is not None and confirm != source:
+    if engine_lib.member(set_name, names, source, "from") is not None and confirm != source:
         raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: what "
                        "they committed after it is lost, as they take its data by a full state transfer. To do it, "
                        f"pass `confirm`: \"{source}\".")
@@ -1219,7 +1215,7 @@ def _overwrite(stages, survey: list, source: Member) -> None:
         def forget():
             result = access.run(["rm", "-f", GRASTATE], as_root=True)
             if not result.ok:
-                raise DbaError(f"{GRASTATE} of `{access.node['name']}` could not be removed: {_failure(result)}")
+                raise DbaError(f"{GRASTATE} of `{access.node['name']}` could not be removed: {server.tail(result.stderr or result.stdout)}")
             return True
 
         stages.run(f"Remove the Galera state of {member.name}, {why}", forget)
