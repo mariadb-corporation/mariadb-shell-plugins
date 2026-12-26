@@ -101,6 +101,32 @@ def test_async_set_states_follow_the_failover_candidates():
         "without the candidates read, what it tolerates is not known")
 
 
+def test_an_async_set_with_two_members_taking_writes_has_no_tolerance_and_no_writer():
+    members = async_set("online", "online", "online")
+    members[1] = member("db-2", "online", "writer", None)
+    state, tolerates, summary = status.set_state(cat.KIND_ASYNC, members, 1)
+    assert (state, tolerates) == ("no_tolerance", 0), "the candidates count for nothing while two take writes"
+    assert "`db-1` and `db-2` all take writes" in summary and "read_only = ON" in summary
+    answer = status.build(deployment_id="dp-1", name="shop/test", vendor="hetzner", vendor_name="Hetzner",
+                          deployed_revision="a", file_revision="a", read_at="2027-01-12T09:14:03Z", operation=None,
+                          nodes=[node(f"db-{i}") for i in (1, 2, 3)], group_counts={"db": 3},
+                          sets={"main": {"kind": cat.KIND_ASYNC, "version": "11.8"}},
+                          readings={"sets": {"main": {"members": members, "failover_candidates": 1}},
+                                    "components": {f"db-{i}/mariadb": "running" for i in (1, 2, 3)}})
+    main = answer["sets"]["main"]
+    assert (main["state"], main["writer"], answer["state"]) == ("no_tolerance", None, "degraded")
+
+
+def test_the_writer_is_the_online_one_and_a_galera_set_takes_writes_on_every_member():
+    members = async_set("offline", "online")
+    members[1] = member("db-2", "online", "writer", None)
+    assert status.set_state(cat.KIND_ASYNC, members, 0)[0] == "no_tolerance"
+    assert status._writer(cat.KIND_ASYNC, members) == "db-2", "the online one of the two"
+    assert status._writer(cat.KIND_ASYNC, async_set("offline", "online")) == "db-1", "one writer, though offline"
+    assert status.set_state(cat.KIND_GALERA, [member(f"db-{i}", role="writer") for i in (1, 2, 3)])[0] == "ok", (
+        "every Galera member takes writes")
+
+
 def node(name, group="db", state="ready", components=("mariadb",)):
     return {"name": name, "group": group, "state": state, "private_address": "10.0.0.2",
             "public_address": None, "components": list(components)}

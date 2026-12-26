@@ -73,7 +73,9 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     tolerates ``floor((votes - 1) / 2)`` failures; its summary counts a
     member as online only inside the primary view. Async: the set accepts
     writes while its writer is online, and tolerates one failure per replica
-    that passes the failover candidate check - ``failover_candidates``. A
+    that passes the failover candidate check - ``failover_candidates``. An
+    async set with several members taking writes is ``no_tolerance``: its
+    data parts ways, and no failover can tell which is the primary. A
     set of one member is ``ok`` while it is online: it tolerates no
     failure, as its design asks.
     """
@@ -94,6 +96,12 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
         if up:
             return "no_quorum", 0, f"{up} of {_members(total)} are up, and none accepts writes."
         return "unavailable", 0, "No member is up."
+    if kind == cat.KIND_ASYNC:
+        writers = _writers(members)
+        if len(writers) > 1:
+            return "no_tolerance", 0, (f"{' and '.join(f'`{n}`' for n in writers)} all take writes, and their data "
+                                       "parts ways. Make all but one read-only (SET GLOBAL read_only = ON), then "
+                                       "deploy again.")
     if total == 1 and complete:
         # a set designed with one member: nothing can take over, by design
         return "ok", 0, "Its one member is online; the set has no other member to take over."
@@ -110,6 +118,11 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     return ("ok" if complete else "partial"), tolerates, f"{counted} It keeps accepting writes after losing {lose}."
 
 
+def _writers(members: list) -> list:
+    """The nodes of the members that take writes."""
+    return [m["node"] for m in members if m["role"] == "writer" and m["state"] == "online"]
+
+
 def _set(details: dict, reading: dict, vendor, capabilities=None, file=None) -> dict:
     kind = details.get("kind") or reading.get("kind")
     members = list(reading.get("members") or [])
@@ -117,8 +130,18 @@ def _set(details: dict, reading: dict, vendor, capabilities=None, file=None) -> 
     return {"kind": kind, "version": reading.get("version") or details.get("version"),
             "actions": options_lib.offered_actions(kind, vendor, capabilities, file) if kind in cat.KINDS else [],
             "state": state, "tolerates": tolerates,
-            "summary": summary, "writer": next((m["node"] for m in members if m["role"] == "writer"), None),
+            "summary": summary, "writer": _writer(kind, members),
             "members": members}
+
+
+def _writer(kind, members: list):
+    """The set's writer, an online one first; None where it has none, or
+    an async set has several members taking writes - none of them is the
+    writer then."""
+    online = _writers(members)
+    if kind == cat.KIND_ASYNC and len(online) > 1:
+        return None
+    return next(iter(online), None) or next((m["node"] for m in members if m["role"] == "writer"), None)
 
 
 def _node(node, components: dict) -> dict:

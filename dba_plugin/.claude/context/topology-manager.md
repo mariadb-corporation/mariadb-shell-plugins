@@ -266,9 +266,7 @@ See [topology-live-tests.md](topology-live-tests.md).
    take it as the target's `jump_host`). The cluster also holds the user's own
    guests and templates: tests touch only guests of their own topology.
 3. The live checks of the provider above on UpCloud.
-3b. Open: the status builder reports `ok` for an async set where two
-   members have `read_only` off (deploy refuses it, naming the fix).
-   `_engine_action` could share
+3b. `_engine_action` could share
    `_locked_command` once its order (own vendor first) is aligned. On an authority
    change, a running garbd trusts the new authority only after its
    restart, which comes after the members' new certificates: its vote can
