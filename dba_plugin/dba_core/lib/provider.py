@@ -563,7 +563,8 @@ class NodeProvider:
 
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """What a VM needs before the engine sets up its components: node
-        access once it lets one in, and on each database member the server
+        access once it lets one in and the host key its user data exposed
+        replaced, on every node, and on each database member the server
         of its set's version (:func:`.vm_install.ensure_server`, run as a
         stage per node). Containers have it in their image.
 
@@ -599,22 +600,23 @@ class NodeProvider:
                 gone.add(access.node["name"])
             return False
 
+        # every node, also a management or proxy node whose components are not installed yet: its user data's
+        # host key is replaced all the same
+        for node in nodes.nodes:
+            access = nodes.access(node)
+            stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
+            if node["name"] in gone:
+                not_applied.append(_not_applied("node", node["name"], (
+                    f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once it "
+                    "answers.")))
+                continue
+            stages.run(f"Replace the host key {node['name']} got in its user data",
+                       lambda access=access: self._replace_exposed_host_key(access))
         for set_name, spec in sets.items():
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
                 continue  # the engine sets up nothing on its nodes
-            members = nodes.members(set_name)
-            for node in members:
-                access = nodes.access(node)
-                stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
-                if node["name"] in gone:
-                    not_applied.append(_not_applied("node", node["name"], (
-                        f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once "
-                        "it answers.")))
-                    continue
-                stages.run(f"Replace the host key {node['name']} got in its user data",
-                           lambda access=access: self._replace_exposed_host_key(access))
-            members = [n for n in members if n["name"] not in gone]
+            members = [n for n in nodes.members(set_name) if n["name"] not in gone]
             if not members:
                 continue  # nothing to install on
             # one release for the set, once every member lets node access in
