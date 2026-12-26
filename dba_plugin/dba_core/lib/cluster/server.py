@@ -320,8 +320,10 @@ _INSTALL_DB_INNODB = {"mysql": frozenset({"innodb_index_stats.ibd", "innodb_tabl
 
 
 def initialized(access) -> bool:
-    """Whether the data directory was set up to the end: it holds the marker."""
-    return access.run(["test", "-e", INIT_MARKER]).ok
+    """Whether the data directory was set up to the end: it holds the marker.
+    Asked as root: only the server's user enters the data directory, and a
+    VM's login user is not it."""
+    return access.run(["test", "-e", INIT_MARKER], as_root=True).ok
 
 
 def mark_initialized(access) -> bool:
