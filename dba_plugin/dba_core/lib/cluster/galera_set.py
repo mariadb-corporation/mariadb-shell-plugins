@@ -190,15 +190,24 @@ class Member:
         return self.wsrep is not None and self.wsrep.synced
 
 
-def _survey(nodes, members: list) -> list:
-    """Each member's :class:`Member`, side by side.
+UNREACHABLE = "unreachable"
+
+
+def _survey(nodes, members: list, *, unreachable: bool = False) -> list:
+    """Each member's :class:`Member`, side by side; with ``unreachable``,
+    one whose node does not answer is in the state :data:`UNREACHABLE`.
 
     Raises:
-        NodeUnreachable: A node does not answer.
+        NodeUnreachable: A node does not answer, without ``unreachable``.
     """
     def one(node):
         access = nodes.access(node)
-        state = access.service(cat.MARIADB, "status")
+        try:
+            state = access.service(cat.MARIADB, "status")
+        except (NodeUnreachable, NodeTimeout):
+            if not unreachable:
+                raise
+            return Member(node, access, UNREACHABLE)
         wsrep = None
         if state == "running":
             try:
@@ -209,19 +218,6 @@ def _survey(nodes, members: list) -> list:
         return Member(node, access, state, wsrep)
 
     return vendor_lib.parallel(*[lambda node=node: one(node) for node in members])
-
-
-def _reachable(nodes, members: list) -> tuple:
-    """The members whose node answers, and those whose node does not."""
-    def answers(node):
-        try:
-            nodes.access(node).run(["true"], timeout=30)
-            return True
-        except (NodeUnreachable, NodeTimeout):
-            return False
-
-    found = vendor_lib.parallel(*[lambda n=n: answers(n) for n in members])
-    return [n for n, ok in zip(members, found) if ok], [n for n, ok in zip(members, found) if not ok]
 
 
 def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: list) -> None:
@@ -236,33 +232,49 @@ def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: lis
     """
     if not gone or any(m.primary for m in survey):
         return
+    # a running arbitrator is no vote for those that answer: it may be in a primary component with one left out
     total = len(members) + len(nodes.members(set_name, cat.GARBD))
     if 2 * len(survey) <= total:
-        names = ", ".join(f"`{n['name']}`" for n in gone)
-        verb = "does" if len(gone) == 1 else "do"
-        raise DbaError(f"{names} of `{set_name}` {verb} not answer, and no member that answers is in a primary "
+        raise DbaError(f"{_not_answering(gone)}, and no member of `{set_name}` that answers is in a primary "
                        f"component: the {len(survey)} that answer hold no majority of the set's {total} votes, so "
                        "one left out could be further on. Bring it back, or remove it from the set, and run again.")
 
 
-def _answering(set_name: str, nodes, members: list) -> tuple:
-    """The members that answer, surveyed, and the nodes of those that do
-    not, where a repair may go on without them (:func:`_check_left_out`)."""
-    reach, gone = _reachable(nodes, members)
-    survey = _survey(nodes, reach)
+def _answering(stages, set_name: str, nodes, members: list, among: Optional[list] = None) -> tuple:
+    """The members that answer, surveyed (those of ``among``, else of
+    ``members``) and their view settled (:func:`_await_view`), and the
+    nodes of those that do not, where a repair may go on without them
+    (:func:`_check_left_out`)."""
+    found = _survey(nodes, members if among is None else among, unreachable=True)
+    survey = [m for m in found if m.state != UNREACHABLE]
+    answering = {m.name for m in survey}
+    gone = [n for n in members if n["name"] not in answering]
     _check_left_out(set_name, nodes, members, survey, gone)
+    _await_view(stages, set_name, nodes, survey)
     return survey, gone
+
+
+def _not_answering(gone: list) -> str:
+    """``gone`` named, and that they do not answer."""
+    names = ", ".join(f"`{n['name']}`" for n in gone)
+    return f"{names} {'does' if len(gone) == 1 else 'do'} not answer"
 
 
 def _left_out(set_name: str, gone: list) -> list:
     """The ``not_applied`` entries of the members a repair went on without."""
     return [{"what": "component", "name": f"{n['name']}/{cat.MARIADB}", "message": (
-        f"`{n['name']}` does not answer: `{set_name}` was set up without it. A later deploy brings it in once it "
+        f"{_not_answering([n])}: `{set_name}` was set up without it. A later deploy brings it in once it "
         "answers.")} for n in gone]
 
 
 def _wsrep(access) -> node_sql.WsrepStatus:
     return node_sql.wsrep_status(access, info=False, timeout=30)
+
+
+def _reread(members: list) -> None:
+    """Reads the Galera state of running ``members`` again, side by side."""
+    for member, wsrep in zip(members, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in members])):
+        member.wsrep = wsrep
 
 
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.ensurePodSynced
@@ -349,12 +361,17 @@ def _last_position(access, state: Optional[galera_state.GaleraState]) -> Optiona
 
 def _position(member: Member) -> Optional[galera_state.Bootstrap]:
     """A member's last position: a running one's as its server tells (None
-    where it does not), a stopped one's as :func:`_last_position` finds it;
-    None for a member without history."""
+    where it does not), a stopped one's as :func:`_last_position` finds it
+    - kept in its state file where it was recovered, so that its join does
+    not recover it again; None for a member without history."""
     if member.running:
         position = member.wsrep is not None and member.wsrep.position
         return galera_state.Bootstrap(member.wsrep.cluster_state_uuid, member.wsrep.last_committed) if position else None
-    return _last_position(member.access, _grastate(member.access))
+    state = _grastate(member.access)
+    found = _last_position(member.access, state)
+    if state is not None:
+        _keep_position(member.access, state, found)
+    return found
 
 
 def _prepare_join(access) -> None:
@@ -368,8 +385,13 @@ def _prepare_join(access) -> None:
     state = _grastate(access)
     if state is None or should_skip(state) or state.seqno >= 0:
         return
-    found = _last_position(access, state)
-    if found is not None and found.uuid == state.uuid and found.seqno >= 0:
+    _keep_position(access, state, _last_position(access, state))
+
+
+def _keep_position(access, state: galera_state.GaleraState, found: Optional[galera_state.Bootstrap]) -> None:
+    """Writes the position ``--wsrep-recover`` found into a crashed member's
+    state file (``state``, with none), so that it is not recovered again."""
+    if state.seqno < 0 and found is not None and found.uuid == state.uuid and found.seqno >= 0:
         _write_grastate(access, galera_state.GaleraState(state.version, state.uuid, found.seqno,
                                                          state.safe_to_bootstrap))
 
@@ -565,8 +587,7 @@ def _reform(stages, nodes, set_name: str, survivors: list, survey: list, best: M
     _recheck(nodes, set_name, survey)
     stages.run(f"Re-form the quorum of `{set_name}` on {best.name}", lambda: reform_quorum(best.access, stages.task))
     # those of its component are in the primary one now; restarting the others is left to _complete
-    for member, wsrep in zip(survivors, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in survivors])):
-        member.wsrep = wsrep
+    _reread(survivors)
     return f"The quorum of `{set_name}` was re-formed on {best.name}."
 
 
@@ -596,11 +617,10 @@ def _recover(stages, nodes, set_name: str, members: list, configs: dict, fresh: 
             changed meanwhile: a person decides, or deploy again.
     """
     if forced is not None:
-        position = at
         _recheck(nodes, set_name, members)
         stages.run(f"Bootstrap `{set_name}` from {forced.name}, as chosen"
-                   + (f", at {position.uuid}:{position.seqno}" if position else ", which has no history"),
-                   lambda: bootstrap(forced.access, stages.task, configs[forced.name], position))
+                   + (f", at {at.uuid}:{at.seqno}" if at else ", which has no history"),
+                   lambda: bootstrap(forced.access, stages.task, configs[forced.name], at))
         return forced
     names = [m.name for m in members]
     status = RecoveryStatus()
@@ -695,7 +715,6 @@ def _survivors(stages, set_name: str, survey: list) -> list:
 def _form_primary(stages, nodes, set_name: str, survey: list, configs: dict, fresh: set) -> Optional[str]:
     """Makes sure a primary component runs, by the cheapest safe way;
     answers how, None where one ran."""
-    _await_view(stages, set_name, nodes, survey, nodes.members(set_name, cat.GARBD))
     if any(m.primary for m in survey):
         return None
     survivors = _survivors(stages, set_name, survey)
@@ -740,18 +759,7 @@ def _complete(stages, set_name: str, survey: list) -> None:
         member.state = "running"
 
 
-def _running_arbiters(nodes, arbiters: list) -> int:
-    """How many of the arbitrators run; one that does not answer counts as
-    not running."""
-    def one(node):
-        try:
-            return nodes.access(node).service(cat.GARBD, "status") == "running"
-        except NodeUnreachable:
-            return False
-    return sum(vendor_lib.parallel(*[lambda n=n: one(n) for n in arbiters]))
-
-
-def _await_view(stages, set_name: str, nodes, survey: list, arbiters: list) -> None:
+def _await_view(stages, set_name: str, nodes, survey: list) -> None:
     """Where members are stopped while a running member's primary
     component still counts more votes than run, waits until it drops them
     (or loses its primary component), up to :data:`STALE_VIEW_SECONDS`,
@@ -760,11 +768,14 @@ def _await_view(stages, set_name: str, nodes, survey: list, arbiters: list) -> N
     joins started then fail when it leaves its primary component under
     them."""
     running = [m for m in survey if m.running]
-    if len(running) == len(survey) or not any(m.primary and (m.wsrep.cluster_size or 0) > len(running)
-                                              for m in survey):
+    over = [m for m in running if m.primary and (m.wsrep.cluster_size or 0) > len(running)]
+    if len(running) == len(survey) or not over:   # no member to start, or no view that counts more than run
         return
-    up = len(running) + _running_arbiters(nodes, arbiters)
-    stale = next((m for m in running if m.primary and m.wsrep.cluster_size > up), None)
+    # here a running arbitrator counts, unlike for _check_left_out: waiting for one that is in the view costs no safety
+    up = len(running) + sum(vendor_lib.parallel(*[
+        lambda n=n: engine_lib.component_state(nodes.access(n), cat.GARBD) == "running"
+        for n in nodes.members(set_name, cat.GARBD)]))
+    stale = next((m for m in over if m.wsrep.cluster_size > up), None)
     if stale is None:
         return
 
@@ -775,8 +786,7 @@ def _await_view(stages, set_name: str, nodes, survey: list, arbiters: list) -> N
     def wait():
         server.wait_ready(stale.access, stages.task, STALE_VIEW_SECONDS, until=dropped,
                           what="drop the stopped members from its primary component")
-        for member, wsrep in zip(running, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in running])):
-            member.wsrep = wsrep
+        _reread(running)
         return True
 
     stages.run(f"Wait until {stale.name} drops the stopped members of `{set_name}` from its primary component",
@@ -807,11 +817,19 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members + arbiters,
                        lambda access: (galera_arbiter.reload if engine_lib.member_component(access.node) == cat.GARBD
                                        else _reload)(access))
-    reach, gone = _reachable(nodes, members)
-    for node in reach:
-        stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))
-    survey = _survey(nodes, reach)
-    _check_left_out(set_name, nodes, members, survey, gone)
+    unreachable = []
+
+    def define(node):
+        try:
+            return server.define(nodes.access(node))
+        except (NodeUnreachable, NodeTimeout):
+            unreachable.append(node["name"])
+            return False
+
+    for node in members:
+        stages.run(f"Define the server of {node['name']}", lambda node=node: define(node))
+    survey, gone = _answering(stages, set_name, nodes, members,
+                              [n for n in members if n["name"] not in unreachable])
     configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
@@ -1210,12 +1228,11 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     members = nodes.members(set_name)
     if not members:
         return None
-    survey, gone = _answering(set_name, nodes, members)
+    survey, gone = _answering(stages, set_name, nodes, members)
     configs = _configs(survey)
     _form_primary(stages, nodes, set_name, survey, configs, set())
     _bring_in(stages, set_name, nodes, survey, "started")
-    return (f"`{set_name}` was started without {', '.join(n['name'] for n in gone)}, which does not answer."
-            if gone else None)
+    return f"`{set_name}` was started while {_not_answering(gone)}." if gone else None
 
 
 def _configs(survey: list) -> dict:
@@ -1289,7 +1306,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
         raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: what "
                        "they committed after it is lost, as those further on take its data by a full state transfer. To do it, "
                        f"pass `confirm`: \"{source}\".")
-    survey, gone = _answering(set_name, nodes, members)
+    survey, gone = _answering(stages, set_name, nodes, members)
     primary = [m.name for m in survey if m.primary]
     if primary:
         raise DbaError(f"`{set_name}` has a primary component ({', '.join(primary)}): there is nothing to recover. "
@@ -1311,7 +1328,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
             _overwrite(stages, survey, forced, at)
     _bring_in(stages, set_name, nodes, survey, "recovered", forced)
     if gone:
-        summary += f" {', '.join(n['name'] for n in gone)} does not answer: a later deploy brings it in."
+        summary += f" {_not_answering(gone)}: a later deploy brings {'it' if len(gone) == 1 else 'them'} in."
     return summary
 
 
@@ -1382,6 +1399,7 @@ def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
             did not come back; run again, it restarts every member again.
     """
     survey = _survey(nodes, nodes.members(set_name))
+    _await_view(stages, set_name, nodes, survey)
     _complete(stages, set_name, survey)
     return _roll(stages, set_name, nodes, survey, [m for m in survey if not m.started],
                  "and wait until it is synced")

@@ -1008,7 +1008,7 @@ def test_a_stopped_set_starts_from_the_members_that_answer_where_they_hold_a_maj
     cut_off(sims[NAMES[2]])
     done, notes = set_command(nodes, "start")
     assert set(cluster.primary) == {sims[n] for n in NAMES[:2]}
-    assert f"`main` was started without {NAMES[2]}, which does not answer." in str(notes)
+    assert f"`main` was started while `{NAMES[2]}` does not answer." in str(notes)
 
 
 def test_a_repair_is_refused_where_the_members_that_answer_hold_no_majority():
@@ -1017,8 +1017,8 @@ def test_a_repair_is_refused_where_the_members_that_answer_hold_no_majority():
         sims[name].access.service("mariadb", "stop")
     cut_off(sims[NAMES[1]])
     cut_off(sims[NAMES[2]])
-    with pytest.raises(DbaError, match=f"`{NAMES[1]}`, `{NAMES[2]}` of `main` do not answer, and no member that "
-                                       "answers is in a primary component: the 1 that answer hold no majority of "
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}`, `{NAMES[2]}` do not answer, and no member of `main` "
+                                       "that answers is in a primary component: the 1 that answer hold no majority of "
                                        "the set's 3 votes"):
         deploy(nodes)
     with pytest.raises(DbaError, match="hold no majority"):
@@ -1150,10 +1150,10 @@ def test_a_confirmed_crashed_from_has_its_position_recovered_once():
     cluster.commit(4)
     for name in reversed(NAMES):
         sims[name].access.service("mariadb", "kill")
-    before = sims[NAMES[0]].recovered
+    before = {n: sims[n].recovered for n in NAMES}
     done, _ = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
     assert f"Bootstrap `main` from {NAMES[0]}, as chosen, at {cluster.uuid}:4" in done
-    assert sims[NAMES[0]].recovered == before + 1
+    assert all(sims[n].recovered == before[n] + 1 for n in NAMES), "the kept members' positions were not recovered again"
     assert [sims[n].joins[-1] for n in NAMES[1:]] == ["ist", "ist"]
 
 
