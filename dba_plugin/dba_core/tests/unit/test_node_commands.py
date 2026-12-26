@@ -107,8 +107,8 @@ def test_a_container_target_runs_the_actions_of_an_async_set():
 
 def test_a_container_target_runs_the_node_commands_of_a_galera_set_but_no_switchover_yet():
     actions = _kinds("container", CONTAINERS, "galera", options.ACTIONS)
-    assert actions == {"deploy": None, **{name: None for name in [*NODE_COMMANDS, "rebuild"]},
-                       **{name: NOT_YET for name in [*SET_ACTIONS, *LATER]}}
+    assert actions == {"deploy": None, **{name: None for name in ["recover", *NODE_COMMANDS, "rebuild"]},
+                       **{name: NOT_YET for name in [*SET_ACTIONS, *LATER] if name != "recover"}}
     assert needs.refusal("switchover", vendor="container", kind="galera").reason == \
         "the engine does not do it for `galera` sets yet"
 
@@ -146,11 +146,11 @@ def test_the_offered_actions_read_the_table():
     assert options.offered_actions("async", "mariadb_cloud") == []
     answer = options.options()
     assert answer["kinds"]["async"]["actions"] == ["deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild"]
-    assert answer["kinds"]["galera"]["actions"] == ["deploy", *NODE_COMMANDS, "rebuild"]
+    assert answer["kinds"]["galera"]["actions"] == ["deploy", "recover", *NODE_COMMANDS, "rebuild"]
     assert answer["actions"]["kill"]["available_scopes"] == ["node", "component"]
     assert answer["actions"]["rebuild"]["class"] == "destroy"
     assert answer["actions"]["rebuild"]["available"] and answer["actions"]["switchover"]["available"]
-    assert not answer["actions"]["recover"]["available"]
+    assert answer["actions"]["recover"]["available"] and not answer["actions"]["upgrade"]["available"]
 
 
 def test_a_kind_with_the_hook_is_offered_rebuild(monkeypatch):

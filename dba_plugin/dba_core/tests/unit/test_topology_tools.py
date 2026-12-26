@@ -163,7 +163,7 @@ def test_the_options_say_what_is_offered_yet():
                                                       "versions": []}
     assert answer["package_sources"]["community"]["versions"] == []
     assert answer["actions"]["switchover"]["available"] is True
-    assert answer["actions"]["recover"]["available"] is False
+    assert answer["actions"]["upgrade"]["available"] is False
     assert answer["actions"]["failover"]["kinds"] == ["async"]
     assert "break_lock" in answer["actions"]["deploy"]["options"]
     assert answer["edits"]["add_set"] == {"reserved": True}
@@ -597,9 +597,9 @@ def test_change_deployment_checks_its_arguments(deployed, files, arguments, mess
 
 
 def test_an_action_on_a_deployment_is_not_offered_yet(deployed, files):
-    with pytest.raises(NotOffered, match="`recover` is not offered for `shop/test`: it is not available in this "
+    with pytest.raises(NotOffered, match="`upgrade` is not offered for `shop/test`: it is not available in this "
                                          r"version yet: a later version brings it. Offered: `deploy`."):
-        deployments.change_deployment("recover", deployed, "test", store=files)
+        deployments.change_deployment("upgrade", deployed, "test", store=files)
     with pytest.raises(DbaError, match="`shop/local` is not deployed. Deploy it first"):
         deployments.change_deployment("restart", deployed, "local", store=files)
     with pytest.raises(DbaError, match="`deploy` works from the project file"):
@@ -668,5 +668,5 @@ def test_the_history_of_a_deployment_made_elsewhere_is_empty_here(project, files
 
 
 def test_a_set_action_by_id_needs_no_set(deployed, files):
-    with pytest.raises(NotOffered, match="`recover` is not offered for `shop/test`"):
-        deployments.change_deployment("recover", deployment_id="dp-00000001", store=files)
+    with pytest.raises(NotOffered, match="`backup` is not offered for `shop/test`"):
+        deployments.change_deployment("backup", deployment_id="dp-00000001", store=files)

@@ -29,9 +29,9 @@ import itertools
 
 import pytest
 
-from dba_plugin.dba_core.lib.access.base import Result
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
-from dba_plugin.dba_core.lib.cluster import commands, engine, galera_set, galera_state, node_sql, server, tls
+from dba_plugin.dba_core.lib.cluster import commands, engine, galera_arbiter, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -157,6 +157,8 @@ class SimNode:
         if argv[:4] == ["find", server.DATA_DIR, "-mindepth", "1"] and "-printf" in argv:
             return Result(0, b"")  # nothing but what deploy made: the simulation has no foreign data
         if argv[:2] == ["rm", "-f"]:
+            if galera_set.GRASTATE in argv:
+                self.grastate = None
             return Result(0)
         if argv[:4] == ["find", server.DATA_DIR, "-mindepth", "1"] and argv[-1] == "-delete":
             assert self.service != "running", "the data of a running server"
@@ -200,6 +202,9 @@ class SimNode:
                 self.service = "failed"  # no primary component to join
                 return
             same = self.grastate is not None and self.grastate.uuid == self.cluster.uuid
+            if same and max(self.grastate.seqno, self.seqno if self.grastate.seqno < 0 else -1) > self.cluster.seqno:
+                self.service = "failed"   # "Local state seqno is greater than group seqno: states diverged"
+                return
             self.joins.append("ist" if same and self.grastate.seqno >= 0 else "sst")
             self.seqno = self.cluster.seqno
             self.cluster.primary.append(self)
@@ -517,14 +522,42 @@ def test_a_member_whose_state_is_unknown_stops_a_recovery():
 def test_a_new_configuration_restarts_the_members_one_by_one_the_writer_last():
     nodes, cluster, sims = deployed()
     new = {"main": {**SPEC, "options": {"innodb_buffer_pool_size": "128M"}}}
+    cluster.commit(2)
     outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
-    assert [s for s in ran(outcome) if s.startswith("Restart")] == [
+    assert ran(outcome)[-4:] == [
         f"Restart {NAMES[1]} with its new configuration", f"Restart {NAMES[2]} with its new configuration",
-        f"Restart {NAMES[0]} with its new configuration"]
-    assert ran(outcome)[-1] == "Keep one writer in `main`", "the restarted writer booted read-only"
-    assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writer keeps its role"
+        f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}", f"Restart {NAMES[0]} with its new configuration"]
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["1", "0", "1"], "the set took writes all along"
     assert all(sims[n].restart_mark == b"" for n in NAMES)
     assert all("128M" in sims[n].config for n in NAMES) and len(cluster.primary) == 3
+    assert [sims[n].joins[-1] for n in NAMES] == ["ist"] * 3 and cluster.seqno == 2
+
+
+def test_a_new_configuration_is_not_restarted_into_a_lost_majority(monkeypatch):
+    nodes, cluster, sims = deployed()
+    new = {"main": {**SPEC, "options": {"innodb_buffer_pool_size": "128M"}}}
+    real = galera_set.rejoin
+
+    def rejoin(access, task):   # a member drops out while the rolling restart runs
+        result = real(access, task)
+        sims[NAMES[2]].access.service("mariadb", "kill")
+        return result
+
+    monkeypatch.setattr(galera_set, "rejoin", rejoin)
+    with pytest.raises(DbaError, match=f"To restart `{NAMES[0]}` would leave the primary component of `main` with 1 "
+                                       "of 3 votes"):
+        engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
+    assert sims[NAMES[0]].server.variables["read_only"] == "0" and sims[NAMES[0]].restart_mark == b"pending\n", (
+        "the writes stay, and the next deploy restarts it")
+
+
+def test_a_running_member_whose_service_changed_is_restarted_into_it():
+    nodes, cluster, sims = deployed()
+    sim = sims[NAMES[1]]
+    sim.access.stub("define_service", answer=lambda call: True)   # e.g. a new image
+    outcome = deploy(nodes)
+    assert ran(outcome) == [f"Define the server of {NAMES[1]}", f"Restart {NAMES[1]} with its new configuration"]
+    assert sim.restart_mark == b"" and sim.joins[-1] == "ist"
 
 
 def test_options_a_running_member_takes_at_run_time_are_set_without_a_restart():
@@ -562,8 +595,8 @@ def test_a_restart_an_earlier_deploy_left_is_planned_whatever_else_differs():
     sims[NAMES[0]].restart_mark = b"pending\n"
     plan = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])[0]
     assert [c["reason"] for c in plan] == [
-        "Its server runs an older configuration, which an earlier deploy wrote: deploy restarts the member, one "
-        "at a time."]
+        "Its server runs an older configuration or service, which an earlier deploy wrote: deploy restarts the "
+        "member, one at a time."]
 
 
 # --- The plan -------------------------------------------------------------------------------
@@ -651,8 +684,9 @@ def test_a_new_configuration_left_by_a_failed_deploy_is_still_restarted():
     assert {c["name"] for c in changes if "older configuration" in c["reason"]} == {
         f"{n}/mariadb" for n in NAMES[:2]}
     outcome = engine.deploy(FakeTask(), new, engine.Nodes(nodes.nodes, nodes.access))
-    assert [s for s in ran(outcome) if s.startswith("Restart")] == [
-        f"Restart {NAMES[1]} with its new configuration", f"Restart {NAMES[0]} with its new configuration"]
+    assert [s for s in ran(outcome) if s.startswith(("Restart", "Move"))] == [
+        f"Restart {NAMES[1]} with its new configuration", f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}",
+        f"Restart {NAMES[0]} with its new configuration"]
     assert all(sims[n].restart_mark == b"" for n in NAMES)
 
 
@@ -863,3 +897,319 @@ def test_a_rolling_restart_needs_a_primary_component_and_keeps_its_majority(monk
                                        "of 3 votes"):
         set_command(nodes, "restart")
     assert sims[NAMES[0]].server.variables["read_only"] == "0", "the writes stay where they are"
+
+
+# --- The recover action -----------------------------------------------------------------------
+
+
+def recover(nodes, confirm=None, **options) -> tuple:
+    """Runs the recover action as engine.act does: the stages that did something, and its summary."""
+    outcome = engine.act(FakeTask(), "recover", "main", SPEC, engine_nodes(nodes), options=options, confirm=confirm)
+    return ran(outcome), outcome.summary
+
+
+def test_recover_is_the_galera_sets_action():
+    assert engine.actions("galera") == ["recover"]
+
+
+def test_recover_by_default_re_forms_the_quorum_on_the_survivor():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    done, summary = recover(nodes)
+    assert done == [*stop_failed(*NAMES[1:]), f"Re-form the quorum of `main` on {NAMES[0]}",
+                    f"Start {NAMES[1]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced"]
+    assert summary == f"The quorum of `main` was re-formed on {NAMES[0]}."
+    assert read(nodes)["state"] == "ok" and cluster.seqno == 3
+
+
+def test_recover_by_default_bootstraps_a_stopped_set_from_its_most_advanced_member():
+    nodes, cluster, sims = deployed()
+    cluster.commit(2)
+    sims[NAMES[0]].access.service("mariadb", "stop")
+    cluster.commit(3)
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "stop")
+    done, summary = recover(nodes)
+    assert done[0] == f"Bootstrap `main` from node {NAMES[2]} at {cluster.uuid}:5"
+    assert summary == f"`main` was bootstrapped from {NAMES[2]}." and cluster.seqno == 5
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"]
+
+
+def test_recover_is_refused_while_a_primary_component_runs():
+    nodes, cluster, sims = deployed()
+    sims[NAMES[2]].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match=r"`main` has a primary component \(shop-local-db-1, shop-local-db-2\): "
+                                       "there is nothing to recover. Start the set, or deploy"):
+        recover(nodes)
+
+
+def test_recover_checks_its_options_before_it_touches_anything():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match="`method` is one of `auto`, `quorum`, `full`; `fast` is none of them."):
+        recover(nodes, method="fast")
+    with pytest.raises(DbaError, match="`from` names `nobody`, which is no member of `main`. Its members: "):
+        recover(nodes, **{"from": "nobody"}, confirm="nobody")
+    with pytest.raises(DbaError, match=f'To do it, pass `confirm`: "{NAMES[1]}".'):
+        recover(nodes, **{"from": NAMES[1]})
+    assert all(sims[n].service == "stopped" for n in NAMES)
+
+
+def test_the_quorum_method_needs_a_running_member_that_is_not_behind():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match="No member of `main` runs, and the quorum is re-formed on a running member: "
+                                       r"the method `full` \(or `auto`\) bootstraps"):
+        recover(nodes, method="quorum")
+
+    nodes, cluster, sims = deployed()
+    survivor, ahead, other = (sims[n] for n in NAMES)
+    cluster.primary.remove(survivor)
+    cluster.commit(4)
+    ahead.access.service("mariadb", "stop")
+    other.access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match="A stopped member of `main` is further on than the members that run"):
+        recover(nodes, method="quorum")
+    assert survivor.service == "running", "the survivor was left as it was"
+
+
+def test_the_full_method_stops_the_survivor_and_bootstraps_from_the_most_advanced_member():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    done, summary = recover(nodes, method="full")
+    assert done[:4] == [
+        *stop_failed(*NAMES[1:]),
+        f"Stop the server of {NAMES[0]}, so that the set is bootstrapped from its most advanced member",
+        "Recover the last positions of `main`"]
+    assert summary.startswith("`main` was bootstrapped from ") and cluster.seqno == 3
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_from_bootstraps_from_that_member_over_another_cluster_state():
+    nodes, cluster, sims = deployed()
+    cluster.commit(5)
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    stranger = galera_state.GaleraState("2.1", next(_UUIDS), 9, False)
+    sims[NAMES[1]].grastate = stranger
+    with pytest.raises(DbaError, match="different cluster states.*run the `recover` action with its name in `from`"):
+        recover(nodes)
+    old = cluster.uuid
+    done, summary = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert done[0] == f"Bootstrap `main` from {NAMES[0]}, as chosen, at {old}:5"
+    assert summary == f"`main` was bootstrapped from {NAMES[0]}."
+    assert cluster.uuid == old and cluster.seqno == 5
+    assert sims[NAMES[1]].joins[-1] == "sst", "the member of the other state took the chosen member's data"
+    assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"], "the chosen member writes"
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_running_from_re_forms_the_quorum_on_it_even_behind_a_stopped_member():
+    nodes, cluster, sims = deployed()
+    survivor, ahead, other = (sims[n] for n in NAMES)
+    cluster.primary.remove(survivor)
+    cluster.commit(4)
+    ahead.access.service("mariadb", "stop")
+    other.access.service("mariadb", "kill")
+    done, summary = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    why = f"so that it takes the data of {NAMES[0]} by a full state transfer"
+    assert done[1:6] == [
+        f"Re-form the quorum of `main` on {NAMES[0]}", f"Remove the Galera state of {NAMES[1]}, {why}",
+        f"Remove the Galera state of {NAMES[2]}, {why}", f"Start {NAMES[1]} and wait until it is synced",
+        f"Start {NAMES[2]} and wait until it is synced"]
+    assert summary == f"The quorum of `main` was re-formed on {NAMES[0]}."
+    assert cluster.seqno == 0 and read(nodes)["state"] == "ok", "what the others committed after it is gone"
+
+
+def test_a_confirmed_running_from_with_the_full_method_is_bootstrapped():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    done, _ = recover(nodes, method="full", **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert done[2:4] == [f"Stop the server of {NAMES[0]}, so that the set is bootstrapped from {NAMES[0]}",
+                         f"Bootstrap `main` from {NAMES[0]}, as chosen, at {cluster.uuid}:0"]
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_stopped_from_cannot_re_form_the_quorum():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}` does not run, and the quorum is re-formed on a running member"):
+        recover(nodes, method="quorum", **{"from": NAMES[1]}, confirm=NAMES[1])
+
+
+def test_members_further_on_than_a_confirmed_from_take_its_data_by_a_full_transfer():
+    nodes, cluster, sims = deployed()
+    sims[NAMES[1]].access.service("mariadb", "stop")
+    cluster.commit(2)   # db-1 and db-3 go on
+    for name in (NAMES[2], NAMES[0]):
+        sims[name].access.service("mariadb", "stop")
+    done, summary = recover(nodes, **{"from": NAMES[1]}, confirm=NAMES[1])
+    why = f"so that it takes the data of {NAMES[1]} by a full state transfer"
+    assert done == [
+        f"Bootstrap `main` from {NAMES[1]}, as chosen, at {cluster.uuid}:0",
+        f"Remove the Galera state of {NAMES[0]}, {why}", f"Remove the Galera state of {NAMES[2]}, {why}",
+        f"Start {NAMES[0]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced",
+        "Keep one writer in `main`"]
+    assert [sims[n].joins[-1] for n in (NAMES[0], NAMES[2])] == ["sst", "sst"]
+    assert cluster.seqno == 0 and [sims[n].server.variables["read_only"] for n in NAMES] == ["1", "0", "1"]
+    assert read(nodes)["state"] == "ok"
+
+
+# --- The arbitrator ---------------------------------------------------------------------------
+
+ARBITER = "shop-local-arb-1"
+
+
+class SimArbiter:
+    """An arbitrator's node: its garbd service, a vote in the primary component while it runs."""
+
+    def __init__(self, cluster: Cluster, access, shipped: bool = True):
+        self.cluster, self.access, self.shipped = cluster, access, shipped
+        self.service, self.command, self.starts = "missing", None, 0
+        access.is_container = True
+        for method in ("service", "define_service", "run"):
+            access.stub(method, answer=getattr(self, f"_{method}"))
+
+    def _run(self, call):
+        assert call["argv"] == ["test", "-x", galera_arbiter.GARBD], call["argv"]
+        return Result(0 if self.shipped else 1)
+
+    def _define_service(self, call):
+        assert call["component"] == "garbd" and call["user"] == "mysql"
+        changed = call["argv"] != self.command
+        self.command = call["argv"]
+        if self.service == "missing":
+            self.service = "stopped"
+        return changed
+
+    def _service(self, call):
+        assert call["component"] == "garbd"
+        if call["action"] == "status":
+            return self.service
+        if call["action"] in ("start", "restart"):
+            assert self.cluster.primary, "an arbitrator cannot form a primary component"
+            self.service, self.starts = "running", self.starts + 1
+        elif call["action"] == "stop":
+            self.service = "stopped"
+        return call["action"] + "ed"
+
+
+def with_arbiter(shipped: bool = True):
+    nodes = FakeNodes([*[fake_node(name, group="db", index=i, set="main", private_address=f"10.89.0.{i + 1}")
+                         for i, name in enumerate(NAMES[:2], 1)],
+                       fake_node(ARBITER, group="arb", index=1, set="main", components=["garbd"],
+                                 private_address="10.89.0.9")])
+    for node in nodes.nodes:
+        node["labels"] = {"dba_deployment": "dp-1"}
+    cluster = Cluster()
+    sims = {name: SimNode(cluster, nodes[name]) for name in NAMES[:2]}
+    return nodes, cluster, sims, SimArbiter(cluster, nodes[ARBITER], shipped)
+
+
+def test_the_arbitrators_command_joins_the_members_under_the_sets_name():
+    plain = galera_arbiter.command("main-dp-1", ["10.89.0.2", "10.89.0.3", "10.89.0.9"], ARBITER, "10.89.0.9", "off")
+    assert plain == [galera_arbiter.GARBD, "--address", "gcomm://10.89.0.2,10.89.0.3,10.89.0.9", "--group",
+                     "main-dp-1", "--name", ARBITER, "--options",
+                     "gmcast.listen_addr=tcp://0.0.0.0:4567;socket.ssl=false"]
+    secured = galera_arbiter.command("main-dp-1", ["10.89.0.2"], ARBITER, "10.89.0.9", "required")[-1]
+    assert secured == (f"gmcast.listen_addr=tcp://0.0.0.0:4567;socket.dynamic=false;socket.ssl=true;"
+                       f"socket.ssl_ca={tls.CA_FILE};socket.ssl_cert={tls.CERT_FILE};socket.ssl_key={tls.KEY_FILE}")
+
+
+def test_a_set_with_an_arbitrator_counts_it_in_the_cluster_address_and_starts_it_before_the_rolling_restart():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    outcome = deploy(nodes)
+    assert all('wsrep_cluster_address="gcomm://10.89.0.2,10.89.0.3,10.89.0.9"' in sims[n].config for n in NAMES[:2])
+    assert ran(outcome)[-3:] == [f"Define the arbitrator of {ARBITER}", f"Start the arbitrator of {ARBITER}",
+                                 "Keep one writer in `main`"]
+    assert arbiter.command[1:] == ["--address", "gcomm://10.89.0.2,10.89.0.3,10.89.0.9", "--group", "main-dp-1",
+                                   "--name", ARBITER, "--options",
+                                   "gmcast.listen_addr=tcp://0.0.0.0:4567;socket.ssl=false"]
+    assert outcome.not_applied == [] and arbiter.service == "running"
+    assert ran(deploy(nodes)) == [], "deploying again finds it running"
+    arbiter.service = "failed"
+    plan = engine.plan(SETS, engine_nodes(nodes), [])[0]
+    assert [(c["name"], c["reason"]) for c in plan] == [
+        (f"{ARBITER}/garbd", "Its arbitrator is failed: deploy starts it.")]
+    assert ran(deploy(nodes)) == [f"Start the arbitrator of {ARBITER}"]
+
+
+def test_tls_reaches_the_members_and_the_arbitrators_in_one_pass(monkeypatch):
+    # one pass: the authorities are written everywhere before any certificate is issued, so that an
+    # arbitrator trusts a new authority before the members' renewed certificates reach it
+    nodes, cluster, sims, arbiter = with_arbiter()
+    passes, reloaded = [], []
+    monkeypatch.setattr(galera_set, "_reload", lambda access: reloaded.append(("reload", access.node["name"])))
+    monkeypatch.setattr(galera_arbiter, "restart", lambda access: reloaded.append(("restart", access.node["name"])))
+
+    def ensure(stages, nodes_, members, reload):
+        passes.append([n["name"] for n in members])
+        for node in members:
+            reload(nodes_.access(node))
+        return False
+
+    monkeypatch.setattr(tls, "ensure", ensure)
+    engine.deploy(FakeTask(), {"main": {**SPEC, "tls": "on"}}, engine.Nodes(nodes.nodes, nodes.access))
+    assert passes[0] == [*NAMES[:2], ARBITER] and len(passes) == 1
+    assert reloaded[:3] == [("reload", NAMES[0]), ("reload", NAMES[1]), ("restart", ARBITER)]
+
+
+def test_a_changed_arbitrator_command_restarts_it():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    arbiter.command = arbiter.command[:-1] + ["something else"]
+    assert ran(deploy(nodes)) == [f"Define the arbitrator of {ARBITER}",
+                                  f"Restart the arbitrator of {ARBITER} with its new command"]
+    assert arbiter.starts == 2
+
+
+def test_a_server_package_without_garbd_leaves_the_arbitrator_out():
+    nodes, cluster, sims, arbiter = with_arbiter(shipped=False)
+    outcome = deploy(nodes)
+    message = (f"The server package on `{ARBITER}` has no `garbd`, so the arbitrator of `main` does not run: the set "
+               "counts on its database members' votes alone. A later server package brings it.")
+    assert outcome.not_applied == [{"what": "component", "name": f"{ARBITER}/garbd", "message": message}]
+    assert arbiter.service == "missing" and len(cluster.primary) == 2
+    changes, not_applied = engine.plan(SETS, engine_nodes(nodes), [])
+    assert changes == [] and not_applied == outcome.not_applied
+
+
+def test_a_new_arbitrator_is_planned():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    planned = [{"name": n["name"], "group": n["group"], "set": "main", "components": n["components"]}
+               for n in nodes.nodes]
+    changes, _ = engine.plan(SETS, engine.Nodes([], nodes.access), planned)
+    assert [(c["op"], c["name"]) for c in changes] == [
+        ("install", f"{NAMES[0]}/mariadb"), ("install", f"{NAMES[1]}/mariadb"), ("install", f"{ARBITER}/garbd")]
+
+
+def test_starting_or_recovering_the_set_starts_its_arbitrator_again():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    arbiter.service = "failed"   # it lost the primary component
+    set_command(nodes, "stop")
+    started, _ = set_command(nodes, "start")
+    assert started[-1] == f"Start the arbitrator of {ARBITER}" and arbiter.service == "running"
+    arbiter.service = "failed"
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "stop")
+    done, _ = recover(nodes)
+    assert done[-1] == f"Start the arbitrator of {ARBITER}"
+
+
+def test_a_recovery_succeeds_while_the_arbitrators_node_does_not_answer():
+    nodes, cluster, sims, arbiter = with_arbiter()
+    deploy(nodes)
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "stop")
+    arbiter.access.stub("service", raises=NodeUnreachable(f"`{ARBITER}` does not answer"))
+    done, summary = recover(nodes)
+    assert summary.startswith("`main` was bootstrapped from ") and f"Start the arbitrator of {ARBITER}" not in done

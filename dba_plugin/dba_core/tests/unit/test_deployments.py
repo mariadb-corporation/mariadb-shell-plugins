@@ -400,7 +400,7 @@ def test_the_lock_is_renewed_while_an_operation_runs(files, monkeypatch):
 def test_a_vm_target_offers_the_node_commands_and_logs(cloud, project, files):
     deploy(project, files)
     status = deployments.get_deployment(project, "test", store=files)
-    assert status["sets"]["main"]["actions"] == ["deploy", "start", "stop", "restart", "kill", "rebuild"]
+    assert status["sets"]["main"]["actions"] == ["deploy", "recover", "start", "stop", "restart", "kill", "rebuild"]
     with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`: .*for `galera` sets yet"):
         deployments.change_deployment("switchover", project, "test", store=files)
 

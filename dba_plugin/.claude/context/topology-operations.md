@@ -1,0 +1,139 @@
+# dba_plugin: the topology manager's operations
+
+Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md); the rest of the topology
+manager is in [topology-manager.md](topology-manager.md), the kinds' hooks in
+[topology-engine.md](topology-engine.md) and [topology-galera.md](topology-galera.md).
+Paths are relative to `dba_core/` unless they say otherwise.
+
+## Architecture / key decisions
+
+- **Node commands** (`lib/cluster/commands.py`, `deployments._node_action`,
+  contract 7.1): `start`, `stop`, `restart`, `kill` of a node or one
+  component (`node` / `component` arguments), each a task
+  `<action>_deployment` under the lock with history (`scope`: set, node,
+  component) and stages; the result is the status after it plus `summary`.
+  They act on the components' services (`NodeAccess.service`), never on the
+  VM or node container: server first up, last down, `wait_ready` after a
+  server's start/restart; a service already where the command leaves it is
+  `skipped`; `kill` = SIGKILL (containers: engine kill, which the restart
+  policy leaves alone). Before anyone is asked (shared vendor): the node
+  (by name), its set's kind as labelled, capabilities, the writer check,
+  the lock; then the policy (labels `dba_set`/`dba_group` of the node), then
+  the task's own vendor; the writer check runs again under the lock.
+  Writer check (`default_check`, a kind may replace it with
+  `check_node_command(action, set_name, node, nodes)`): stop/restart of the
+  writer of a set with other members is refused ("switch over first"); a
+  one-member set may stop its writer; `may_be_writer` fails closed (read_only
+  unreadable while the server runs = writer). Galera needs its own check
+  (every member has read_only off). `rebuild`: class `destroy` (wipes data;
+  analysis 17.2), `confirm` = the node, an agent's is asked; runs the kind's
+  `rebuild_member(stages, set_name, spec, node, nodes, donor)` (async:
+  seed from a replica, else the writer, never the writer; Galera: wipe,
+  initialize, start once with `wsrep_sst_donor`); refused "not available
+  yet" for a kind without one. Removing members
+  by name: `deploy` with `remove_nodes`; where the engine runs the kind the
+  plan has a `leave` per member and blocks the last members, the writer
+  (`may_be_writer`) and a kind without `remove_member(stages, set_name,
+  spec, node, nodes)` (async and Galera have one); the task runs the hooks before
+  `provider.apply`. Kinds the engine does not run are removed as before.
+  Hooks are optional module attributes looked up by `commands.hook`, so
+  `engine.py` is unchanged. Tests: `tests/unit/test_node_commands.py`;
+  live `run_tests.py --containers -k test_node_commands_on_a_single_node`
+  (publishes nothing).
+- **Set and deployment commands** (`deployments._set_action`,
+  `commands.check_sets` / `run_sets`, `commands.SET_COMMANDS`): `start`,
+  `stop`, `restart` with `set` named (or the one set) or nothing named (the
+  deployment); dispatched on action and scope. Node and set commands share
+  `deployments._locked_command` (lock refused while held, policy, the task's
+  own vendor, `body(stages, handles)` -> `summary(state)`, status after);
+  `_engine_action` keeps its own order. Policy labels: `dba_set` for a set,
+  none for the deployment. `stop` is generic: members one at a time,
+  `commands.writer_last` (`may_be_writer`) last. `start`/`restart` are kind
+  hooks `start_set` / `restart_set(stages, set_name, spec, nodes)` ->
+  optional summary sentence (a moved writer), plus optional
+  `check_set_command(action, set_name, spec, nodes)` run before anyone is
+  asked and again under the lock; the hooks do not check again. A kind
+  without the hook: `NotOffered`. The deployment's command also runs every
+  node's non-`mariadb` components (`_service_step`): stopped before the
+  sets (sets in reverse design order), started/restarted after them.
+  Re-running a failed restart restarts every member again (safe, not
+  minimal). Async (`async_set`): start = start all, wait ready, `writer_of`
+  (the member the replicas replicate from; all boot read-only), arm it
+  (`_arm_writer`, shared with deploy), then `_wait_replicating` - a replica
+  whose I/O thread is not `Yes` gets STOP/START REPLICA, since a replica up
+  before its primary waits `MASTER_CONNECT_RETRY` (60 s); a member that
+  replicates from no one is left to deploy (named in the summary). Restart
+  = replicas one at a time (restart, ready, replicating), `_switch` (the
+  switchover's body, answers old/new writer), old writer last; refused
+  without an answering writer or with an answering replica not replicating
+  from it (`_not_replicating`, password-free account; `stopped` tolerated).
+  Galera (`galera_set`): start = `_form_primary` with the nodes' own option
+  files and no fresh members, then `_bring_in` (`_complete`, marks
+  cleared, `keep_writer`, stopped arbitrators started); restart =
+  `_complete` first, then `_roll` over every member (the loop deploy's
+  rolling restart uses too: quorum checked before each, writes moved
+  before the old writer); refused without a primary component. An async
+  member whose service changed while it ran is restarted by deploy in
+  place (no persistent mark: a deploy failing between the define and the
+  restart leaves it on the old service). Tests:
+  `test_node_commands.py`, `test_container_async.py`,
+  `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
+  models the connect retry. Live: `run_tests.py --containers -k
+  set_commands` (async and Galera, publish nothing).
+- **Status builder** (`lib/topology/status.py`, contract 6.1): pure, no
+  vendor or node; the provisioner's caller and the engine both hand it what
+  they read. `build(..., nodes, group_counts, sets, readings)`: readings are
+  `{"sets": {name: {version, members, failover_candidates}}, "components":
+  {instance id: state}, "endpoints", "findings"}`; a set or component without
+  a reading is `unknown`. A set read that the design lacks (no file at hand)
+  is reported too, of the `kind` its reading names, `unknown` without one.
+  It trusts its readers (they map what they read to
+  the contract's words; `NodeAccess` already checks component states).
+  `set_state(kind, members, failover_candidates)`: Galera votes are the
+  members in the primary view whatever their state (a donor or joiner is in
+  the primary component), arbiters included; writes need an `online`
+  database member in it, and the summary counts only those; `ok` needs
+  every member online. Async: writer
+  online; tolerates = `failover_candidates`, `unknown` without it.
+  `deployment_state`: changing > down > degraded (findings, a node not
+  ready, a set partial/no_tolerance, a component stopped/failed/missing) >
+  unknown (anything unknown, or nothing read) > ok. Per set `actions` is
+  `options.offered_actions(kind, vendor)`, the same `change_deployment`
+  refuses with, and none for a set whose kind is not one of `cat.KINDS`
+  (its state is `unknown`); it reads `needs` with the provisioner's
+  capabilities, and without the file leaves out what needs it (deploy).
+  `not_deployed` shares the answer skeleton `_answer`.
+- **Lock** (`Store.get/take/update/release_lock`, contract 10.2): one
+  protocol in `lib/lock_file.py` (`LockFile` over `Files`: create, read,
+  link, rename, overwrite, remove; `LocalFiles` here, `SftpFiles` on a
+  node), so the store's lock and the node lock are the same code. The
+  holder keeps a name of its own, `<path>.<token>` (tokens checked: letters,
+  digits, `-`, `_`): the lock is written whole under it and hard-linked to
+  the lock's path (fails where one is there); an expired, released or
+  broken lock is moved aside to a random name, compared with what was read
+  and linked back if it changed, and the former holder's name is removed.
+  Renewal and release write in place under the holder's name (from offset
+  0, no truncate, padded with spaces to the old length): after a takeover
+  that is the file moved aside, so a renewal never writes over a new lock
+  (SFTP keeps no file handle, which the first version relied on). A
+  release marks `"released": true`, removes the holder's name and leaves
+  the lock: `lock_released` is the one test, `get_lock` reads it as no
+  lock, `take_lock` replaces it without reporting a takeover. The file
+  store keeps `locks/<id>.lock`, 15 minutes, `token`-owned, writes
+  serialised in-process (`_guard`); `store.py` re-exports the lock terms
+  (`LockHeld`, `LOCK_HELD_HINT`, `lock_expired`, `timestamp`, ...).
+  The node lock (`access/node_lock.py`): `NodeLock(access)` has the
+  store's four lock methods over `/var/lib/mariadb-dba/lock` via SFTP
+  (`ensure_work_dir` first); `lock_nodes(nodes, sets, monitoring_groups)`
+  orders the candidates (monitoring's group, then the first set, lowest
+  index). Wired in (2026-12-24, to review): `NodeProvider.node_lock(nodes,
+  sets, avoid)` takes the first ready one that connects (unreachable,
+  refused login or a changed host key: the next one); `deployments._locks`
+  uses it, else the store: containers, a first deploy (no node yet), no
+  node answering, and while the store holds an unexpired lock (a first
+  deploy that made the nodes since, so another process does not lock a
+  node beside it). A deploy avoids nodes its plan creates, replaces or
+  deletes; a delete holds the lock on a node it deletes (the release fails
+  quietly; the lock goes with the node). The history names `lock_node`; a
+  node lock that cannot be released is a warning (runs out in 15 min);
+  `update_lock(task_id)` runs inside the task before the renewals.

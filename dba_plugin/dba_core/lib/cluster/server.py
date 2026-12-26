@@ -365,11 +365,11 @@ def initialize(access) -> bool:
     return mark_initialized(access)
 
 
-def start(access) -> bool:
-    """Starts the server where it does not run."""
-    if access.service(cat.MARIADB, "status") == "running":
+def start(access, component: str = cat.MARIADB) -> bool:
+    """Starts the server - or ``component`` - where it does not run."""
+    if access.service(component, "status") == "running":
         return False
-    access.service(cat.MARIADB, "start")
+    access.service(component, "start")
     return True
 
 
@@ -390,9 +390,10 @@ def stop(access) -> bool:
     return True
 
 
-def restart(access) -> bool:
-    """Restarts the server, so that it reads its option file again."""
-    access.service(cat.MARIADB, "restart")
+def restart(access, component: str = cat.MARIADB) -> bool:
+    """Restarts the server - or ``component`` - so that it reads its
+    configuration again."""
+    access.service(component, "restart")
     return True
 
 

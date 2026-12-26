@@ -181,6 +181,24 @@ def test_deploying_again_finds_everything_done():
     assert {s["status"] for s in outcome.stages} == {"skipped"}
 
 
+def test_a_changed_service_restarts_a_running_server_into_it():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
+    access.expect("define_service", answer=True)   # e.g. a new image: the running server keeps the old one
+    access.expect("service", action="status", answer="running")
+    access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
+    access.expect("get_file", path=CONFIG, component="mariadb", answer=wanted())
+    access.expect("run", argv=MARKED, answer=0)
+    access.expect("service", action="status", answer="running")
+    access.expect("service", action="restart", answer="restarted")
+    outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert [s["name"] for s in outcome.stages if s["status"] == "succeeded"] == [
+        f"Define the server of {NODE}", f"Restart the server of {NODE} with its new configuration"]
+
+
 def test_a_new_configuration_restarts_a_running_server():
     nodes = one_node()
     access = nodes[NODE]

@@ -436,10 +436,13 @@ def _issue(access, holder, names: list) -> bool:
 
 
 def _server(access) -> Optional[str]:
-    """The state of a node's server (``missing`` before it is made); None
-    where it cannot be read."""
+    """The state of the member component that uses a node's files - the
+    server, or garbd on an arbitrator - (``missing`` before it is made);
+    None where it cannot be read."""
+    from dba_plugin.dba_core.lib.cluster import engine as engine_lib
+
     try:
-        return access.service(cat.MARIADB, "status")
+        return access.service(engine_lib.member_component(access.node), "status")
     except DbaError:
         return None
 
@@ -468,8 +471,9 @@ def ensure(stages, nodes, members: list, reload: Callable) -> bool:
     Args:
         stages (Stages): Where the stages run.
         nodes (Nodes): The deployment's nodes.
-        members (list): The members' nodes.
-        reload: ``reload(access)``: a running server takes its new files.
+        members (list): The set's nodes: its members, and any arbitrators.
+        reload: ``reload(access)``: a node's running member component
+            takes its new files.
     """
     found = authority(stages, nodes)
     trusted = found.trusted_pem

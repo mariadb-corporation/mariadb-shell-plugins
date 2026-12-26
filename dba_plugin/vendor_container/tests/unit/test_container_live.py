@@ -37,7 +37,7 @@ from mysqlsh import task_manager
 from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
-from dba_plugin.dba_core.lib.cluster import node_sql, server
+from dba_plugin.dba_core.lib.cluster import galera_arbiter, node_sql, server
 from dba_plugin.dba_core.lib.container import engine as engine_lib
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -902,6 +902,91 @@ def test_set_commands_on_a_galera_set(opened, run, tmp_path):
         assert started["state"] == "ok", _roles(started)
         print("start stages:", [s["name"] for s in started["stages"] if s["status"] == "succeeded"])
         assert all(rows(member) == ["1", "2"] for member in names)
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_recover_and_rebuild_on_a_galera_set(opened, run, tmp_path):
+    """Two of three Galera members killed: recover re-forms the quorum on
+    the survivor and brings them back; a member rebuilt from a donor named;
+    the set stopped and recovered from a member chosen and confirmed. The
+    data stays through all of it."""
+    path, name, files = _set_topology(tmp_path, "g", "galera", tls="off")
+    names = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        node_sql.execute(access[names[0]], ["CREATE DATABASE live", "CREATE TABLE live.t (id INT PRIMARY KEY)",
+                                            "INSERT INTO live.t VALUES (1)"])
+
+        def rows(member):
+            return [r["id"] for r in node_sql.query(access[member], "SELECT id FROM live.t ORDER BY id")]
+
+        for member in names[1:]:
+            _action("kill", path, files, node=member)
+        deadline = time.monotonic() + 60   # the survivor leaves the primary component after evs.inactive_timeout
+        while _status(files, deployment_id)["sets"]["main"]["state"] != "no_quorum":
+            assert time.monotonic() < deadline, _status(files, deployment_id)["sets"]["main"]
+            time.sleep(2)
+        recovered = _action("recover", path, files, set_name="main")
+        print("recover stages:", [s["name"] for s in recovered["stages"] if s["status"] == "succeeded"])
+        assert recovered["state"] == "ok", _roles(recovered)
+        assert recovered["summary"].endswith(f"The quorum of `main` was re-formed on {names[0]}."), recovered["summary"]
+        assert all(rows(member) == ["1"] for member in names)
+
+        rebuilt = _action("rebuild", path, files, node=names[2], confirm=names[2], options={"donor": names[1]})
+        assert rebuilt["state"] == "ok", _roles(rebuilt)
+        assert "by a full state transfer from " + names[1] in " ".join(s["name"] for s in rebuilt["stages"])
+        assert rows(names[2]) == ["1"]
+
+        node_sql.execute(access[names[0]], "INSERT INTO live.t VALUES (2)")
+        assert _action("stop", path, files, set_name="main")["sets"]["main"]["state"] == "unavailable"
+        chosen = _action("recover", path, files, set_name="main", options={"from": names[1], "method": "full"},
+                         confirm=names[1])
+        print("forced recover stages:", [s["name"] for s in chosen["stages"] if s["status"] == "succeeded"])
+        assert chosen["state"] == "ok", _roles(chosen)
+        assert chosen["summary"].endswith(f"`main` was bootstrapped from {names[1]}."), chosen["summary"]
+        assert all(rows(member) == ["1", "2"] for member in names), "all stopped at the same position"
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path):
+    """Two Galera members and a node for `garbd`, with TLS: the members
+    count the arbitrator in their cluster address and form the set; while
+    the server package has no `garbd`, deploy says so and leaves it out."""
+    path, name, files = _set_topology(tmp_path, "a", "galera", tls="on")
+    document = doc_lib.load(path)
+    document["design"]["groups"]["db"]["count"] = 2
+    document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
+    doc_lib.save(path, document)
+    names = [f"{name}-local-db-{i}" for i in (1, 2)]
+    deployment_id = None
+    try:
+        snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
+        assert snapshot["status"] == task_manager.COMPLETED, snapshot
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        arbiter = f"{name}-local-arb-1"
+        shipped = galera_arbiter.shipped(access[arbiter])
+        print("garbd shipped:", shipped)
+        for member in names:
+            assert node_sql.global_status(access[member], ["wsrep_local_state_comment"]) == {
+                "wsrep_local_state_comment": "Synced"}
+            assert f",{access[arbiter].node['private_address']}\"" in server.read_config(access[member]), \
+                "the arbitrator ends the cluster address"
+        if shipped:
+            assert node_sql.global_status(access[names[0]], ["wsrep_cluster_size"]) == {"wsrep_cluster_size": "3"}
+        else:
+            assert f"The server package on `{arbiter}` has no `garbd`" in repr(snapshot), "deploy said so"
     finally:
         if deployment_id is not None:
             _delete(path, name, files, deployment_id)

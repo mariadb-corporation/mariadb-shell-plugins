@@ -200,7 +200,11 @@ to `dba_core/` unless they say otherwise.
   one) and the set kinds (`record.sets`, for the status by id), `_status`
   hands `engine.read`'s readings to `status.build`. A kind's module
   (`engine.handler(kind)`) has `plan`, `deploy`, `read`; Galera adds its
-  own. On a node: `/opt/mariadb` (package), `/var/lib/mysql`, one
+  own. A set's nodes are those hosting a `cat.SET_MEMBERS` component
+  (`Nodes.set_nodes`, `engine.is_set_node`, `engine.member_component`):
+  nothing in the engine names `mariadb`/`garbd` for that. `engine.member`
+  checks an action option that names a member, for every kind. A failed
+  command is worded with `server.tail`. On a node: `/opt/mariadb` (package), `/var/lib/mysql`, one
   `/etc/my.cnf` read by `mariadbd` and the client (socket
   `/run/mysqld/mysqld.sock`), `mariadbd` as `mysql` through
   `NodeAccess.define_service` (containers: `<node>-mariadb` from the node
@@ -293,7 +297,7 @@ to `dba_core/` unless they say otherwise.
     `rebuild` is the node command (`rebuild_member`: never the writer;
     donor an online replica, else the writer; `confirm` = the node).
     The set's `start`/`restart` are its `start_set`/`restart_set` hooks
-    (see topology-manager.md, "Set and deployment commands").
+    (see topology-operations.md, "Set and deployment commands").
   - Scaling: new members `join`; removed ones `leave` through
     `commands.plan_removal` / `remove_members` (`remove_member`: a replica
     stops replicating and forgets its primary), never the writer
@@ -304,54 +308,9 @@ to `dba_core/` unless they say otherwise.
     hooks), `test_cluster_async.py`; `FakeServer` models replication,
     accounts, binary log state and seeds. Live: `run_tests.py --containers
     -k test_the_engine_runs_an_async_set` (publishes from 3340).
-- **The Galera engine** (phase 4, `lib/cluster/galera_set.py`, kind
-  `galera` in `engine._kinds()` and `AVAILABLE_KINDS`): every member's option file from `galera_config`
-  (package provider, members' private addresses as `gcomm://`, cluster
-  name `<set>-<deployment label>` (at most 12 + 16 characters), `wsrep_sst_method=mariabackup` reading the
-  donor as `mysql` over the socket - no `wsrep_sst_auth`; 11.8's donor makes
-  its own temporary SST user), `read_only=ON` at boot and one writer kept by
-  deploy (the first member with `read_only` off, else the first member;
-  kept across a rolling restart), on containers `bind_address=0.0.0.0` and
-  `gcache.size=32M` (`NodeAccess.is_container`), on VMs the private
-  address. Deploy, each stage safe to repeat, no monitor (user decision):
-  define, write configs (a running member whose file changes in more
-  than run-time and start-only options is marked `/etc/my.cnf.restart`
-  first; run-time ones are set before the write), initialize; then `_form_primary`: nothing
-  to do if a member is primary; refuse if a member's state is unknown or a
-  running server does not answer; stop failed members (restart policy);
-  survivors outside a primary component -> `pc.bootstrap` on the one with
-  the highest `wsrep_last_committed` only if all survivors share the
-  cluster uuid and no stopped member (grastate, else `--wsrep-recover`) is
-  further on or of another uuid, else stop them and recover; nobody runs ->
-  a new cluster on the first member only if no member has history
-  (grastate/galera.cache, or `--wsrep-recover` on data this deploy did not
-  initialize), else `RecoveryStatus.bootstrap_source` (grastate, else
-  `--wsrep-recover` on all; tie -> the later node, as upstream), refusing
-  different cluster uuids; every member read again right before the
-  bootstrap or `pc.bootstrap`. The bootstrap writes `safe_to_bootstrap`
-  and the position, starts with `wsrep_new_cluster` and puts the plain
-  option file back as soon as the server answers (fails if it cannot).
-  Then every other member started one at a time until SYNCED (crashed ones
-  get the recovered seqno into grastate.dat first, so they join by IST);
-  one outside the component restarted; rolling restart of marked members,
-  readers first. 11.8 loads Galera as the `wsrep_provider` plugin and
-  refuses `wsrep_provider_options` changes: `pc.bootstrap` is
-  `SET GLOBAL wsrep_provider_pc_bootstrap=ON` (fallback to the options on
-  servers without the plugin). The node image has `procps` (the joiner's
-  SST script checks its parent with `ps`). Node-command hooks: `check_node_command` (stop/restart refused without
-  a majority of designed votes or the last online member), `remove_member`
-  (clean stop, >= 3 votes left), `rebuild_member` (stop, empty the data dir,
-  initialize, start once with `wsrep_sst_donor`). Set-command hooks `start_set`
-  (forms the primary component as deploy does) and `restart_set` (rolling,
-  quorum-checked, writes moved first): see topology-manager.md. The data directory
-  marker (`server.INIT_MARKER`, from the async stream) is written again by
-  `wait_synced` where a full state transfer emptied the directory, so a
-  later deploy does not take the member's data for foreign. Tests:
-  `test_cluster_galera_set.py` (a simulated cluster behind `FakeAccess`),
-  `FakeServer` with wsrep status and a refusing `on_set`; live:
-  `run_tests.py --containers -k test_the_engine_deploys_and_repairs_a_galera_set`
-  (deploy, kill one -> degraded -> rejoin, stop all -> recover with rows
-  kept, kill two -> no_quorum -> re-form, delete; about 2 minutes).
+- **Galera** (`galera_set.py`: deploy, recovery, the `recover` action, the
+  rolling restart, node and set hooks; the arbitrator, `galera_arbiter.py`):
+  see [topology-galera.md](topology-galera.md).
 
 - **TLS** (contract 10.3, `lib/cluster/tls.py`, 2026-12-24). Decisions taken alone, **to review**:
   - The authority (EC P-256, 10 years, CN `dba-<deployment id>`) is made
@@ -378,6 +337,9 @@ to `dba_core/` unless they say otherwise.
   - Reload without restart: async `FLUSH SSL`; Galera `FLUSH SSL` plus
     `wsrep_provider_socket_ssl_reload=1` (11.8 plugin variable), falling
     back to the provider option, else the rolling-restart mark.
+    `tls.ensure` reloads a node whose member component
+    (`engine.member_component`) runs; one call covers all of a set's nodes,
+    so every node trusts a new authority before any certificate changes.
   - Containers: `/etc/mariadb-dba` is each node's TLS volume
     `<node>-tls` (`layout.tls_volume`, `TLS_MOUNT`), beside the data
     volume and kept, listed and deleted like it (`delete_data`). The
