@@ -124,14 +124,14 @@ class SimNode:
     def _get_file(self, call):
         if call["path"] == server.CONFIG_FILE and self.config is not None and self.service != "missing":
             return self.config
-        if call["path"] == galera_set.RESTART_PENDING and self.restart_mark is not None:
+        if call["path"] == server.RESTART_PENDING and self.restart_mark is not None:
             return self.restart_mark
         raise DbaError(f"There is no file {call['path']}.")
 
     def _put_file(self, call):
         if call["path"] == server.CONFIG_FILE:
             self.config = call["data"].decode()
-        elif call["path"] == galera_set.RESTART_PENDING:
+        elif call["path"] == server.RESTART_PENDING:
             self.restart_mark = call["data"]
         elif call["path"] == server.INIT_MARKER:
             assert self.initialized, "the marker on a data directory never set up"

@@ -246,15 +246,46 @@ SERVICE_COMMAND = ["/bin/sh", "-c", START_SCRIPT, "mariadbd", MARIADBD]
 """The server's service command: :data:`START_SCRIPT` running ``mariadbd``."""
 
 
+# Beside the option file: "pending" while the running server goes on with an
+# older option file or service (NodeAccess.define_service), written before
+# what changes them, so that a deploy failing in between still restarts it.
+RESTART_PENDING = f"{CONFIG_FILE}.restart"
+
+
+def restart_pending(access) -> bool:
+    """Whether the server is marked to restart (:data:`RESTART_PENDING`)."""
+    try:
+        return bool(access.get_file(RESTART_PENDING, component=cat.MARIADB).strip())
+    except NodeUnreachable:
+        raise
+    except DbaError:
+        return False   # no mark
+
+
+def mark_restart(access, pending: bool) -> None:
+    """Sets or clears the server's restart mark."""
+    access.put_file(RESTART_PENDING, b"pending\n" if pending else b"", mode=0o644, component=cat.MARIADB)
+
+
 def define(access) -> bool:
-    """The server's service: :data:`SERVICE_COMMAND` as :data:`SERVER_USER`."""
-    return access.define_service(cat.MARIADB, SERVICE_COMMAND, user=SERVER_USER)
+    """The server's service: :data:`SERVICE_COMMAND` as :data:`SERVER_USER`.
+    A running server goes on with the old one until it restarts, so it is
+    marked to restart right away."""
+    if not access.define_service(cat.MARIADB, SERVICE_COMMAND, user=SERVER_USER):
+        return False
+    if access.service(cat.MARIADB, "status") == "running":
+        mark_restart(access, True)
+    return True
 
 
-def configure(access, content: str) -> bool:
-    """Writes the option file where it differs."""
+def configure(access, content: str, *, restart_running: bool = False) -> bool:
+    """Writes the option file where it differs; with ``restart_running``
+    (a running server that takes it only by a restart), the server is
+    marked to restart first."""
     if read_config(access) == content:
         return False
+    if restart_running:
+        mark_restart(access, True)
     access.put_file(CONFIG_FILE, content.encode("utf-8"), mode=0o644, component=cat.MARIADB)
     return True
 
@@ -405,7 +436,15 @@ def start(access, component: str = cat.MARIADB) -> bool:
     if access.service(component, "status") == "running":
         return False
     access.service(component, "start")
+    after_start(access, component)
     return True
+
+
+def after_start(access, component: str) -> None:
+    """A server that started reads its option file and service: a restart
+    marked for it is done."""
+    if component == cat.MARIADB and restart_pending(access):
+        mark_restart(access, False)
 
 
 def stop(access) -> bool:
@@ -429,6 +468,7 @@ def restart(access, component: str = cat.MARIADB) -> bool:
     """Restarts the server - or ``component`` - so that it reads its
     configuration again."""
     access.service(component, "restart")
+    after_start(access, component)
     return True
 
 

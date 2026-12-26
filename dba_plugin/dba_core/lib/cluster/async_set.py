@@ -150,6 +150,10 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             changes.append(engine_lib.change("configure", name, set_name, _differs(state, current, wanted)))
         elif state != "running":
             changes.append(engine_lib.change("configure", name, set_name, f"Its server is {state}: deploy starts it."))
+        elif server.restart_pending(access):
+            changes.append(engine_lib.change("configure", name, set_name,
+                                             "Its server runs an older configuration or service, which an earlier "
+                                             "deploy wrote: deploy restarts it."))
     return changes, []
 
 
@@ -168,9 +172,7 @@ def _differs(state: str, current: Optional[str], wanted: str) -> str:
 def _online_options(access, content: str) -> Optional[dict]:
     """What a member's running server is given at run time for ``content``
     (:func:`.server.online_options`): empty where its file is as it is;
-    None where its server does not run or only a restart gets it there."""
-    if access.service(cat.MARIADB, "status") != "running":
-        return None
+    None where only a restart gets it there."""
     current = server.read_config(access)
     return {} if current == content else server.online_options(current, content, BOOT_ONLY)
 
@@ -181,18 +183,22 @@ def _set_up(stages, access, content: str) -> None:
     too, unless every option that differs is one it takes at run time
     (:func:`.server.online_options`): those are set before the file is
     written, so a deploy failing in between finds the file still differing
-    and sets them again."""
+    and sets them again. The restart is marked
+    (:data:`.server.RESTART_PENDING`) before the define or the write that
+    calls for it, so that a deploy failing in between still restarts it."""
     node = access.node["name"]
-    defined = stages.run(f"Define the server of {node}", lambda: server.define(access))
-    online = _online_options(access, content)
+    stages.run(f"Define the server of {node}", lambda: server.define(access))
+    running = access.service(cat.MARIADB, "status") == "running"
+    online = _online_options(access, content) if running else None
     if online:
         stages.run(f"Set the changed options on the running server of {node}",
                    lambda: server.set_online(access, online))
-    configured = stages.run(f"Write the configuration of {node}", lambda: server.configure(access, content))
+    stages.run(f"Write the configuration of {node}",
+               lambda: server.configure(access, content, restart_running=running and online is None))
     stages.run(f"Initialize the data directory of {node}", lambda: server.initialize(access))
     started = stages.run(f"Start the server of {node}", lambda: server.start(access))
     # a running server goes on with an older option file, or service, until it restarts
-    if not started and (defined or (configured and online is None)):
+    if not started and server.restart_pending(access):   # a start or restart takes the mark off
         stages.run(f"Restart the server of {node} with its new configuration", lambda: server.restart(access))
     stages.run(f"Wait until the server of {node} answers", lambda: server.wait_ready(access, stages.task))
 

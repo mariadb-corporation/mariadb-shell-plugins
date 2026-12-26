@@ -96,7 +96,6 @@ UNKNOWN_VARIABLE = 1193
 # A member whose option file deploy changed while its server ran: the server
 # still runs the old one until the rolling restart, which a deploy that failed
 # before it finds here (the option file alone no longer differs).
-RESTART_PENDING = f"{server.CONFIG_FILE}.restart"
 # The options whose value in the option file matters at the start only, so
 # that a change in them needs nothing on a running member: the members to
 # join (a running member knows the set's view), the bootstrap flag, and
@@ -153,7 +152,7 @@ def _reload(access) -> None:
     """A running member takes its new TLS files; where its provider cannot
     reload them, it is marked for the rolling restart."""
     if not tls_lib.reload_galera(access):
-        _mark_restart(access, True)
+        server.mark_restart(access, True)
 
 
 # --- What the members say -----------------------------------------------------------------
@@ -703,18 +702,8 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members + arbiters,
                        lambda access: (galera_arbiter.restart if engine_lib.member_component(access.node) == cat.GARBD
                                        else _reload)(access))
-    def define(access) -> bool:
-        if not server.define(access):
-            return False
-        if access.service(cat.MARIADB, "status") == "running":
-            # it goes on running the old service until its next start or restart
-            # (NodeAccess.define_service): marked for the rolling restart right
-            # away, so that a deploy failing after the define still restarts it
-            _mark_restart(access, True)
-        return True
-
     for node in members:
-        stages.run(f"Define the server of {node['name']}", lambda node=node: define(nodes.access(node)))
+        stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))
     survey = _survey(nodes, members)
     configs, fresh = {}, set()
     for member in survey:
@@ -723,7 +712,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                                                 access.is_container)
         online = _online_options(access, content) if member.running else {}
         if online is None:
-            _mark_restart(access, True)   # before the write: a deploy that fails after it still restarts
+            server.mark_restart(access, True)   # before the write: a deploy that fails after it still restarts
         elif online:   # before the write too: a deploy that fails between finds the file differing still
             stages.run(f"Set the changed options on the running server of {name}",
                        lambda: server.set_online(access, online))
@@ -756,33 +745,20 @@ def _online_options(access, content: str) -> Optional[dict]:
     return server.online_options(current, content, BOOT_ONLY)
 
 
-def _restart_pending(access) -> bool:
-    try:
-        return bool(access.get_file(RESTART_PENDING, component=cat.MARIADB).strip())
-    except NodeUnreachable:
-        raise
-    except DbaError:
-        return False   # no mark
-
-
-def _mark_restart(access, pending: bool) -> None:
-    access.put_file(RESTART_PENDING, b"pending\n" if pending else b"", mode=0o644, component=cat.MARIADB)
-
-
 def _clear_restart_marks(survey: list) -> list:
     """Takes the restart mark off the members started or restarted since
     they were read, which read their option file then; answers whether each
     member was marked."""
-    pending = vendor_lib.parallel(*[lambda m=m: _restart_pending(m.access) for m in survey])
+    pending = vendor_lib.parallel(*[lambda m=m: server.restart_pending(m.access) for m in survey])
     for member, marked in zip(survey, pending):
         if marked and member.started:
-            _mark_restart(member.access, False)
+            server.mark_restart(member.access, False)
     return pending
 
 
 def _rolling_restart(stages, set_name: str, nodes, survey: list) -> None:
     """Restarts the members that run an older option file or service than
-    theirs (:data:`RESTART_PENDING`) as :func:`_roll` does."""
+    theirs (:data:`.server.RESTART_PENDING`) as :func:`_roll` does."""
     pending = _clear_restart_marks(survey)
     waiting = [m for m, marked in zip(survey, pending) if marked and not m.started]
     _roll(stages, set_name, nodes, survey, waiting, "with its new configuration")
@@ -812,7 +788,7 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -
     def restart(member):
         def run():
             rejoin(member.access, stages.task)
-            _mark_restart(member.access, False)
+            server.mark_restart(member.access, False)
             return True
 
         stages.run(f"Restart {member.name} {why}", run)
@@ -878,9 +854,9 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         if current not in (wanted, bootstrap_config(wanted)):
             online = server.online_options(current, wanted, BOOT_ONLY) if state == "running" else None
             detail = "differs" if online is None else "online" if online else "boot"
-            if online is not None and _restart_pending(access):
+            if online is not None and server.restart_pending(access):
                 detail = "pending"   # an earlier deploy's file waits for the rolling restart all the same
-        elif state == "running" and _restart_pending(access):
+        elif state == "running" and server.restart_pending(access):
             detail = "pending"
         else:
             detail = None

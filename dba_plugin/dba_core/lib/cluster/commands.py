@@ -171,6 +171,8 @@ def _service_step(access, action: str, component: str):
         if state == _DONE.get(action) or (action == "kill" and state != "running"):
             return False
         access.service(component, action)
+        if action in ("start", "restart"):
+            server.after_start(access, component)
         return True
     return step
 
