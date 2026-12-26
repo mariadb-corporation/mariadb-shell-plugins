@@ -47,6 +47,10 @@ module only adds what it does differently:
   or None; they run once ``check_set_command`` allowed them (the caller
   runs :func:`check_sets` under the lock first). Default: none, refused as
   not available yet for the kind.
+* ``node_started(stages, set_name, spec, node, nodes)`` - after a node
+  command started or restarted a member's server, what its set needs of
+  it (an async primary takes the writes again and its replicas reconnect
+  at once). Default: none.
 * ``remove_member(stages, set_name, spec, node, nodes)`` - the member
   leaves its set before the provisioner deletes its node. Default: none,
   so removing a member is refused as not available yet for the kind.
@@ -68,6 +72,7 @@ from dba_plugin.dba_core.lib.topology import catalogue as cat
 HOOK_CHECK = "check_node_command"
 HOOK_CHECK_SET = "check_set_command"
 HOOK_START_SET = "start_set"
+HOOK_NODE_STARTED = "node_started"
 HOOK_RESTART_SET = "restart_set"
 HOOK_REMOVE_MEMBER = "remove_member"
 HOOK_REBUILD_MEMBER = "rebuild_member"
@@ -177,9 +182,10 @@ def _service_step(access, action: str, component: str):
     return step
 
 
-def run(stages, action: str, node: dict, component: Optional[str], nodes) -> list:
+def run(stages, action: str, node: dict, component: Optional[str], nodes, sets: Optional[dict] = None) -> list:
     """Carries out a node command, a stage per component (and a stage
-    waiting for a started server); answers the components it touched.
+    waiting for a started server, then its kind's ``node_started``);
+    answers the components it touched.
 
     Args:
         stages (Stages): Where the stages run.
@@ -187,6 +193,7 @@ def run(stages, action: str, node: dict, component: Optional[str], nodes) -> lis
         node (dict): The node.
         component (str): The one component; every one of the node's without.
         nodes (Nodes): The deployment's nodes.
+        sets (dict): The sets, by name, for the kind's hook.
     """
     access = nodes.access(node)
     touched = components(node, action, component)
@@ -195,6 +202,10 @@ def run(stages, action: str, node: dict, component: Optional[str], nodes) -> lis
         if name == cat.MARIADB and action in ("start", "restart"):
             stages.run(f"Wait until the server of {node['name']} answers",
                        lambda: server.wait_ready(access, stages.task))
+            spec = as_dict(as_dict(sets).get(node.get("set")))
+            started = hook(spec.get("kind"), HOOK_NODE_STARTED)
+            if started is not None:
+                started(stages, node["set"], spec, node, nodes)
     return touched
 
 

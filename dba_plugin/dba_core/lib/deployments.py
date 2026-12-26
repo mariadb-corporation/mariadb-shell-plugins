@@ -1379,7 +1379,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
         else:
             # checked again under the lock: the writer may have moved meanwhile
             commands_lib.check(action, node, scope.component, sets, handles)
-            commands_lib.run(stages, action, node, scope.component, handles)
+            commands_lib.run(stages, action, node, scope.component, handles, sets)
         return lambda state: f"{what} is {_DONE[action]}; `{deployment.name}` is {state}."
 
     return _locked_command(deployment, action, scope, options, caller, policy, ask, store, context, owner,

@@ -682,6 +682,28 @@ def _restart(stages, nodes, name: str, writer: Optional[str] = None) -> None:
         _wait_replicating(stages, nodes, name, writer)
 
 
+def node_started(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
+    """A member a node command started (``commands.run``): the primary -
+    the one the others replicate from - booted read-only, so it takes the
+    writes again, and its replicas replicate again at once rather than
+    after their ``MASTER_CONNECT_RETRY``; a replica waits until it
+    replicates. Nothing in a set of one, or where the primary is gone
+    (failover)."""
+    names = [n["name"] for n in nodes.members(set_name)]
+    if len(names) < 2:
+        return
+    readings = _read(nodes, names)
+    writer = writer_of(set_name, nodes, names, readings)
+    if writer is None:
+        return
+    if writer == node["name"]:
+        _arm_writer(stages, set_name, nodes, names, readings, writer)
+    for name in names:
+        if name != writer and (name == node["name"] or writer == node["name"]) \
+                and _answered(readings[name]) and readings[name].replica is not None:
+            _wait_replicating(stages, nodes, name, writer)
+
+
 def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional[str]:
     """The refusal of a set's command (``commands.check_sets``): a rolling
     ``restart`` of a set with several members moves the writer by a
