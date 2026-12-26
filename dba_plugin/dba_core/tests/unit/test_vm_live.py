@@ -134,6 +134,18 @@ def _crash(vendor, vm: dict) -> None:
     _admin(vendor, vm, "systemctl", "kill", "--signal=SIGSEGV", "--", "dba-mariadb.service")
 
 
+def _cut_ssh(vendor, vm: dict, seconds: int) -> None:
+    """Stops a guest's sshd, so that node access cannot reach it while its
+    server runs on; a timer starts it again after ``seconds``."""
+    _admin(vendor, vm, "systemd-run", f"--on-active={seconds}", "--unit=dba-test-ssh-back", "sh", "-c",
+           "systemctl start ssh.socket; systemctl start ssh.service; true")
+    _admin(vendor, vm, "sh", "-c", "(sleep 1; systemctl stop ssh.socket ssh.service) >/dev/null 2>&1 &")
+
+
+def _succeeded(result: dict) -> list:
+    return [s["name"] for s in result.get("stages") or [] if s["status"] == "succeeded"]
+
+
 def _sweep(vendor, name: str) -> None:
     """Deletes every guest the run's topology left, whatever happened."""
     for vm in vendor.list_objects("vms", {"dba_topology": name}):
@@ -219,6 +231,34 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
         after = journal[journal.rindex("got signal 11"):]
         assert "Cleaning the existing datadir" not in after, \
             "the start recovered the crashed member's position: it rejoined without a full state transfer"
+
+        # two members killed and a deploy right away: it waits until the survivor drops them from its view
+        for member in (2, 3):
+            _command(path, files, "kill", f"{name}-lab-db-{member}")
+        quorum = _deploy(path, files)
+        assert quorum["state"] == "ok", quorum
+        print("quorum stages:", _succeeded(quorum))
+        assert f"Re-form the quorum of `main` on {name}-lab-db-1" in _succeeded(quorum)
+
+        # every member killed: the recovery reads their last positions with --wsrep-recover on the stopped units
+        for member in (1, 2, 3):
+            _command(path, files, "kill", f"{name}-lab-db-{member}")
+        recovered = _deploy(path, files)
+        assert recovered["state"] == "ok", recovered
+        print("recovery stages:", _succeeded(recovered))
+        assert any(stage.startswith("Bootstrap `main` from ") for stage in _succeeded(recovered))
+
+        # a member node access cannot reach: deploy goes on without it, and a later one finds it again
+        lost = next(vm for vm in vms if vm["name"] == f"{name}-lab-db-3")
+        _cut_ssh(proxmox, lost, 120)
+        time.sleep(3)
+        snapshot = task_ended(deployments.change_deployment("deploy", path, "lab", store=files),
+                              timeout=DEPLOY_SECONDS)
+        assert snapshot["status"] == task_manager.COMPLETED, (snapshot.get("error"), snapshot["messages"][-15:])
+        warnings = [m["text"] for m in snapshot["messages"] if m["level"] == "warning"]
+        assert any(f"`{name}-lab-db-3` does not answer" in text for text in warnings), warnings
+        time.sleep(130)
+        assert _deploy(path, files)["state"] == "ok"
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)
