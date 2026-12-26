@@ -1123,8 +1123,38 @@ def test_a_confirmed_from_bootstraps_from_that_member_over_another_cluster_state
     assert summary == f"`main` was bootstrapped from {NAMES[0]}."
     assert cluster.uuid == old and cluster.seqno == 5
     assert sims[NAMES[1]].joins[-1] == "sst", "the member of the other state took the chosen member's data"
+    assert sims[NAMES[2]].joins[-1] == "ist", "the member at the chosen member's position kept its state"
     assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"], "the chosen member writes"
     assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_from_keeps_the_state_of_members_behind_it_for_an_incremental_transfer():
+    nodes, cluster, sims = deployed()
+    chosen, ahead, behind = (sims[n] for n in NAMES)
+    cluster.commit(2)
+    behind.access.service("mariadb", "stop")   # at 2
+    cluster.commit(3)
+    chosen.access.service("mariadb", "stop")   # at 5
+    cluster.commit(2)
+    ahead.access.service("mariadb", "stop")   # at 7
+    done, _ = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    why = f"so that it takes the data of {NAMES[0]} by a full state transfer"
+    assert f"Remove the Galera state of {NAMES[1]}, {why}" in done
+    assert f"Remove the Galera state of {NAMES[2]}, {why}" not in done
+    assert (ahead.joins[-1], behind.joins[-1]) == ("sst", "ist")
+    assert cluster.seqno == 5 and read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_crashed_from_has_its_position_recovered_once():
+    nodes, cluster, sims = deployed()
+    cluster.commit(4)
+    for name in reversed(NAMES):
+        sims[name].access.service("mariadb", "kill")
+    before = sims[NAMES[0]].recovered
+    done, _ = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert f"Bootstrap `main` from {NAMES[0]}, as chosen, at {cluster.uuid}:4" in done
+    assert sims[NAMES[0]].recovered == before + 1
+    assert [sims[n].joins[-1] for n in NAMES[1:]] == ["ist", "ist"]
 
 
 def test_a_confirmed_running_from_re_forms_the_quorum_on_it_even_behind_a_stopped_member():

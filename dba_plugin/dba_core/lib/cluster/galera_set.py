@@ -347,6 +347,16 @@ def _last_position(access, state: Optional[galera_state.GaleraState]) -> Optiona
     return None if should_skip(found) else found
 
 
+def _position(member: Member) -> Optional[galera_state.Bootstrap]:
+    """A member's last position: a running one's as its server tells (None
+    where it does not), a stopped one's as :func:`_last_position` finds it;
+    None for a member without history."""
+    if member.running:
+        position = member.wsrep is not None and member.wsrep.position
+        return galera_state.Bootstrap(member.wsrep.cluster_state_uuid, member.wsrep.last_committed) if position else None
+    return _last_position(member.access, _grastate(member.access))
+
+
 def _prepare_join(access) -> None:
     """What a stopped member needs before it joins: the leftovers of a
     broken state transfer gone and, after a crash (a state file with no
@@ -566,7 +576,7 @@ def _reform(stages, nodes, set_name: str, survivors: list, survey: list, best: M
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.recoverGaleraState
 # operator: cmd/init/galera.go configureGaleraBootstrap
 def _recover(stages, nodes, set_name: str, members: list, configs: dict, fresh: set,
-             forced: Optional[Member] = None) -> Member:
+             forced: Optional[Member] = None, at: Optional[galera_state.Bootstrap] = None) -> Member:
     """Bootstraps a set none of whose members runs: from its first member
     where none has a Galera history, else from the most advanced one -
     from ``forced``, a member a person chose, at its own last position
@@ -578,13 +588,15 @@ def _recover(stages, nodes, set_name: str, members: list, configs: dict, fresh: 
             file or cache is asked ``--wsrep-recover`` before the set counts
             as new, so that data the files do not tell of is never
             overwritten by a new cluster.
+        at (Bootstrap): ``forced``'s last position, as :func:`_position`
+            read it; None where it has no history.
 
     Raises:
         DbaError: The members are of different cluster states, or one
             changed meanwhile: a person decides, or deploy again.
     """
     if forced is not None:
-        position = _last_position(forced.access, _grastate(forced.access))
+        position = at
         _recheck(nodes, set_name, members)
         stages.run(f"Bootstrap `{set_name}` from {forced.name}, as chosen"
                    + (f", at {position.uuid}:{position.seqno}" if position else ", which has no history"),
@@ -696,12 +708,12 @@ def _form_primary(stages, nodes, set_name: str, survey: list, configs: dict, fre
 
 
 def _bootstrap(stages, nodes, set_name: str, survey: list, survivors: list, configs: dict, fresh: set, why: str,
-               forced: Optional[Member] = None) -> str:
+               forced: Optional[Member] = None, at: Optional[galera_state.Bootstrap] = None) -> str:
     """The survivors stopped (``why``), the set bootstrapped by
     :func:`_recover`; answers how."""
     for member in survivors:
         _stop(stages, member, why)
-    source = _recover(stages, nodes, set_name, survey, configs, fresh, forced)
+    source = _recover(stages, nodes, set_name, survey, configs, fresh, forced, at)
     source.refresh()
     return f"`{set_name}` was bootstrapped from {source.name}."
 
@@ -1275,7 +1287,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
     source = options.get("from")
     if engine_lib.member(set_name, names, source, "from") is not None and confirm != source:
         raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: what "
-                       "they committed after it is lost, as they take its data by a full state transfer. To do it, "
+                       "they committed after it is lost, as those further on take its data by a full state transfer. To do it, "
                        f"pass `confirm`: \"{source}\".")
     survey, gone = _answering(set_name, nodes, members)
     primary = [m.name for m in survey if m.primary]
@@ -1284,6 +1296,7 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
                        "Start the set, or deploy, to bring the other members in.")
     forced = next((m for m in survey if m.name == source), None)
     configs = _configs(survey)   # before any member is stopped: one without an option file is refused first
+    at = _position(forced) if forced is not None else None   # before it changes: the others are measured by it
     if method == "auto" and forced is None:
         summary = _form_primary(stages, nodes, set_name, survey, configs, set())
     else:
@@ -1293,25 +1306,30 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
         else:
             summary = _bootstrap(stages, nodes, set_name, survey, survivors, configs, set(),
                                  "so that the set is bootstrapped from "
-                                 + (forced.name if forced else "its most advanced member"), forced)
+                                 + (forced.name if forced else "its most advanced member"), forced, at)
         if forced is not None:
-            _overwrite(stages, survey, forced)
+            _overwrite(stages, survey, forced, at)
     _bring_in(stages, set_name, nodes, survey, "recovered", forced)
     if gone:
         summary += f" {', '.join(n['name'] for n in gone)} does not answer: a later deploy brings it in."
     return summary
 
 
-def _overwrite(stages, survey: list, source: Member) -> None:
-    """After a recovery from a member a person chose: every other member
-    outside the primary component is made to take its data by a full state
-    transfer - stopped, its state file removed - since one that is further
-    on (a later write, or only a later view change: Galera 4 numbers those
-    too) would be refused as diverged, and one of another cluster state
-    has nothing to join with. :func:`_complete` then starts them."""
+def _overwrite(stages, survey: list, source: Member, at: Optional[galera_state.Bootstrap]) -> None:
+    """After a recovery from a member a person chose, at its position
+    ``at``: every other member outside the primary component that is
+    further on (a later write, or only a later view change: Galera 4
+    numbers those too), of another cluster state or of no known position
+    is made to take its data by a full state transfer - stopped, its state
+    file removed - since Galera would refuse the first as diverged, and the
+    others have nothing to join with. A member at or behind ``at`` keeps
+    its state, for an incremental transfer where the donor's cache still
+    holds what it lacks. :func:`_complete` then starts them."""
+    others = [m for m in survey if m is not source and not m.primary]
+    positions = vendor_lib.parallel(*[lambda m=m: _position(m) for m in others])
     why = f"so that it takes the data of {source.name} by a full state transfer"
-    for member in survey:
-        if member is source or member.primary:
+    for member, position in zip(others, positions):
+        if at is not None and position is not None and position.uuid == at.uuid and position.seqno <= at.seqno:
             continue
         if member.running:
             _stop(stages, member, why)
