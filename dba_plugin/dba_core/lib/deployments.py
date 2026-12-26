@@ -1259,7 +1259,9 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         if unmade:
             _forget_host_keys(store, deployment_id, unmade, provider.login, deployment)
         if engine:
-            stages += _engine_deploy(task, store, deployment, deployment_id, provider)
+            made = {change.node for change in plan.changes
+                    if change.node and change.op in (provider_lib.OP_CREATE, provider_lib.OP_REPLACE)}
+            stages += _engine_deploy(task, store, deployment, deployment_id, provider, made)
         store.put_record(deployment_id, {**store.get_record(deployment_id), "design_revision": revision,
                                          "sets": {name: as_dict(spec).get("kind")
                                                   for name, spec in deployment.sets().items()},
@@ -1285,16 +1287,18 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                        deployment.project, store, caller, owner, work, break_lock=break_lock, locks=locks)
 
 
-def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, provider) -> list:
+def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, provider, made: set) -> list:
     """The engine's part of a deploy: what runs on the nodes, set up after
-    the provisioner made them. The server ids it gives are remembered in
-    the record as soon as they are given. Answers the stages it ran."""
+    the provisioner made them (``made``: the nodes this deploy created or
+    made again, which the provisioner waits for). The server ids it gives
+    are remembered in the record as soon as they are given. Answers the
+    stages it ran."""
     def remember(server_ids):
         store.put_record(deployment_id, {**store.get_record(deployment_id), "server_ids": server_ids})
 
     prepared = engine_lib.Stages(task)
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
-        not_applied = provider.prepare(task, prepared, deployment.sets(), handles)
+        not_applied = provider.prepare(task, prepared, deployment.sets(), handles, made)
         outcome = engine_lib.deploy(task, deployment.sets(), handles,
                                     remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
                                     remember=remember)

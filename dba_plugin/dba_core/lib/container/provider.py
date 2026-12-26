@@ -353,7 +353,7 @@ class ContainerProvider(provider_lib.NodeProvider):
             private_address=addresses["private"], public_address=addresses["public"], state=obj["state"],
             labels=labels)
 
-    def prepare(self, task, stages, sets: dict, nodes) -> list:
+    def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """Nothing: the node image holds the server."""
         return []
 

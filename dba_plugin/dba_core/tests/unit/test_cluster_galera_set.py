@@ -53,6 +53,20 @@ class Cluster:
         self.users = {}   # accounts replicate to every member: (user, host) -> password hash
         self.provider_plugin = True   # Galera loaded as the wsrep_provider plugin (11.x)
         self.arbiters = 0   # running arbitrators: votes in the primary component that keep no data
+        self.linger = 0   # status reads a killed member stays counted for, as evs.inactive_timeout keeps it
+        self.lingering = []   # killed members the primary component still counts
+        self.reads = 0
+
+    def tick(self) -> None:
+        """A status read: once the lingering members' time passes, the
+        primary component drops them, and itself where no majority is left."""
+        if not self.lingering:
+            return
+        self.reads -= 1
+        if self.reads <= 0:
+            if 2 * len(self.primary) <= len(self.primary) + len(self.lingering):
+                self.primary = []
+            self.lingering = []
 
     def commit(self, count: int = 1) -> None:
         """Writes that every member of the primary component applies."""
@@ -65,7 +79,10 @@ class Cluster:
         if node not in before:
             return
         rest = [n for n in before if n is not node]
-        if clean or 2 * len(rest) > len(before):
+        if not clean and self.linger:
+            self.primary, self.reads = rest, self.linger
+            self.lingering.append(node)
+        elif clean or 2 * len(rest) > len(before):
             self.primary = rest
         else:  # no majority left: the others drop out of the primary component
             self.primary = []
@@ -144,6 +161,8 @@ class SimNode:
 
     def _run(self, call):
         argv = call["argv"]
+        if argv == ["true"]:   # whether the node answers
+            return Result(0)
         if argv == node_sql.LOCAL.argv():
             if self.service != "running":
                 return Result(1, b"", NO_SERVER)
@@ -199,8 +218,8 @@ class SimNode:
             self.cluster.seqno = self.seqno
             self.cluster.primary = [self]
         else:
-            if not self.cluster.primary:
-                self.service = "failed"  # no primary component to join
+            if not self.cluster.primary or self.cluster.lingering:
+                self.service = "failed"  # no primary component to join, or one that loses itself under the join
                 return
             same = self.grastate is not None and self.grastate.uuid == self.cluster.uuid
             if same and max(self.grastate.seqno, self.seqno if self.grastate.seqno < 0 else -1) > self.cluster.seqno:
@@ -232,13 +251,16 @@ class SimNode:
             self.cluster.seqno = self.seqno
 
     def _status(self):
+        if self in self.cluster.primary:
+            self.cluster.tick()
         primary = self in self.cluster.primary
         self.server.status = {
             "wsrep_cluster_status": "Primary" if primary else "non-Primary",
             "wsrep_local_state_comment": "Synced" if primary else "Initialized",
             "wsrep_cluster_state_uuid": self.cluster.uuid or galera_state.ZERO_UUID,
             "wsrep_last_committed": str(self.seqno), "wsrep_ready": "ON" if primary else "OFF",
-            "wsrep_connected": "ON", "wsrep_cluster_size": str(len(self.cluster.primary) + self.cluster.arbiters if primary else 1),
+            "wsrep_connected": "ON", "wsrep_cluster_size": str(len(self.cluster.primary) + len(self.cluster.lingering) + self.cluster.arbiters
+                                      if primary else 1),
         }
 
 
@@ -420,6 +442,51 @@ def test_a_survivor_without_quorum_re_forms_it_and_the_others_join():
         f"Start {NAMES[1]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced"]
     assert sims[NAMES[1]].joins[-1] == "ist" and sims[NAMES[2]].joins[-1] == "ist"
     assert read(nodes)["state"] == "ok" and cluster.seqno == 3
+
+
+def dropped_by(name: str) -> str:
+    return f"Wait until {name} drops the stopped members of `main` from its primary component"
+
+
+def test_deploy_right_after_a_kill_waits_until_the_survivor_drops_the_killed_members_then_re_forms_the_quorum():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    cluster.linger = 3
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    assert sims[NAMES[0]] in cluster.primary, "the survivor still says it is primary"
+    outcome = deploy(nodes)
+    assert ran(outcome) == [
+        dropped_by(NAMES[0]), *stop_failed(*NAMES[1:]), f"Re-form the quorum of `main` on {NAMES[0]}",
+        f"Start {NAMES[1]} and wait until it is synced", f"Start {NAMES[2]} and wait until it is synced"]
+    assert read(nodes)["state"] == "ok" and cluster.seqno == 3
+
+
+def test_deploy_right_after_one_kill_waits_until_the_majority_drops_it_then_it_rejoins():
+    nodes, cluster, sims = deployed()
+    cluster.linger = 3
+    sims[NAMES[2]].access.service("mariadb", "kill")
+    outcome = deploy(nodes)
+    assert ran(outcome) == [dropped_by(NAMES[0]), f"Start {NAMES[2]} and wait until it is synced"]
+    assert read(nodes)["state"] == "ok"
+
+
+def test_a_view_that_still_counts_a_member_the_engine_cannot_reach_is_waited_for_then_deploy_goes_on(monkeypatch):
+    monkeypatch.setattr(galera_set, "STALE_VIEW_SECONDS", 0)
+    nodes, cluster, sims = deployed()
+    cut_off(sims[NAMES[2]])
+    cluster.primary.append(sims[NAMES[2]])   # still in the primary component, only the engine cannot reach it
+    sims[NAMES[1]].access.service("mariadb", "stop")
+    outcome = deploy(nodes)
+    assert ran(outcome) == [dropped_by(NAMES[0]), f"Start {NAMES[1]} and wait until it is synced"]
+    assert [e["name"] for e in outcome.not_applied] == [f"{NAMES[2]}/mariadb"]
+
+
+def test_a_stopped_member_the_running_arbitrator_accounts_for_is_not_waited_for():
+    nodes, cluster, sims = deployed()
+    sims[NAMES[2]].access.service("mariadb", "stop")
+    outcome = deploy(nodes)
+    assert dropped_by(NAMES[0]) not in stages(outcome)
 
 
 def test_a_server_without_the_provider_plugin_re_forms_the_quorum_by_the_provider_options():
@@ -852,6 +919,16 @@ def test_starting_a_set_without_quorum_re_forms_it_on_the_survivor():
     assert f"Re-form the quorum of `main` on {NAMES[0]}" in started and read(nodes)["state"] == "ok"
 
 
+def test_starting_a_set_right_after_a_kill_waits_for_the_survivors_view_first():
+    nodes, cluster, sims = deployed()
+    cluster.linger = 3
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "kill")
+    started, _ = set_command(nodes, "start")
+    assert started.index(dropped_by(NAMES[0])) < started.index(f"Re-form the quorum of `main` on {NAMES[0]}")
+    assert read(nodes)["state"] == "ok"
+
+
 def test_a_rolling_restart_restarts_the_readers_then_moves_the_writes_then_restarts_the_old_writer():
     nodes, cluster, sims = deployed()
     cluster.commit(3)
@@ -907,6 +984,70 @@ def recover(nodes, confirm=None, **options) -> tuple:
     """Runs the recover action as engine.act does: the stages that did something, and its summary."""
     outcome = engine.act(FakeTask(), "recover", "main", SPEC, engine_nodes(nodes), options=options, confirm=confirm)
     return ran(outcome), outcome.summary
+
+
+def cut_off(sim) -> None:
+    """Its node stops answering, its server as it was (gone with it, or running on unseen)."""
+    sim.cluster.primary = [n for n in sim.cluster.primary if n is not sim]
+    for method in ("service", "run", "get_file", "put_file", "define_service"):
+        sim.access.stub(method, raises=NodeUnreachable(f"`{sim.name}` does not answer"))
+
+
+def test_deploy_goes_on_without_a_member_that_does_not_answer_while_a_primary_component_runs():
+    nodes, cluster, sims = deployed()
+    cut_off(sims[NAMES[2]])
+    outcome = deploy(nodes)
+    assert outcome.not_applied == [{"what": "component", "name": f"{NAMES[2]}/mariadb", "message": (
+        f"`{NAMES[2]}` does not answer: `main` was set up without it. A later deploy brings it in once it answers.")}]
+    assert {sims[n] for n in NAMES[:2]} <= set(cluster.primary)
+
+
+def test_a_crashed_set_starts_from_the_members_that_answer_where_they_hold_a_majority():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "kill")
+    cut_off(sims[NAMES[2]])
+    done, notes = set_command(nodes, "start")
+    assert set(cluster.primary) == {sims[n] for n in NAMES[:2]}
+    assert f"`main` was started while `{NAMES[2]}` does not answer." in str(notes)
+
+
+def test_a_recovery_from_a_chosen_member_that_does_not_answer_is_refused():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "kill")
+    cut_off(sims[NAMES[1]])
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}`, the member chosen to recover `main` from, does not answer"):
+        recover(nodes, **{"from": NAMES[1]}, confirm=NAMES[1])
+    assert all(sims[n].service == "failed" for n in (NAMES[0], NAMES[2])), "nothing was touched"
+
+
+def test_a_repair_is_refused_where_a_member_that_answers_left_cleanly_since_one_left_out_may_have_gone_on():
+    nodes, cluster, sims = deployed()
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "stop")
+    cluster.commit(5)   # the last member, alone, still commits
+    sims[NAMES[2]].access.service("mariadb", "kill")
+    cut_off(sims[NAMES[2]])
+    with pytest.raises(DbaError, match=f"`{NAMES[0]}`, `{NAMES[1]}` of `main` left the primary component cleanly"):
+        set_command(nodes, "start")
+    with pytest.raises(DbaError, match="left the primary component cleanly"):
+        deploy(nodes)
+    assert all(sims[n].service == "stopped" for n in NAMES[:2])
+
+
+def test_a_repair_is_refused_where_the_members_that_answer_hold_no_majority():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    cut_off(sims[NAMES[1]])
+    cut_off(sims[NAMES[2]])
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}`, `{NAMES[2]}` do not answer, and no member of `main` "
+                                       "that answers is in a primary component: the 1 that answer hold no majority of "
+                                       "the set's 3 votes"):
+        deploy(nodes)
+    with pytest.raises(DbaError, match="hold no majority"):
+        recover(nodes)
 
 
 def test_recover_is_the_galera_sets_action():
@@ -1007,8 +1148,38 @@ def test_a_confirmed_from_bootstraps_from_that_member_over_another_cluster_state
     assert summary == f"`main` was bootstrapped from {NAMES[0]}."
     assert cluster.uuid == old and cluster.seqno == 5
     assert sims[NAMES[1]].joins[-1] == "sst", "the member of the other state took the chosen member's data"
+    assert sims[NAMES[2]].joins[-1] == "ist", "the member at the chosen member's position kept its state"
     assert [sims[n].server.variables["read_only"] for n in NAMES] == ["0", "1", "1"], "the chosen member writes"
     assert read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_from_keeps_the_state_of_members_behind_it_for_an_incremental_transfer():
+    nodes, cluster, sims = deployed()
+    chosen, ahead, behind = (sims[n] for n in NAMES)
+    cluster.commit(2)
+    behind.access.service("mariadb", "stop")   # at 2
+    cluster.commit(3)
+    chosen.access.service("mariadb", "stop")   # at 5
+    cluster.commit(2)
+    ahead.access.service("mariadb", "stop")   # at 7
+    done, _ = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    why = f"so that it takes the data of {NAMES[0]} by a full state transfer"
+    assert f"Remove the Galera state of {NAMES[1]}, {why}" in done
+    assert f"Remove the Galera state of {NAMES[2]}, {why}" not in done
+    assert (ahead.joins[-1], behind.joins[-1]) == ("sst", "ist")
+    assert cluster.seqno == 5 and read(nodes)["state"] == "ok"
+
+
+def test_a_confirmed_crashed_from_has_its_position_recovered_once():
+    nodes, cluster, sims = deployed()
+    cluster.commit(4)
+    for name in reversed(NAMES):
+        sims[name].access.service("mariadb", "kill")
+    before = {n: sims[n].recovered for n in NAMES}
+    done, _ = recover(nodes, **{"from": NAMES[0]}, confirm=NAMES[0])
+    assert f"Bootstrap `main` from {NAMES[0]}, as chosen, at {cluster.uuid}:4" in done
+    assert all(sims[n].recovered == before[n] + 1 for n in NAMES), "the kept members' positions were not recovered again"
+    assert [sims[n].joins[-1] for n in NAMES[1:]] == ["ist", "ist"]
 
 
 def test_a_confirmed_running_from_re_forms_the_quorum_on_it_even_behind_a_stopped_member():

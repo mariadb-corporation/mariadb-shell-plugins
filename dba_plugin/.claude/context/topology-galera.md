@@ -20,8 +20,24 @@ unless they say otherwise.
   define (`server.define` marks a running member whose service changed,
   since it keeps the old service until restarted), write configs (a running member whose file
   changes in more than run-time and start-only options is marked first;
-  run-time ones are set before the write), initialize; then `_form_primary`: nothing
-  to do if a member is primary; `_survivors` refuses if a member's state is
+  run-time ones are set before the write), initialize. Members that do not
+  answer (`_answering`: the define step is deploy's probe, `_survey(...,
+  unreachable=True)` for start and recover) are left out, as `not_applied`
+  entries or a note, where `_check_left_out` allows it (user decision
+  2026-12-26): a member that answers is in a primary component, or those
+  that answer hold a majority of the designed votes (a running garbd does
+  not count: it may sit in a primary component with one left out) and
+  none of them left cleanly (a stopped grastate with a seqno and
+  `safe_to_bootstrap: 0`) - a clean stop shrinks the primary component, so
+  a member left out may have gone on alone. Before any join, `_await_view`
+  (in `_answering`, and in `restart_set`) waits up to `STALE_VIEW_SECONDS`
+  (30: `evs.inactive_timeout`'s 15 s and a margin) while a member is
+  stopped and a running member's primary component counts more votes than
+  run (members plus running arbitrators): right after a kill the survivor
+  stays primary that long, and joins started then fail when it loses the
+  component under them. After that time it goes on: what the view still
+  counts is in it (a member only the engine cannot reach). Then
+  `_form_primary`: nothing to do if a member is primary; `_survivors` refuses if a member's state is
   unknown or a running server does not answer, stops failed members
   (restart policy) and those running with Galera off; survivors outside a
   primary component -> `_most_advanced` (highest `wsrep_last_committed`,
@@ -60,14 +76,23 @@ unless they say otherwise.
   stops; `method` `auto` = `_form_primary`, `quorum` = `_reform` on a running
   member only (refused with no survivor or a stopped member further on),
   `full` = `_bootstrap` after stopping the survivors. `from` (checked with
-  `engine.member`) needs `confirm` naming it; it skips the comparison
-  (`_reform`/`_recover` on it, its own `_last_position`) and `_overwrite`
-  then stops every other member outside the primary component and removes
-  its `grastate.dat`, so it joins by a full SST: one further on - a later
-  write, or only a later view change, which Galera 4 numbers too, so the
-  member stopped last of a cleanly stopped set - is otherwise aborted as
-  "states diverged" (seen live; the start script recovers a position only
-  from a `seqno: -1` grastate). `_bring_in` ends start and recover:
+  `engine.member`) needs `confirm` naming it, and is refused when it does
+  not answer; it skips the comparison (`_reform`/`_recover` on it, at the
+  position `_position` read before anything changed) and `_overwrite` then
+  stops, and removes the `grastate.dat` of, every other member outside the
+  primary component that is further on, of another cluster uuid, of no
+  known position or without a server, so it joins by a full SST: one
+  further on - a later write, or only a later view change, which Galera 4
+  numbers too, so the member stopped last of a cleanly stopped set - is
+  otherwise aborted as "states diverged" (seen live; the start script
+  recovers a position only from a `seqno: -1` grastate). A member at or
+  behind the chosen position keeps its state and joins by IST where the
+  donor's gcache holds the gap (Galera falls back to SST); a crashed one
+  gets its recovered position written into its grastate
+  (`_keep_position`), so its join does not run `--wsrep-recover` again.
+  Known limit: after a split brain under one cluster uuid (manual
+  bootstraps on both sides), a member behind with diverged writes up to its
+  seqno takes the rest by IST and stays diverged silently. `_bring_in` ends start and recover:
   `_complete`, marks cleared, `keep_writer` (preferring the chosen member),
   stopped arbitrators started (unreachable ones skipped). The data
   directory marker (`server.INIT_MARKER`, from the async stream) is

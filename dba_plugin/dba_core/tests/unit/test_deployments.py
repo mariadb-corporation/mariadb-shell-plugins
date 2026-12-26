@@ -60,7 +60,7 @@ class _Vms:
 
     def __init__(self):
         self.accesses = {}
-        self.prepared = []
+        self.prepared, self.new = [], []
         self.deployed = []
         self.logins = []
 
@@ -72,8 +72,9 @@ class _Vms:
                 .stub("run", answer=Result(1, b"", b"ERROR 2002 (HY000): Can't connect to local server")))
         return self.accesses[node["name"]]
 
-    def prepare(self, provider, task, stages, sets, nodes):
+    def prepare(self, provider, task, stages, sets, nodes, new=None):
         self.prepared.append(sorted(n["name"] for name in sets for n in nodes.members(name)))
+        self.new.append(sorted(new or ()))
         return []
 
     def deploy(self, task, sets, nodes, remembered=None, remember=None):
@@ -153,6 +154,7 @@ def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, fil
     assert "has 4 nodes at Fake Cloud; it is degraded." in result["summary"]
     assert vms.prepared == [["shop-test-db-1", "shop-test-db-2"]] and vms.deployed == [["main"]], \
         "the install step runs on the database nodes before the engine"
+    assert len(vms.new[0]) == 4, "the nodes the deploy made are waited for"
     record = the_record(files)
     assert record["ssh_keys"] == [ssh_key()] and record["jump_host"] is None, \
         "the record tells how to log in to the nodes without the file"
@@ -166,6 +168,8 @@ def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, fil
     assert files.get_lock(record["deployment_id"]) is None, "the lock goes with the task"
     [history] = files.list_history(record["deployment_id"])
     assert (history["action"], history["status"]) == ("deploy", "succeeded") and history["summary"]
+    deploy(project, files)
+    assert vms.new[-1] == [], "a later deploy made none: a node that does not answer is passed over"
 
     assert deployments.get_topology(project, store=files)["targets"]["test"]["in_sync"] is True
     plan = deployments.get_deployment(project, "test", detail="plan", store=files)

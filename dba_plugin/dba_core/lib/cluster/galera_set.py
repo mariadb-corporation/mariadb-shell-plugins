@@ -86,6 +86,8 @@ GRASTATE_VERSION = "2.1"
 # How long a member may take to be synced after its start (a full state
 # transfer included), and its position's recovery.
 SYNC_SECONDS = 900
+# evs.inactive_timeout's default (PT15S) and a margin: how long a running member may still count a killed one
+STALE_VIEW_SECONDS = 30
 RECOVER_SECONDS = 600
 # The gcache of a member on a container: the containers share the user's machine.
 CONTAINER_GCACHE = "32M"
@@ -188,15 +190,24 @@ class Member:
         return self.wsrep is not None and self.wsrep.synced
 
 
-def _survey(nodes, members: list) -> list:
-    """Each member's :class:`Member`, side by side.
+UNREACHABLE = "unreachable"
+
+
+def _survey(nodes, members: list, *, unreachable: bool = False) -> list:
+    """Each member's :class:`Member`, side by side; with ``unreachable``,
+    one whose node does not answer is in the state :data:`UNREACHABLE`.
 
     Raises:
-        NodeUnreachable: A node does not answer.
+        NodeUnreachable: A node does not answer, without ``unreachable``.
     """
     def one(node):
         access = nodes.access(node)
-        state = access.service(cat.MARIADB, "status")
+        try:
+            state = access.service(cat.MARIADB, "status")
+        except (NodeUnreachable, NodeTimeout):
+            if not unreachable:
+                raise
+            return Member(node, access, UNREACHABLE)
         wsrep = None
         if state == "running":
             try:
@@ -209,8 +220,71 @@ def _survey(nodes, members: list) -> list:
     return vendor_lib.parallel(*[lambda node=node: one(node) for node in members])
 
 
+def _check_left_out(set_name: str, nodes, members: list, survey: list, gone: list) -> None:
+    """Whether a repair may go on without the members ``gone`` (user
+    decision 2026-12-26): where a member that answers is in a primary
+    component, which is the set's history; or where those that answer hold
+    a majority of the set's votes and none of them left the primary
+    component cleanly, so no member left out formed or kept a primary
+    component of its own after them.
+
+    Raises:
+        DbaError: Neither holds.
+    """
+    if not gone or any(m.primary for m in survey):
+        return
+    # a running arbitrator is no vote for those that answer: it may be in a primary component with one left out
+    total = len(members) + len(nodes.members(set_name, cat.GARBD))
+    if 2 * len(survey) <= total:
+        raise DbaError(f"{_not_answering(gone)}, and no member of `{set_name}` that answers is in a primary "
+                       f"component: the {len(survey)} that answer hold no majority of the set's {total} votes, so "
+                       "one left out could be further on. Bring it back, or remove it from the set, and run again.")
+    # a clean stop shrinks the primary component: those left - one alone, even - go on committing without it
+    stopped = [m for m in survey if not m.running]
+    states = vendor_lib.parallel(*[lambda m=m: _grastate(m.access) for m in stopped])
+    clean = [m.name for m, state in zip(stopped, states)
+             if state is not None and state.seqno >= 0 and not state.safe_to_bootstrap]
+    if clean:
+        raise DbaError(f"{_not_answering(gone)}, and {', '.join(f'`{n}`' for n in clean)} of `{set_name}` left the "
+                       "primary component cleanly: the members that went on after it could be further on, one left "
+                       "out too. Bring it back, or remove it from the set, and run again.")
+
+
+def _answering(stages, set_name: str, nodes, members: list, among: Optional[list] = None) -> tuple:
+    """The members that answer, surveyed (those of ``among``, else of
+    ``members``) and their view settled (:func:`_await_view`), and the
+    nodes of those that do not, where a repair may go on without them
+    (:func:`_check_left_out`)."""
+    found = _survey(nodes, members if among is None else among, unreachable=True)
+    survey = [m for m in found if m.state != UNREACHABLE]
+    answering = {m.name for m in survey}
+    gone = [n for n in members if n["name"] not in answering]
+    _check_left_out(set_name, nodes, members, survey, gone)
+    _await_view(stages, set_name, nodes, survey)
+    return survey, gone
+
+
+def _not_answering(gone: list) -> str:
+    """``gone`` named, and that they do not answer."""
+    names = ", ".join(f"`{n['name']}`" for n in gone)
+    return f"{names} {'does' if len(gone) == 1 else 'do'} not answer"
+
+
+def _left_out(set_name: str, gone: list) -> list:
+    """The ``not_applied`` entries of the members a repair went on without."""
+    return [{"what": "component", "name": f"{n['name']}/{cat.MARIADB}", "message": (
+        f"{_not_answering([n])}: `{set_name}` was set up without it. A later deploy brings it in once it "
+        "answers.")} for n in gone]
+
+
 def _wsrep(access) -> node_sql.WsrepStatus:
     return node_sql.wsrep_status(access, info=False, timeout=30)
+
+
+def _reread(members: list) -> None:
+    """Reads the Galera state of running ``members`` again, side by side."""
+    for member, wsrep in zip(members, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in members])):
+        member.wsrep = wsrep
 
 
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.ensurePodSynced
@@ -295,6 +369,21 @@ def _last_position(access, state: Optional[galera_state.GaleraState]) -> Optiona
     return None if should_skip(found) else found
 
 
+def _position(member: Member) -> Optional[galera_state.Bootstrap]:
+    """A member's last position: a running one's as its server tells (None
+    where it does not), a stopped one's as :func:`_last_position` finds it
+    - kept in its state file where it was recovered, so that its join does
+    not recover it again; None for a member without history."""
+    if member.running:
+        position = member.wsrep is not None and member.wsrep.position
+        return galera_state.Bootstrap(member.wsrep.cluster_state_uuid, member.wsrep.last_committed) if position else None
+    state = _grastate(member.access)
+    found = _last_position(member.access, state)
+    if state is not None:
+        _keep_position(member.access, state, found)
+    return found
+
+
 def _prepare_join(access) -> None:
     """What a stopped member needs before it joins: the leftovers of a
     broken state transfer gone and, after a crash (a state file with no
@@ -306,8 +395,13 @@ def _prepare_join(access) -> None:
     state = _grastate(access)
     if state is None or should_skip(state) or state.seqno >= 0:
         return
-    found = _last_position(access, state)
-    if found is not None and found.uuid == state.uuid and found.seqno >= 0:
+    _keep_position(access, state, _last_position(access, state))
+
+
+def _keep_position(access, state: galera_state.GaleraState, found: Optional[galera_state.Bootstrap]) -> None:
+    """Writes the position ``--wsrep-recover`` found into a crashed member's
+    state file (``state``, with none), so that it is not recovered again."""
+    if state.seqno < 0 and found is not None and found.uuid == state.uuid and found.seqno >= 0:
         _write_grastate(access, galera_state.GaleraState(state.version, state.uuid, found.seqno,
                                                          state.safe_to_bootstrap))
 
@@ -503,8 +597,7 @@ def _reform(stages, nodes, set_name: str, survivors: list, survey: list, best: M
     _recheck(nodes, set_name, survey)
     stages.run(f"Re-form the quorum of `{set_name}` on {best.name}", lambda: reform_quorum(best.access, stages.task))
     # those of its component are in the primary one now; restarting the others is left to _complete
-    for member, wsrep in zip(survivors, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in survivors])):
-        member.wsrep = wsrep
+    _reread(survivors)
     return f"The quorum of `{set_name}` was re-formed on {best.name}."
 
 
@@ -514,7 +607,7 @@ def _reform(stages, nodes, set_name: str, survivors: list, survey: list, best: M
 # operator: pkg/controller/galera/recovery.go GaleraReconciler.recoverGaleraState
 # operator: cmd/init/galera.go configureGaleraBootstrap
 def _recover(stages, nodes, set_name: str, members: list, configs: dict, fresh: set,
-             forced: Optional[Member] = None) -> Member:
+             forced: Optional[Member] = None, at: Optional[galera_state.Bootstrap] = None) -> Member:
     """Bootstraps a set none of whose members runs: from its first member
     where none has a Galera history, else from the most advanced one -
     from ``forced``, a member a person chose, at its own last position
@@ -526,17 +619,18 @@ def _recover(stages, nodes, set_name: str, members: list, configs: dict, fresh: 
             file or cache is asked ``--wsrep-recover`` before the set counts
             as new, so that data the files do not tell of is never
             overwritten by a new cluster.
+        at (Bootstrap): ``forced``'s last position, as :func:`_position`
+            read it; None where it has no history.
 
     Raises:
         DbaError: The members are of different cluster states, or one
             changed meanwhile: a person decides, or deploy again.
     """
     if forced is not None:
-        position = _last_position(forced.access, _grastate(forced.access))
         _recheck(nodes, set_name, members)
         stages.run(f"Bootstrap `{set_name}` from {forced.name}, as chosen"
-                   + (f", at {position.uuid}:{position.seqno}" if position else ", which has no history"),
-                   lambda: bootstrap(forced.access, stages.task, configs[forced.name], position))
+                   + (f", at {at.uuid}:{at.seqno}" if at else ", which has no history"),
+                   lambda: bootstrap(forced.access, stages.task, configs[forced.name], at))
         return forced
     names = [m.name for m in members]
     status = RecoveryStatus()
@@ -643,12 +737,12 @@ def _form_primary(stages, nodes, set_name: str, survey: list, configs: dict, fre
 
 
 def _bootstrap(stages, nodes, set_name: str, survey: list, survivors: list, configs: dict, fresh: set, why: str,
-               forced: Optional[Member] = None) -> str:
+               forced: Optional[Member] = None, at: Optional[galera_state.Bootstrap] = None) -> str:
     """The survivors stopped (``why``), the set bootstrapped by
     :func:`_recover`; answers how."""
     for member in survivors:
         _stop(stages, member, why)
-    source = _recover(stages, nodes, set_name, survey, configs, fresh, forced)
+    source = _recover(stages, nodes, set_name, survey, configs, fresh, forced, at)
     source.refresh()
     return f"`{set_name}` was bootstrapped from {source.name}."
 
@@ -675,6 +769,44 @@ def _complete(stages, set_name: str, survey: list) -> None:
         member.state = "running"
 
 
+def _await_view(stages, set_name: str, nodes, survey: list) -> None:
+    """Where members are stopped while a running member's primary
+    component still counts more votes than run, waits until it drops them
+    (or loses its primary component), up to :data:`STALE_VIEW_SECONDS`,
+    and reads the running members' Galera state again: right after a kill,
+    a survivor stays primary until ``evs.inactive_timeout`` passes, and
+    joins started then fail when it leaves its primary component under
+    them. Goes on as it is after that time: what the view still counts
+    then is in it (a member only the engine cannot reach)."""
+    running = [m for m in survey if m.running]
+    over = [m for m in running if m.primary and (m.wsrep.cluster_size or 0) > len(running)]
+    if len(running) == len(survey) or not over:   # no member to start, or no view that counts more than run
+        return
+    # here a running arbitrator counts, unlike for _check_left_out: waiting for one that is in the view costs no safety
+    up = len(running) + sum(vendor_lib.parallel(*[
+        lambda n=n: engine_lib.component_state(nodes.access(n), cat.GARBD) == "running"
+        for n in nodes.members(set_name, cat.GARBD)]))
+    stale = next((m for m in over if m.wsrep.cluster_size > up), None)
+    if stale is None:
+        return
+
+    def dropped(access) -> bool:
+        wsrep = _wsrep(access)
+        return wsrep.view != "primary" or (wsrep.cluster_size or 0) <= up
+
+    def wait():
+        try:
+            server.wait_ready(stale.access, stages.task, STALE_VIEW_SECONDS, until=dropped,
+                              what="drop the stopped members from its primary component")
+        except DbaError:
+            pass   # past evs.inactive_timeout, those it counts are in it: members the engine cannot reach, say
+        _reread(running)
+        return True
+
+    stages.run(f"Wait until {stale.name} drops the stopped members of `{set_name}` from its primary component",
+               wait)
+
+
 def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> list:
     """Sets up the set's members and brings them into one primary
     component; answers its ``not_applied`` entries.
@@ -699,9 +831,19 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
         tls_lib.ensure(stages, nodes, members + arbiters,
                        lambda access: (galera_arbiter.reload if engine_lib.member_component(access.node) == cat.GARBD
                                        else _reload)(access))
+    unreachable = []
+
+    def define(node):
+        try:
+            return server.define(nodes.access(node))
+        except (NodeUnreachable, NodeTimeout):
+            unreachable.append(node["name"])
+            return False
+
     for node in members:
-        stages.run(f"Define the server of {node['name']}", lambda node=node: server.define(nodes.access(node)))
-    survey = _survey(nodes, members)
+        stages.run(f"Define the server of {node['name']}", lambda node=node: define(node))
+    survey, gone = _answering(stages, set_name, nodes, members,
+                              [n for n in members if n["name"] not in unreachable])
     configs, fresh = {}, set()
     for member in survey:
         access, name = member.access, member.name
@@ -738,7 +880,7 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                                         lambda node: _arbiter_rejoined(set_name, nodes, stages.task,
                                                                        before.get(node["name"], 0)))
     _rolling_restart(stages, set_name, nodes, survey)
-    return not_applied
+    return _left_out(set_name, gone) + not_applied
 
 
 def _online_options(access, content: str) -> Optional[dict]:
@@ -1100,11 +1242,11 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     members = nodes.members(set_name)
     if not members:
         return None
-    survey = _survey(nodes, members)
+    survey, gone = _answering(stages, set_name, nodes, members)
     configs = _configs(survey)
     _form_primary(stages, nodes, set_name, survey, configs, set())
     _bring_in(stages, set_name, nodes, survey, "started")
-    return None
+    return f"`{set_name}` was started while {_not_answering(gone)}." if gone else None
 
 
 def _configs(survey: list) -> dict:
@@ -1176,15 +1318,19 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
     source = options.get("from")
     if engine_lib.member(set_name, names, source, "from") is not None and confirm != source:
         raise DbaError(f"A recovery from `{source}` that you choose does not compare it with the other members: what "
-                       "they committed after it is lost, as they take its data by a full state transfer. To do it, "
+                       "they committed after it is lost, as those further on take its data by a full state transfer. To do it, "
                        f"pass `confirm`: \"{source}\".")
-    survey = _survey(nodes, members)
+    survey, gone = _answering(stages, set_name, nodes, members)
     primary = [m.name for m in survey if m.primary]
     if primary:
         raise DbaError(f"`{set_name}` has a primary component ({', '.join(primary)}): there is nothing to recover. "
                        "Start the set, or deploy, to bring the other members in.")
+    if source is not None and any(n["name"] == source for n in gone):
+        raise DbaError(f"`{source}`, the member chosen to recover `{set_name}` from, does not answer: nothing was "
+                       "recovered. Bring it back, or choose another member, and run again.")
     forced = next((m for m in survey if m.name == source), None)
     configs = _configs(survey)   # before any member is stopped: one without an option file is refused first
+    at = _position(forced) if forced is not None else None   # before it changes: the others are measured by it
     if method == "auto" and forced is None:
         summary = _form_primary(stages, nodes, set_name, survey, configs, set())
     else:
@@ -1194,23 +1340,31 @@ def recover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=N
         else:
             summary = _bootstrap(stages, nodes, set_name, survey, survivors, configs, set(),
                                  "so that the set is bootstrapped from "
-                                 + (forced.name if forced else "its most advanced member"), forced)
+                                 + (forced.name if forced else "its most advanced member"), forced, at)
         if forced is not None:
-            _overwrite(stages, survey, forced)
+            _overwrite(stages, survey, forced, at)
     _bring_in(stages, set_name, nodes, survey, "recovered", forced)
+    if gone:
+        summary += f" {_not_answering(gone)}: a later deploy brings {'it' if len(gone) == 1 else 'them'} in."
     return summary
 
 
-def _overwrite(stages, survey: list, source: Member) -> None:
-    """After a recovery from a member a person chose: every other member
-    outside the primary component is made to take its data by a full state
-    transfer - stopped, its state file removed - since one that is further
-    on (a later write, or only a later view change: Galera 4 numbers those
-    too) would be refused as diverged, and one of another cluster state
-    has nothing to join with. :func:`_complete` then starts them."""
+def _overwrite(stages, survey: list, source: Member, at: Optional[galera_state.Bootstrap]) -> None:
+    """After a recovery from a member a person chose, at its position
+    ``at``: every other member outside the primary component that is
+    further on (a later write, or only a later view change: Galera 4
+    numbers those too), of another cluster state or of no known position
+    is made to take its data by a full state transfer - stopped, its state
+    file removed - since Galera would refuse the first as diverged, and the
+    others have nothing to join with. A member at or behind ``at`` keeps
+    its state, for an incremental transfer where the donor's cache still
+    holds what it lacks. :func:`_complete` then starts them."""
+    others = [m for m in survey if m is not source and not m.primary]
+    # a member whose server is not there has no position to recover: it takes a full state transfer
+    positions = vendor_lib.parallel(*[lambda m=m: None if m.state == "missing" else _position(m) for m in others])
     why = f"so that it takes the data of {source.name} by a full state transfer"
-    for member in survey:
-        if member is source or member.primary:
+    for member, position in zip(others, positions):
+        if at is not None and position is not None and position.uuid == at.uuid and position.seqno <= at.seqno:
             continue
         if member.running:
             _stop(stages, member, why)
@@ -1263,6 +1417,7 @@ def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
             did not come back; run again, it restarts every member again.
     """
     survey = _survey(nodes, nodes.members(set_name))
+    _await_view(stages, set_name, nodes, survey)
     _complete(stages, set_name, survey)
     return _roll(stages, set_name, nodes, survey, [m for m in survey if not m.started],
                  "and wait until it is synced")

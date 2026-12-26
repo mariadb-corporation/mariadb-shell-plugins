@@ -296,7 +296,12 @@ to `dba_core/` unless they say otherwise.
     again, anything else refused - also a table in mysql/ or sys/ kept in
     `ibdata1` (a bare `.frm` that is no view, `grep -L ^TYPE=VIEW`;
     install-db's own InnoDB tables count as leftovers; checked against a
-    real 13.1 data directory: its bare `.frm` are all views).
+    real 13.1 data directory: its bare `.frm` are all views). Every read
+    inside the data directory runs as root: it is `mysql`'s, mode 0700,
+    and a VM's login user is not `mysql` (containers run as root, so only
+    the Proxmox live test caught a marker check without it: every deploy
+    re-marked running members, and a stopped one was refused for the
+    `mariabackup.backup.log` its state transfer as donor left).
   - Restart marks (`server.RESTART_MARKS`, user decision 2026-12-26: a
     persistent mark for every kind): `/etc/my.cnf.restart` for the server,
     `/etc/mariadb-dba/garbd.restart` (node container, TLS volume) for
