@@ -676,6 +676,16 @@ def test_destroy_keeps_the_data_volumes_and_a_later_deploy_takes_them_again():
     assert provider.resources() == {}
 
 
+def test_destroy_deletes_the_vm_holding_the_lock_after_the_other_vms():
+    vendor = fake_vendor()
+    provider = deployed(vendor)
+    holder = provider.nodes()[0]["name"]
+    provider.destroy(FakeTask(), last=holder)
+    vms = [name for t, name in vendor.deleted if t == "vms"]
+    assert len(vms) == 4 and vms[-1] == holder, "the lock outlasts the deletion of the other VMs"
+    assert [t for t, _ in vendor.deleted][:4] == ["vms"] * 4
+
+
 def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the_node():
     made = []
     login = provider_lib.Login(public_keys=(ssh_key(),), host_keys={"shop-test-db-1": "SHA256:made"},

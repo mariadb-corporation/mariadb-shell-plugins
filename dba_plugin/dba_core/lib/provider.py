@@ -1188,12 +1188,14 @@ class NodeProvider:
 
     # --- Deleting a deployment -----------------------------------------------------------
 
-    def destroy(self, task, *, keep_volumes: bool = True) -> list:
+    def destroy(self, task, *, keep_volumes: bool = True, last: Optional[str] = None) -> list:
         """Deletes every object carrying the deployment's label: the VMs
-        first, the network last, the objects of one type side by side. Kept
-        volumes keep their labels, so that a later deploy of the target
-        takes them again and a later destroy without ``keep_volumes``
-        deletes them.
+        first, the network last, the objects of one type side by side - but
+        the VM of the node ``last``, the one holding the deployment's lock,
+        after the other VMs, so that the lock outlasts their deletion and
+        no one else starts on the deployment meanwhile. Kept volumes keep
+        their labels, so that a later deploy of the target takes them again
+        and a later destroy without ``keep_volumes`` deletes them.
 
         Returns:
             list: The names of the volumes kept.
@@ -1206,9 +1208,11 @@ class NodeProvider:
             if object_type == types.VOLUMES and keep_volumes:
                 continue
             objects = existing.get(object_type, [])
-            for obj in objects:
-                task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
-            vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in objects])
+            holder = [obj for obj in objects if object_type == types.VMS and last and obj.get("node") == last]
+            for batch in ([obj for obj in objects if obj not in holder], holder):
+                for obj in batch:
+                    task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
+                vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in batch])
         return [obj["name"] for obj in existing.get(types.VOLUMES, [])] if keep_volumes else []
 
     def _delete(self, object_type: str, obj: dict) -> None:

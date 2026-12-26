@@ -661,3 +661,5 @@ def test_a_lock_on_a_node_the_delete_deletes_goes_with_it(cloud, project, files,
     snapshot = ended(answer)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert not [m for m in snapshot["messages"] if m["level"] == "warning"] and lock.closed
+    vms = [m["text"] for m in snapshot["messages"] if m["text"].startswith("Deleting the vm ")]
+    assert vms[-1] == "Deleting the vm shop-test-db-1.", "the node holding the lock is deleted after the other VMs"

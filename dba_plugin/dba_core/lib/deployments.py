@@ -1641,7 +1641,8 @@ def delete_deployment(topology_path=None, target=None, deployment_id=None, *, co
         raise
 
     def work(task):
-        kept = provider.destroy(task, keep_volumes=not delete_data)
+        kept = provider.destroy(task, keep_volumes=not delete_data,
+                                last=None if locks is store else locks.node_name)
         summary = (f"`{deployment.name}` is deleted at {vendor.display_name}"
                    + (f"; its data volumes {quoted(kept)} are kept, and the next deploy of the target takes them "
                       "again." if kept else "."))
