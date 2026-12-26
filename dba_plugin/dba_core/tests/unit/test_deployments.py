@@ -549,6 +549,22 @@ def test_the_policy_is_asked_about_a_deploy_by_name_with_the_host_keys_it_forget
     assert set(seen) == {"`deploy` of `shop/test`"}
 
 
+def test_a_policy_asking_on_change_is_asked_once_per_deploy_and_again_for_another_class(cloud, project, files):
+    classes = []
+
+    class Asking(policy_lib.Policy):
+        def check(self, request):
+            classes.append(request.action_class)
+            return policy_lib.Decision(policy_lib.ASK, "Allow it?")
+
+    asked = []
+    deploy(project, files, policy=Asking(), ask=lambda message: asked.append(message) or True)
+    assert classes == ["change", "provision"] and asked == ["Allow it?", "Allow it?"], "another class is asked"
+    classes.clear(), asked.clear()
+    deploy(project, files, policy=Asking(), ask=lambda message: asked.append(message) or True)
+    assert classes == ["change", "change"] and asked == ["Allow it?"], "the same question is put once"
+
+
 def _private_keys(settings) -> list:
     """The host keys a VM's cloud-init user data hands it."""
     user_data = settings.get("user_data") or ""

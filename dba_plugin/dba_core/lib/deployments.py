@@ -1531,6 +1531,7 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
         raise DbaError(f"`{deployment.name}` is not deployed. Deploy it first with the deploy action.")
     _refuse(deployment, action, kind=scope.kind, scope=scope.scope)
     if action == "deploy":
+        ask = policy_lib.AskOnce(ask) if ask is not None else None   # checked again with the plan's class
         policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
                               labels=deployment.labels(dba_set=scope.set_name), ask=ask,
                               subject=_deploy_subject(deployment, options))

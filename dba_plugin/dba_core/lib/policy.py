@@ -159,6 +159,22 @@ class DefaultPolicy(Policy):
         return Decision(ALLOW)
 
 
+class AskOnce:
+    """``ask`` for the checks of one call that checks more than once (a
+    deploy: before its plan, and with the plan's class): a question the user
+    confirmed for an action class is not put again for that class.
+
+    Args:
+        ask: ``ask(message) -> bool``, which puts a question to the user.
+    """
+
+    def __init__(self, ask):
+        self.ask, self.confirmed = ask, set()
+
+    def __call__(self, message: str) -> bool:
+        return self.ask(message)
+
+
 def check_call(policy, caller, tool: str, action_class: str, action=None, *, labels=None, billed=False,
                subject=None, ask=None) -> None:
     """Checks a tool's call: :func:`enforce` with a person as the caller
@@ -189,12 +205,17 @@ def enforce(policy: Policy, request: PolicyRequest, ask=None) -> None:
     if decision.outcome == ALLOW:
         return
     if decision.outcome == ASK:
+        asked = (request.action_class, decision.message)
+        if isinstance(ask, AskOnce) and asked in ask.confirmed:
+            return
         if ask is None:
             raise PolicyRefusal(f"{decision.message} This needs the user's confirmation, which cannot be "
                                 "asked here. Nothing was done.")
         if not ask(decision.message):
             raise PolicyRefusal(f"{decision.message} The user did not confirm it, or the client cannot ask. "
                                 "Nothing was done.")
+        if isinstance(ask, AskOnce):
+            ask.confirmed.add(asked)
         return
     message = decision.message or "The policy refused this call."
     raise BilledRefusal(message) if decision.billed else PolicyRefusal(message)
