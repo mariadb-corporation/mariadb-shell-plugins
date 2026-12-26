@@ -498,7 +498,7 @@ def test_a_machine_without_the_record_keeps_the_host_keys_it_meets_outside_the_r
     deployments._forget_host_keys(other, deployment_id, ["shop-test-db-1"])
     assert deployments._login(deployment, deployment_id, other).host_keys == {}
     other.delete_record(deployment_id)
-    assert other.get_host_keys(deployment_id) == {}
+    assert other.get_host_keys(deployment_id, deployment.file_revision) == {}
 
 
 def test_the_record_a_machine_makes_takes_over_the_host_keys_it_met_without_one(cloud, project, files, tmp_path):
@@ -510,11 +510,27 @@ def test_the_record_a_machine_makes_takes_over_the_host_keys_it_met_without_one(
     deployments._login(deployment, deployment_id, other).keep("shop-test-db-1", None, "SHA256:one")
     deployments._remember(other, deployment, deployment_id)
     assert other.get_record(deployment_id)["host_keys"] == {"shop-test-db-1": "SHA256:one"}
-    assert other.get_host_keys(deployment_id) == {}, "kept in one place only"
+    assert other.get_host_keys(deployment_id, deployment.file_revision) == {}, "kept in one place only"
     later = deployments._login(deployment, deployment_id, other)
     assert later.host_keys == {"shop-test-db-1": "SHA256:one"}, "the record's first call still requires it"
     with pytest.raises(HostKeyChanged):
         later.keep("shop-test-db-1", None, "SHA256:other")
+
+
+def test_the_host_keys_met_without_a_record_go_once_the_file_names_another_deploy(cloud, project, files, tmp_path):
+    deploy(project, files)
+    _as_if_not_made(project, files)
+    other = store_lib.FileStore(str(tmp_path / "other" / "deployments.json"))
+    deployment = deployments._find(other, project, "test")
+    deployment_id = deployment.deployment_id
+    deployments._login(deployment, deployment_id, other).keep("shop-test-db-1", None, "SHA256:one")
+    # deleted and deployed again from the other machine: the same id, another revision
+    deployments._edit_file_entry(project, "test", lambda entry: {**entry, "design_revision": "another"})
+    again = deployments._find(other, project, "test")
+    login = deployments._login(again, deployment_id, other)
+    assert login.host_keys == {}, "a key met before that deploy does not count"
+    login.keep("shop-test-db-1", None, "SHA256:new")
+    assert deployments._login(again, deployment_id, other).host_keys == {"shop-test-db-1": "SHA256:new"}
 
 
 def test_the_policy_is_asked_about_a_deploy_by_name_with_the_host_keys_it_forgets(cloud, project, files):

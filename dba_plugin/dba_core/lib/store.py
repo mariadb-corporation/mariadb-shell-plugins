@@ -135,18 +135,21 @@ class Store:
         answers its path, None where the store keeps no files."""
         return None
 
-    def get_host_keys(self, deployment_id: str) -> dict:
+    def get_host_keys(self, deployment_id: str, revision) -> dict:
         """The host keys this machine met for a deployment it has no record
         of (one deployed from another machine, reached through its project
-        file): ``host_keys`` by node, ``jump_host_keys`` by ``host:port``.
-        A record keeps its own; empty where the store keeps none."""
+        file) while the file's entry held the design revision ``revision``:
+        ``host_keys`` by node, ``jump_host_keys`` by ``host:port``. Those
+        met under another revision do not count: a deploy elsewhere may have
+        made the nodes again. A record keeps its own; empty where the store
+        keeps none."""
         return {}
 
-    def keep_host_key(self, deployment_id: str, field: str, name: str, key: str) -> None:
-        """Keeps a host key met for a deployment without a record: ``field``
-        ``host_keys`` or ``jump_host_keys``; one kept already stays. The
-        deployment's record, once :meth:`put_record` makes it, takes them
-        over."""
+    def keep_host_key(self, deployment_id: str, revision, field: str, name: str, key: str) -> None:
+        """Keeps a host key met for a deployment without a record, under the
+        design revision of the file's entry: ``field`` ``host_keys`` or
+        ``jump_host_keys``; one kept already stays, those kept under another
+        revision go. A record, once :meth:`put_record` makes it, ends them."""
 
     def forget_host_keys(self, deployment_id: str, names: dict) -> None:
         """Drops host keys kept by :meth:`keep_host_key`: ``names`` holds
@@ -243,13 +246,11 @@ class FileStore(Store):
     def put_record(self, deployment_id: str, record: dict) -> None:
         records = self._records()
         kept = self._host_keys() if deployment_id not in records else {}
-        met = as_dict(kept.pop(deployment_id, None))   # a new record takes over the keys met without one
-        record = {**record, "deployment_id": deployment_id,
-                  **{field: {**as_dict(keys), **as_dict(record.get(field))} for field, keys in met.items()}}
+        record = {**record, "deployment_id": deployment_id}
         if records.get(deployment_id) != record:
             records[deployment_id] = record
             _write_json(self.records_path, "records", records)
-        if met:
+        if kept.pop(deployment_id, None) is not None:   # the record keeps them from now on
             _write_json(self._host_keys_path, "deployments", kept)
 
     @_guarded
@@ -272,13 +273,16 @@ class FileStore(Store):
     def _host_keys(self) -> dict:
         return _read_json(self._host_keys_path, "deployments")
 
-    def get_host_keys(self, deployment_id: str) -> dict:
-        return as_dict(self._host_keys().get(deployment_id))
+    def get_host_keys(self, deployment_id: str, revision) -> dict:
+        mine = as_dict(self._host_keys().get(deployment_id))
+        return mine if mine.get("design_revision") == revision else {}
 
     @_guarded
-    def keep_host_key(self, deployment_id: str, field: str, name: str, key: str) -> None:
+    def keep_host_key(self, deployment_id: str, revision, field: str, name: str, key: str) -> None:
         kept = self._host_keys()
         mine = as_dict(kept.get(deployment_id))
+        if mine.get("design_revision") != revision:
+            mine = {"design_revision": revision}
         if as_dict(mine.get(field)).get(name) is None:
             kept[deployment_id] = {**mine, field: {**as_dict(mine.get(field)), name: key}}
             _write_json(self._host_keys_path, "deployments", kept)
@@ -287,8 +291,8 @@ class FileStore(Store):
     def forget_host_keys(self, deployment_id: str, names: dict) -> None:
         kept = self._host_keys()
         mine = as_dict(kept.get(deployment_id))
-        left = {field: {name: key for name, key in as_dict(keys).items() if name not in names.get(field, ())}
-                for field, keys in mine.items()}
+        left = {**mine, **{field: {name: key for name, key in as_dict(mine.get(field)).items() if name not in forgotten}
+                           for field, forgotten in names.items() if field in mine}}
         if left != mine:
             kept[deployment_id] = left
             _write_json(self._host_keys_path, "deployments", kept)

@@ -388,6 +388,12 @@ class _Deployment:
         None for a target on a local vendor, and in a file from before the ids."""
         return _entry(self.document, self.target).get("deployment_id") if self.document is not None else None
 
+    @property
+    def file_revision(self):
+        """The design revision the file's entry says the target was last
+        deployed at; None where it says none."""
+        return _entry(self.document, self.target).get("design_revision") if self.document is not None else None
+
     def labels(self, **more) -> dict:
         """The labels the policy is asked with: those the vendor objects carry."""
         labels = {"dba_topology": self.topology, "dba_target": self.target}
@@ -473,7 +479,9 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     A host key met for the first time is kept in the record at once, so
     that every later session requires it; where this machine has no record
     of the deployment (one deployed from another machine), in the store's
-    host keys of deployments without a record (``Store.keep_host_key``).
+    host keys of deployments without a record (``Store.keep_host_key``),
+    for as long as the file's entry names the design revision they were met
+    under: a deploy elsewhere may make the nodes again.
     A key met for a host that has another one kept meanwhile - by another
     session of this call, or another process - is refused, never kept.
     No host key is made with it: :func:`_making_host_keys` says to.
@@ -483,7 +491,7 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
         record, else those kept without one."""
         if current is not None or not deployment_id:
             return as_dict(current)
-        return store.get_host_keys(deployment_id)
+        return store.get_host_keys(deployment_id, deployment.file_revision)
 
     current = store.get_record(deployment_id) if deployment_id else None
     record, keys = current or {}, held(current)
@@ -507,7 +515,7 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
             if current is not None and first is None:
                 store.put_record(deployment_id, {**current, field: {**as_dict(current.get(field)), name: key}})
             elif first is None and deployment_id:
-                store.keep_host_key(deployment_id, field, name, key)
+                store.keep_host_key(deployment_id, deployment.file_revision, field, name, key)
 
     return dataclasses.replace(login, keep=keep)
 
@@ -1139,14 +1147,17 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
 def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
     """Puts the deployment's record in this machine's store - from the file
     where a colleague made it, or new at its first deploy - so that its
-    history has a place."""
+    history has a place. It takes over the host keys this machine met
+    without it, at the file's design revision."""
     if store.get_record(deployment_id) is None:
         endpoint = deployment.vendor_endpoint
+        met = store.get_host_keys(deployment_id, deployment.file_revision)   # the record keeps them from now on
         store.put_record(deployment_id, {
             "topology": deployment.topology, "target": deployment.target, "vendor": deployment.vendor,
             "project": deployment.project, "topology_path": deployment.topology_path,
             "design_revision": (deployment.record or {}).get("design_revision"),
             "created": store_lib.timestamp(), **({"endpoint": endpoint} if endpoint else {}),
+            **{field: met[field] for field in ("host_keys", "jump_host_keys") if met.get(field)},
             **_access_settings(deployment)})
 
 
