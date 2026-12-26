@@ -12,26 +12,80 @@ on:
         type: boolean
         required: false
         default: false
+      # A fork's pull request, tested once a maintainer has read it up to sha:
+      # tools/ci-pr.sh. A fork's own PR run never starts the VM.
+      pr:
+        description: 'Pull request to test (number), with sha'
+        type: string
+        required: false
+        default: ''
+      sha:
+        description: "The pull request's head commit you have read (full sha)"
+        type: string
+        required: false
+        default: ''
+
+# main requires the commit status "Shell Plugins CI" that the result job posts,
+# not a job: a skipped job counts as passed, which let a fork PR - whose run
+# skips the tests - be merged untested.
+
+# The default token may write; every job gets read only unless it asks for
+# more, as the code a job runs can be a pull request's.
+#
+# A pull_request run is ours when its head repository is this one - the test
+# devtools-ci-start.yml makes, in ensure-runner, result and fork below, to be
+# changed together. Not the fork flag: it is null when the fork is gone.
+permissions:
+  contents: read
 
 jobs:
-  # Whether to bypass the run, as [bypass-ci] does in mariadb-shell: in a
-  # PR's title, or for a push, which has no PR title, in the pushed commit's
-  # message or the title of the branch's open PR - updating a PR's branch
-  # pushes commits that do not carry the tag, a merge of main among them.
-  # On a hosted runner, so deciding never starts the VM.
+  # What to run, on a hosted runner, so deciding never starts the VM.
+  # - [bypass-ci] skips the run: in a PR's title, or for a push, which has no
+  #   PR title, in the pushed commit's message or the title of the branch's
+  #   open PR - updating a PR's branch pushes commits that do not carry the
+  #   tag, a merge of main among them.
+  # - A maintainer's run of a PR (inputs pr and sha) is never bypassed - the
+  #   title is the contributor's. The PR must be open, target main and still
+  #   be at sha, or this job fails and nothing else runs; sha is marked
+  #   pending, and every checkout below takes sha.
   bypass:
-    name: Check for [bypass-ci]
+    name: Check what to run
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
+      statuses: write
     outputs:
       bypass: ${{ steps.check.outputs.bypass }}
+      base: ${{ steps.check.outputs.base }}
     steps:
-      - name: Look for the tag
+      - name: Look for the tag, or check the pull request
         id: check
         run: |
+          set -uo pipefail
           bypass=false
-          if [[ "$PR_TITLE" == *"[bypass-ci]"* || "$COMMIT_MESSAGE" == *"[bypass-ci]"* ]]; then
+          if [ -n "$PR$SHA" ]; then
+            if ! [[ "$PR" =~ ^[0-9]+$ ]] || ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Give pr, the pull request's number, and sha, the full head commit you have read: tools/ci-pr.sh does."
+              exit 1
+            fi
+            read -r state base_ref base head < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+              --jq '"\(.state) \(.base.ref) \(.base.sha) \(.head.sha)"')
+            if [ "$state" != "open" ] || [ "$base_ref" != "main" ]; then
+              echo "::error::Pull request #$PR is ${state:-not found}, with base ${base_ref:-none}: only an open one into main is tested."
+              exit 1
+            fi
+            if [ "$head" != "$SHA" ]; then
+              echo "::error::Pull request #$PR is at $head now, not at $SHA: read the new commits and start the run again."
+              exit 1
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+              -f state=pending -f context="Shell Plugins CI" \
+              -f description="Started by $GITHUB_ACTOR" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null \
+              || exit 1
+            echo "Testing pull request #$PR at $SHA."
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+          elif [[ "$PR_TITLE" == *"[bypass-ci]"* || "$COMMIT_MESSAGE" == *"[bypass-ci]"* ]]; then
             bypass=true
           elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
             # A failed lookup runs the CI rather than skipping it.
@@ -47,6 +101,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
 
   # Static checks from ruff.toml at the repository root: for now that every
   # text file is opened with encoding="utf-8", since Windows would use its
@@ -60,6 +116,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # In a maintainer's run of a PR, the commit read; and, as in every
+          # checkout here, no token left in .git/config for the code to find.
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       # Pinned, so a new ruff release cannot fail a PR that changed nothing.
       - name: Run ruff
@@ -67,19 +128,27 @@ jobs:
 
   # Skipping this job skips the two that need it, so the VM is not started
   # and Shell-Plugins-CI-Verification reports as skipped, as it does when no
-  # plugin changed.
+  # plugin changed. Never for a fork's own PR run: fork code reaches the VM
+  # only through a maintainer's run of the PR.
   ensure-runner:
       needs: bypass
-      if: ${{ needs.bypass.outputs.bypass != 'true' }}
+      if: >-
+        needs.bypass.outputs.bypass != 'true'
+        && (github.event_name != 'pull_request'
+            || github.event.pull_request.head.repo.full_name == github.repository)
       uses: ./.github/workflows/devtools-ci-start.yml
       secrets: inherit
+      # What its job asks for: the VM is started through workload identity.
+      permissions:
+        contents: read
+        id-token: write
 
   # Which plugins were touched. It is its own job so that the verification job
   # can be skipped as a whole, server and shell setup included, when none was.
   changes:
     name: Determine what changed
-    needs: ensure-runner
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'self-hosted' }}
+    needs: [ bypass, ensure-runner ]
+    runs-on: self-hosted
     outputs:
       rest_plugin: ${{ steps.changes.outputs.rest_plugin }}
       msm_plugin: ${{ steps.changes.outputs.msm_plugin }}
@@ -93,6 +162,8 @@ jobs:
         with:
           # Need history so we can diff against the previous commit / PR base.
           fetch-depth: 0
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       - name: Determine which plugins changed
         id: changes
@@ -108,14 +179,20 @@ jobs:
           else
             if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
               base="$PR_BASE_SHA"
+            elif [ -n "$PR_RUN_BASE_SHA" ]; then
+              # A maintainer's run of a PR: what it changes against its base.
+              base="$PR_RUN_BASE_SHA"
             else
               base="$PUSH_BEFORE_SHA"
             fi
 
-            # New branch, force push, or manual run: fall back to the parent commit.
+            # New branch, force push, or manual run: fall back to the parent
+            # commit. Not in a maintainer's run of a PR, which runs every suite
+            # then: the parent alone would miss what its earlier commits change.
             if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
                || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-              base="$(git rev-parse --verify --quiet HEAD~1 || true)"
+              base=""
+              [ -n "$PR_RUN_BASE_SHA" ] || base="$(git rev-parse --verify --quiet HEAD~1 || true)"
             fi
 
             if [ -z "$base" ]; then
@@ -144,13 +221,14 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_RUN_BASE_SHA: ${{ needs.bypass.outputs.base }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           FORCE_ALL_TESTS: ${{ inputs.force_all_tests || 'false' }}
 
   build:
     name: Shell-Plugins-CI-Verification
     needs: [ ensure-runner, changes ]
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'self-hosted' }}
+    runs-on: self-hosted
     # Nothing to verify when no plugin was touched; the server and shell setup
     # below is pure cost then.
     if: >-
@@ -166,6 +244,9 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       - name: Add MariaDB Server to PATH
         run: |
@@ -207,3 +288,74 @@ jobs:
         run: |
           cd dba_plugin/dba_core && msh --py -f run_tests.py
         shell: bash
+
+  # The merge check: the status "Shell Plugins CI" on the commit tested.
+  # Success when every job that ran passed - the tests included, or rightly
+  # skipped (no plugin changed, [bypass-ci]). Not in a fork's own PR run,
+  # whose token cannot post it: its PR waits for a maintainer's run.
+  result:
+    name: CI result
+    needs: [ bypass, lint, ensure-runner, changes, build ]
+    if: >-
+      always()
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Post the status
+        run: |
+          set -euo pipefail
+          if [ -n "$PR_RUN" ] && [ "$BYPASS_RESULT" != "success" ]; then
+            # Not the PR read, or not open: its head is not this run's to mark.
+            echo "::error::The pull request was not tested; see the Check what to run job."
+            exit 1
+          fi
+          failed=""
+          for job in "bypass=$BYPASS_RESULT" "lint=$LINT" "ensure-runner=$ENSURE_RUNNER" \
+                     "changes=$CHANGES" "build=$BUILD"; do
+            case "${job#*=}" in
+              failure|cancelled) failed="$failed ${job%%=*}" ;;
+            esac
+          done
+          state=success
+          if [ -n "$failed" ]; then
+            state=failure
+            description="Failed:$failed"
+          elif [ "$BYPASS" = "true" ]; then
+            description="Skipped: [bypass-ci]"
+          elif [ "$BUILD" = "success" ]; then
+            description="Tests passed"
+          else
+            description="No plugin changed"
+          fi
+          echo "$state on $SHA: $description"
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state="$state" -f context="Shell Plugins CI" -f description="$description" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+          [ "$state" = "success" ]
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+          PR_RUN: ${{ inputs.pr }}${{ inputs.sha }}
+          BYPASS: ${{ needs.bypass.outputs.bypass }}
+          BYPASS_RESULT: ${{ needs.bypass.result }}
+          LINT: ${{ needs.lint.result }}
+          ENSURE_RUNNER: ${{ needs.ensure-runner.result }}
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.build.result }}
+
+  # A fork's own PR run tests nothing and posts no status: it says so.
+  fork:
+    name: Tests need a maintainer
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Say how the PR gets tested
+        run: |
+          echo "::notice::A pull request from a fork is tested once a maintainer has read it (tools/ci-pr.sh $PR); see CONTRIBUTING.md."
+        env:
+          PR: ${{ github.event.pull_request.number }}
