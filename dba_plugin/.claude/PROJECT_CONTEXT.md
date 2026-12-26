@@ -22,7 +22,8 @@ both the GUI and agents (see the context file below).
 | File | Covers |
 |---|---|
 | [context/vendors.md](context/vendors.md) | The vendor contract, settings, API keys, organizations and endpoints, the plugin group, the vendor tasks, Proxmox VE and MariaDB Cloud specifics; what is built and verified live, and how the tests run |
-| [context/topology-manager.md](context/topology-manager.md) | The topology manager outside the engine: design documents, the project file, validation, edits, the five tools, policy and store; live tests and what comes next |
+| [context/topology-manager.md](context/topology-manager.md) | The topology manager outside the engine: design documents, the project file, validation, edits, the five tools, policy and store; what comes next |
+| [context/topology-live-tests.md](context/topology-live-tests.md) | The topology manager's live tests: the shell they need, Proxmox VE first and local containers, the billed Hetzner host key test, the start script's crash recovery and pending container definitions they check |
 | [context/topology-operations.md](context/topology-operations.md) | The topology manager's operations: node commands, set and deployment commands (`start`/`stop`/`restart` of a set or the deployment), the status builder, the deployment lock |
 | [context/topology-nodes.md](context/topology-nodes.md) | The topology manager's nodes: node access over SSH (host keys made, kept and replaced, the node lock, the `jump_host` setting), the provisioner and the VM install step, the server packages (also the sandbox's) |
 | [context/topology-engine.md](context/topology-engine.md) | The topology manager's engine (`lib/cluster/`): the part ported from mariadb-operator, the container backend, SQL on a node (`node_sql.py`), the engine for single and async sets (deploy, status, switchover, failover, rebuild, scaling, the start script), TLS with a deployment-internal authority |
