@@ -354,6 +354,106 @@ def test_a_renewed_password_logs_a_stopped_replica_in_again(engine, topology, fi
     assert servers[DB[2]].master["password"] == password and servers[DB[2]].replicating
 
 
+# --- Start, stop and restart of the set ---------------------------------------------------
+
+
+def names(result) -> list:
+    return [s["name"] for s in result["stages"]]
+
+
+def test_a_set_stops_its_replicas_first_and_starts_with_its_writer_armed_again(engine, topology, files, deployed):
+    servers, _ = deployed
+    stopped = run("stop", topology, files, set_name="main")
+    assert names(stopped) == [f"Stop mariadb on {DB[1]}", f"Stop mariadb on {DB[2]}", f"Stop mariadb on {DB[0]}"]
+    assert stopped["state"] == "down" and all(m["state"] == "offline" for m in stopped["sets"]["main"]["members"])
+
+    started = run("start", topology, files, set_name="main")
+    assert started["state"] == "ok" and started["sets"]["main"]["writer"] == DB[0], started["sets"]
+    assert names(started) == [*[f"Start mariadb on {n}" for n in DB],
+                              *[f"Wait until the server of {n} answers" for n in DB],
+                              f"Arm semi-sync on {DB[0]}", f"Make {DB[0]} the writer of `main`",
+                              *[f"Wait until {n} replicates from {DB[0]}" for n in DB[1:]]]
+    assert servers[DB[0]].variables["read_only"] == "0" and servers[DB[0]].variables["rpl_semi_sync_master_enabled"] == "1"
+    assert all(servers[n].replicating and servers[n].variables["read_only"] == "1" for n in DB[1:])
+
+
+def test_starting_a_set_whose_replica_came_up_first_starts_its_replication_again(engine, topology, files, deployed):
+    servers, _ = deployed
+    run("stop", topology, files)
+    starts = []
+    real = async_set.node_sql.start_replica
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(async_set.node_sql, "start_replica", lambda access, *a, **k: starts.append(
+            access.node["name"]) or real(access, *a, **k))
+        # the replicas come up while their primary is down, and wait to connect again
+        for name in DB[1:]:
+            servers[name].retry_later = True
+            start(engine, name)
+        assert roles(status(topology, files))[DB[1]] == ("reader", "error"), "connecting, refused"
+        result = run("start", topology, files)
+    assert result["state"] == "ok" and result["summary"] == "`shop/local` is started; it is ok."
+    assert [s["status"] for s in result["stages"][:3]] == ["succeeded", "skipped", "skipped"]
+    assert starts == DB[1:], "each replica connects at once, not after MASTER_CONNECT_RETRY"
+
+
+def test_a_rolling_restart_restarts_the_replicas_then_moves_the_writer_then_restarts_it(engine, topology, files,
+                                                                                         deployed):
+    servers, _ = deployed
+    boots = {n: engine.by_name(f"{n}-mariadb")["State"].get("Starts", 0) for n in DB}
+    result = run("restart", topology, files, set_name="main")
+    new = result["sets"]["main"]["writer"]
+    assert new in DB[1:] and result["state"] == "ok", result["sets"]
+    assert result["summary"] == f"`main` is restarted; `shop/local` is ok. The writer of `main` moved from {DB[0]} to {new}."
+    assert {n: engine.by_name(f"{n}-mariadb")["State"]["Starts"] - boots[n] for n in DB} == {n: 1 for n in DB}
+    stages = names(result)
+    restarts = [s for s in stages if s.startswith("Restart mariadb on ")]
+    assert restarts == [f"Restart mariadb on {n}" for n in (DB[1], DB[2], DB[0])], "the writer last"
+    assert stages.index(f"Stop the writes on {DB[0]}") < stages.index(f"Restart mariadb on {DB[0]}")
+    assert stages[-1] == f"Wait until {DB[0]} replicates from {new}"
+    assert servers[DB[0]].master["host"] == address(engine, new) and servers[DB[0]].replicating
+    assert servers[DB[0]].variables["read_only"] == "1"
+
+
+def test_a_rolling_restart_starts_a_stopped_replica_on_the_way(engine, topology, files, deployed):
+    kill(engine, DB[2])
+    result = run("restart", topology, files)
+    assert result["state"] == "ok" and result["summary"].startswith("`shop/local` is restarted; it is ok. The writer")
+
+
+def test_a_rolling_restart_is_refused_without_a_writer_or_with_a_replica_elsewhere(engine, topology, files, deployed):
+    servers, _ = deployed
+    servers[DB[1]].replicating, servers[DB[1]].master = False, None   # it replicates from no one
+    with pytest.raises(DbaError, match=f"`{DB[1]}` does not replicate from `{DB[0]}`: deploy or rebuild it before a "
+                                       "rolling restart of `main`."):
+        deployments.change_deployment("restart", topology, "local", store=files)
+    run("deploy", topology, files)
+    kill(engine, DB[0])
+    with pytest.raises(DbaError, match="`main` has no writer that answers, and its rolling restart moves the writer"):
+        deployments.change_deployment("restart", topology, "local", set_name="main", store=files)
+    history = deployments.get_deployment(topology, "local", detail="history", store=files)["records"]
+    assert [r["action"] for r in history] == ["deploy", "deploy"], "refused before anything ran"
+
+
+def test_starting_a_set_leaves_a_member_that_replicates_from_no_one_to_deploy(engine, topology, files, deployed):
+    servers, _ = deployed
+    run("stop", topology, files)
+    servers[DB[2]].replicating, servers[DB[2]].master = False, None   # its deploy did not get that far
+    result = run("start", topology, files, set_name="main")
+    assert result["summary"].endswith(f"`{DB[2]}` replicates from no one: deploy points it at {DB[0]}.")
+    assert f"Wait until {DB[2]} replicates from {DB[0]}" not in names(result)
+    assert servers[DB[1]].replicating
+
+
+def test_a_start_that_fails_on_a_member_is_completed_by_running_it_again(engine, topology, files, deployed):
+    run("stop", topology, files)
+    engine.refuse_start.add(f"{DB[2]}-mariadb")
+    assert "port is already allocated" in failed("start", topology, files)
+    engine.refuse_start.clear()
+    result = run("start", topology, files)
+    assert result["state"] == "ok" and result["sets"]["main"]["writer"] == DB[0]
+    assert [s["status"] for s in result["stages"][:3]] == ["skipped", "skipped", "succeeded"]
+
+
 @contextlib.contextmanager
 def _nodes(files):
     vendor = ContainerEngine()

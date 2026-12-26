@@ -83,6 +83,7 @@ _ON_NODES = frozenset({PROVISION, CAP_NODE_ACCESS})
 _BUILT = (SCOPE_DEPLOYMENT,)
 _NODES = (SCOPE_NODE, SCOPE_COMPONENT)
 _SETS = (SCOPE_SET,)
+_EVERY = (SCOPE_DEPLOYMENT, SCOPE_SET, *_NODES)
 
 
 @dataclass(frozen=True)
@@ -105,9 +106,9 @@ NEEDS = {
     (ACTION, "switchover"): Need(_ON_NODES, ENGINE_ACTION, CLASS_OPERATE, _SETS),
     (ACTION, "failover"): Need(_ON_NODES, ENGINE_ACTION, CLASS_OPERATE, _SETS),
     (ACTION, "recover"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE),
-    (ACTION, "start"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _NODES),
-    (ACTION, "stop"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _NODES),
-    (ACTION, "restart"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _NODES),
+    (ACTION, "start"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _EVERY),
+    (ACTION, "stop"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _EVERY),
+    (ACTION, "restart"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _EVERY),
     (ACTION, "kill"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE, _NODES),
     # it wipes a member's data: destroy (analysis 17.2), so an agent's is put to the user
     (ACTION, "rebuild"): Need(_ON_NODES, commands.HOOK_REBUILD_MEMBER, CLASS_DESTROY, (SCOPE_NODE,),

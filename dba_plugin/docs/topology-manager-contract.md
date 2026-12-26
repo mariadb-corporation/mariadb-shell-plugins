@@ -1201,11 +1201,19 @@ as part of `deploy` and with no monitor; the action itself is not built
 yet).
 
 Node commands: `start`, `stop`, `restart` and `kill` of a node or a
-component, as tasks under the lock with history and stages, the status
-after each; `rebuild` of a member and removing a member by name, on async
-and Galera sets, through the hooks of the kind's engine module. Stopping or
-restarting an async writer is refused (switch over first); on a Galera set,
-whatever would cost the primary component its majority. The logs of a
+component, and `start`, `stop` and `restart` of a set or the deployment, as
+tasks under the lock with history and stages, the status after each;
+`rebuild` of a member and removing a member by name, on async and Galera
+sets, through the hooks of the kind's engine module. Stopping or
+restarting an async writer alone is refused (switch over first); on a
+Galera set, whatever would cost the primary component its majority. A set
+stops its writer last. An async set's start gives the writes back to its
+primary; its restart is rolling: the replicas, a switchover, then the old
+writer. A Galera set's start forms the primary component as deploy does
+(bootstrapped from its most advanced member); its restart is rolling too,
+the writes moved to a reader before the old writer restarts. The
+deployment's command also acts on the nodes' other components: started
+after the sets, stopped before them. The logs of a
 component are read where node access exists. One table of what each action
 and detail needs replaces the "not available yet" placeholders of item 7.
 
@@ -1217,8 +1225,7 @@ writer. TLS (section 10.3) is built: the authority, the node certificates
 and their renewal, the server, replication, Galera and state transfer
 settings, and the async seed over TLS.
 
-Not yet: recover, upgrade, backup and set_collection; start, stop and
-restart of a set or the deployment; the engine on VMs (`SshAccess`);
+Not yet: recover, upgrade, backup and set_collection; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

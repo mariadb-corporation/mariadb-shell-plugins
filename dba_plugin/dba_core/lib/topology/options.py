@@ -65,7 +65,7 @@ ACTIONS = {
     },
     "start": {
         "scopes": _EVERY_SCOPE, "kinds": cat.KINDS, "options": {},
-        "does": "Starts in the right order.",
+        "does": "Starts in the right order; a stopped Galera set is bootstrapped from its most advanced member.",
     },
     "stop": {
         "scopes": _EVERY_SCOPE, "kinds": cat.KINDS, "options": {},

@@ -809,6 +809,104 @@ def test_a_galera_set_with_tls_on(opened, run, tmp_path):
             _delete(path, name, files, deployment_id)
 
 
+def _set_topology(tmp_path, prefix, kind, **set_options) -> tuple:
+    """A three-member topology of ``kind`` that publishes nothing, so that it
+    meets no other run on a host port: its path, name and store."""
+    name = f"{prefix}{secrets.token_hex(3)}"
+    folder = tmp_path / name
+    folder.mkdir()
+    path = str(folder / f"{name}.topology.json")
+    document = doc_lib.new_document(name, "11.8", kind=kind, nodes=3)
+    document["design"]["sets"]["main"].update(options={"innodb_buffer_pool_size": "64M"}, **set_options)
+    document["targets"]["local"]["publish"] = {}
+    doc_lib.save(path, document)
+    return path, name, store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+
+
+def test_set_commands_on_an_async_set(opened, run, tmp_path):
+    """A rolling restart of a primary and two replicas moves the writer and
+    loses nothing; the deployment stopped and started again gives the
+    writes back to the same primary, its replicas connected at once."""
+    path, name, files = _set_topology(tmp_path, "r", "async")
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        node_sql.execute(access[db[0]], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                         "INSERT INTO shop.t VALUES (1)"])
+
+        def replicated(writer, count):
+            position = node_sql.gtid_positions(access[writer])["binlog_pos"]
+            for member in db:
+                # MASTER_GTID_WAIT on the writer waits for a replica's position, which its own writes do not move
+                assert member == writer or node_sql.wait_for_gtid(access[member], position, 30), member
+                assert node_sql.query(access[member], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": str(count)}]
+
+        result = _action("restart", path, files, set_name="main")
+        new = result["sets"]["main"]["writer"]
+        assert result["state"] == "ok" and new in db[1:], _roles(result)
+        print("restart stages:", [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
+        assert node_sql.read_only(access[db[0]]) is True and node_sql.semi_sync_master_enabled(access[new]) is True
+        node_sql.execute(access[new], "INSERT INTO shop.t VALUES (2)")
+        replicated(new, 2)
+
+        stopped = _action("stop", path, files)
+        assert stopped["state"] == "down" and all(m["state"] == "offline" for m in stopped["sets"]["main"]["members"])
+        since = time.monotonic()
+        started = _action("start", path, files)
+        took = time.monotonic() - since
+        assert started["state"] == "ok" and started["sets"]["main"]["writer"] == new, _roles(started)
+        print(f"start took {took:.1f} s:", [s["name"] for s in started["stages"] if s["status"] == "succeeded"])
+        assert took < 60, "the replicas connected without waiting for MASTER_CONNECT_RETRY"
+        assert all(node_sql.replica_status(access[m]).io_state == "Yes" for m in db if m != new)
+        node_sql.execute(access[new], "INSERT INTO shop.t VALUES (3)")
+        replicated(new, 3)
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_set_commands_on_a_galera_set(opened, run, tmp_path):
+    """A rolling restart of three Galera members keeps the set up and moves
+    the writes; the set stopped and started again is bootstrapped from its
+    last position and keeps its data."""
+    path, name, files = _set_topology(tmp_path, "w", "galera", tls="off")
+    names = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        node_sql.execute(access[names[0]], ["CREATE DATABASE live", "CREATE TABLE live.t (id INT PRIMARY KEY)",
+                                            "INSERT INTO live.t VALUES (1)"])
+
+        def rows(member):
+            return [r["id"] for r in node_sql.query(access[member], "SELECT id FROM live.t ORDER BY id")]
+
+        result = _action("restart", path, files, set_name="main")
+        assert result["state"] == "ok" and result["sets"]["main"]["writer"] == names[1], _roles(result)
+        print("restart stages:", [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
+        assert result["summary"].endswith(f"The writes of `main` moved from {names[0]} to {names[1]}.")
+        node_sql.execute(access[names[1]], "INSERT INTO live.t VALUES (2)")
+        assert all(rows(member) == ["1", "2"] for member in names)
+
+        stopped = _action("stop", path, files, set_name="main")
+        assert stopped["sets"]["main"]["state"] == "unavailable", stopped["sets"]["main"]
+        started = _action("start", path, files, set_name="main")
+        assert started["state"] == "ok", _roles(started)
+        print("start stages:", [s["name"] for s in started["stages"] if s["status"] == "succeeded"])
+        assert all(rows(member) == ["1", "2"] for member in names)
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
 def test_node_commands_on_a_single_node(opened, run, tmp_path):
     """Stop, start, restart and kill of a single node's server, each
     reflected by the status, then a deploy completing what was killed.
