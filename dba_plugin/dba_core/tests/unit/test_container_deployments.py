@@ -193,6 +193,33 @@ def test_a_port_the_engine_lacks_a_component_for_is_not_applied(engine, project,
 # --- Deploy ----------------------------------------------------------------------------
 
 
+def test_a_deploy_holds_the_engines_port_lock_until_its_containers_exist_and_waits_for_anothers(
+        engine, project, files, monkeypatch):
+    names = []
+    real = deployments._shared_lock
+
+    def watched(store, provider, caller, task):
+        names.append(provider.shared_lock())
+        return real(store, provider, caller, task)
+
+    monkeypatch.setattr(deployments, "_shared_lock", watched)
+    deploy(project, files)
+    [name] = names
+    assert name.startswith("container-engine-") and files.get_lock(name) is None, "released once deployed"
+
+    # another deploy on the same engine holds it: this one waits, then gives up
+    files.take_lock(name, {"token": "other", "holder": "someone@elsewhere", "action": "deploy",
+                           "started": store_lib.timestamp(), "expires": "2999-01-01T00:00:00Z"})
+    monkeypatch.setattr(deployments, "SHARED_LOCK_WAIT_SECONDS", 0)
+    document = doc_lib.load(project)
+    document["design"]["groups"]["db"]["count"] = 4
+    doc_lib.save(project, document)
+    snapshot = ended(deployments.change_deployment("deploy", project, "local", store=files))
+    assert snapshot["status"] != task_manager.COMPLETED
+    assert "Another deploy on the same container engine has held its ports" in str(snapshot), snapshot
+    assert "shop-local-db-4" not in node_containers(engine), "nothing created without the lock"
+
+
 def test_deploy_runs_the_node_containers_and_records_the_deployment(engine, project, files, packages):
     result = deploy(project, files)
     assert [n["name"] for n in result["nodes"]] == NODES

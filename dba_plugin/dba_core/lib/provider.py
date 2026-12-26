@@ -628,6 +628,13 @@ class NodeProvider:
             task.sleep(_SSH_POLL_SECONDS)
             waited += _SSH_POLL_SECONDS
 
+    def shared_lock(self) -> Optional[str]:
+        """The name of a lock that deploys of different deployments on the
+        same place take from their plan until their objects exist, where
+        they would take the same things otherwise (a container engine's
+        host ports); None where they cannot clash."""
+        return None
+
     def node_lock(self, nodes: list, sets, avoid=()) -> Optional[object]:
         """The deployment lock on a node (contract 10.2): on the lowest index
         of the group hosting ``monitoring``, then of the groups of the first

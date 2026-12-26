@@ -975,6 +975,40 @@ def _lock(store, deployment_id: str, caller, action: str, break_lock: bool) -> t
     return lock, store.take_lock(deployment_id, lock, break_lock=break_lock)
 
 
+SHARED_LOCK_WAIT_SECONDS = 30 * 60
+_SHARED_LOCK_POLL_SECONDS = 2
+
+
+@contextlib.contextmanager
+def _shared_lock(store, provider, caller, task):
+    """Holds the provider's :meth:`~.provider.NodeProvider.shared_lock` in
+    the store while the block runs, waiting while another deploy holds it."""
+    name = provider.shared_lock()
+    if name is None:
+        yield
+        return
+    waited = 0
+    while True:
+        try:
+            lock, _ = _lock(store, name, caller, "deploy", False)
+            break
+        except store_lib.LockHeld as e:
+            if waited >= SHARED_LOCK_WAIT_SECONDS:
+                raise DbaError(f"Another deploy on the same container engine has held its ports for "
+                               f"{SHARED_LOCK_WAIT_SECONDS // 60} minutes ({store_lib.lock_text(e.lock)}): "
+                               f"deploy again once it ended. {store_lib.LOCK_HELD_HINT}") from e
+            if not waited:
+                task.message(f"Waiting for another deploy on the same container engine to create its containers "
+                             f"({store_lib.lock_text(e.lock)}).")
+            task.sleep(_SHARED_LOCK_POLL_SECONDS)
+            waited += _SHARED_LOCK_POLL_SECONDS
+    try:
+        with _renewing(store, name, lock["token"]):
+            yield
+    finally:
+        store.release_lock(name, lock["token"])
+
+
 @contextlib.contextmanager
 def _renewing(store, deployment_id: str, token: str):
     """Renews the lock every :data:`LOCK_RENEW_SECONDS` while the block runs,
@@ -1187,24 +1221,27 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
             _forget_host_keys(store, deployment_id, forget, provider.login, deployment)
             task.message("Forgot the kept host keys of " + ", ".join(f"`{n}`" for n in forget)
                          + ": the next contact accepts the key it meets.", "warning")
-        # planned again under the lock: what exists may have changed while
-        # the user was asked or another operation held the lock
-        current = provider.plan(deployment.document, deployment.target, remove_nodes)
-        if [c.as_dict() for c in current.changes] != [c.as_dict() for c in plan.changes]:
-            raise DbaError(f"What exists of `{deployment.name}` changed since the deploy was planned. "
-                           "Read the plan again and deploy again.")
-        task.message(_changes_text(plan))
-        engine = _engine_runs(provider)
-        stages = []
-        removed = _removed_nodes(plan)
-        if engine and removed:
-            # members leave their sets before the provisioner deletes their nodes
-            leaving = engine_lib.Stages(task)
-            with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
-                commands_lib.remove_members(leaving, deployment.sets(), handles, removed)
-            stages += leaving.records
-        before = dict(provider.login.host_keys)
-        provider.apply(plan.changes, task)
+        # another deployment on the same engine plans its host ports too: from
+        # this plan until the containers exist, one at a time
+        with _shared_lock(store, provider, caller, task):
+            # planned again under the lock: what exists may have changed while
+            # the user was asked or another operation held the lock
+            current = provider.plan(deployment.document, deployment.target, remove_nodes)
+            if [c.as_dict() for c in current.changes] != [c.as_dict() for c in plan.changes]:
+                raise DbaError(f"What exists of `{deployment.name}` changed since the deploy was planned. "
+                               "Read the plan again and deploy again.")
+            task.message(_changes_text(plan))
+            engine = _engine_runs(provider)
+            stages = []
+            removed = _removed_nodes(plan)
+            if engine and removed:
+                # members leave their sets before the provisioner deletes their nodes
+                leaving = engine_lib.Stages(task)
+                with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+                    commands_lib.remove_members(leaving, deployment.sets(), handles, removed)
+                stages += leaving.records
+            before = dict(provider.login.host_keys)
+            provider.apply(plan.changes, task)
         # forgotten once made again: a deploy that fails before keeps them,
         # and a node it did make again then refuses the next contact - but
         # for the keys the apply made for the nodes it created

@@ -46,6 +46,7 @@ the plan's ``blocked``. The deployment lock stays in the store
 
 # cSpell:ignore mysqlsh MariaDB
 
+import hashlib
 from dba_plugin.dba_core.lib import object_types as types, provider as provider_lib
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.container import images, layout, preflight
@@ -355,6 +356,11 @@ class ContainerProvider(provider_lib.NodeProvider):
     def prepare(self, task, stages, sets: dict, nodes) -> list:
         """Nothing: the node image holds the server."""
         return []
+
+    def shared_lock(self) -> str:
+        """One per engine: two deployments planning at once would pick the
+        same free host ports."""
+        return "container-engine-" + hashlib.sha256(self.engine.endpoint.url.encode("utf-8")).hexdigest()[:16]
 
     def node_lock(self, nodes: list, sets, avoid=()) -> None:
         """None: the store keeps a container deployment's lock, since the
