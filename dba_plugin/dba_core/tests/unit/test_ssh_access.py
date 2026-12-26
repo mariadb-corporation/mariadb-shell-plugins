@@ -738,6 +738,24 @@ def test_a_node_running_another_server_keeps_it_until_an_upgrade(published):
     access.assert_done()
 
 
+def test_a_set_installs_the_release_its_members_run_on_a_new_member(published):
+    # 11.8.5 is the newest published: a set running 11.8.4 gives its new member 11.8.4, not 11.8.5
+    new = FakeAccess().stub("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=1) \
+        .stub("run", argv=["uname", "-m"], answer="x86_64\n")
+    running = FakeAccess().stub("run", argv=["readlink", "--", vm_install.CURRENT_SERVER],
+                                answer="/opt/mariadb-dba/server/11.8.4-aaaaaaaaaaaa\n") \
+        .stub("run", argv=["uname", "-m"], answer="x86_64\n")
+    gone = FakeAccess().stub("run", raises=NodeUnreachable("gone"))
+    assert vm_install.set_release("11.8", [gone, new, running]) == "11.8.4"
+    assert vm_install.set_release("11.8", [new]) == "11.8.5", "none runs one yet: the newest"
+    other = FakeAccess().stub("run", argv=["readlink", "--", vm_install.CURRENT_SERVER],
+                              answer="12.3.1-bbbbbbbbbbbb\n").stub("run", argv=["uname", "-m"], answer="x86_64\n")
+    assert vm_install.set_release("11.8", [other]) == "11.8.5", "another series is the upgrade action's"
+    assert vm_install.set_release("11.8.3", [running]) == "11.8.3", "an exact version is what it says"
+    with pytest.raises(DbaError, match="No member answers"):
+        vm_install.set_release("11.8", [gone])
+
+
 def test_a_node_of_another_architecture_is_refused(published):
     access = FakeAccess().expect("run", argv=["uname", "-m"], answer="riscv64\n")
     with pytest.raises(DbaError, match="runs on `riscv64`"):

@@ -587,15 +587,23 @@ class NodeProvider:
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
                 continue  # the engine sets up nothing on its nodes
-            for node in nodes.members(set_name):
+            members = nodes.members(set_name)
+            chosen = {}   # the set's one release, chosen at its first install
+
+            def release(members=members, version=version, chosen=chosen) -> str:
+                if "release" not in chosen:
+                    chosen["release"] = vm_install.set_release(str(version), [nodes.access(n) for n in members])
+                return chosen["release"]
+
+            for node in members:
                 access = nodes.access(node)
                 stages.run(f"Wait until {node['name']} lets node access in",
                            lambda access=access: self._wait_for_access(access, task))
                 stages.run(f"Replace the host key {node['name']} got in its user data",
                            lambda access=access: self._replace_exposed_host_key(access))
 
-                def install(access=access):
-                    changed, note = vm_install.ensure_server(access, str(version), task=task)
+                def install(access=access, release=release):
+                    changed, note = vm_install.ensure_server(access, release(), task=task)
                     if note:
                         not_applied.append(_not_applied("server", access.node["name"], note))
                     return changed
