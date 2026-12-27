@@ -728,7 +728,8 @@ def check_set_command(action: str, set_name: str, spec: dict, nodes) -> Optional
     """The refusal of a set's command (``commands.check_sets``): a rolling
     ``restart`` of a set with several members moves the writer by a
     switchover, so its writer must answer and every member that answers
-    replicate from it. A member that does not answer is started by it."""
+    replicate from it. A member that does not answer is started by it. The
+    upgrade action is checked as the rolling restart it is."""
     names = [n["name"] for n in nodes.members(set_name)]
     if action != "restart" or len(names) < 2:
         return None
@@ -775,7 +776,7 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     return None
 
 
-def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
+def restart_set(stages, set_name: str, spec: dict, nodes, step=None, pending=None) -> Optional[str]:
     """Restarts a set's servers one at a time: the replicas, then a
     switchover to the best of them, then the old writer, which replicates
     from the new one. A set of one member restarts it. Answers where the
@@ -783,19 +784,52 @@ def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
 
     Runs once :func:`check_set_command` allowed it (``commands.check_sets``).
 
+    Args:
+        step: ``step(name, writer)`` in place of a member's restart - the
+            upgrade's, which ends with the member answering and replicating
+            from ``writer`` where there is one.
+        pending: ``pending(name)``: whether a member is to be taken; every
+            member without it. The writer stays where it is once it is not.
+
     Raises:
         DbaError: A member did not come back; run again, it restarts every
-            member again.
+            member again (or those still pending).
     """
+    step = step or (lambda name, writer: _restart(stages, nodes, name, writer))
+    pending = pending or (lambda name: True)
     names = [n["name"] for n in nodes.members(set_name)]
     if len(names) < 2:
         for name in names:
-            _restart(stages, nodes, name)
+            if pending(name):
+                step(name, None)
         return None
     writer = _writer_answering(set_name, names, _read(nodes, names))
     for name in names:
-        if name != writer:
-            _restart(stages, nodes, name, writer)
+        if name != writer and pending(name):
+            step(name, writer)
+    if not pending(writer):
+        return None
     _, new = _switch(stages, set_name, spec, nodes)
-    _restart(stages, nodes, writer, new)
+    step(writer, new)
     return f"The writer of `{set_name}` moved from {writer} to {new}."
+
+
+def _start(stages, nodes, name: str, writer: Optional[str] = None) -> None:
+    """Starts a member's server and waits until it answers - and, given
+    the ``writer``, until it replicates from it."""
+    access = nodes.access(name)
+    stages.run(f"Start mariadb on {name}", lambda: server.start(access))
+    stages.run(f"Wait until the server of {name} answers", lambda: server.wait_ready(access, stages.task))
+    if writer is not None:
+        _wait_replicating(stages, nodes, name, writer)
+
+
+def upgrade_set(stages, set_name: str, spec: dict, nodes, upgrade) -> Optional[str]:
+    """Takes a set's members to a new release (:class:`.upgrade.Upgrade`)
+    as its rolling restart takes them (:func:`restart_set`), a member that
+    runs the release already passed over, so a run that failed halfway is
+    completed. A set of one member is stopped while it changes. Answers
+    where the writer went."""
+    return restart_set(stages, set_name, spec, nodes, pending=upgrade.pending,
+                       step=lambda name, writer: upgrade.member(stages, nodes.access(name),
+                                                                lambda: _start(stages, nodes, name, writer)))

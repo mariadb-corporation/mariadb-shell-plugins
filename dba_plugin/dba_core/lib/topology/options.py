@@ -87,8 +87,9 @@ ACTIONS = {
     },
     "upgrade": {
         "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET), "kinds": cat.KINDS,
-        "options": {"version": "The version to upgrade to; the newest of the set's series without it."},
-        "does": "Upgrades rolling, to a newer version from the set's package source.",
+        "options": {"version": "The release to upgrade to, of the series the file asks for; the file's pinned "
+                               "release, or the newest of its series, without it."},
+        "does": "Upgrades rolling to the release the file asks for, within the series the members run.",
     },
     "backup": {
         "scopes": (SCOPE_SET,), "kinds": cat.KINDS,

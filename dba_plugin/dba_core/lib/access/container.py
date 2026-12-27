@@ -28,9 +28,12 @@ container a call works in, the node container without one.
   It is given the component's configuration (:data:`layout.CONFIG_FILES`)
   from the component's container, so it reads the options the component
   runs with.
-* ``define_service`` creates the component's container from the node
-  container's image - joining its network namespace and its volumes - to
-  run the command as its main process; it is not started.
+* ``define_service`` creates the component's container - joining the node
+  container's network namespace and its volumes - to run the command as its
+  main process; it is not started. A first one gets the node container's
+  image, one made again keeps the image it had, which only ``use_image``
+  changes - the upgrade action's, for the component's next start - keeping
+  the node container and its address.
 * ``put_file`` copies the file into the container under a temporary name
   and moves it into place, or, ``exclusive``, hard-links it into place,
   which fails where a file is there (the node lock of section 10.2); a
@@ -216,41 +219,80 @@ class ContainerAccess(NodeAccess):
         return files
 
     def _define_service(self, component, argv, *, user) -> bool:
-        """The component's container: the node container's image, in its
-        network namespace and with its volumes, running ``argv`` as its main
-        process. One made otherwise - another command, user or image, or
-        joined to a node container that was replaced since - is removed and
-        made again; one that runs in the node container's namespace still
-        goes on running until its next start or restart, which makes it
-        again (:data:`PENDING_DEFINITION`) - one joined to a node container
+        """The component's container, in the node container's network
+        namespace and with its volumes, running ``argv`` as its main
+        process: a first one from the node container's image, one made again
+        from the image it had (:meth:`use_image` alone changes it). One made
+        otherwise - another command or user, or joined to a node container
+        that was replaced since - is removed and made again; one that runs
+        in the node container's namespace still goes on running until its
+        next start or restart, which makes it again
+        (:data:`PENDING_DEFINITION`) - one joined to a node container
         replaced since has lost its network, and is made again now."""
         name, node_name = self.container(component), self.container()
         node = self._details(node_name)
         if node is None:
             raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
-        image = (node.get("Config") or {}).get("Image")
         current = self._details(name)
+        image = ((current or node).get("Config") or {}).get("Image")
         running = False
         if current is not None:
             config = current.get("Config") or {}
             joined = (current.get("HostConfig") or {}).get("NetworkMode") in (f"container:{node['Id']}",
                                                                                f"container:{node_name}")
             running = joined and component_state(current) == "running"
-            if (config.get("Cmd") == argv and (config.get("User") or None) == user and config.get("Image") == image
-                    and joined):
+            if config.get("Cmd") == argv and (config.get("User") or None) == user and joined:
                 if running and self._pending(name) is not None:
                     self._keep_pending(name, None)   # defined back as it runs
                 return False
-        body = {"Image": image, "Cmd": list(argv),
-                "Labels": {**self.labels, layout.LABEL_COMPONENT: component},
-                "HostConfig": {"NetworkMode": f"container:{node['Id']}", "VolumesFrom": [node_name], "Init": True,
-                               "RestartPolicy": {"Name": "unless-stopped"}}}
-        if user is not None:
-            body["User"] = user
+        body = self._component_body(component, node, image, argv, user)
         if running:
             self._keep_pending(name, body)
         else:
             self._make(name, body, current is not None)
+        return True
+
+    def _component_body(self, component: str, node: dict, image: str, argv: list, user: Optional[str]) -> dict:
+        """What a component's container is made from."""
+        body = {"Image": image, "Cmd": list(argv),
+                "Labels": {**self.labels, layout.LABEL_COMPONENT: component},
+                "HostConfig": {"NetworkMode": f"container:{node['Id']}", "VolumesFrom": [self.container()],
+                               "Init": True, "RestartPolicy": {"Name": "unless-stopped"}}}
+        if user is not None:
+            body["User"] = user
+        return body
+
+    def image(self, component: str) -> Optional[str]:
+        """The image a component runs from: its container's, the node
+        container's where it has none yet; None without either."""
+        details = self._details(self.container(component)) or self._details(self.container())
+        return None if details is None else (details.get("Config") or {}).get("Image")
+
+    def use_image(self, component: str, image: str) -> bool:
+        """Has a stopped component's container made again from another
+        image at its next start, as it is otherwise - its command, user and
+        option files - in the node container's namespace, which keeps the
+        node's address: the definition waiting for that start
+        (:data:`PENDING_DEFINITION`) gets the image. Whether it had another.
+
+        Raises:
+            DbaError: The component runs, or has no container.
+        """
+        name = self.container(component)
+        current = self._details(name)
+        if current is None:
+            raise DbaError(f"`{component}` has no container on `{self.node['name']}`.")
+        if component_state(current) == "running":
+            raise DbaError(f"`{component}` runs on `{self.node['name']}`: stop it before it changes its image.")
+        config, pending = current.get("Config") or {}, self._pending(name)
+        if (pending or config).get("Image") == image:
+            return False
+        node = self._details(self.container())
+        if node is None:
+            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
+        body = pending or self._component_body(component, node, image, config.get("Cmd") or [],
+                                               config.get("User") or None)
+        self._keep_pending(name, {**body, "Image": image})
         return True
 
     def _make(self, name: str, body: dict, replace: bool, files=()) -> None:

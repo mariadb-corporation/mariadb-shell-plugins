@@ -552,7 +552,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `restart` | deployment, set, node, component | operate | all | — | Rolling: readers first, then a switchover, then the old writer |
 | `kill` | node, component | operate | all | — | Ends it without a clean shutdown, to simulate a failure |
 | `rebuild` | node | destroy | all | `donor` | Wipes a database node's data and seeds it again; needs `confirm` with the node's name |
-| `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to a newer version of the set's package source |
+| `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to the release the file asks for, within the series the members run |
 | `backup` | set | operate | all | `bucket`, `endpoint`, `prefix` | Shell dump from a reader to an S3 endpoint |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
 
@@ -566,6 +566,21 @@ result is the status of section 6.1 as it is after the operation, plus
   its first task message what it will create and delete.
 - **`remove_nodes`** must name exactly as many nodes of the group as the
   count went down by, and never the writer.
+- **`upgrade` takes its release from the file** and never writes the file:
+  an exact `version` is the release, a series its newest published release,
+  and the `version` option may pick an older release of that series. Another
+  series or another pinned release is an edit of the file first. In this
+  version the members stay in the series they run, and no server is
+  downgraded. The new release is made ready beside the running server, then
+  the members go one at a time, as a rolling restart takes them: each
+  stopped, switched, started and given `mariadb-upgrade`. On containers the
+  member's `mariadb` container is made again from the new release's node
+  image; the node container, and with it the node's address, stays. A
+  member that runs the release is passed over, so a failed upgrade is
+  completed by running it again. A deploy never changes the release a
+  member runs; a node added later gets the newest release of the series
+  its set runs, and the plan names a newer release as a `not_applied`
+  entry of `what: "version"`.
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
   `kill` ends a service with SIGKILL and it stays down until `start` (on
@@ -1236,7 +1251,10 @@ writer. TLS (section 10.3) is built: the authority, the node certificates
 and their renewal, the server, replication, Galera and state transfer
 settings, and the async seed over TLS.
 
-Not yet: upgrade, backup and set_collection; the engine on VMs (`SshAccess`);
+The `upgrade` action is built for async and Galera sets, within a series
+(arbitrators keep their `garbd`).
+
+Not yet: backup and set_collection; upgrades across series; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

@@ -76,6 +76,10 @@ HOOK_NODE_STARTED = "node_started"
 HOOK_RESTART_SET = "restart_set"
 HOOK_REMOVE_MEMBER = "remove_member"
 HOOK_REBUILD_MEMBER = "rebuild_member"
+# upgrade_set(stages, set_name, spec, nodes, upgrade) -> summary or None:
+# the upgrade action's order (:mod:`.upgrade`); its refusals are
+# check_set_command's with the action "upgrade".
+HOOK_UPGRADE_SET = "upgrade_set"
 # The kind's hook of each set command; `stop` is the same for every kind.
 _SET_HOOKS = {"start": HOOK_START_SET, "restart": HOOK_RESTART_SET}
 # The commands a set or the whole deployment takes (run_sets).

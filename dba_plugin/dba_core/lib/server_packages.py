@@ -496,6 +496,16 @@ def _sort_key(version: str) -> tuple:
     return tuple(int(part) for part in version.split("."))
 
 
+def newest_of_series(series: str, releases) -> Optional[str]:
+    """The newest of ``releases`` (``major.minor.patch``; None among them
+    passed over) in a series (``major.minor``); None where none is.
+
+    What a member added to a set gets of the releases its members run, also
+    halfway through an upgrade."""
+    found = [r for r in releases if r and r.startswith(series + ".")]
+    return max(found, key=_sort_key) if found else None
+
+
 def parse_version(version: str) -> tuple:
     """Parses a requested version into its numbers.
 

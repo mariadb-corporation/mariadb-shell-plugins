@@ -117,8 +117,11 @@ to `dba_core/` unless they say otherwise.
     machine's, never written into the file's `deployments`). Changes are
     never billed (`change` class: an agent may deploy). Labels cannot change,
     so nothing is relabelled: the record holds the revision. Different
-    ports/volumes = replace (data and TLS volumes kept); another image is
-    `not_applied` (upgrade action); volumes left by a scale-down are kept.
+    ports/volumes = replace (data and TLS volumes kept); a node image of
+    another release or build is left to the upgrade action (its plan
+    entries are `upgrade.plan`'s; a series resolves to the newest release
+    the `mariadb` containers run, `_release`); volumes left by a scale-down
+    are kept.
   - Port lock (user decision 2026-12-26): `NodeProvider.shared_lock()`
     names a lock in the store (containers: `container-engine-<sha256 of
     the endpoint URL>`); `deployments._shared_lock` holds it, waiting up to

@@ -55,7 +55,7 @@ from dba_plugin.dba_core.lib import server_packages
 from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
-from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib
+from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
 from dba_plugin.dba_core.lib.policy import Caller
@@ -793,6 +793,8 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
                 engine_changes, blocked = commands_lib.plan_removal(sets, handles, removed)
                 found, engine_not_applied = engine_lib.plan(sets, handles, _planned_nodes(document, plan), removed)
                 engine_changes += found
+                # a newer release the file asks for is the upgrade action's
+                engine_not_applied += upgrade_lib.plan(sets, handles, provider.server_install(), removed)
         else:
             engine_not_applied = [{"what": "components", "name": deployment.name, "message": ENGINE_NOTE}]
     deployed = (deployment.record or {}).get("design_revision")
@@ -1435,18 +1437,24 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
 _DONE = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed", "rebuild": "rebuilt"}
 
 
+def _scoped_sets(deployment: _Deployment, scope: _Scope, sets: dict) -> list:
+    """The sets a set or deployment action is on: the one named (or the only
+    one, which ``scope`` is given), else every set."""
+    if scope.scope == needs.SCOPE_SET:
+        scope.set_name = scope.set_name or (next(iter(sets)) if len(sets) == 1 else None)
+        if scope.set_name not in sets:
+            raise DbaError(f"`{deployment.name}` has no database set `{scope.set_name}`. It has: "
+                           f"{quoted(sets) or 'none'}.")
+    return [scope.set_name] if scope.set_name else list(sets)
+
+
 def _set_action(deployment: _Deployment, action: str, scope: _Scope, options: dict, caller, policy, ask, store,
                 context, owner) -> dict:
     """``start``, ``stop`` or ``restart`` of a set or of the whole
     deployment - its sets and its other components - as a task under the
     deployment's lock (:func:`commands.run_sets`)."""
     sets = _set_kinds(deployment)
-    if scope.scope == needs.SCOPE_SET:
-        scope.set_name = scope.set_name or (next(iter(sets)) if len(sets) == 1 else None)
-        if scope.set_name not in sets:
-            raise DbaError(f"`{deployment.name}` has no database set `{scope.set_name}`. It has: "
-                           f"{quoted(sets) or 'none'}.")
-    names = [scope.set_name] if scope.set_name else list(sets)
+    names = _scoped_sets(deployment, scope, sets)
     whole = scope.scope == needs.SCOPE_DEPLOYMENT
     what = f"`{deployment.name}`" if whole else f"`{scope.set_name}`"
     # what can be refused is refused before anyone is asked: read with the
@@ -1471,6 +1479,67 @@ def _set_action(deployment: _Deployment, action: str, scope: _Scope, options: di
                            subject=f"`{action}` of {what}" + ("" if whole else f" in `{deployment.name}`"),
                            title=f"{action.capitalize()} {what.strip('`')}" + ("" if whole else f" of {deployment.name}"),
                            body=body)
+
+
+def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
+             owner) -> dict:
+    """The upgrade action on a set or every set of the deployment
+    (:mod:`.cluster.upgrade`): the release the file asks for, checked
+    against what the members run before anyone is asked and again under the
+    lock; then, as a task, the release made ready on every member while the
+    servers run, and the kind's ``upgrade_set`` taking the members to it one
+    at a time. A set whose members run the release already is passed over
+    where the deployment is named."""
+    sets = deployment.sets()   # the file's: it decides the release
+    names = _scoped_sets(deployment, scope, sets)
+    option = options.get("version")
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
+    nodes = provider.nodes()
+    capabilities = _capabilities(provider)
+    for name in names:
+        _refuse(deployment, "upgrade", kind=as_dict(sets[name]).get("kind"), capabilities=capabilities)
+    install = provider.server_install()
+    releases = upgrade_lib.published()
+
+    def assessed(handles) -> dict:
+        upgrades, refusals = {}, []
+        for name in names:
+            members = handles.members(name)
+            installed, outdated = upgrade_lib.read_installed(handles, members, install)
+            stopped = upgrade_lib.read_stopped(handles, members)
+            found = upgrade_lib.assess(name, as_dict(sets[name]), installed, releases, option, outdated | stopped)
+            if found.refusal is None:
+                upgrades[name] = upgrade_lib.Upgrade(found.release, install, installed, outdated, stopped)
+            elif not found.up_to_date or len(names) == 1:
+                raise DbaError(found.refusal)
+            else:
+                refusals.append(found.refusal)
+        if not upgrades:
+            raise DbaError(" ".join(refusals))
+        commands_lib.check_sets("restart", list(upgrades), sets, handles)
+        return upgrades
+
+    with engine_lib.Nodes(nodes, provider.access) as handles:
+        planned = assessed(handles)
+
+    def body(stages, handles):
+        upgrades = assessed(handles)   # again under the lock: the members may have changed meanwhile
+        for name, upgrade in upgrades.items():
+            upgrade_lib.stage(stages, name, handles, upgrade)
+        notes = []
+        for name, upgrade in upgrades.items():
+            spec = as_dict(sets[name])
+            note = commands_lib.hook(spec.get("kind"), commands_lib.HOOK_UPGRADE_SET)(stages, name, spec, handles,
+                                                                                      upgrade)
+            notes.append(f"`{name}` runs MariaDB {upgrade.release} on every member." + (f" {note}" if note else ""))
+        return lambda state: " ".join([*notes, f"`{deployment.name}` is {state}."])
+
+    what = " and ".join(f"`{name}` to MariaDB {upgrade.release}" for name, upgrade in planned.items())
+    return _locked_command(deployment, "upgrade", scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes),
+                           labels=deployment.labels(**({"dba_set": scope.set_name} if scope.set_name else {})),
+                           subject=f"`upgrade` of {what} in `{deployment.name}`",
+                           title=f"Upgrade {what.replace('`', '')} in {deployment.name}", body=body)
 
 
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
@@ -1536,6 +1605,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
                               labels=deployment.labels(dba_set=scope.set_name), ask=ask,
                               subject=_deploy_subject(deployment, options))
         return _deploy(deployment, options, caller, policy, ask, store, context, owner)
+    if action == "upgrade":
+        return _upgrade(deployment, scope, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)

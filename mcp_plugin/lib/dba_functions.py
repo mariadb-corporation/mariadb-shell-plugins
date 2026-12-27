@@ -676,7 +676,10 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         switchover, failover, recover, start, stop, restart, kill (ends a
         node's or component's service without a clean shutdown, to simulate
         a failure), rebuild (wipes a member's data and seeds it again; an
-        agent's is put to the user), upgrade, backup and set_collection.
+        agent's is put to the user), upgrade (a rolling upgrade to the
+        release the file asks for, within the series the members run; the
+        version option picks a release of that series), backup and
+        set_collection.
         dba.get_topology with detail options lists each with its scopes,
         options and whether this version offers it yet; dba.get_deployment's
         status lists those a set offers. One operation runs per deployment

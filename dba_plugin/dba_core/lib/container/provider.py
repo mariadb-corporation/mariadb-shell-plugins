@@ -36,8 +36,11 @@ Nothing on the user's own engine is billed, so no change is. Labels on a
 Docker object cannot change, so a new design revision relabels nothing: the
 store's record holds the revision deployed, as it does for every target. A
 node container whose ports or volumes differ from what the file asks for
-is created again - it holds no data - and one running another release's
-image is left to the upgrade action.
+is created again - it holds no data. A series stands for the newest release
+of it a server of the deployment runs, so that a node added later runs what
+the others run; a release published since is the upgrade action's, which
+makes each member's ``mariadb`` container again from the new release's node
+image and keeps the node container, and with it the node's address.
 
 Preflight (:mod:`.preflight`) runs with every plan; what it finds goes into
 the plan's ``blocked``. The deployment lock stays in the store
@@ -47,7 +50,8 @@ the plan's ``blocked``. The deployment lock stays in the store
 # cSpell:ignore mysqlsh MariaDB
 
 import hashlib
-from dba_plugin.dba_core.lib import object_types as types, provider as provider_lib
+from typing import Optional
+from dba_plugin.dba_core.lib import object_types as types, provider as provider_lib, server_packages
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.container import images, layout, preflight
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
@@ -186,7 +190,7 @@ class ContainerProvider(provider_lib.NodeProvider):
         image = None
         if engine.platform is not None:
             try:
-                image = images.node_image(self._version(document), engine.platform)
+                image = images.node_image(self._release(document, containers, engine.platform), engine.platform)
             except DbaError as e:
                 blocked.append({"what": "server_package", "message": str(e)})
 
@@ -210,10 +214,22 @@ class ContainerProvider(provider_lib.NodeProvider):
         return lambda port: port not in own and preflight.host_port_held(port)
 
     @staticmethod
-    def _version(document: dict) -> str:
-        """The server release of the set the nodes serve; one set in version 1."""
+    def _release(document: dict, containers: list, platform: str) -> str:
+        """The server release of the set the nodes serve (one set in version
+        1): an exact version as it is; for a series, the newest release of
+        it a server of the deployment runs - so a node added later gets what
+        the others run, not a release published since, which the upgrade
+        action brings - else its newest published release."""
         sets = as_dict(document["design"].get("sets"))
-        return str(as_dict(next(iter(sets.values()), {})).get("version"))
+        version = str(as_dict(next(iter(sets.values()), {})).get("version"))
+        major, minor, patch = server_packages.parse_version(version)
+        if patch is None:
+            running = server_packages.newest_of_series(f"{major}.{minor}", [
+                images.release_of((obj.get("properties") or {}).get("image")) for obj in containers
+                if obj["labels"].get(layout.LABEL_COMPONENT) == cat.MARIADB])
+            if running:
+                return running
+        return images.release(version, platform)
 
     def _wanted_nodes(self, document: dict, target: str, node_containers: list, remove_nodes: list) -> list:
         """The nodes the file asks for, by group and index: each ``{node,
@@ -288,10 +304,6 @@ class ContainerProvider(provider_lib.NodeProvider):
                     provider_lib.OP_REPLACE, item.object_type, item.name, item.settings,
                     f"The {' and '.join(differs)} of {item.name} differ from the file's: its node container is "
                     "created again, its volumes kept.", item.group, item.node, obj["id"]))
-            elif item.settings.get("image") and properties.get("image") != item.settings["image"]:
-                not_applied.append({"what": "image", "name": item.name, "message": (
-                    f"{item.name} runs {properties.get('image')}, and the file asks for {item.settings['image']}. "
-                    "Apply it with the upgrade action.")})
 
         names = {(item.object_type, item.name) for item in wanted}
         for object_type in reversed(provider_lib.ORDER):
@@ -357,6 +369,11 @@ class ContainerProvider(provider_lib.NodeProvider):
         """Nothing: the node image holds the server."""
         return []
 
+    def server_install(self) -> provider_lib.ServerInstall:
+        """The node image of a release on the engine, and each member's
+        ``mariadb`` container made again from it."""
+        return ContainerServerInstall(self.engine)
+
     def shared_lock(self) -> str:
         """One per engine: two deployments planning at once would pick the
         same free host ports."""
@@ -373,3 +390,39 @@ class ContainerProvider(provider_lib.NodeProvider):
                   if key in provider_lib.LABELS or key == layout.LABEL_MANAGED}
         labels[layout.LABEL_MANAGED] = layout.MANAGED
         return ContainerAccess(node, self.engine, labels)
+
+
+class ContainerServerInstall(provider_lib.ServerInstall):
+    """On containers: a node image per release, built once per engine, and
+    the release a member runs is its ``mariadb`` container's image."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self._platform = None
+
+    def _image(self, release: str) -> images.NodeImage:
+        if self._platform is None:
+            self._platform = images.platform_of((self.engine.info() or {}).get("Architecture"))
+        return images.node_image(release, self._platform)
+
+    def installed(self, access) -> Optional[str]:
+        return images.release_of(access.image(cat.MARIADB))
+
+    def outdated(self, access) -> bool:
+        """A node image rebuilt for the release - its tag's digest covers
+        the Dockerfile and the package - is a newer build of it. Not where
+        the release is published no more: there is nothing to go to."""
+        image = access.image(cat.MARIADB)
+        release = images.release_of(image)
+        if release is None:
+            return False
+        try:
+            return image != self._image(release).tag
+        except DbaError:
+            return False
+
+    def stage(self, access, release: str, task) -> bool:
+        return images.ensure(self.engine, self._image(release), log=task.message)
+
+    def switch(self, access, release: str) -> bool:
+        return access.use_image(cat.MARIADB, self._image(release).tag)

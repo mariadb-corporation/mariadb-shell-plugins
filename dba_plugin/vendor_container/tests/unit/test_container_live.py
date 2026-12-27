@@ -27,19 +27,22 @@ volumes, networks and the node images built. The base image a build pulls
 
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
+import hashlib
 import re
 import secrets
+import shutil
 import time
 
 import pytest
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib import deployments, operations, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.cluster import galera_arbiter, node_sql, server
-from dba_plugin.dba_core.lib.container import engine as engine_lib
+from dba_plugin.dba_core.lib.container import engine as engine_lib, images
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
+from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fixtures import task_ended as ended
@@ -1059,3 +1062,126 @@ def test_node_commands_on_a_single_node(opened, run, tmp_path):
                              timeout=300)
             assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert files.list_records() == []
+
+
+# No older 11.8 release is published with the client and Galera: the 11.8.9
+# packages of the shell's v26.10.0 hold the server alone. So the release an
+# upgrade starts from here is a stand-in: 11.8.10's package published again as
+# 11.8.9, from a file. Its servers say 11.8.10 and mariadb-upgrade has nothing
+# to do, but each member's switch from one node image to another, its start
+# and rejoin, and the order of the members are the real ones.
+STAND_IN = "11.8.9"
+
+
+@pytest.fixture
+def older_release(monkeypatch, tmp_path):
+    """The index with the stand-in 11.8.9 published beside 11.8.10."""
+    with engine_lib.EngineClient(engine_lib.discover()) as engine:
+        platform = images.platform_of(engine.info()["Architecture"])
+    copy = tmp_path / f"mariadb-{STAND_IN}-stand-in-{platform}.tar.gz"
+    shutil.copyfile(server_packages.fetch_package("11.8.10", platform), copy)
+    sha = hashlib.sha256(copy.read_bytes()).hexdigest()
+    # published for both platforms; only the engine's is fetched
+    entry = {"9": [{"os": key, "url": copy.as_uri(), "sha256sum": sha} for key in server_packages.LINUX_PLATFORMS]}
+    real = server_packages.load_index
+
+    def load_index():
+        index = real()
+        for found in index["serverVersions"]:
+            if (found.get("major"), found.get("minor")) == (11, 8):
+                found["patches"] = [entry, *found["patches"]]
+        return index
+
+    monkeypatch.setattr(server_packages, "load_index", load_index)
+
+
+def _version(path, version) -> None:
+    document = doc_lib.load(path)
+    document["design"]["sets"]["main"]["version"] = version
+    doc_lib.save(path, document)
+
+
+def _upgraded(path, files, access, names) -> dict:
+    """The file moved from the stand-in to the series, its plan offering
+    11.8.10, and the upgrade run; answers its result."""
+    _version(path, "11.8")
+    plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+    notes = [e["message"] for e in plan["not_applied"] if e["what"] == "version"]
+    assert len(notes) == 1 and notes[0].startswith("MariaDB 11.8.10 is available;"), plan["not_applied"]
+    since = time.monotonic()
+    result = _action("upgrade", path, files, timeout=DEPLOY_TIMEOUT)
+    print(f"upgrade took {time.monotonic() - since:.1f} s:",
+          [s["name"] for s in result["stages"] if s["status"] == "succeeded"])
+    assert {n: images.release_of(access[n].image("mariadb")) for n in names} == {n: "11.8.10" for n in names}
+    assert result["state"] == "ok", result
+    with pytest.raises(DbaError, match="runs MariaDB 11.8.10 already"):
+        deployments.change_deployment("upgrade", path, "local", store=files)
+    return result
+
+
+def test_a_rolling_upgrade_of_an_async_set(opened, run, tmp_path, older_release):
+    """A primary and two replicas from the stand-in 11.8.9 to 11.8.10: the replicas
+    first, then a switchover, then the old primary, nothing lost; the node
+    containers and their addresses kept."""
+    path, name, files = _set_topology(tmp_path, "u", "async")
+    _version(path, STAND_IN)
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        nodes = provider.nodes()
+        before = {n["name"]: (n["id"], n["private_address"]) for n in nodes}
+        access = {n["name"]: provider.access(n) for n in nodes}
+        node_sql.execute(access[db[0]], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                         "INSERT INTO shop.t VALUES (1)"])
+
+        result = _upgraded(path, files, access, db)
+        new = result["sets"]["main"]["writer"]
+        assert new in db[1:] and f"moved from {db[0]} to {new}" in result["summary"], result["summary"]
+        assert {n["name"]: (n["id"], n["private_address"]) for n in provider.nodes()} == before
+        node_sql.execute(access[new], "INSERT INTO shop.t VALUES (2)")
+        position = node_sql.gtid_positions(access[new])["binlog_pos"]
+        for member in db:
+            assert member == new or node_sql.wait_for_gtid(access[member], position, 30), member
+            assert node_sql.query(access[member], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "2"}], member
+        assert deployments.get_deployment(path, "local", detail="plan", store=files)["changes"] == []
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_a_rolling_upgrade_of_a_galera_set(opened, run, tmp_path, older_release):
+    """Three members from the stand-in 11.8.9 to 11.8.10, one at a time, each joining by
+    IST; the writes moved before the old writer goes, nothing lost."""
+    path, name, files = _set_topology(tmp_path, "v", "galera", tls="off")
+    _version(path, STAND_IN)
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        node_sql.execute(access[db[0]], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)",
+                                         "INSERT INTO shop.t VALUES (1)"])
+        committed = {m: node_sql.global_status(access[m], ["wsrep_last_committed"]) for m in db}
+        print("committed before:", committed)
+
+        result = _upgraded(path, files, access, db)
+        assert f"moved from {db[0]} to " in result["summary"], result["summary"]
+        print("committed after:", {m: node_sql.global_status(access[m], ["wsrep_last_committed"]) for m in db})
+        writer = result["sets"]["main"]["writer"]
+        node_sql.execute(access[writer], "INSERT INTO shop.t VALUES (2)")
+        for member in db:
+            assert node_sql.query(access[member], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "2"}], member
+        with engine_lib.EngineClient(engine_lib.discover()) as engine:
+            out, err = engine.logs(access[db[2]].container("mariadb"), 5000)
+        print("db-3 after its upgrade:", *[line for line in (out + err).decode("utf-8", "replace").splitlines()
+                                            if re.search(r"IST|SST|State transfer", line)][-6:], sep="\n  ")
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)

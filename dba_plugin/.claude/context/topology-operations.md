@@ -90,6 +90,52 @@ Paths are relative to `dba_core/` unless they say otherwise.
   `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
   models the connect retry. Live: `run_tests.py --containers -k
   set_commands` (async and Galera, publish nothing).
+- **Upgrade action** (`lib/cluster/upgrade.py`, `deployments._upgrade`,
+  needs row `HOOK_UPGRADE_SET`, `change` class, set or deployment scope;
+  contract 7.1). User decisions (2026-12-27):
+  - The file decides: an exact `version` is the release; a series is its
+    newest published release, and the `version` option may pick an older
+    patch of it. The action never writes the file: another series or
+    another pin is an edit first.
+  - Patches only: a member of another series or on a newer release is
+    refused (never a downgrade). Crossing series waits for a live check of
+    `mariadb-upgrade` in a Galera set running mixed versions.
+  - Containers remake only `<node>-mariadb` from the new node image; the
+    node container (namespace, IP) stays.
+  - Flow: `assess` (pure) before anyone is asked and again under the lock;
+    `stage` makes the release ready on members that are behind while they
+    run; the kind's `upgrade_set` hook takes each pending member through
+    `Upgrade.member`: stop, `ServerInstall.switch`, the kind's start/wait,
+    `mariadb-upgrade --silent` (writes no binary log). Async: `restart_set`
+    with `step`/`pending` (replicas, switchover, old writer). Galera:
+    `_complete`, then `_roll` with the upgrade's `take_out`. Checked as the
+    `restart` it is (`check_sets("restart")`).
+  - Pending = another release, an older build of it
+    (`ServerInstall.outdated`: a node image rebuilt for the release, new
+    Dockerfile digest), or its server stopped (a switched member whose
+    start failed). So a rerun finishes a halfway upgrade; within a series
+    `mariadb-upgrade` has nothing to do ("they're both 11.8"), so a missed
+    step 4 needs nothing. `mariadb-install-db` writes
+    `mariadb_upgrade_info` already; `--check-if-upgrade-is-needed` exits 1
+    both when nothing is needed and when the server is down.
+  - The plan (`upgrade.plan`) reads every member of every set in one
+    parallel pass and gives `not_applied` `{"what": "version"}` entries
+    naming the members behind; nothing for a set up to date or an
+    unreadable index.
+  - `ServerInstall` (`lib/provider.py`): `installed`, `outdated`, `stage`,
+    `switch`. `VmServerInstall` (`vm_install.installed_release`,
+    `stage_release`, `switch_release`: folder per release, `current`
+    switched; no `outdated` yet). `ContainerServerInstall`: image tag
+    parsed by `images.release_of`; `ContainerAccess.use_image` writes the
+    pending definition, applied at the next start (`_make_pending`);
+    `_define_service` keeps the component's existing image.
+  - Tests: `test_upgrade.py` (assess tables; container upgrades, halfway
+    reruns, a rebuilt image, refusals, Galera, one member),
+    `test_ssh_access.py` (VM stage/switch). Live: `--containers -k
+    rolling_upgrade`, async and Galera; the index has one patch per series,
+    so its `older_release` fixture serves the 11.8 package as a stand-in
+    `11.8.9` from a `file://` URL (the old published 11.8.9 packages are
+    server-only, no client, no Galera).
 - **Status builder** (`lib/topology/status.py`, contract 6.1): pure, no
   vendor or node; the provisioner's caller and the engine both hand it what
   they read. `build(..., nodes, group_counts, sets, readings)`: readings are
