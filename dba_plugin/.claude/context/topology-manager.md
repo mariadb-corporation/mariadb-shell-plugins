@@ -325,6 +325,13 @@ See [topology-live-tests.md](topology-live-tests.md).
    (engine SQL through the node's client with `--xml`, the node lock, TLS
    with a deployment-internal authority whose key stays on the nodes) were
    agreed on 2026-12-23; build against them.
+8b. Upgrade action, open: across series (after a live check of
+   `mariadb-upgrade` in a Galera set running mixed versions, and whether
+   its system-table changes replicate by Galera); the VM live test (with
+   the shell's SSH session support); `VmServerInstall.outdated` for a
+   package republished under the same version; staging members in
+   parallel; one release rule for both provisioners (VM `set_release`,
+   containers `_release`).
 9. Planned: an optional performance run (sysbench OLTP) offered after a
    successful deployment, results kept in the operation history
    (analysis section 11, phase 5).

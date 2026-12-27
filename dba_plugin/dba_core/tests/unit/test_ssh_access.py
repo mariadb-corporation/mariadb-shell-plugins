@@ -787,3 +787,65 @@ def test_a_host_key_pair_and_its_fingerprint():
     known = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
     assert host_keys.fingerprint(known) == host_keys.fingerprint(known + " comment")
     assert host_keys.fingerprint("ssh-ed25519") is None and host_keys.fingerprint("x !!!") is None
+
+
+# --- The upgrade action's steps on a VM ---------------------------------------------------
+
+
+def test_an_upgrade_unpacks_the_release_beside_the_running_server(published):
+    sha, folder = published["sha"], published["folder"]
+    remote = f"{vm_install.PACKAGES_DIR}/mariadb-11.8.5-linux-arm64.tar.gz"
+    marker = f"{vm_install.SERVER_ROOT}/{folder}/{vm_install.PACKAGE_MARKER}"
+    access = (FakeAccess()
+              .expect("run", argv=["uname", "-m"], answer="aarch64\n")
+              .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer="11.8.4-aaaaaaaaaaaa\n")
+              .expect("run", argv=["cat", "--", marker], answer=1)
+              .expect("run", argv=["sha256sum", "--", remote], answer=1)
+              .expect("run", argv=lambda argv: argv[0] == "install")
+              .expect("put_local_file", path=remote)
+              .expect("run", argv=["sha256sum", "--", remote], answer=f"{sha}  {remote}\n")
+              .expect("run", argv=lambda argv: argv[-1] == sha, as_root=True, answer="unpacked"))
+    assert vm_install.stage_release(access, "11.8.5", task=_Task()) is True
+    access.assert_done()
+    assert published["fetched"] == [("11.8.5", "linux-arm64")], "current is not touched while the server runs"
+
+    unpacked = (FakeAccess()
+                .expect("run", argv=["uname", "-m"], answer="aarch64\n")
+                .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer="11.8.4-aaaaaaaaaaaa\n")
+                .expect("run", argv=["cat", "--", marker], answer=sha))
+    assert vm_install.stage_release(unpacked, "11.8.5") is False, "unpacked by an earlier run"
+    unpacked.assert_done()
+
+
+def test_an_upgrade_switches_a_stopped_server_to_the_unpacked_release(published):
+    sha, folder = published["sha"], published["folder"]
+    marker = f"{vm_install.SERVER_ROOT}/{folder}/{vm_install.PACKAGE_MARKER}"
+    access = (FakeAccess()
+              .expect("run", argv=["uname", "-m"], answer="x86_64\n")
+              .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer="11.8.4-aaaaaaaaaaaa\n")
+              .expect("run", argv=["cat", "--", marker], answer=sha)
+              .expect("run", argv=lambda argv: argv[4:6] == [vm_install.SERVER_ROOT, folder], as_root=True))
+    assert vm_install.switch_release(access, "11.8.5") is True
+    access.assert_done()
+
+    switched = (FakeAccess()
+                .expect("run", argv=["uname", "-m"], answer="x86_64\n")
+                .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=folder + "\n"))
+    assert vm_install.switch_release(switched, "11.8.5") is False
+    assert vm_install.installed_release(
+        FakeAccess().stub("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=folder + "\n")) == "11.8.5"
+
+    missing = (FakeAccess()
+               .expect("run", argv=["uname", "-m"], answer="x86_64\n")
+               .expect("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer="11.8.4-aaaaaaaaaaaa\n")
+               .expect("run", argv=["cat", "--", marker], answer=1))
+    with pytest.raises(DbaError, match="MariaDB 11.8.5 is not unpacked on"):
+        vm_install.switch_release(missing, "11.8.5")
+
+
+def test_a_member_added_halfway_through_an_upgrade_gets_the_newer_release(published):
+    def member(folder):
+        return FakeAccess().stub("run", argv=["readlink", "--", vm_install.CURRENT_SERVER], answer=folder + "\n") \
+            .stub("run", argv=["uname", "-m"], answer="x86_64\n")
+
+    assert vm_install.set_release("11.8", [member("11.8.4-aaaaaaaaaaaa"), member("11.8.5-bbbbbbbbbbbb")]) == "11.8.5"

@@ -47,6 +47,7 @@ import os
 import tarfile
 import tempfile
 from dataclasses import dataclass
+from typing import Optional
 
 from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
 from dba_plugin.dba_core.lib.cluster import server, tls
@@ -101,6 +102,13 @@ class NodeImage:
     @property
     def labels(self) -> dict:
         return {LABEL_IMAGE: "node", LABEL_SERVER_VERSION: self.version}
+
+
+def release_of(tag) -> Optional[str]:
+    """The server release a node image's name (:func:`node_image`) holds;
+    None for another image."""
+    repository, _, version = str(tag or "").partition(":")
+    return version.rsplit("-", 1)[0] if repository == REPOSITORY and "-" in version else None
 
 
 def platform_of(architecture) -> str:

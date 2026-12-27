@@ -36,7 +36,10 @@ to repeat - a stage finds its work done and skips it.
 :func:`ensure_server` is the engine's install step: it resolves a set's
 version for the node's architecture, fetches the package on this machine
 and runs stages 1 to 4; a node that runs another server keeps it until the
-upgrade action.
+upgrade action. That action unpacks the new release beside the running one
+while it runs (:func:`stage_release`), then points ``current`` at it while
+the member's server is stopped (:func:`switch_release`); the old folder
+stays.
 
 The layout is the engine's (:mod:`.cluster.server`): the option file
 :data:`CONFIG_PATH` is its ``/etc/my.cnf``, the socket's folder
@@ -443,11 +446,22 @@ def selected_server(access: NodeAccess) -> Optional[str]:
     return os.path.basename(name) if answer.ok and name else None
 
 
+def release_of(folder: Optional[str]) -> Optional[str]:
+    """The release a server folder's name (``<version>-<sha12>``) holds."""
+    return folder.rsplit("-", 1)[0] if folder else None
+
+
+def installed_release(access: NodeAccess) -> Optional[str]:
+    """The release the node's server runs from; None where none was
+    selected yet."""
+    return release_of(selected_server(access))
+
+
 def set_release(version: str, accesses: list) -> str:
     """The one release a set's members install for its ``version``: an
-    exact version as it is; for a series, the release a member runs already
-    where it belongs to the series - so a member added later gets what the
-    others run, not a newer release published meanwhile - else the
+    exact version as it is; for a series, the newest release a member runs
+    already where it belongs to the series - so a member added later gets
+    what the others run, not a newer release published meanwhile - else the
     series' newest release on the first answering member's architecture.
 
     Args:
@@ -469,10 +483,9 @@ def set_release(version: str, accesses: list) -> str:
             return None
 
     found = [r for r in vendor_lib.parallel(*[lambda a=a: read(a) for a in accesses]) if r is not None]
-    for current, _ in found:
-        running = current.rsplit("-", 1)[0] if current else None
-        if running and running.startswith(f"{major}.{minor}."):
-            return running
+    running = server_packages.newest_of_series(f"{major}.{minor}", [release_of(current) for current, _ in found])
+    if running:
+        return running
     if not found:
         raise DbaError(f"No member answers, so the release of MariaDB {version} to install cannot be chosen.")
     platform = found[0][1]
@@ -501,20 +514,78 @@ def ensure_server(access: NodeAccess, version: str, *, task=None) -> tuple:
     """
     platform = node_platform(access)
     release = images.release(version, platform)
-    package = server_packages.package_info(release, platform)
-    folder = server_dir(package["version"], package["sha256"])
+    _, package, folder = _release_folder(access, release, platform)
     current = selected_server(access)
     if current is not None and current != os.path.basename(folder):
         return False, (f"`{access.node.get('name')}` runs the server {current}, and the file asks for MariaDB "
                        f"{release} ({os.path.basename(folder)}): apply it with the upgrade action.")
     changed = False
     if current is None:
-        log = (lambda line: task.message(line)) if task is not None else (lambda line: None)
-        local = server_packages.fetch_package(release, platform, log=log)
-        remote = upload_package(access, local, task=task, sha256=package["sha256"])
-        unpack_server(access, remote, package["version"], package["sha256"])
+        _unpack(access, release, platform, package, task)
         select_server(access, folder)
         changed = True
     changed = install_os_packages(access, task=task) or changed
     ensure_service_user(access)
     return changed, None
+
+
+def _unpack(access: NodeAccess, release: str, platform: str, package: dict, task) -> None:
+    """A release's package fetched on this machine where it is not kept
+    yet, copied to the node and unpacked into its folder."""
+    log = (lambda line: task.message(line)) if task is not None else (lambda line: None)
+    local = server_packages.fetch_package(release, platform, log=log)
+    remote = upload_package(access, local, task=task, sha256=package["sha256"])
+    unpack_server(access, remote, package["version"], package["sha256"])
+
+
+def _release_folder(access: NodeAccess, release: str, platform: Optional[str] = None) -> tuple:
+    """The node's platform key, a release's package for it and its folder."""
+    platform = platform or node_platform(access)
+    package = server_packages.package_info(release, platform)
+    return platform, package, server_dir(package["version"], package["sha256"])
+
+
+def _unpacked(access: NodeAccess, folder: str, sha256: str) -> bool:
+    answer = access.run(["cat", "--", f"{folder}/{PACKAGE_MARKER}"])
+    return answer.ok and answer.stdout.decode("utf-8", "replace").strip() == sha256
+
+
+def stage_release(access: NodeAccess, release: str, *, task=None) -> bool:
+    """The upgrade action's first step on a member: a release unpacked into
+    its own folder beside the server that runs, which goes on running.
+    Skipped where the node runs it already or holds it unpacked.
+
+    Args:
+        access (NodeAccess): The node.
+        release (str): The exact release.
+        task: Told the stages and the bytes copied; its cancel stops the copy.
+
+    Returns:
+        bool: Whether anything was copied or unpacked.
+    """
+    platform, package, folder = _release_folder(access, release)
+    if selected_server(access) == os.path.basename(folder) or _unpacked(access, folder, package["sha256"]):
+        return False
+    _unpack(access, release, platform, package, task)
+    return True
+
+
+def switch_release(access: NodeAccess, release: str) -> bool:
+    """Points the member's server at a release :func:`stage_release`
+    unpacked, while the server is stopped: its next start runs it. The
+    folder of the release it ran stays.
+
+    Returns:
+        bool: Whether it ran another release.
+
+    Raises:
+        DbaError: The release is not unpacked on the node.
+    """
+    _, package, folder = _release_folder(access, release)
+    if selected_server(access) == os.path.basename(folder):
+        return False
+    if not _unpacked(access, folder, package["sha256"]):
+        raise DbaError(f"MariaDB {release} is not unpacked on `{access.node.get('name')}`: the upgrade copies it "
+                       "there first.")
+    select_server(access, folder)
+    return True

@@ -60,7 +60,7 @@ why; a person decides.
 # cSpell:ignore MariaDB mariadbd wsrep grastate seqno mariabackup gcache galera
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import CONTAINER_BIND_ADDRESS, NodeTimeout, NodeUnreachable
@@ -904,10 +904,15 @@ def _rolling_restart(stages, set_name: str, nodes, survey: list) -> None:
     theirs (:data:`.server.RESTART_PENDING`) as :func:`_roll` does."""
     idle = [m for m in survey if not m.started]
     waiting = [m for m, marked in zip(idle, _marked(idle)) if marked]
-    _roll(stages, set_name, nodes, survey, waiting, "with its new configuration")
+    _roll(stages, set_name, nodes, survey, waiting, _restarting(stages, "with its new configuration"))
 
 
-def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -> Optional[str]:
+def _restarting(stages, why: str) -> Callable:
+    """:func:`_roll`'s step that restarts a member until it is synced."""
+    return lambda member: stages.run(f"Restart {member.name} {why}", lambda: rejoin(member.access, stages.task))
+
+
+def _roll(stages, set_name: str, nodes, survey: list, waiting: list, take_out: Callable) -> Optional[str]:
     """Restarts the members ``waiting`` (of ``survey``, all synced) one at a
     time, each until it is synced and its restart mark taken off: the
     readers first, then the writes moved to another member, then the old
@@ -916,6 +921,11 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -
     the votes as they are then; one that would cost it is refused, the
     writes left where they are. Keeps one writer at the end; answers where
     the writes went.
+
+    Args:
+        take_out: ``take_out(member)``: what is done with each member - a
+            restart (:func:`_restarting`) or the upgrade's step - which ends
+            with it synced.
 
     Raises:
         DbaError: A restart would leave no majority, or a member did not
@@ -929,7 +939,7 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, why: str) -
             raise DbaError(refused)
 
     def restart(member):
-        stages.run(f"Restart {member.name} {why}", lambda: rejoin(member.access, stages.task))
+        take_out(member)
         member.started = True
 
     for member in waiting:
@@ -1420,5 +1430,34 @@ def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     _await_view(stages, set_name, nodes, survey)
     _complete(stages, set_name, survey)
     return _roll(stages, set_name, nodes, survey, [m for m in survey if not m.started],
-                 "and wait until it is synced")
+                 _restarting(stages, "and wait until it is synced"))
 
+
+
+def upgrade_set(stages, set_name: str, spec: dict, nodes, upgrade) -> Optional[str]:
+    """Takes a set's members to a new release (:class:`.upgrade.Upgrade`)
+    as its rolling restart takes them (:func:`_roll`): each stopped
+    cleanly, switched and started again until it is synced - it joins by
+    IST where the donor's cache holds what it missed - the readers first,
+    then the writes moved and the old writer last; every member's leave
+    checked against the primary component's majority right before it. A
+    member that runs the release already is passed over, so a run that
+    failed halfway is completed. Arbitrators keep their ``garbd``. Answers
+    where the writes went.
+
+    Runs once :func:`check_set_command` allowed it (with ``upgrade``).
+
+    Raises:
+        DbaError: A member's leave would cost the majority, or a member did
+            not come back; run again, it goes on.
+    """
+    survey = _survey(nodes, nodes.members(set_name))
+    _await_view(stages, set_name, nodes, survey)
+    _complete(stages, set_name, survey)
+    upgrade.stopped.clear()   # started now, on what each runs from: one on the release is done
+
+    def take_out(member):
+        upgrade.member(stages, member.access, lambda: stages.run(
+            f"Start {member.name} and wait until it is synced", lambda: join(member.access, stages.task)))
+
+    return _roll(stages, set_name, nodes, survey, [m for m in survey if upgrade.pending(m.name)], take_out)

@@ -169,6 +169,10 @@ unless they say otherwise.
   in parallel; a set with no members is skipped), platform from `uname -m`, package from
   `fetch_package`, stages 1-4 where no server is selected; a node with
   another server keeps it and the plan's `not_applied` says to upgrade.
+  For the upgrade action: `stage_release` (unpacks beside `current`, skips
+  an unpacked folder via the `.dba-package-sha256` marker),
+  `switch_release` (`select_server`; refuses a release not unpacked),
+  `installed_release` (from `current`'s folder name, `release_of`).
   `install_server` (all stages) stays for the `--ssh` test. The config and
   the data folder are the engine's. The unit is `Type=exec` (the package's `mariadbd` sends no
   systemd notification). `/var/lib/mariadb-dba` is `dba`'s (0700); the TLS

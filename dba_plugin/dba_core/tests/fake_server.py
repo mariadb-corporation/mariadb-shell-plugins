@@ -39,6 +39,7 @@ import re
 
 from dba_plugin.dba_core.lib.access.base import Result
 from dba_plugin.dba_core.lib.cluster import node_sql, server as server_lib
+from dba_plugin.dba_core.lib.container import images
 from dba_plugin.dba_core.tests import fake_tls
 
 _SELECTED = re.compile(r"(@@global\.(\w+)|\d+)\s+AS\s+`?(\w+)`?", re.IGNORECASE)
@@ -103,6 +104,7 @@ class FakeServer:
         self.users = {}             # (user, host) -> password hash
         self.require_ssl = set()    # the accounts that log in over TLS only
         self.ssl_reloads = 0        # FLUSH SSL
+        self.upgraded = None        # the version mariadb-upgrade last brought the system tables to
         self.binlog_start = ""      # BINLOG_GTID_POS of the first binary log
         self.resolve = lambda host: None   # a primary's address -> its FakeServer, while it answers
         self.statements = []
@@ -379,11 +381,15 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
         if argv[:1] == ["mariadb"]:
             if container["State"]["Status"] != "running" or not found.initialized:
                 return 1, b"", NO_SERVER
-            starts = container["State"].get("Starts", 0)
+            starts = (container["Id"], container["State"].get("Starts", 0))   # a container made again boots
             config = (container["files"].get(server_lib.CONFIG_FILE) or {}).get("data", b"")
             if booted.get(node_of(container)) != starts:
                 booted[node_of(container)] = starts
                 found.boot(config.decode())
+                # a server runs the release of the node image it started from
+                release = images.release_of((container.get("Config") or {}).get("Image"))
+                if release:
+                    found.variables["version"] = f"{release}-MariaDB"
             if b"wsrep_on=ON" in config:
                 found.variables["wsrep_on"] = "1"
                 found.status = {"wsrep_cluster_status": "Primary", "wsrep_local_state_comment": "Synced",
@@ -417,6 +423,14 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             return 0, b"Installing MariaDB/MySQL system tables\n", b""
         if argv[:2] == ["chown", "-R"]:
             return 0, b"", b""
+        if argv[:1] == [f"{server_lib.SERVER_HOME}/bin/mariadb-upgrade"]:
+            if container["State"]["Status"] != "running":
+                return 1, b"", NO_SERVER
+            version = found.variables["version"]
+            if found.upgraded == version:
+                return 0, f"This installation of MariaDB is already upgraded to {version}.\n".encode(), b""
+            found.upgraded = version
+            return 0, b"Phase 1/8: Checking and upgrading mysql database\n", b""
         if argv[:3] == ["bash", "-o", "pipefail"]:
             script = argv[-1]
             if "OPENSSL" in script and not fake_tls.holds_tls(container["files"]):

@@ -70,7 +70,10 @@ unless they say otherwise.
   (clean stop, >= 3 votes left), `rebuild_member` (stop, empty the data dir,
   initialize, start once with `wsrep_sst_donor`). Set-command hooks `start_set`
   (forms the primary component as deploy does) and `restart_set` (`_roll`
-  over every member): see topology-operations.md. `ACTIONS = {"recover"}`
+  over every member, its step `_restarting`); `upgrade_set` (`_roll` with
+  the upgrade's step over the pending members, after `_complete`, which
+  starts stopped members - so `upgrade.stopped` is cleared then): see
+  topology-operations.md. `ACTIONS = {"recover"}`
   (`engine.act`, `needs` row `ENGINE_ACTION`, set scope, operate):
   refused while a primary component runs; option files read before anything
   stops; `method` `auto` = `_form_primary`, `quorum` = `_reform` on a running

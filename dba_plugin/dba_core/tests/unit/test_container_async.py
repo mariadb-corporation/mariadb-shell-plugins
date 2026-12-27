@@ -271,8 +271,8 @@ def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed
 
 
 def test_an_action_the_kind_does_not_have_is_not_offered(engine, topology, files, deployed):
-    with pytest.raises(NotOffered, match="`upgrade` is not offered for `shop/local`"):
-        deployments.change_deployment("upgrade", topology, "local", store=files)
+    with pytest.raises(NotOffered, match="`backup` is not offered for `shop/local`"):
+        deployments.change_deployment("backup", topology, "local", store=files)
 
 
 def _failing(monkeypatch, module, name, when):

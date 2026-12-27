@@ -632,6 +632,12 @@ class NodeProvider:
                 stages.run(f"Install the server on {node['name']}", install)
         return not_applied
 
+    def server_install(self) -> "ServerInstall":
+        """How the nodes change the server release a member runs, for the
+        upgrade action: on a VM, a folder per release and the ``current``
+        link (:mod:`.vm_install`)."""
+        return VmServerInstall()
+
     @staticmethod
     def _replace_exposed_host_key(access) -> bool:
         """A node's host key made here and handed over in its cloud-init
@@ -1223,3 +1229,49 @@ class NodeProvider:
             self.vendor.delete_found(object_type, obj)
         except vendor_lib.ObjectNotFound:
             pass
+
+
+class ServerInstall:
+    """How a provisioner's nodes change the server release a database
+    member runs: what the upgrade action asks of them, so that the engine
+    knows no VM and no container. Every method is safe to repeat."""
+
+    def installed(self, access: NodeAccess) -> Optional[str]:
+        """The release the member's server runs from; None where it has none."""
+        raise NotImplementedError
+
+    def outdated(self, access: NodeAccess) -> bool:
+        """Whether the member runs an older build of its release than the
+        provisioner makes of it now, which the upgrade takes it to as to a
+        new release; none where a release has one build."""
+        return False
+
+    def stage(self, access: NodeAccess, release: str, task) -> bool:
+        """Makes a release ready beside the server, which goes on running;
+        whether anything was done."""
+        raise NotImplementedError
+
+    def switch(self, access: NodeAccess, release: str) -> bool:
+        """Points the member's stopped server at a staged release, which its
+        next start runs; whether it ran another one."""
+        raise NotImplementedError
+
+
+class VmServerInstall(ServerInstall):
+    """On a VM: one folder per release, ``current`` pointing at the one the
+    unit runs (:mod:`.vm_install`)."""
+
+    def installed(self, access: NodeAccess) -> Optional[str]:
+        from dba_plugin.dba_core.lib import vm_install
+
+        return vm_install.installed_release(access)
+
+    def stage(self, access: NodeAccess, release: str, task) -> bool:
+        from dba_plugin.dba_core.lib import vm_install
+
+        return vm_install.stage_release(access, release, task=task)
+
+    def switch(self, access: NodeAccess, release: str) -> bool:
+        from dba_plugin.dba_core.lib import vm_install
+
+        return vm_install.switch_release(access, release)
