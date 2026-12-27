@@ -51,7 +51,7 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
 from dba_plugin.dba_core.lib.cluster import server, tls
-from dba_plugin.dba_core.lib.container import layout
+from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.general import DbaError
 
 BASE_IMAGE = "debian:13-slim"
@@ -214,4 +214,36 @@ def ensure(engine, image: NodeImage, log=None) -> bool:
     with tempfile.TemporaryDirectory(prefix="dba-image-") as folder:
         engine.build(_chunks(_context(package, folder)), image.tag, labels=image.labels,
                      on_line=lambda line: say(line) if line.startswith("Step ") else None)
+    return True
+
+
+# The benchmark action's client (cluster/benchmark.py): Debian's sysbench,
+# which the server packages do not ship.
+BENCHMARK_REPOSITORY = "mariadb-dba-benchmark"
+BENCHMARK_DOCKERFILE = f"""FROM {BASE_IMAGE}
+RUN apt-get update \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sysbench \\
+ && rm -rf /var/lib/apt/lists/*
+"""
+
+
+def benchmark_image() -> str:
+    """The client image's name; its tag a digest of its Dockerfile."""
+    return f"{BENCHMARK_REPOSITORY}:" + hashlib.sha256(BENCHMARK_DOCKERFILE.encode("utf-8")).hexdigest()[:12]
+
+
+def ensure_benchmark(engine, log=None) -> bool:
+    """Builds the benchmark's client image where the engine lacks it;
+    whether it was built.
+
+    Raises:
+        DbaError: The build failed.
+    """
+    tag = benchmark_image()
+    if engine.image(tag) is not None:
+        return False
+    if log is not None:
+        log(f"Building the image {tag} from {BASE_IMAGE} and Debian's sysbench.")
+    engine.build(engine_lib.single_file_tar("Dockerfile", BENCHMARK_DOCKERFILE.encode("utf-8"), 0o644), tag, labels={LABEL_IMAGE: "benchmark"},
+                 on_line=lambda line: log(line) if log is not None and line.startswith("Step ") else None)
     return True

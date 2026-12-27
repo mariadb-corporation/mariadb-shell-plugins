@@ -47,6 +47,8 @@ MANAGED = "true"
 LABEL_COMPONENT = "dba_component"
 # On a one-off container running beside a stopped component.
 LABEL_OFFLINE = "dba_offline"
+# On a one-off container running the benchmark's client.
+LABEL_BENCHMARK = "dba_benchmark"
 
 # Where a node's data volume is mounted, in the node container and in the
 # server's: the server's data directory.

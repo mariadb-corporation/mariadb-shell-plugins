@@ -51,7 +51,7 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib.cluster import commands, engine as engine_lib
 from dba_plugin.dba_core.lib.policy import CLASS_CHANGE, CLASS_DESTROY, CLASS_OPERATE, CLASS_READ
-from dba_plugin.dba_core.lib.provider import CAP_NODE_ACCESS
+from dba_plugin.dba_core.lib.provider import CAP_BENCHMARK_CLIENT, CAP_NODE_ACCESS
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 ACTION = "action"
@@ -76,7 +76,10 @@ CONFIRM_NODE = "node"
 # target has node access (SSH) where the provisioner knows the design's
 # keys, so one lacking it - a record of an older version without them - is
 # refused as "not available yet", not as "not supported".
-COMING = frozenset({CAP_NODE_ACCESS})
+COMING = frozenset({CAP_NODE_ACCESS, CAP_BENCHMARK_CLIENT})
+# How a refusal names a capability the target lacks.
+_CAPABILITY_TEXT = {CAP_NODE_ACCESS: "node access to the nodes",
+                    CAP_BENCHMARK_CLIENT: "a client apart from the servers to run sysbench from"}
 
 _PROVISIONED = frozenset({PROVISION})
 _ON_NODES = frozenset({PROVISION, CAP_NODE_ACCESS})
@@ -115,6 +118,8 @@ NEEDS = {
                               confirm=CONFIRM_NODE),
     (ACTION, "upgrade"): Need(_ON_NODES, commands.HOOK_UPGRADE_SET, CLASS_CHANGE, (SCOPE_DEPLOYMENT, SCOPE_SET),
                               file=True),
+    (ACTION, "benchmark"): Need(_ON_NODES | {CAP_BENCHMARK_CLIENT}, commands.HOOK_BENCHMARK_TARGETS, CLASS_CHANGE,
+                                _SETS),
     (ACTION, "backup"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE),
     (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE),
     (DETAIL, "status"): Need(_PROVISIONED, scopes=_BUILT),
@@ -181,10 +186,10 @@ def refusal(name: str, what: str = ACTION, *, vendor=None, kind=None, capabiliti
         return Refusal(NOT_YET, "a later version brings it")
     if capabilities is not None:
         for capability in sorted(row.target - {PROVISION} - set(capabilities)):
+            text = _CAPABILITY_TEXT.get(capability, capability.replace("_", " "))
             if capability in COMING:
-                return Refusal(NOT_YET, f"it needs {capability.replace('_', ' ')} to the nodes, which a later "
-                                        "version brings to this target")
-            return Refusal(NOT_SUPPORTED, f"it needs {capability.replace('_', ' ')}, which its vendor lacks")
+                return Refusal(NOT_YET, f"it needs {text}, which a later version brings to this target")
+            return Refusal(NOT_SUPPORTED, f"it needs {text}, which its vendor lacks")
     if scope is not None and scope not in row.scopes:
         return Refusal(NOT_YET, f"this version carries it out for {scope_text(row.scopes)}, not for "
                                 f"{scope_text((scope,))}")

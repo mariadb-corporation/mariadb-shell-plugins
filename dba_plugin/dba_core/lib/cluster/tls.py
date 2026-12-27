@@ -59,7 +59,7 @@ from cryptography.hazmat.primitives import serialization
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.cluster import node_sql, server
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.general import DbaError, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 OFF, ON, REQUIRED = cat.TLS_MODES
@@ -420,18 +420,27 @@ def _write_trusted(access, data: bytes) -> bool:
     return True
 
 
+def _sign(holder, request: bytes, days: int, names: list, what: str) -> bytes:
+    """A request signed on the authority's node: the certificate, as PEM.
+
+    Raises:
+        DbaError: It could not be signed; ``what`` names it.
+    """
+    signed = holder.run(_script(SIGN_SCRIPT, str(days), ",".join(names)), stdin=request, as_root=True, timeout=120)
+    certificates = _pems(signed.stdout) if signed.ok else []
+    if not certificates:
+        raise _failed(f"Signing the certificate of {what}", holder, signed)
+    return pem(certificates[:1])
+
+
 def _issue(access, holder, names: list) -> bool:
     """A certificate for the node: its request made there, signed on the
     authority's node."""
     request = access.run(_script(REQUEST_SCRIPT, access.node["name"]), as_root=True, timeout=120)
     if not request.ok or b"BEGIN CERTIFICATE REQUEST" not in request.stdout:
         raise _failed("Making a certificate request", access, request)
-    signed = holder.run(_script(SIGN_SCRIPT, str(CERTIFICATE_DAYS), ",".join(names)), stdin=request.stdout,
-                        as_root=True, timeout=120)
-    certificates = _pems(signed.stdout) if signed.ok else []
-    if not certificates:
-        raise _failed(f"Signing the certificate of `{access.node['name']}`", holder, signed)
-    access.put_file(CERT_FILE, pem(certificates[:1]), mode=0o644, owner="root")
+    access.put_file(CERT_FILE, _sign(holder, request.stdout, CERTIFICATE_DAYS, names, f"`{access.node['name']}`"),
+                    mode=0o644, owner="root")
     return True
 
 
@@ -576,3 +585,43 @@ def seed_options() -> str:
     certificate, and the peer's checked against the trusted authorities
     (the receiver's names too, by the address the donor connects to)."""
     return f"cert={CERT_FILE},key={KEY_FILE},cafile={CA_FILE},verify=1"
+
+
+def client_certificate(nodes, name: str, days: int = 1) -> Optional[dict]:
+    """A short-lived client certificate from the deployment's authority, for
+    a client the engine runs apart from the nodes (the benchmark's): its key
+    made here, never written to a node, its request signed on the
+    authority's node. None where the deployment has no authority (``tls``
+    off).
+
+    Args:
+        nodes (Nodes): The nodes.
+        name (str): The certificate's name, a DNS name.
+        days (int): How long it is valid.
+
+    Returns:
+        dict: ``key``, ``cert`` and ``ca`` (the authorities the nodes
+        trust), as PEM bytes.
+
+    Raises:
+        DbaError: It could not be signed.
+    """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    found, missing = find(nodes)
+    if found is None:
+        if missing:
+            raise DbaError(f"The deployment's certificate authority may be on {quoted(missing)}, which "
+                           "did not answer, so no client certificate can be issued.")
+        return None
+    key = ec.generate_private_key(ec.SECP256R1())
+    request = (x509.CertificateSigningRequestBuilder()
+               .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+               .sign(key, hashes.SHA256()))
+    certificate = _sign(found.access, request.public_bytes(serialization.Encoding.PEM), days, [f"DNS:{name}"],
+                        f"the client `{name}`")
+    return {"key": key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()),
+            "cert": certificate, "ca": found.trusted_pem}

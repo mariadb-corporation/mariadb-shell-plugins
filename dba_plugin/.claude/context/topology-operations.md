@@ -90,6 +90,47 @@ Paths are relative to `dba_core/` unless they say otherwise.
   `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
   models the connect retry. Live: `run_tests.py --containers -k
   set_commands` (async and Galera, publish nothing).
+- **Benchmark action** (`lib/cluster/benchmark.py`, `deployments._benchmark`,
+  needs row `HOOK_BENCHMARK_TARGETS` plus capability `benchmark_client`,
+  `change` class, set scope; contract 7.1). User decisions (2026-12-27):
+  - The sysbench client runs apart from the servers:
+    `NodeProvider.benchmark_client()` (`provider.BenchmarkClient`:
+    `prepare`, `run(near, argv, stdin=, timeout=, files=)`). Containers: a
+    one-off container of `images.benchmark_image()` (Debian 13's sysbench
+    1.0.20, built on first use) on the network of the member it runs near,
+    labelled `layout.LABEL_BENCHMARK`, which `nodes()` and the plan pass
+    over. VMs lack it and say "not available yet" (`needs.COMING`) until
+    the management node exists.
+  - Targets: the kind's `benchmark_targets` hook -> `(writer, readers)`.
+    Writes on the writer; `read_only` over the readers (async: the writer
+    and the replicas replicating from it; Galera: synced members).
+  - A writer holding tables outside the system schemas needs
+    `allow_data`, and then the person is asked (`ask`), naming them; no
+    `ask` = refused.
+  - Run: schema and account `dba_benchmark` (random password, on stdin
+    to the client, never on a command line), sized from the writer (8
+    tables at half its buffer pool, threads 2x `nproc` capped by
+    `max_connections` minus spares), readers waited for via
+    `server.wait_ready(until=)`, workloads, drop - also on failure or
+    cancel (`_try_drop`), then readers waited for until they dropped it
+    too (a replica behind is no failover candidate: the set read
+    `degraded` right after a write run); a reader still behind is a
+    `note`, not a failure.
+  - Facts found live: sysbench 1.0 exits 0 where it could not connect
+    (`FATAL:` in its output is the failure); `--mysql-ssl=on` reads
+    `client-key.pem`, `client-cert.pem`, `cacert.pem` from the working
+    directory and fails without them, and libmariadb (Connector/C 3.4)
+    does not turn TLS on by itself. So where the set has TLS, the client
+    gets a one-day certificate of the deployment's authority
+    (`tls.client_certificate`: key made in the plugin, request signed by
+    `tls._sign` on the authority's node).
+  - Results: the body returns `(summary, details)` to
+    `_locked_command`; details go into the task result and the history
+    record (`_KEPT`), here `benchmark`.
+  - Tests: `test_benchmark.py` (the fake replicates schema, tables and
+    accounts through `FakeServer.replicated` / `sync`, and its sysbench
+    exits 0 with FATAL like the real one); live `--containers -k
+    a_benchmark_of` (async with `tls: required`, Galera).
 - **Upgrade action** (`lib/cluster/upgrade.py`, `deployments._upgrade`,
   needs row `HOOK_UPGRADE_SET`, `change` class, set or deployment scope;
   contract 7.1). User decisions (2026-12-27):

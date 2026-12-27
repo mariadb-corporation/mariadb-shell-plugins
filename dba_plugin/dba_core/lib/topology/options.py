@@ -91,6 +91,18 @@ ACTIONS = {
                                "release, or the newest of its series, without it."},
         "does": "Upgrades rolling to the release the file asks for, within the series the members run.",
     },
+    "benchmark": {
+        "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
+        "options": {"workloads": "The sysbench OLTP workloads to run: `read_only`, `read_write`, `write_only` "
+                                 "(all three without it).",
+                    "seconds": "How long each workload runs, 10 to 3600 (60 without it).",
+                    "threads": "The client threads (twice the writer's cores without it).",
+                    "allow_data": "true to run on a set that holds data; the user is asked then, naming its "
+                                  "schemas."},
+        "does": "Runs sysbench's OLTP workloads against a set from a client apart from its servers - writes on the "
+                "writer, reads spread over every member - in a schema and account of its own, dropped afterwards; "
+                "the results are kept in the history.",
+    },
     "backup": {
         "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
         "options": {"bucket": "The S3 bucket.", "endpoint": "The S3 endpoint.", "prefix": "The key prefix."},

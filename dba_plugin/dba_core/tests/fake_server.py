@@ -55,6 +55,21 @@ _USER_COUNT = re.compile(r"COUNT\(\*\) AS n FROM mysql\.global_priv WHERE User =
                          re.IGNORECASE)
 _GTID_WAIT = re.compile(r"MASTER_GTID_WAIT\('([^']*)'")
 _BINLOG_GTID_POS = re.compile(r"BINLOG_GTID_POS\(")
+_DATABASE = re.compile(r"(CREATE DATABASE|DROP DATABASE IF EXISTS) `([^`]*)`$", re.IGNORECASE)
+_DROP_USER = re.compile(r"DROP USER IF EXISTS '([^']*)'@'([^']*)'$", re.IGNORECASE)
+_LAST_ROW = re.compile(r"FROM `([^`]*)`\.`sbtest(\d+)` WHERE id = (\d+)", re.IGNORECASE)
+# What sysbench reports after a run; the fake's figures.
+SYSBENCH_REPORT = b"""SQL statistics:
+    queries performed:
+        read:                            140000
+    transactions:                        5000   (83.31 per sec.)
+    queries:                             100000 (1666.20 per sec.)
+    ignored errors:                      2      (0.03 per sec.)
+Latency (ms):
+         min:                                    2.10
+         avg:                                   12.00
+         95th percentile:                       21.89
+"""
 GALERA_UUID = "6b1f0c58-0000-4000-8000-0000000000aa"
 NO_SERVER = b"ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)\n"
 
@@ -105,6 +120,10 @@ class FakeServer:
         self.require_ssl = set()    # the accounts that log in over TLS only
         self.ssl_reloads = 0        # FLUSH SSL
         self.upgraded = None        # the version mariadb-upgrade last brought the system tables to
+        self.schemas = set()        # CREATE DATABASE
+        self.user_data = []         # the schemas holding tables, besides the system's
+        self.benchmark_tables = None   # (tables, rows each) sysbench loaded
+        self.peers = lambda: []     # the other members of its Galera cluster, which get what it writes
         self.binlog_start = ""      # BINLOG_GTID_POS of the first binary log
         self.resolve = lambda host: None   # a primary's address -> its FakeServer, while it answers
         self.statements = []
@@ -114,7 +133,8 @@ class FakeServer:
         self.retrying = False       # waiting to connect again (retry_later)
         self.variables = {"version": version, "read_only": "0", "server_id": "1", "gtid_domain_id": "0",
                           "gtid_strict_mode": "1", "gtid_current_pos": "", "gtid_binlog_pos": "",
-                          "gtid_binlog_state": "", "gtid_slave_pos": "", "rpl_semi_sync_master_enabled": "0"}
+                          "gtid_binlog_state": "", "gtid_slave_pos": "", "rpl_semi_sync_master_enabled": "0",
+                          "innodb_buffer_pool_size": "134217728", "max_connections": "151"}
         self.variables.update({k: str(v) for k, v in variables.items()})
 
     def run(self, stdin: bytes) -> tuple:
@@ -168,6 +188,34 @@ class FakeServer:
         count = _USER_COUNT.search(text)
         if count:
             return xml(text, [{"n": int((count.group(1), count.group(2)) in self.users)}])
+        found = _DATABASE.match(text)
+        if found:
+            name = found.group(2)
+            if upper.startswith("CREATE"):
+                if name in self.schemas:
+                    return 1007, f"Can't create database '{name}'; database exists"
+                self.replicated(lambda server: server.schemas.add(name))
+            else:
+                self.replicated(lambda server: (server.schemas.discard(name),
+                                                setattr(server, "benchmark_tables", None)))
+            return None
+        found = _DROP_USER.match(text)
+        if found:
+            key = (found.group(1), found.group(2))
+            self.replicated(lambda server: server.users.pop(key, None))
+            return None
+        if "FROM INFORMATION_SCHEMA.SCHEMATA" in upper:
+            self.sync()   # a replica applies what its primary logged while it is looked at
+            name = re.search(r"schema_name = '([^']*)'", text).group(1)
+            return xml(text, [{"n": int(name in self.schemas)}])
+        if "FROM INFORMATION_SCHEMA.TABLES" in upper:
+            return xml(text, [{"name": name} for name in self.user_data])
+        found = _LAST_ROW.findall(text)
+        if found:
+            self.sync()
+            if self.benchmark_tables is None or any(int(t) > self.benchmark_tables[0] for _, t, _ in found):
+                return 1146, f"Table '{found[0][0]}.sbtest{found[0][1]}' doesn't exist"
+            return xml(text, [{"n": sum(int(row) <= self.benchmark_tables[1] for _, _, row in found)}])
         if upper == "SHOW REPLICA STATUS":
             self.sync()
             row = self.replica if self.replica is not None else self.replica_row()
@@ -190,6 +238,13 @@ class FakeServer:
     def seq(position: str) -> int:
         """The sequence number of a domain-0 position; 0 for none."""
         return int(position.rsplit("-", 1)[1]) if position else 0
+
+    def replicated(self, change) -> None:
+        """A change it logs: made on it and on its Galera peers; a replica
+        gets it as it syncs."""
+        for server in [self, *self.peers()]:
+            change(server)
+        self.write()
 
     def write(self) -> None:
         """A transaction of its own: logged under its server id."""
@@ -223,6 +278,7 @@ class FakeServer:
                                   gtid_binlog_state=position)
             self.users.update(primary.users)
             self.require_ssl = set(primary.require_ssl)
+            self.schemas, self.benchmark_tables = set(primary.schemas), primary.benchmark_tables
 
     def replica_row(self):
         if self.master is None:
@@ -284,13 +340,17 @@ class FakeServer:
         found = _ACCOUNT.match(text)
         if found:
             key = (found.group(2), found.group(3))
-            if found.group(1).upper().startswith("ALTER") or key not in self.users:
-                self.users[key] = node_sql.native_password_hash(found.group(4).replace("\\'", "'"))
-            if upper.endswith(" REQUIRE SSL"):
-                self.require_ssl.add(key)
-            elif upper.endswith(" REQUIRE NONE"):
-                self.require_ssl.discard(key)
-            self.write()
+            hashed = node_sql.native_password_hash(found.group(4).replace("\\'", "'"))
+
+            def change(server):
+                if found.group(1).upper().startswith("ALTER") or key not in server.users:
+                    server.users[key] = hashed
+                if upper.endswith(" REQUIRE SSL"):
+                    server.require_ssl.add(key)
+                elif upper.endswith(" REQUIRE NONE"):
+                    server.require_ssl.discard(key)
+
+            self.replicated(change)
             return ""
         if upper.startswith("GRANT "):
             self.write()
@@ -337,7 +397,7 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
     one primary component; ``grastate.dat`` is read and removed on the
     node's files, and ``--wsrep-recover`` finds that state. Answers the
     servers by node name, made as the nodes are first asked."""
-    servers = {}
+    servers = _Servers()
     booted = {}
     seeds = {}
 
@@ -364,14 +424,44 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
     def of(container) -> FakeServer:
         name = node_of(container)
         if name not in servers:
-            servers[name] = FakeServer(version)
-            servers[name].resolve = resolve
+            servers[name] = found = FakeServer(version)
+            found.resolve = resolve
+            found.peers = lambda: [s for s in servers.values() if s is not found and found.variables.get("wsrep_on")
+                                   == "1" and s.variables.get("wsrep_on") == "1" and s.up and s.initialized]
         return servers[name]
 
     def data_files(container) -> dict:
         return docker.by_name(node_of(container))["files"]
 
+    def sysbench(container, script: str, stdin: bytes):
+        """sysbench 1.0 as it is: it ends with 0 also where it could not
+        connect, saying FATAL."""
+        hosts = re.search(r"--mysql-host=(\S+)", script).group(1).split(",")
+        targets = [resolve(host) for host in hosts]
+        if any(target is None for target in targets):
+            return 0, b"FATAL: unable to connect to MySQL server on host\n", b""
+        if "--mysql-ssl=on" in script and not all(f"/tmp/{name}" in container["files"]
+                                                  for name in ("client-key.pem", "client-cert.pem", "cacert.pem")):
+            return 0, b"FATAL: error 2026: TLS/SSL error: No such file or directory (2)\n", b""
+        password = (stdin or b"").decode("utf-8").strip()
+        for target in targets:
+            target.sync()   # a replica has the account once it applied what its primary logged
+        if any(t.users.get(("dba_benchmark", "%")) != node_sql.native_password_hash(password) for t in targets):
+            return 0, b"FATAL: error 1045: Access denied for user 'dba_benchmark'@'%'\n", b""
+        tables = int(re.search(r"--tables=(\d+)", script).group(1))
+        rows = int(re.search(r"--table-size=(\d+)", script).group(1))
+        servers.sysbench_runs.append((re.search(r"exec sysbench (\S+)", script).group(1), hosts,
+                                      script.rsplit(" ", 1)[-1]))
+        if script.endswith(" prepare"):
+            targets[0].replicated(lambda server: setattr(server, "benchmark_tables", (tables, rows)))
+            return 0, b"Creating table 'sbtest1'...\n", b""
+        return 0, SYSBENCH_REPORT, b""
+
     def commands(container, argv, stdin, user):
+        if argv[:2] == ["sh", "-c"] and "exec sysbench " in argv[2]:
+            return sysbench(container, argv[2], stdin)
+        if argv == ["nproc"]:
+            return 0, b"4\n", b""
         found = of(container)
         answer = fake_tls.run(container["files"], argv, stdin)
         if answer is not None:
@@ -458,3 +548,12 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
 
     docker.commands = commands
     return servers
+
+
+class _Servers(dict):
+    """:func:`serve`'s servers by node name, with the ``sysbench_runs`` the
+    benchmark's client made: ``(script, hosts, command)`` in order."""
+
+    def __init__(self):
+        super().__init__()
+        self.sysbench_runs = []

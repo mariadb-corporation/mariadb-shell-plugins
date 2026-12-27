@@ -524,6 +524,9 @@ found nothing to do, `failed`) and `seconds`. A deploy run again over a
 deployment in step shows only `skipped` stages. The task's result carries
 the same list.
 
+A `benchmark` record also carries the run's `benchmark` (section 7.1), so
+runs on other targets or sizes can be compared.
+
 ## 7. `dba.change_deployment`
 
 Starts a task and answers `{"task_id", "status"}`. The task is followed
@@ -553,6 +556,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `kill` | node, component | operate | all | — | Ends it without a clean shutdown, to simulate a failure |
 | `rebuild` | node | destroy | all | `donor` | Wipes a database node's data and seeds it again; needs `confirm` with the node's name |
 | `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to the release the file asks for, within the series the members run |
+| `benchmark` | set | change | all; VMs later | `workloads`, `seconds`, `threads`, `allow_data` | sysbench's OLTP workloads from a client apart from the servers, results kept in the history |
 | `backup` | set | operate | all | `bucket`, `endpoint`, `prefix` | Shell dump from a reader to an S3 endpoint |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
 
@@ -581,6 +585,26 @@ result is the status of section 6.1 as it is after the operation, plus
   member runs; a node added later gets the newest release of the series
   its set runs, and the plan names a newer release as a `not_applied`
   entry of `what: "version"`.
+- **`benchmark` runs sysbench's OLTP workloads** (`read_only`,
+  `read_write`, `write_only`; all three by default, `seconds` each, 60 by
+  default) from a client apart from the set's servers: on containers a
+  one-off container of a sysbench image on the deployment's network; VM
+  targets get it with the management node. Writes go to the writer;
+  `read_only` is spread over every member that serves reads (an async
+  set's writer and the replicas replicating from it, a Galera set's
+  synced members). It runs in the
+  schema `dba_benchmark` through the account `dba_benchmark`, made with a
+  random password and dropped afterwards, also after a failure. Sizes come
+  from the writer: 8 tables filling about half its buffer pool, client
+  threads twice its cores (`threads` overrides). A set whose writer holds
+  tables outside the system schemas is refused without `allow_data`; with
+  it the user is asked, naming the schemas. The task's result and the
+  history record carry `benchmark`: `set`, `seconds`, `sizing` (`tables`,
+  `table_size`, `threads`, `cores`, `buffer_pool_bytes`) and, per
+  workload, `transactions_per_second`, `queries_per_second`,
+  `latency_p95_ms`, `ignored_errors` and `targets`; `note` where the
+  schema could not be dropped afterwards, or a reader had not applied the
+  run's writes in time.
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
   `kill` ends a service with SIGKILL and it stays down until `start` (on
@@ -1252,9 +1276,10 @@ and their renewal, the server, replication, Galera and state transfer
 settings, and the async seed over TLS.
 
 The `upgrade` action is built for async and Galera sets, within a series
-(arbitrators keep their `garbd`).
+(arbitrators keep their `garbd`). The `benchmark` action is built for both
+kinds on containers.
 
-Not yet: backup and set_collection; upgrades across series; the engine on VMs (`SshAccess`);
+Not yet: backup and set_collection; upgrades across series; the benchmark on VMs; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

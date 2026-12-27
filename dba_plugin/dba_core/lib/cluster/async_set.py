@@ -833,3 +833,21 @@ def upgrade_set(stages, set_name: str, spec: dict, nodes, upgrade) -> Optional[s
     return restart_set(stages, set_name, spec, nodes, pending=upgrade.pending,
                        step=lambda name, writer: upgrade.member(stages, nodes.access(name),
                                                                 lambda: _start(stages, nodes, name, writer)))
+
+
+def benchmark_targets(set_name: str, spec: dict, nodes) -> tuple:
+    """The benchmark's writer - the answering member with ``read_only``
+    off - and the members that serve reads: the writer and every replica
+    that replicates from it (one that does not would never get the
+    benchmark's tables).
+
+    Raises:
+        DbaError: No member, or several, take writes.
+    """
+    names = [n["name"] for n in nodes.members(set_name)]
+    readings = _read(nodes, names)
+    writer = _writers(set_name, names, readings, cat.SETTLE_SEVERAL_WRITERS)
+    if writer is None:
+        raise DbaError(f"No member of `{set_name}` takes writes: start the set, or deploy, first.")
+    stale = set(_not_replicating(nodes, names, readings, writer, spec))
+    return writer, [n for n in names if _answered(readings[n]) and n not in stale]

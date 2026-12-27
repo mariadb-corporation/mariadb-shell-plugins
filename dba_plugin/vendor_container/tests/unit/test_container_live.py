@@ -1185,3 +1185,66 @@ def test_a_rolling_upgrade_of_a_galera_set(opened, run, tmp_path, older_release)
     finally:
         if deployment_id is not None:
             _delete(path, name, files, deployment_id)
+
+
+def _benchmarked(path, files, access, names, **kwargs) -> dict:
+    """A short benchmark of every workload: its results, checked, and the
+    schema and account gone from every member afterwards."""
+    result = _action("benchmark", path, files, options={"seconds": 10, **kwargs.pop("options", {})}, **kwargs)
+    found = result["benchmark"]
+    print("benchmark:", result["summary"])
+    print("stages:", [(s["name"], s["seconds"]) for s in result["stages"]])
+    assert result["state"] == "ok", _roles(result)
+    for workload, figures in found["workloads"].items():
+        assert figures["transactions_per_second"] > 0 and figures["latency_p95_ms"] > 0, (workload, figures)
+    for name in names:
+        assert node_sql.query(access[name], "SELECT COUNT(*) AS n FROM information_schema.schemata "
+                                            "WHERE schema_name = 'dba_benchmark'") == [{"n": "0"}], name
+    return result
+
+
+def test_a_benchmark_of_an_async_set_with_tls_required(opened, run, tmp_path):
+    """sysbench from a client container over TLS: writes on the writer,
+    reads on every member; a set holding data runs only with allow_data
+    and a yes."""
+    path, name, files = _set_topology(tmp_path, "b", "async", tls="required")
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+
+        result = _benchmarked(path, files, access, db)
+        writer = result["sets"]["main"]["writer"]
+        assert result["benchmark"]["workloads"]["read_only"]["targets"] == db
+        assert result["benchmark"]["workloads"]["write_only"]["targets"] == [writer]
+
+        node_sql.execute(access[writer], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)"])
+        with pytest.raises(DbaError, match="holds data in `shop`"):
+            deployments.change_deployment("benchmark", path, "local", store=files)
+        _benchmarked(path, files, access, db, options={"allow_data": True, "workloads": ["read_write"]},
+                     ask=lambda question: True)
+        assert node_sql.query(access[writer], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "0"}], "kept"
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_a_benchmark_of_a_galera_set(opened, run, tmp_path):
+    path, name, files = _set_topology(tmp_path, "c", "galera")
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        result = _benchmarked(path, files, access, db)
+        assert result["benchmark"]["workloads"]["read_only"]["targets"] == db
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
