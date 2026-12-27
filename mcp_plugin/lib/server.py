@@ -247,7 +247,11 @@ def server_instructions(
             f"{name('dba', 'list_vendors')} reports with api_key_required and "
             "no api_key_projects has no key yet: ask the user to store one themselves with "
             "`mariadb-shell -- mcp setup --setDbaApiKey=<vendor> "
-            "--dbaApiKeyStdin`."
+            "--dbaApiKeyStdin`. The same goes for the S3 credentials a "
+            "deployment's backup writes with: the backup names an S3 target, "
+            "and where none is stored the user stores one with `mariadb-shell "
+            "-- mcp setup --setDbaS3Target=<name> --dbaS3Bucket=<bucket> "
+            "--dbaS3AccessKeyId=<key id> --dbaApiKeyStdin`."
         )
         rules.append(
             f"- {name('dba', 'create_vendor_object')} and "

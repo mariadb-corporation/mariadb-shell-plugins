@@ -58,6 +58,8 @@ DEFAULT_PROJECT = "default"
 _KEY_NAME = "DBA_API_KEY"
 _ORGANIZATION_NAME = "DBA_ORGANIZATION"
 _ENDPOINT_NAME = "DBA_ENDPOINT"
+# The kind of the S3 targets' secrets (:mod:`.s3_targets`).
+S3_TARGET_NAME = "DBA_S3_TARGET"
 
 
 class Credentials(NamedTuple):
@@ -125,9 +127,10 @@ def endpoint_secret_key(vendor_name: str, project=None, context=CONTEXT_GUI) -> 
 
 
 def is_dba_secret(name: str) -> bool:
-    """Whether a secret store key is one this module stores: a key, an
-    organization or an endpoint, of any context."""
-    return any(f":{kind}:" in name for kind in (_KEY_NAME, _ORGANIZATION_NAME, _ENDPOINT_NAME))
+    """Whether a secret store key is one the dba plugin stores: a key, an
+    organization or an endpoint, of any context, or an S3 target
+    (:mod:`.s3_targets`)."""
+    return any(f":{kind}:" in name for kind in (_KEY_NAME, _ORGANIZATION_NAME, _ENDPOINT_NAME, S3_TARGET_NAME))
 
 
 def normalize_organization(organization):

@@ -21,11 +21,11 @@ User decisions (2026-12-27):
 
 * The client runs apart from the set's servers, in a temporary client the
   provisioner makes (:class:`~dba_plugin.dba_core.lib.provider.
-  BenchmarkClient`): a one-off container on containers. Where a provisioner
+  ToolClient`): a one-off container on containers. Where a provisioner
   has none, the action is not offered yet.
 * Writes go to the writer; ``read_only`` is spread over every member that
   serves reads (sysbench takes a list of hosts) - the kind's
-  ``benchmark_targets`` hook names them.
+  ``client_targets`` hook names them.
 * A set that holds data is refused unless the ``allow_data`` option is
   given, and then the user is asked, naming the schemas.
 
@@ -62,8 +62,9 @@ from dataclasses import asdict, dataclass
 from typing import Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
-from dba_plugin.dba_core.lib.cluster import commands, node_sql, server, tls
+from dba_plugin.dba_core.lib.cluster import client_run, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
+from dba_plugin.dba_core.lib.topology.options import COMMON_OPTIONS
 
 SCHEMA = "dba_benchmark"
 USER = "dba_benchmark"
@@ -77,9 +78,6 @@ MIN_ROWS, MAX_ROWS = 10_000, 10_000_000
 # About what a row of sysbench's table takes in InnoDB, its secondary index
 # included: a million rows are about 240 MB.
 ROW_BYTES = 250
-# What a wait for a reader to catch up may take, at the least; more where
-# the tables are larger (:func:`_load_seconds`).
-CATCH_UP_SECONDS = 600
 # The rows a load, or a reader applying it, is counted on per second at the
 # least, for how long it may take.
 _LOAD_ROWS_PER_SECOND = 10_000
@@ -108,15 +106,6 @@ class Sizing:
     buffer_pool_bytes: int
 
 
-@dataclass
-class Targets:
-    """Where a set's workloads go: the ``writer`` and the members that
-    serve reads, the writer among them."""
-
-    writer: str
-    readers: list
-
-
 def check_options(options: dict) -> dict:
     """The action's options, checked, with their defaults.
 
@@ -124,7 +113,7 @@ def check_options(options: dict) -> dict:
         DbaError: An option is unknown or of the wrong kind.
     """
     options = as_dict(options)
-    unknown = sorted(set(options) - set(_OPTIONS) - {"break_lock"})
+    unknown = sorted(set(options) - set(_OPTIONS) - set(COMMON_OPTIONS))
     if unknown:
         raise DbaError(f"The benchmark takes no option {quoted(unknown)}. It takes: {quoted(_OPTIONS)}.")
     workloads = options.get("workloads", list(WORKLOADS))
@@ -267,38 +256,15 @@ def _schema_gone(access) -> bool:
 
 def _load_seconds(sizes: Sizing) -> int:
     """What loading the tables, or a reader applying the load, may take:
-    :data:`CATCH_UP_SECONDS`, more for tables larger than that covers."""
-    return max(CATCH_UP_SECONDS, sizes.tables * sizes.table_size // _LOAD_ROWS_PER_SECOND)
-
-
-def _wait(stages, access, name: str, until, what: str, seconds: float = CATCH_UP_SECONDS) -> None:
-    """A stage waiting until ``until(access)`` says so, up to ``seconds``;
-    it fails at once where the server stops."""
-    stages.run(name, lambda: not server.wait_ready(access, stages.task, seconds, until=until, what=what))
+    :data:`client_run.CATCH_UP_SECONDS`, more for tables larger than that covers."""
+    return max(client_run.CATCH_UP_SECONDS, sizes.tables * sizes.table_size // _LOAD_ROWS_PER_SECOND)
 
 
 def _try_drop(stages, writer) -> Optional[str]:
-    """Drops the schema and the account; why it could not, where it could not.
-    Also in a cancelled task, whose stages refuse to start: the drop is the
-    run's clean-up, so it is done all the same before the cancel goes on."""
-    started = []
-
-    def drop() -> bool:
-        started.append(True)
-        return _drop(writer)
-
-    try:
-        stages.run(f"Drop the schema `{SCHEMA}` and its account on {writer.node['name']}", drop)
-    except (DbaError, NodeUnreachable, NodeTimeout) as e:
-        return str(e)
-    except BaseException:
-        if not started:   # cancelled before the step ran
-            try:
-                _drop(writer)
-            except (DbaError, NodeUnreachable, NodeTimeout):
-                pass   # the cancel is what the user is told; the next run drops the leftovers
-        raise
-    return None
+    """Drops the schema and the account, also in a cancelled task; why it
+    could not, where it could not."""
+    return client_run.try_clean_up(stages, f"Drop the schema `{SCHEMA}` and its account on {writer.node['name']}",
+                                   lambda: _drop(writer))
 
 
 def run(stages, set_name: str, spec: dict, nodes, client, options: dict) -> dict:
@@ -309,7 +275,7 @@ def run(stages, set_name: str, spec: dict, nodes, client, options: dict) -> dict
         set_name (str): The set.
         spec (dict): The set: its ``kind``.
         nodes (Nodes): The nodes.
-        client (BenchmarkClient): The provisioner's.
+        client (ToolClient): The provisioner's.
         options (dict): From :func:`check_options`.
 
     Returns:
@@ -321,9 +287,9 @@ def run(stages, set_name: str, spec: dict, nodes, client, options: dict) -> dict
         DbaError: A step failed; the schema and the account are dropped
             all the same.
     """
-    targets = targets_of(set_name, spec, nodes)
+    targets = client_run.targets_of(set_name, spec, nodes)
     writer = nodes.access(targets.writer)
-    others = [nodes.access(name) for name in targets.readers if name != targets.writer]
+    others = [nodes.access(name) for name in targets.others]
     sizes = sizing(writer, options["threads"])
     password = secrets.token_urlsafe(24)
     results = {}
@@ -345,8 +311,8 @@ def run(stages, set_name: str, spec: dict, nodes, client, options: dict) -> dict
                    lambda: sysbench(WORKLOADS["read_write"], "prepare", [targets.writer], None,
                                     _load_seconds(sizes) + _SLACK_SECONDS))
         for access in others:
-            _wait(stages, access, f"Wait until {access.node['name']} holds the benchmark's tables",
-                  lambda a: _holds_tables(a, sizes), "get the benchmark's tables", _load_seconds(sizes))
+            client_run.wait(stages, access, f"Wait until {access.node['name']} holds the benchmark's tables",
+                            lambda a: _holds_tables(a, sizes), "get the benchmark's tables", _load_seconds(sizes))
         for workload in options["workloads"]:
             hosts = targets.readers if workload == "read_only" else [targets.writer]
             output = stages.run(
@@ -369,23 +335,13 @@ def run(stages, set_name: str, spec: dict, nodes, client, options: dict) -> dict
     behind = []
     for access in others:
         try:
-            _wait(stages, access, f"Wait until {access.node['name']} applied the benchmark's writes", _schema_gone,
-                  "apply the benchmark's writes")
+            client_run.wait(stages, access, f"Wait until {access.node['name']} applied the benchmark's writes",
+                            _schema_gone, "apply the benchmark's writes")
         except (DbaError, NodeUnreachable, NodeTimeout) as e:
             behind.append(str(e))   # the figures stand: a reader still catching up is told, not a failure
     if behind:
         result["note"] = "Not every reader applied the benchmark's writes yet: " + " ".join(behind)
     return result
-
-
-def targets_of(set_name: str, spec: dict, nodes) -> Targets:
-    """The set's :class:`Targets`, from its kind's ``benchmark_targets``.
-
-    Raises:
-        DbaError: The set has no writer to run against.
-    """
-    writer, readers = commands.hook(as_dict(spec).get("kind"), commands.HOOK_BENCHMARK_TARGETS)(set_name, spec, nodes)
-    return Targets(writer, readers)
 
 
 def summary(result: dict) -> str:

@@ -355,7 +355,7 @@ class FakeDocker:
             "State": {"Status": "created", "Running": False, "ExitCode": 0},
             "Config": {"Image": body.get("Image"), "Labels": dict(body.get("Labels") or {}), "Cmd": body.get("Cmd"),
                        "Hostname": body.get("Hostname"), "User": body.get("User", ""),
-                       "OpenStdin": body.get("OpenStdin", False)},
+                       "OpenStdin": body.get("OpenStdin", False), "WorkingDir": body.get("WorkingDir", "")},
             "Image": f"sha256:{container_id}", "HostConfig": host_config, "Mounts": mounts,
             "NetworkSettings": {"Networks": networks}, "files": {}, "logs": [],
         }
@@ -680,4 +680,13 @@ def packages(monkeypatch, tmp_path):
         return str(package)
 
     monkeypatch.setattr(server_packages, "fetch_package", fetch)
+    shell = server_packages.ShellPackage("26.12.2", "mariadb-shell-26.12.2-linux.tar.gz",
+                                         "https://example.com/mariadb-shell.tar.gz", "https://example.com/SHA256SUMS")
+    monkeypatch.setattr(server_packages, "shell_package", lambda platform: shell)
+
+    def fetch_shell(found, platform, log=None):
+        fetched.append(("shell", platform))
+        return str(package)
+
+    monkeypatch.setattr(server_packages, "fetch_shell_package", fetch_shell)
     return fetched

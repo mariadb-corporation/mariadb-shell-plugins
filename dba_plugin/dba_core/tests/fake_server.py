@@ -35,6 +35,7 @@ switchover, failover and seed can run against them.
 
 # cSpell:ignore MariaDB mariadbd gtid xsi
 
+import json
 import re
 
 from dba_plugin.dba_core.lib.access.base import Result
@@ -187,6 +188,7 @@ class FakeServer:
             return None
         count = _USER_COUNT.search(text)
         if count:
+            self.sync()   # a replica has the account once it applied what its primary logged
             return xml(text, [{"n": int((count.group(1), count.group(2)) in self.users)}])
         found = _DATABASE.match(text)
         if found:
@@ -276,7 +278,7 @@ class FakeServer:
             position = primary.variables["gtid_binlog_pos"]
             self.variables.update(gtid_current_pos=position, gtid_slave_pos=position, gtid_binlog_pos=position,
                                   gtid_binlog_state=position)
-            self.users.update(primary.users)
+            self.users = dict(primary.users)
             self.require_ssl = set(primary.require_ssl)
             self.schemas, self.benchmark_tables = set(primary.schemas), primary.benchmark_tables
 
@@ -457,9 +459,50 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             return 0, b"Creating table 'sbtest1'...\n", b""
         return 0, SYSBENCH_REPORT, b""
 
+    def dump(container, argv, stdin):
+        """The shell's util.dumpInstance to S3, as its JSON lines say it:
+        it reads the password from stdin, logs in to the server the URI
+        names - over TLS with the CA file where it is asked to - and writes
+        to the bucket with the credentials file it is given."""
+        def error(text):
+            return 1, json.dumps({"error": text + "\n"}).encode() + b"\n", b""
+
+        options = dict(arg.split("=", 1) for arg in argv if arg.startswith("--") and "=" in arg)
+        folder = (container.get("Config") or {}).get("WorkingDir") or "/"
+
+        def path(name):   # relative names are the working directory's
+            return name if name.startswith("/") else f"{folder.rstrip('/')}/{name}"
+
+        user, _, host_port = options["--uri"].partition("@")
+        host = host_port.rsplit(":", 1)[0]
+        target = resolve(host)
+        if target is None:
+            return error(f"MySQL Error 2003 (HY000): Can't connect to MySQL server on '{host}:3306'")
+        if options.get("--ssl-mode") and path(options.get("--ssl-ca", "")) not in container["files"]:
+            return error(f"MySQL Error 2026: SSL connection error: Error while reading file {options['--ssl-ca']}")
+        target.sync()
+        password = (stdin or b"").decode("utf-8").strip()
+        if target.users.get((user, "%")) != node_sql.native_password_hash(password):
+            return error(f"DBError 1045 (28000): Access denied for user '{user}'@'{host}' (using password: YES)")
+        credentials = (container["files"].get(path(options["--s3CredentialsFile:str"])) or {}).get("data", b"")
+        if b"aws_secret_access_key = " not in credentials:
+            return error("Failed to read the credentials file")
+        prefix = argv[argv.index("dump-instance") + 1]
+        servers.dumps.append({"host": host, "prefix": prefix, "bucket": options["--s3BucketName:str"],
+                              "endpoint": options.get("--s3EndpointOverride:str"),
+                              "tls": bool(options.get("--ssl-mode")), "threads": int(options["--threads"]),
+                              "credentials": credentials})
+        lines = [{"info": "Locking instance for backup\n"}, {"status": "Dump duration: 00:00:01s\n"},
+                 {"status": f"Schemas dumped: {len(target.user_data)}\n"},
+                 {"status": f"Tables dumped: {len(target.user_data)}\n"}, {"status": "Rows written: 2\n"},
+                 {"status": "Bytes written: 17 bytes\n"}]
+        return 0, b"".join(json.dumps(line).encode() + b"\n" for line in lines), b""
+
     def commands(container, argv, stdin, user):
         if argv[:2] == ["sh", "-c"] and "exec sysbench " in argv[2]:
             return sysbench(container, argv[2], stdin)
+        if argv[:1] == ["mariadb-shell"] and "dump-instance" in argv:
+            return dump(container, argv, stdin)
         if argv == ["nproc"]:
             return 0, b"4\n", b""
         found = of(container)
@@ -552,8 +595,10 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
 
 class _Servers(dict):
     """:func:`serve`'s servers by node name, with the ``sysbench_runs`` the
-    benchmark's client made: ``(script, hosts, command)`` in order."""
+    benchmark's client made: ``(script, hosts, command)`` in order, and the
+    ``dumps`` the backup's client wrote."""
 
     def __init__(self):
         super().__init__()
         self.sysbench_runs = []
+        self.dumps = []

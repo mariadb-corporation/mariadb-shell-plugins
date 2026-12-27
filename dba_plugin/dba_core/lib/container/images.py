@@ -49,7 +49,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
-from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
+from dba_plugin.dba_core.lib import provider as provider_lib, server_packages, vendor as vendor_lib
 from dba_plugin.dba_core.lib.cluster import server, tls
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.general import DbaError
@@ -161,20 +161,20 @@ def node_image(version: str, platform: str) -> NodeImage:
         DbaError: No package of the version is published for the platform.
     """
     package = server_packages.package_info(release(version, platform), platform)
-    digest = hashlib.sha256(f"{DOCKERFILE}\n{package['sha256']}".encode("utf-8")).hexdigest()[:12]
+    digest = _digest(DOCKERFILE, package["sha256"])
     return NodeImage(package["version"], platform, package["sha256"], f"{REPOSITORY}:{package['version']}-{digest}")
 
 
-def _context(package_path: str, folder: str) -> str:
-    """The build context - the Dockerfile and the server package - as a tar
-    file in a folder; the package is not read into memory."""
+def _context(package_path: str, folder: str, dockerfile: str = DOCKERFILE, name: str = _PACKAGE_NAME) -> str:
+    """The build context - the Dockerfile and a package - as a tar file in a
+    folder; the package is not read into memory."""
     path = os.path.join(folder, "context.tar")
     with tarfile.open(path, "w") as archive:
-        dockerfile = DOCKERFILE.encode("utf-8")
+        dockerfile = dockerfile.encode("utf-8")
         info = tarfile.TarInfo("Dockerfile")
         info.size, info.mode = len(dockerfile), 0o644
         archive.addfile(info, io.BytesIO(dockerfile))
-        archive.add(package_path, arcname=_PACKAGE_NAME)
+        archive.add(package_path, arcname=name)
     return path
 
 
@@ -217,33 +217,82 @@ def ensure(engine, image: NodeImage, log=None) -> bool:
     return True
 
 
-# The benchmark action's client (cluster/benchmark.py): Debian's sysbench,
-# which the server packages do not ship.
-BENCHMARK_REPOSITORY = "mariadb-dba-benchmark"
-BENCHMARK_DOCKERFILE = f"""FROM {BASE_IMAGE}
+# The clients that run apart from the servers (provider.ToolClient), by tool:
+# Debian's sysbench for the benchmark action (cluster/benchmark.py), which the
+# server packages do not ship; the shell's own Linux package for the backup
+# action's dump (cluster/backup.py), with the CA certificates S3 over HTTPS
+# needs.
+CLIENT_REPOSITORY = "mariadb-dba-client"
+SYSBENCH_DOCKERFILE = f"""FROM {BASE_IMAGE}
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sysbench \\
  && rm -rf /var/lib/apt/lists/*
 """
+_SHELL_PACKAGE_NAME = "mariadb-shell.tar.gz"
+SHELL_HOME = "/opt/mariadb-shell"
+SHELL_DOCKERFILE = f"""FROM {BASE_IMAGE}
+RUN apt-get update \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \\
+ && rm -rf /var/lib/apt/lists/*
+COPY {_SHELL_PACKAGE_NAME} /tmp/{_SHELL_PACKAGE_NAME}
+RUN mkdir -p {SHELL_HOME} \\
+ && tar -xzf /tmp/{_SHELL_PACKAGE_NAME} -C {SHELL_HOME} --strip-components=1 --no-same-owner \\
+ && rm /tmp/{_SHELL_PACKAGE_NAME} \\
+ && {SHELL_HOME}/bin/mariadb-shell --version
+ENV PATH={SHELL_HOME}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/tmp LC_ALL=C.UTF-8
+"""
 
 
-def benchmark_image() -> str:
-    """The client image's name; its tag a digest of its Dockerfile."""
-    return f"{BENCHMARK_REPOSITORY}:" + hashlib.sha256(BENCHMARK_DOCKERFILE.encode("utf-8")).hexdigest()[:12]
+def _digest(*parts: str) -> str:
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
-def ensure_benchmark(engine, log=None) -> bool:
-    """Builds the benchmark's client image where the engine lacks it;
-    whether it was built.
+def _sysbench_recipe(engine, say) -> tuple:
+    def build(make):
+        make(engine_lib.single_file_tar("Dockerfile", SYSBENCH_DOCKERFILE.encode("utf-8"), 0o644))
+
+    return f"{CLIENT_REPOSITORY}:sysbench-{_digest(SYSBENCH_DOCKERFILE)}", "Debian's sysbench", build
+
+
+def _shell_recipe(engine, say) -> tuple:
+    platform = platform_of((engine.info() or {}).get("Architecture"))
+    package = server_packages.shell_package(platform)
+
+    def build(make):
+        path = server_packages.fetch_shell_package(package, platform, log=say)
+        with tempfile.TemporaryDirectory(prefix="dba-image-") as folder:
+            make(_chunks(_context(path, folder, SHELL_DOCKERFILE, _SHELL_PACKAGE_NAME)))
+
+    return (f"{CLIENT_REPOSITORY}:shell-{package.version}-{_digest(SHELL_DOCKERFILE, package.name)}",
+            f"MariaDB Shell {package.version}", build)
+
+
+# What each client tool's image is built from: (tag, what, build(make)), the
+# build fetching what it needs and handing ``make`` the build context.
+_RECIPES = {provider_lib.TOOL_SYSBENCH: _sysbench_recipe, provider_lib.TOOL_SHELL: _shell_recipe}
+
+
+def ensure_client(engine, tool: str, log=None) -> tuple:
+    """Builds a client tool's image where the engine lacks it.
+
+    Returns:
+        tuple: The image's name - its tag a digest of what it is built from,
+        for the shell also its release - and whether it was built.
 
     Raises:
-        DbaError: The build failed.
+        DbaError: The tool is unknown, the shell's package cannot be fetched
+            or does not match its checksum, or the build failed.
     """
-    tag = benchmark_image()
+    def say(line):
+        if log is not None:
+            log(line)
+
+    if tool not in _RECIPES:
+        raise DbaError(f"There is no client image of `{tool}`.")
+    tag, what, build = _RECIPES[tool](engine, say)
     if engine.image(tag) is not None:
-        return False
-    if log is not None:
-        log(f"Building the image {tag} from {BASE_IMAGE} and Debian's sysbench.")
-    engine.build(engine_lib.single_file_tar("Dockerfile", BENCHMARK_DOCKERFILE.encode("utf-8"), 0o644), tag, labels={LABEL_IMAGE: "benchmark"},
-                 on_line=lambda line: log(line) if log is not None and line.startswith("Step ") else None)
-    return True
+        return tag, False
+    say(f"Building the image {tag} from {BASE_IMAGE} and {what}.")
+    build(lambda context: engine.build(context, tag, labels={LABEL_IMAGE: f"client-{tool}"},
+                                       on_line=lambda line: say(line) if line.startswith("Step ") else None))
+    return tag, True

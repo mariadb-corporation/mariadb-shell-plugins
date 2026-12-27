@@ -91,7 +91,11 @@ CAP_HOST_SPREADING = "host_spreading"  # nodes run on different hosts
 CAP_VOLUMES = "volumes"                # data volumes that outlive a VM
 CAP_SSH_KEY_STORE = "ssh_key_store"    # SSH keys are stored, and named on a VM
 CAP_NODE_ACCESS = "node_access"        # access() reaches the nodes, so the engine runs on them
-CAP_BENCHMARK_CLIENT = "benchmark_client"  # benchmark_client() runs sysbench apart from the servers
+CAP_CLIENT = "client"                  # client(tool) runs a client (sysbench, the shell) apart from the servers
+
+# The tools a client runs (ToolClient).
+TOOL_SYSBENCH = "sysbench"
+TOOL_SHELL = "shell"
 
 # --- Changes -------------------------------------------------------------------------
 
@@ -639,14 +643,15 @@ class NodeProvider:
         link (:mod:`.vm_install`)."""
         return VmServerInstall()
 
-    def benchmark_client(self) -> "BenchmarkClient":
-        """Where the benchmark's client runs, apart from the set's servers:
-        none on VMs yet (the management node of phase 6 is to host it).
+    def client(self, tool: str) -> "ToolClient":
+        """Where a client tool (``TOOL_*``) runs, apart from the set's
+        servers: none on VMs yet (the management node of phase 6 is to host
+        it).
 
         Raises:
             NotOffered: The provisioner has none.
         """
-        raise NotOffered("The benchmark needs a client apart from the servers, which this target lacks yet.")
+        raise NotOffered("This needs a client apart from the servers, which this target lacks yet.")
 
     @staticmethod
     def _replace_exposed_host_key(access) -> bool:
@@ -1287,10 +1292,10 @@ class VmServerInstall(ServerInstall):
         return vm_install.switch_release(access, release)
 
 
-class BenchmarkClient:
-    """Where the benchmark action's client (sysbench) runs, apart from the
-    set's servers, so that it takes nothing from them (:mod:`.cluster.
-    benchmark`)."""
+class ToolClient:
+    """Where a client tool runs apart from the set's servers, so that it
+    takes nothing from them: sysbench for the benchmark action (:mod:`.cluster.
+    benchmark`), the shell for the backup action (:mod:`.cluster.backup`)."""
 
     def prepare(self, task) -> bool:
         """Makes the client ready; whether anything was done."""

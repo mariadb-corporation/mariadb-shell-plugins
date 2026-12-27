@@ -681,7 +681,12 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         version option picks a release of that series), benchmark (sysbench's
         OLTP workloads against a set from a client apart from its servers,
         results kept in the history; a set holding data needs the option
-        allow_data and the user's yes), backup and set_collection.
+        allow_data and the user's yes), backup (the shell's dump of a set
+        from a reader to an S3 bucket, run from a client apart from its
+        servers; the option s3_target names a target the user stored with
+        mcp setup --setDbaS3Target - never ask for its credentials - and the
+        dump's location and figures are kept in the history) and
+        set_collection.
         dba.get_topology with detail options lists each with its scopes,
         options and whether this version offers it yet; dba.get_deployment's
         status lists those a set offers. One operation runs per deployment

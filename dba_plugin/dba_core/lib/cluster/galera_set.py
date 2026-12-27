@@ -1463,8 +1463,9 @@ def upgrade_set(stages, set_name: str, spec: dict, nodes, upgrade) -> Optional[s
     return _roll(stages, set_name, nodes, survey, [m for m in survey if upgrade.pending(m.name)], take_out)
 
 
-def benchmark_targets(set_name: str, spec: dict, nodes) -> tuple:
-    """The benchmark's writer - the synced member with ``read_only`` off
+def client_targets(set_name: str, spec: dict, nodes) -> tuple:
+    """The writer a client apart from the servers writes to - the synced
+    member with ``read_only`` off
     (:func:`keep_writer`) - and the members that serve reads: every synced
     member.
 

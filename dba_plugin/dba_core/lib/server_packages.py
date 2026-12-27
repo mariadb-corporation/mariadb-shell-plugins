@@ -1069,19 +1069,25 @@ def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:
     """
     version, package = _release_package(version, for_platform, "fetch")
     url = package.get("url") or ""
-    expected = (package.get("sha256sum") or "").lower()
+    name = os.path.basename(urllib.parse.urlparse(url).path) or f"mariadb-{version}.tar.gz"
+    return _fetch_kept(for_platform, name, url, (package.get("sha256sum") or "").lower(), f"MariaDB {version}", log)
+
+
+def _fetch_kept(for_platform: str, name: str, url: str, expected: str, what: str, log) -> str:
+    """A package kept under the server root's ``packages/<platform key>/``
+    folder: the kept file where it matches ``expected``, else downloaded to
+    a temporary file in the same folder and moved into place only once it
+    matched, so a partial download is never taken for a package. Its path."""
     folder = os.path.join(server_root(), PACKAGES_DIR_NAME, for_platform)
-    target = os.path.join(folder, os.path.basename(urllib.parse.urlparse(url).path)
-                          or f"mariadb-{version}.tar.gz")
+    target = os.path.join(folder, name)
 
     if os.path.isfile(target):
         if file_sha256(target) == expected:
             return target
-        log(f"the kept MariaDB {version} package for {for_platform} no longer matches its checksum; "
-            "fetching it again")
+        log(f"the kept {what} package for {for_platform} no longer matches its checksum; fetching it again")
 
     os.makedirs(folder, exist_ok=True)
-    log(f"downloading MariaDB {version} for {for_platform} from {url}")
+    log(f"downloading {what} for {for_platform} from {url}")
     handle, partial = tempfile.mkstemp(dir=folder, prefix=WORK_PREFIX + "download-")
     os.close(handle)
     try:
@@ -1092,3 +1098,78 @@ def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:
             os.remove(partial)
 
     return target
+
+
+# --- The shell's own Linux package -------------------------------------------------
+#
+# A client that runs apart from the servers (the backup action's dump) needs the
+# shell on Linux. Its package is published with the same release as the server
+# packages of the index, beside them, under the same platform part of the name
+# (the release workflow names both). The index cannot pin a checksum of it, as
+# it ships inside that very package: the release's SHA256SUMS, read over HTTPS
+# from the same release, is what the package is checked against.
+
+_RELEASE_URL = re.compile(r"/releases/download/v(\d+\.\d+\.\d+)/mariadb-\d+\.\d+\.\d+-(.+)-sandbox\.tar\.gz$")
+SHELL_CHECKSUMS_ASSET = "SHA256SUMS"
+
+
+class ShellPackage(NamedTuple):
+    """The shell's Linux package of the index's release for a platform."""
+
+    version: str
+    name: str
+    url: str
+    checksums_url: str
+
+
+def shell_package(for_platform: str) -> ShellPackage:
+    """The shell's package of the release the index's server packages come
+    with, for a Linux platform key.
+
+    Raises:
+        DbaError: The index names no package of the platform to take the
+            release and the name from.
+    """
+    # newest first: a series published with an older release must not pick that release's shell
+    for release in reversed(published_versions((for_platform,), latest=True)):
+        _, package = _release_package(release, for_platform, "fetch")
+        match = _RELEASE_URL.search(package.get("url") or "")
+        if match is not None:
+            version, part = match.groups()
+            base = package["url"][:match.start()] + f"/releases/download/v{version}/"
+            name = f"mariadb-shell-{version}-{part}.tar.gz"
+            return ShellPackage(version, name, base + name, base + SHELL_CHECKSUMS_ASSET)
+    raise DbaError(f"No MariaDB Shell release with a package for {for_platform} is known.")
+
+
+def _published_sha256(checksums_url: str, name: str) -> str:
+    """The SHA-256 a release's checksum file gives a package."""
+    with urllib.request.urlopen(checksums_url, timeout=DOWNLOAD_TIMEOUT) as response:
+        text = response.read(1024 * 1024).decode("utf-8", "replace")
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name:
+            return parts[0].lower()
+    raise DbaError(f"{checksums_url} lists no checksum of {name}.")
+
+
+def fetch_shell_package(package: ShellPackage, for_platform: str, log=_stderr_log) -> str:
+    """Fetches the shell's Linux package of :func:`shell_package`, and keeps
+    it as :func:`fetch_package` keeps server packages. The index cannot pin
+    its checksum: the index ships inside that release of the shell. So the
+    release's own checksum file is read, over HTTPS, whenever the package is
+    needed - only where its image is to be built.
+
+    Returns:
+        str: The path of its file.
+
+    Raises:
+        DbaError: The checksums cannot be read, or the download does not
+            match them.
+    """
+    try:
+        expected = _published_sha256(package.checksums_url, package.name)
+    except OSError as e:
+        raise DbaError(f"The checksums of MariaDB Shell {package.version} could not be read from "
+                       f"{package.checksums_url}: {e}") from e
+    return _fetch_kept(for_platform, package.name, package.url, expected, f"MariaDB Shell {package.version}", log)

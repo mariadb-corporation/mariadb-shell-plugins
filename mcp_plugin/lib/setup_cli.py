@@ -79,6 +79,8 @@ ACTION_OPTIONS = (
     "set_dba_api_key",
     "delete_dba_api_key",
     "allow_dba_billed_objects",
+    "set_dba_s3_target",
+    "delete_dba_s3_target",
 )
 
 # Where the password for --add-connection may come from. Exactly one.
@@ -105,7 +107,20 @@ MODIFIER_OPTIONS = (
     "dba_tls_ca_file",
     "dba_tls_fingerprint",
     "dba_address_range",
+    "dba_s3_bucket",
+    "dba_s3_region",
+    "dba_s3_access_key_id",
 )
+
+# The dba modifiers, and the actions each one applies to.
+_SET_KEY, _SET_S3 = ("set_dba_api_key",), ("set_dba_s3_target",)
+DBA_OPTION_ACTIONS = {
+    **{name: _SET_KEY + _SET_S3 for name in DBA_API_KEY_OPTIONS + ("dba_endpoint",)},
+    **{name: _SET_KEY for name in ("dba_organization", "dba_tls_ca_file", "dba_tls_fingerprint",
+                                   "dba_address_range")},
+    "dba_project": ("set_dba_api_key", "delete_dba_api_key"),
+    **{name: _SET_S3 for name in ("dba_s3_bucket", "dba_s3_region", "dba_s3_access_key_id")},
+}
 
 KNOWN_OPTIONS = ACTION_OPTIONS + PASSWORD_OPTIONS + DBA_API_KEY_OPTIONS + MODIFIER_OPTIONS
 
@@ -401,10 +416,16 @@ def _check_dba_combination(options: dict) -> None:
         raise mysqlsh.Error(
             f"Give one of {', '.join(_cli_name(n) for n in given_keys)} at most."
         )
-    if given_keys and not options.get("set_dba_api_key"):
+    if options.get("set_dba_api_key") and options.get("set_dba_s3_target"):
         raise mysqlsh.Error(
-            f"{_cli_name(given_keys[0])} only applies to {_cli_name('set_dba_api_key')}."
+            f"Give {_cli_name('set_dba_api_key')} or {_cli_name('set_dba_s3_target')}, not both: "
+            "each reads its secret from the same place."
         )
+    for name, actions in DBA_OPTION_ACTIONS.items():
+        if options.get(name) and not any(options.get(action) for action in actions):
+            raise mysqlsh.Error(
+                f"{_cli_name(name)} only applies to {' and '.join(_cli_name(a) for a in actions)}."
+            )
     if options.get("dba_api_key_stdin") and options.get("password_stdin"):
         raise mysqlsh.Error(
             "--dbaApiKeyStdin and --passwordStdin cannot both read stdin. "
@@ -413,13 +434,9 @@ def _check_dba_combination(options: dict) -> None:
     dba_actions = [
         name for name in ("set_dba_api_key", "delete_dba_api_key") if options.get(name)
     ]
+    s3_actions = [name for name in ("set_dba_s3_target", "delete_dba_s3_target") if options.get(name)]
     if "allow_dba_billed_objects" in options:
         _as_bool(options["allow_dba_billed_objects"])
-    for name in ("dba_organization", "dba_endpoint", "dba_tls_ca_file", "dba_tls_fingerprint", "dba_address_range"):
-        if options.get(name) and not options.get("set_dba_api_key"):
-            raise mysqlsh.Error(
-                f"{_cli_name(name)} only applies to {_cli_name('set_dba_api_key')}."
-            )
     if options.get("dba_tls_ca_file") and options.get("dba_tls_fingerprint"):
         raise mysqlsh.Error(
             f"Give {_cli_name('dba_tls_ca_file')} or {_cli_name('dba_tls_fingerprint')}, not both."
@@ -427,17 +444,17 @@ def _check_dba_combination(options: dict) -> None:
     for name in ("dba_tls_ca_file", "dba_tls_fingerprint", "dba_address_range"):
         if options.get(name) and not options.get("dba_endpoint"):
             raise mysqlsh.Error(f"{_cli_name(name)} goes with {_cli_name('dba_endpoint')}.")
-    if options.get("dba_project") and not dba_actions:
-        raise mysqlsh.Error(
-            f"--dbaProject only applies to {_cli_name('set_dba_api_key')} and "
-            f"{_cli_name('delete_dba_api_key')}."
-        )
-    given = dba_actions + (["allow_dba_billed_objects"] if "allow_dba_billed_objects" in options else [])
+    given = dba_actions + s3_actions + (["allow_dba_billed_objects"] if "allow_dba_billed_objects" in options else [])
     if given and _multi_tenant_after(options):
         raise mysqlsh.Error(
             f"{', '.join(_cli_name(n) for n in given)}: cloud vendor options are not available "
             "in multi-tenant mode, which does not serve the dba tools."
         )
+    if options.get("set_dba_s3_target"):
+        # Before the secret is read and before any action runs
+        setup_dba.check_s3_target(options["set_dba_s3_target"], options.get("dba_s3_bucket"),
+                                  options.get("dba_s3_access_key_id"), options.get("dba_s3_region"),
+                                  options.get("dba_endpoint"))
     if options.get("set_dba_api_key"):
         # Before the key is read (a prompt, stdin) and before any action runs
         setup_dba.check_api_key(
@@ -448,17 +465,21 @@ def _check_dba_combination(options: dict) -> None:
 
 
 def _resolve_dba_api_key(options: dict) -> str:
-    """Returns the API key for --set-dba-api-key, from stdin, the environment or a prompt."""
+    """Returns the API key for --set-dba-api-key, or the secret access key for
+    --set-dba-s3-target, from stdin, the environment or a prompt."""
+    what = "the secret access key" if options.get("set_dba_s3_target") else "the API key"
     if options.get("dba_api_key_stdin"):
-        return _password_from_stdin("--dbaApiKeyStdin", "the API key")
+        return _password_from_stdin("--dbaApiKeyStdin", what)
     if options.get("dba_api_key_env"):
         return _password_from_env(str(options["dba_api_key_env"]), "--dbaApiKeyEnv")
 
     if options.get("non_interactive") or not prompts.shell().options.useWizards:
         raise mysqlsh.Error(
-            "No API key given and this session cannot prompt for one. Use "
+            f"No {what.removeprefix('the ')} given and this session cannot prompt for one. Use "
             "--dbaApiKeyStdin or --dbaApiKeyEnv."
         )
+    if options.get("set_dba_s3_target"):
+        return setup_dba.ask_s3_secret(options["set_dba_s3_target"])
     return setup_dba.ask_api_key(options["set_dba_api_key"])
 
 
@@ -953,6 +974,7 @@ def configuration(all_users: bool = False, mcp_user_id=None) -> dict:
         },
         # None where the dba plugin is not installed.
         "dba_api_keys": setup_dba.list_api_keys(),
+        "dba_s3_targets": setup_dba.list_s3_targets(),
         "dba_allow_billed_objects": setup_dba.allows_billed_objects(),
     }
     current["public_url"] = oauth_config.get_public_url()
@@ -1055,6 +1077,11 @@ def _show(options: dict) -> None:
         for key in current["dba_api_keys"]:
             print(f"  {setup_dba.describe_api_key(key)}")
         if not current["dba_api_keys"]:
+            print("  (none)")
+        print("S3 targets of backups (dba):")
+        for target in current["dba_s3_targets"] or []:
+            print(f"  {setup_dba.describe_s3_target(target)}")
+        if not current["dba_s3_targets"]:
             print("  (none)")
         print(
             "Agents create and delete: "
@@ -1215,6 +1242,16 @@ def apply(options: dict) -> None:
         print(setup_dba.delete_api_key(options["delete_dba_api_key"], options.get("dba_project")))
     if "allow_dba_billed_objects" in options:
         print(setup_dba.set_allow_billed_objects(_as_bool(options["allow_dba_billed_objects"])))
+    if options.get("delete_dba_s3_target"):
+        print(setup_dba.delete_s3_target(options["delete_dba_s3_target"]))
+    if options.get("set_dba_s3_target"):
+        print(
+            setup_dba.store_s3_target(
+                options["set_dba_s3_target"], options.get("dba_s3_bucket"), options.get("dba_s3_access_key_id"),
+                _resolve_dba_api_key(options), options.get("dba_s3_region"),
+                options.get("dba_endpoint"),
+            )
+        )
     if options.get("set_dba_api_key"):
         # the CA file before the key: a wrong path fails before the key is typed
         ca_certificate = (setup_dba.read_certificate_file(str(options["dba_tls_ca_file"]))

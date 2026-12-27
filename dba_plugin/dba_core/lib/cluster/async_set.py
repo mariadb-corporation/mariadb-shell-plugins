@@ -835,11 +835,11 @@ def upgrade_set(stages, set_name: str, spec: dict, nodes, upgrade) -> Optional[s
                                                                 lambda: _start(stages, nodes, name, writer)))
 
 
-def benchmark_targets(set_name: str, spec: dict, nodes) -> tuple:
-    """The benchmark's writer - the answering member with ``read_only``
-    off - and the members that serve reads: the writer and every replica
-    that replicates from it (one that does not would never get the
-    benchmark's tables).
+def client_targets(set_name: str, spec: dict, nodes) -> tuple:
+    """The writer a client apart from the servers writes to - the answering
+    member with ``read_only`` off - and the members that serve reads: the
+    writer and every replica that replicates from it (one that does not
+    would never get what the client writes, nor be in step for a dump).
 
     Raises:
         DbaError: No member, or several, take writes.

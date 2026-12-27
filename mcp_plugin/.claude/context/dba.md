@@ -73,14 +73,25 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   (`tasks.owner(general.get_client_identity(ctx))`, so both tools take `ctx`)
   and return `{task_id, status}`; `DbaError` -> `tool_error`.
 - **Server instructions** get rules when dba is served and
-  `setup_dba.is_available()`: never ask for a vendor API key; point to
-  `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin`;
+  `setup_dba.is_available()`: never ask for a vendor API key or S3
+  credentials; point to
+  `mariadb-shell -- mcp setup --setDbaApiKey=<vendor> --dbaApiKeyStdin` and
+  `--setDbaS3Target=<name> ...`;
   create/delete only pay-per-use objects at their smallest, and say it costs
   what it uses past the free allowance, unless the user runs
   `--allowDbaBilledObjects=true` (never the agent); and, only where `db` is
   served (it names `db.connect`), that a created server is a stored
   connection. `_check_dba_combination` refuses every dba option - keys and the
   switch - in multi-tenant mode with one message.
+- **S3 targets of backups** (`setup_dba.check_s3_target`,
+  `store_s3_target`, `delete_s3_target`, `list_s3_targets`): `--setDbaS3Target=<name>`
+  with `--dbaS3Bucket`, `--dbaS3AccessKeyId`, `--dbaS3Region` (only with
+  it) and `--dbaEndpoint` (shared with `--setDbaApiKey`); the secret access
+  key from `--dbaApiKeyStdin`/`--dbaApiKeyEnv` or a prompt
+  (`_resolve_dba_api_key(options, what)`), so it cannot go with
+  `--setDbaApiKey` in one call; checked before the secret is read;
+  `--deleteDbaS3Target=<name>`; `--show` lists them (never the secret).
+  The store is dba_plugin's `lib/s3_targets.py`.
 - **`mcp setup`** (`lib/setup_dba.py`, `lib/setup_cli.py`):
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`, `--dbaOrganization=<id>` (only

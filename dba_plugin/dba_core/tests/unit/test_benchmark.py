@@ -65,7 +65,7 @@ def test_a_report_gives_its_figures():
 def test_vms_get_the_benchmark_later():
     refused = needs.refusal("benchmark", vendor="hetzner", kind="async", capabilities={"node_access"})
     assert refused.kind == needs.NOT_YET
-    assert refused.reason == "it needs a client apart from the servers to run sysbench from, which a later version " \
+    assert refused.reason == "it needs a client apart from the servers, which a later version " \
                            "brings to this target"
 
 
@@ -117,8 +117,8 @@ def test_an_async_set_is_benchmarked_writes_on_the_writer_reads_on_every_member(
                            f"Wait until {DB[2]} applied the benchmark's writes"]
     assert "dba_benchmark" not in servers[DB[0]].schemas
     assert ("dba_benchmark", "%") not in servers[DB[0]].users
-    assert images.benchmark_image() in engine.images
-    assert not [c for c in node_containers(engine) if "-benchmark-" in c], "the client containers are removed"
+    assert [i for i in engine.images if i.startswith(images.CLIENT_REPOSITORY + ":sysbench-")]
+    assert not [c for c in node_containers(engine) if "-sysbench-" in c], "the client containers are removed"
 
     [record] = [r for r in deployments.get_deployment(topology, "local", detail="history", store=files)["records"]
                 if r["action"] == "benchmark"]

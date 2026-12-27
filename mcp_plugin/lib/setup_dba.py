@@ -13,7 +13,8 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""mcp.setup's part for the dba tools: the cloud vendors' API keys.
+"""mcp.setup's part for the dba tools: the cloud vendors' API keys and the
+S3 targets of backups.
 
 The keys an MCP server uses for agents are stored here, as
 ``MCP:DBA_API_KEY:<vendor>:<project>`` secrets, and only here: the dba tools
@@ -42,13 +43,10 @@ def is_available() -> bool:
         return False
 
 
-def _dba():
+def _dba(missing: str = "there are no cloud vendors to store an API key for"):
     """The dba plugin's modules this needs, or a refusal saying it is missing."""
     if not is_available():
-        raise mysqlsh.Error(
-            "The dba plugin is not installed, so there are no cloud vendors to "
-            "store an API key for."
-        )
+        raise mysqlsh.Error(f"The dba plugin is not installed, so {missing}.")
     from dba_plugin.dba_core.lib import api_keys, operations
     from dba_plugin.dba_core.lib.general import DbaError
 
@@ -161,6 +159,93 @@ def list_api_keys():
     from dba_plugin.dba_core.lib import api_keys
 
     return api_keys.list_api_keys(api_keys.CONTEXT_MCP)
+
+
+_NO_BACKUPS = "there are no backups to store an S3 target for"
+
+
+def _s3_targets():
+    """The dba plugin's S3 target module, its context names and its error,
+    or a refusal saying the plugin is missing."""
+    api_keys, _, DbaError = _dba(_NO_BACKUPS)
+    from dba_plugin.dba_core.lib import s3_targets
+
+    return s3_targets, api_keys, DbaError
+
+
+def check_s3_target(name, bucket, access_key_id, region=None, endpoint=None) -> None:
+    """Refuses an S3 target store_s3_target() would refuse, before its
+    secret is asked for.
+
+    Raises:
+        mysqlsh.Error: The dba plugin is missing, the bucket or the access
+            key id is not given, or one of them is refused.
+    """
+    s3_targets, _, DbaError = _s3_targets()
+    if not bucket:
+        raise mysqlsh.Error("--setDbaS3Target needs --dbaS3Bucket, the bucket the backups go to.")
+    if not access_key_id:
+        raise mysqlsh.Error("--setDbaS3Target needs --dbaS3AccessKeyId, the access key id that writes to it.")
+    try:
+        s3_targets.check_target(name, bucket, region, endpoint)
+    except DbaError as e:
+        raise mysqlsh.Error(str(e)) from e
+
+
+def store_s3_target(name, bucket, access_key_id, secret_access_key, region=None, endpoint=None) -> str:
+    """Stores an S3 target for the MCP server's backups.
+
+    Returns:
+        str: What was stored, for the user.
+
+    Raises:
+        mysqlsh.Error: The target is refused or the secret is empty.
+    """
+    s3_targets, api_keys, DbaError = _s3_targets()
+    try:
+        stored = s3_targets.store_target(name, bucket, access_key_id, secret_access_key, region, endpoint,
+                                         api_keys.CONTEXT_MCP)
+    except DbaError as e:
+        raise mysqlsh.Error(f"{e} Nothing was stored.") from e
+    return f"Stored the S3 target {describe_s3_target(stored)}. A running server uses it from its next call."
+
+
+def delete_s3_target(name) -> str:
+    """Deletes an S3 target of the MCP server.
+
+    Returns:
+        str: What was done, for the user.
+    """
+    s3_targets, api_keys, DbaError = _s3_targets()
+    try:
+        deleted = s3_targets.delete_target(name, api_keys.CONTEXT_MCP)
+    except DbaError as e:
+        raise mysqlsh.Error(str(e)) from e
+    return f"Deleted the S3 target {name}." if deleted else f"No S3 target {name} was stored."
+
+
+def describe_s3_target(target: dict) -> str:
+    """One stored S3 target, as --show lists it."""
+    if target.get("damaged"):
+        return f"{target['name']} (damaged: store it again)"
+    return (f"{target['name']}: bucket {target['bucket']} in {target['region']}"
+            + (f" at {target['endpoint']}" if target.get("endpoint") else "")
+            + f", access key id {target['access_key_id']}")
+
+
+def list_s3_targets():
+    """The S3 targets the MCP server's backups can use, or None without the
+    dba plugin."""
+    if not is_available():
+        return None
+    from dba_plugin.dba_core.lib import api_keys, s3_targets
+
+    return s3_targets.list_targets(api_keys.CONTEXT_MCP)
+
+
+def ask_s3_secret(name: str) -> str:
+    """Asks for the secret access key of an S3 target, hidden."""
+    return prompts.password(f"Enter the secret access key of the S3 target {name}: ")
 
 
 def set_allow_billed_objects(allowed: bool) -> str:

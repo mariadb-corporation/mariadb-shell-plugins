@@ -180,7 +180,8 @@ def setup(**options) -> None:
             organization and an organization stored before is deleted.
         dba_endpoint (str): The URL of the API of a vendor on your own
             machines, such as https://192.0.2.10:8006 for Proxmox VE, stored
-            with the key of set_dba_api_key. Required for such a vendor.
+            with the key of set_dba_api_key. Required for such a vendor. With
+            set_dba_s3_target: the URL of an S3 service other than AWS.
         dba_tls_ca_file (str): With dba_endpoint: a PEM file with the
             certificate of the CA the API's certificate is signed by, such as
             a copy of a Proxmox cluster's /etc/pve/pve-root-ca.pem. Trusts
@@ -196,9 +197,21 @@ def setup(**options) -> None:
             else uses, outside its DHCP range. Without it, servers get their
             addresses by DHCP.
         dba_api_key_env (str): The NAME of an environment variable holding
-            the API key for set_dba_api_key.
-        dba_api_key_stdin (bool): Read the API key for set_dba_api_key from
-            the first line of stdin.
+            the API key for set_dba_api_key, or the secret access key for
+            set_dba_s3_target.
+        dba_api_key_stdin (bool): Read the API key for set_dba_api_key, or
+            the secret access key for set_dba_s3_target, from the first line
+            of stdin.
+        set_dba_s3_target (str): The name of an S3 target to store for the
+            backups of the dba tools an agent gets (default: default), with
+            dba_s3_bucket, dba_s3_access_key_id and, for a service other than
+            AWS, dba_endpoint. The secret access key is read from
+            dba_api_key_stdin or dba_api_key_env, or prompted for. An agent
+            names the target, never its credentials. Needs the dba plugin.
+        delete_dba_s3_target (str): The S3 target to delete.
+        dba_s3_bucket (str): The bucket of set_dba_s3_target, which must exist.
+        dba_s3_region (str): The bucket's region. Defaults to us-east-1.
+        dba_s3_access_key_id (str): The access key id of set_dba_s3_target.
         allow_dba_billed_objects (bool): Whether agents may create and
             delete cloud objects with fixed or larger costs, such as a
             dedicated MariaDB Cloud service, with the dba tools. Off by

@@ -80,10 +80,11 @@ HOOK_REBUILD_MEMBER = "rebuild_member"
 # the upgrade action's order (:mod:`.upgrade`); its refusals are
 # check_set_command's with the action "upgrade".
 HOOK_UPGRADE_SET = "upgrade_set"
-# benchmark_targets(set_name, spec, nodes) -> (writer, readers): where the
-# benchmark's writes go and the members that serve reads, the writer among
-# them (:mod:`.benchmark`); raises DbaError where no member takes writes.
-HOOK_BENCHMARK_TARGETS = "benchmark_targets"
+# client_targets(set_name, spec, nodes) -> (writer, readers): where a client
+# apart from the servers writes and the members that serve reads, the writer
+# among them (:mod:`.client_run`, for the benchmark and the backup); raises
+# DbaError where no member takes writes.
+HOOK_CLIENT_TARGETS = "client_targets"
 # The kind's hook of each set command; `stop` is the same for every kind.
 _SET_HOOKS = {"start": HOOK_START_SET, "restart": HOOK_RESTART_SET}
 # The commands a set or the whole deployment takes (run_sets).
