@@ -50,10 +50,11 @@ the plan's ``blocked``. The deployment lock stays in the store
 # cSpell:ignore mysqlsh MariaDB
 
 import hashlib
+import os
 from typing import Optional
 from dba_plugin.dba_core.lib import object_types as types, provider as provider_lib, server_packages
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
-from dba_plugin.dba_core.lib.container import images, layout, preflight
+from dba_plugin.dba_core.lib.container import engine as engine_lib, images, layout, preflight
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -148,7 +149,7 @@ class ContainerProvider(provider_lib.NodeProvider):
         """Data volumes that outlive a node's containers and node access over
         the engine's API; no firewall, no spreading across hosts and no SSH
         keys on one machine's engine."""
-        return frozenset({provider_lib.CAP_VOLUMES, provider_lib.CAP_NODE_ACCESS})
+        return frozenset({provider_lib.CAP_VOLUMES, provider_lib.CAP_NODE_ACCESS, provider_lib.CAP_BENCHMARK_CLIENT})
 
     # --- The plan -----------------------------------------------------------------------
 
@@ -172,7 +173,7 @@ class ContainerProvider(provider_lib.NodeProvider):
         remove_nodes = remove_nodes or []
         existing = self.resources()
         containers = existing.get(types.CONTAINERS, [])
-        node_containers = [obj for obj in containers if not obj["labels"].get(layout.LABEL_COMPONENT)]
+        node_containers = [obj for obj in containers if _is_node_container(obj)]
         unknown = sorted(set(remove_nodes) - {obj["name"] for obj in node_containers})
         prefix = f"{document['name']}-{target}"
         if unknown:
@@ -351,7 +352,7 @@ class ContainerProvider(provider_lib.NodeProvider):
         """The deployment's nodes, by group and index: its node containers,
         as :class:`provider.Node`."""
         containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.label})
-        nodes = [self._container_node(obj) for obj in containers if not obj["labels"].get(layout.LABEL_COMPONENT)]
+        nodes = [self._container_node(obj) for obj in containers if _is_node_container(obj)]
         return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
 
     def _container_node(self, obj: dict) -> provider_lib.Node:
@@ -373,6 +374,10 @@ class ContainerProvider(provider_lib.NodeProvider):
         """The node image of a release on the engine, and each member's
         ``mariadb`` container made again from it."""
         return ContainerServerInstall(self.engine)
+
+    def benchmark_client(self) -> provider_lib.BenchmarkClient:
+        """A one-off container on the deployment's network per client run."""
+        return ContainerBenchmarkClient(self.engine)
 
     def shared_lock(self) -> str:
         """One per engine: two deployments planning at once would pick the
@@ -426,3 +431,39 @@ class ContainerServerInstall(provider_lib.ServerInstall):
 
     def switch(self, access, release: str) -> bool:
         return access.use_image(cat.MARIADB, self._image(release).tag)
+
+
+def _is_node_container(obj: dict) -> bool:
+    """Whether a container of the deployment is a node container: neither a
+    component's nor a benchmark client's, which carry the node's labels."""
+    labels = obj["labels"]
+    return not labels.get(layout.LABEL_COMPONENT) and not labels.get(layout.LABEL_BENCHMARK)
+
+
+# The benchmark client's working directory, holding its TLS files.
+_CLIENT_DIR = "/tmp"
+
+
+class ContainerBenchmarkClient(provider_lib.BenchmarkClient):
+    """The benchmark's client on containers: a one-off container of the
+    client image (:func:`images.benchmark_image`) on the network of the
+    member it runs near, carrying the deployment's labels, so that one left
+    behind goes with the deployment."""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def prepare(self, task) -> bool:
+        return images.ensure_benchmark(self.engine, log=task.message)
+
+    def run(self, near, argv: list, *, stdin: bytes, timeout: float, files: dict) -> tuple:
+        node = self.engine.container(near.node["name"])
+        networks = list(((node or {}).get("NetworkSettings") or {}).get("Networks") or {})
+        if not networks:
+            raise DbaError(f"The node `{near.node['name']}` has no container on a network.")
+        body = {"Image": images.benchmark_image(), "Cmd": list(argv), "WorkingDir": _CLIENT_DIR,
+                "Labels": {**near.labels, layout.LABEL_BENCHMARK: "true"},
+                "HostConfig": {"NetworkMode": networks[0], "Init": True}}
+        return self.engine.run_once(f"{near.node['name']}-benchmark-{os.urandom(3).hex()}", body, stdin=stdin,
+                                    timeout=timeout,
+                                    files=[(_CLIENT_DIR, engine_lib.single_file_tar(n, d)) for n, d in files.items()])

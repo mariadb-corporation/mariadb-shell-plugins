@@ -55,7 +55,8 @@ from dba_plugin.dba_core.lib import server_packages
 from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
-from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, upgrade as upgrade_lib
+from dba_plugin.dba_core.lib.cluster import benchmark as benchmark_lib, commands as commands_lib, engine as engine_lib
+from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
 from dba_plugin.dba_core.lib.policy import Caller
@@ -1125,7 +1126,8 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
             store.update_history(deployment_id, history, {"status": "succeeded", "finished": store_lib.timestamp(),
                                                           "summary": result.get("summary"),
                                                           **({"stages": result["stages"]} if result.get("stages")
-                                                             else {})})
+                                                             else {}),
+                                                          **result.pop(_KEPT, {})})
             if finish is not None:
                 try:
                     finish()
@@ -1405,7 +1407,9 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
         labels (dict): What the policy sees.
         subject (str): How the policy's question names the call.
         title (str): The task's title.
-        body: ``body(stages, handles)`` -> ``summary(state)``.
+        body: ``body(stages, handles)`` -> ``summary(state)``, or
+            ``(summary(state), details)``: ``details`` (a dict) go into the
+            task's result beside the status, and the history keeps them.
     """
     provider, nodes = shared
     lock = _read_lock(provider, store, deployment, nodes)
@@ -1426,14 +1430,18 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
     def work(task):
         stages = engine_lib.Stages(task)
         with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
-            summary = body(stages, handles)
+            outcome = body(stages, handles)
+        summary, details = outcome if isinstance(outcome, tuple) else (outcome, {})
         status = _status(deployment, deployment_id, provider, None, revision, store=store)
-        return {**status, "summary": summary(status["state"]), "stages": stages.records}
+        return {**status, **details, "summary": summary(status["state"]), "stages": stages.records, _KEPT: details}
 
     return _run_locked(action, title, deployment_id, vendor, deployment.project, store, caller, owner, work,
                        break_lock=options.get("break_lock") is True, scope=scope.as_dict(), locks=locks)
 
 
+# The key of a task's result holding what the history keeps besides the
+# summary and the stages; _run_locked takes it out of the result.
+_KEPT = "_kept"
 _DONE = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed", "rebuild": "rebuilt"}
 
 
@@ -1542,6 +1550,53 @@ def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, poli
                            title=f"Upgrade {what.replace('`', '')} in {deployment.name}", body=body)
 
 
+def _benchmark(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
+               owner) -> dict:
+    """The benchmark action on a set (:mod:`.cluster.benchmark`): its
+    options, its writer and readers and the data it holds checked before
+    anyone is asked - a set holding data needs ``allow_data`` and then the
+    user's yes - and again under the lock; then, as a task, the run, whose
+    results are the task's ``benchmark`` and kept in the history."""
+    checked = benchmark_lib.check_options(options)
+    sets = _set_kinds(deployment)
+    [name] = _scoped_sets(deployment, scope, sets)
+    spec = as_dict(sets[name])
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
+    nodes = provider.nodes()
+    _refuse(deployment, "benchmark", kind=spec.get("kind"), capabilities=_capabilities(provider))
+    client = provider.benchmark_client()
+
+    def holding(handles) -> list:
+        targets = benchmark_lib.targets_of(name, spec, handles)
+        found = benchmark_lib.schemas_with_data(handles.access(targets.writer))
+        if found and not checked["allow_data"]:
+            raise DbaError(f"`{name}` holds data in {quoted(found)}. The benchmark adds a schema of its own and "
+                           "loads the servers for a while; to run it all the same, give the option `allow_data`.")
+        return found
+
+    with engine_lib.Nodes(nodes, provider.access) as handles:
+        found = holding(handles)
+    if found:
+        question = (f"`{name}` in `{deployment.name}` holds data in {quoted(found)}. The benchmark adds the schema "
+                    f"`{benchmark_lib.SCHEMA}`, drops it afterwards, and loads the servers for about "
+                    f"{len(checked['workloads']) * checked['seconds'] // 60 + 1} minutes. Run it?")
+        if ask is None:
+            raise DbaError(f"{question} This needs the user's confirmation, which cannot be asked here. Nothing "
+                           "was done.")
+        if not ask(question):
+            raise DbaError(f"{question} The user did not confirm it. Nothing was done.")
+    def body(stages, handles):
+        holding(handles)   # again under the lock
+        result = benchmark_lib.run(stages, name, spec, handles, client, checked)
+        return (lambda state: f"{benchmark_lib.summary(result)} `{deployment.name}` is {state}.",
+                {"benchmark": result})
+
+    return _locked_command(deployment, "benchmark", scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes), labels=deployment.labels(dba_set=name),
+                           subject=f"`benchmark` of `{name}` in `{deployment.name}`",
+                           title=f"Benchmark {name} of {deployment.name}", body=body)
+
+
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
                       node=None, component=None, options=None, confirm=None, caller=None, policy=None,
                       ask=None, store=None, context=api_keys.CONTEXT_GUI, owner=None) -> dict:
@@ -1607,6 +1662,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
         return _deploy(deployment, options, caller, policy, ask, store, context, owner)
     if action == "upgrade":
         return _upgrade(deployment, scope, options, caller, policy, ask, store, context, owner)
+    if action == "benchmark":
+        return _benchmark(deployment, scope, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)

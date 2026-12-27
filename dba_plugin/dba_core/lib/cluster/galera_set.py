@@ -1461,3 +1461,21 @@ def upgrade_set(stages, set_name: str, spec: dict, nodes, upgrade) -> Optional[s
             f"Start {member.name} and wait until it is synced", lambda: join(member.access, stages.task)))
 
     return _roll(stages, set_name, nodes, survey, [m for m in survey if upgrade.pending(m.name)], take_out)
+
+
+def benchmark_targets(set_name: str, spec: dict, nodes) -> tuple:
+    """The benchmark's writer - the synced member with ``read_only`` off
+    (:func:`keep_writer`) - and the members that serve reads: every synced
+    member.
+
+    Raises:
+        DbaError: No synced member, or no single one, takes writes.
+    """
+    synced = [m for m in _survey(nodes, nodes.members(set_name), unreachable=True) if m.synced]
+    writers = [m.name for m, read_only in zip(synced, _read_only(synced)) if read_only is False]
+    if not writers:
+        raise DbaError(f"No synced member of `{set_name}` takes writes: start the set, or deploy, first.")
+    if len(writers) > 1:
+        raise DbaError(f"{' and '.join(f'`{w}`' for w in writers)} of `{set_name}` all take writes. "
+                       f"{cat.SETTLE_SEVERAL_WRITERS}")
+    return writers[0], [m.name for m in synced]

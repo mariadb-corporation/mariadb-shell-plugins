@@ -91,6 +91,7 @@ CAP_HOST_SPREADING = "host_spreading"  # nodes run on different hosts
 CAP_VOLUMES = "volumes"                # data volumes that outlive a VM
 CAP_SSH_KEY_STORE = "ssh_key_store"    # SSH keys are stored, and named on a VM
 CAP_NODE_ACCESS = "node_access"        # access() reaches the nodes, so the engine runs on them
+CAP_BENCHMARK_CLIENT = "benchmark_client"  # benchmark_client() runs sysbench apart from the servers
 
 # --- Changes -------------------------------------------------------------------------
 
@@ -637,6 +638,15 @@ class NodeProvider:
         upgrade action: on a VM, a folder per release and the ``current``
         link (:mod:`.vm_install`)."""
         return VmServerInstall()
+
+    def benchmark_client(self) -> "BenchmarkClient":
+        """Where the benchmark's client runs, apart from the set's servers:
+        none on VMs yet (the management node of phase 6 is to host it).
+
+        Raises:
+            NotOffered: The provisioner has none.
+        """
+        raise NotOffered("The benchmark needs a client apart from the servers, which this target lacks yet.")
 
     @staticmethod
     def _replace_exposed_host_key(access) -> bool:
@@ -1275,3 +1285,23 @@ class VmServerInstall(ServerInstall):
         from dba_plugin.dba_core.lib import vm_install
 
         return vm_install.switch_release(access, release)
+
+
+class BenchmarkClient:
+    """Where the benchmark action's client (sysbench) runs, apart from the
+    set's servers, so that it takes nothing from them (:mod:`.cluster.
+    benchmark`)."""
+
+    def prepare(self, task) -> bool:
+        """Makes the client ready; whether anything was done."""
+        raise NotImplementedError
+
+    def run(self, near: NodeAccess, argv: list, *, stdin: bytes, timeout: float, files: dict) -> tuple:
+        """Runs a command in the client, on the network of the member
+        ``near``, in a working directory holding ``files`` (name -> bytes,
+        readable by the client only); its exit code, stdout and stderr.
+
+        Raises:
+            DbaError: It could not be run, or did not end in time.
+        """
+        raise NotImplementedError

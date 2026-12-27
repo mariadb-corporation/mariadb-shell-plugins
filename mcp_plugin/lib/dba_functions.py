@@ -678,8 +678,10 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         a failure), rebuild (wipes a member's data and seeds it again; an
         agent's is put to the user), upgrade (a rolling upgrade to the
         release the file asks for, within the series the members run; the
-        version option picks a release of that series), backup and
-        set_collection.
+        version option picks a release of that series), benchmark (sysbench's
+        OLTP workloads against a set from a client apart from its servers,
+        results kept in the history; a set holding data needs the option
+        allow_data and the user's yes), backup and set_collection.
         dba.get_topology with detail options lists each with its scopes,
         options and whether this version offers it yet; dba.get_deployment's
         status lists those a set offers. One operation runs per deployment

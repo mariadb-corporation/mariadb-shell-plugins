@@ -332,9 +332,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    package republished under the same version; staging members in
    parallel; one release rule for both provisioners (VM `set_release`,
    containers `_release`).
-9. Planned: an optional performance run (sysbench OLTP) offered after a
-   successful deployment, results kept in the operation history
-   (analysis section 11, phase 5).
+9. Benchmark action, open: the client on VMs (with the management node of
+   phase 6); comparing runs across targets in a UI (the history holds the
+   figures).
 10. Proxmox VE private layout (analysis 7.1), with the management node
    (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
    Workbench LXC template, the management node as NAT gateway and jump
