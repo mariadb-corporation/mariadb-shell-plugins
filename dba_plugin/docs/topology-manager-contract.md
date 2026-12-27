@@ -425,6 +425,10 @@ Rules:
 
 - **`role`** is `writer`, `reader` or `arbiter`. In an async set the writer
   is the primary and readers are replicas; the views label them so.
+- **Several writers in an async set**: where more than one online member
+  takes writes, the set is `no_tolerance` (its data parts ways, and no
+  failover can tell which is the primary), the set's `writer` is null,
+  and its summary names the members and how to settle it.
 - **`tolerates`** is the number of further member failures after which the
   set still accepts writes. Galera: `floor((votes - 1) / 2)`, where every
   member in the primary view votes (a donor or joiner too). Async:

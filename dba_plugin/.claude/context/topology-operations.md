@@ -103,7 +103,10 @@ Paths are relative to `dba_core/` unless they say otherwise.
   the primary component), arbiters included; writes need an `online`
   database member in it, and the summary counts only those; `ok` needs
   every member online. Async: writer
-  online; tolerates = `failover_candidates`, `unknown` without it.
+  online; tolerates = `failover_candidates`, `unknown` without it. Several
+  online writers (read_only off on more than one): `no_tolerance`, 0, a
+  summary naming them and the fix, and the set's `writer` None (`_writer`;
+  otherwise the online writer first).
   `deployment_state`: changing > down > degraded (findings, a node not
   ready, a set partial/no_tolerance, a component stopped/failed/missing) >
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
