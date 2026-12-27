@@ -105,8 +105,11 @@ ACTIONS = {
     },
     "backup": {
         "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
-        "options": {"bucket": "The S3 bucket.", "endpoint": "The S3 endpoint.", "prefix": "The key prefix."},
-        "does": "Dumps the set from a reader to an S3 endpoint.",
+        "options": {"s3_target": "The stored S3 target to dump to (default: default).",
+                    "prefix": "The dump's folder in the bucket (default: <deployment>/<set>/<UTC time>).",
+                    "threads": "The dump's threads (default 4)."},
+        "does": "Dumps the set from a reader to an S3 bucket with the shell's util.dumpInstance; "
+                "the dump's location and figures are kept in the history.",
     },
     "set_collection": {
         "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE), "kinds": cat.KINDS,

@@ -587,6 +587,32 @@ def seed_options() -> str:
     return f"cert={CERT_FILE},key={KEY_FILE},cafile={CA_FILE},verify=1"
 
 
+def _authority(nodes, what: str):
+    """The deployment's authority, as :func:`find` finds it; None where it
+    has none.
+
+    Raises:
+        DbaError: It may be on a node that did not answer, so ``what``.
+    """
+    found, missing = find(nodes)
+    if found is None and missing:
+        raise DbaError(f"The deployment's certificate authority may be on {quoted(missing)}, which did not "
+                       f"answer, so {what}.")
+    return found
+
+
+def trusted_ca(nodes) -> Optional[bytes]:
+    """The authorities the nodes trust, as PEM bytes, for a client the
+    engine runs apart from the nodes that checks their certificates (the
+    backup's); None where the deployment has no authority (``tls`` off).
+
+    Raises:
+        DbaError: The authority may be on a node that did not answer.
+    """
+    found = _authority(nodes, "the servers' certificates cannot be checked")
+    return found.trusted_pem if found is not None else None
+
+
 def client_certificate(nodes, name: str, days: int = 1) -> Optional[dict]:
     """A short-lived client certificate from the deployment's authority, for
     a client the engine runs apart from the nodes (the benchmark's): its key
@@ -610,11 +636,8 @@ def client_certificate(nodes, name: str, days: int = 1) -> Optional[dict]:
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
-    found, missing = find(nodes)
+    found = _authority(nodes, "no client certificate can be issued")
     if found is None:
-        if missing:
-            raise DbaError(f"The deployment's certificate authority may be on {quoted(missing)}, which "
-                           "did not answer, so no client certificate can be issued.")
         return None
     key = ec.generate_private_key(ec.SECP256R1())
     request = (x509.CertificateSigningRequestBuilder()

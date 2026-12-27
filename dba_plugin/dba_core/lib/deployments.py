@@ -51,11 +51,12 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
-from dba_plugin.dba_core.lib import server_packages
+from dba_plugin.dba_core.lib import s3_targets, server_packages
 from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
-from dba_plugin.dba_core.lib.cluster import benchmark as benchmark_lib, commands as commands_lib, engine as engine_lib
+from dba_plugin.dba_core.lib.cluster import backup as backup_lib, benchmark as benchmark_lib, client_run
+from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
@@ -1550,6 +1551,20 @@ def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, poli
                            title=f"Upgrade {what.replace('`', '')} in {deployment.name}", body=body)
 
 
+def _client_action(deployment: _Deployment, action: str, scope: _Scope, context, store, tool: str) -> tuple:
+    """What an action running a client apart from the servers starts from:
+    its one set's name and spec, the provider and its nodes, refused where
+    the target does not offer the action, and the provider's client of
+    ``tool``."""
+    sets = _set_kinds(deployment)
+    [name] = _scoped_sets(deployment, scope, sets)
+    spec = as_dict(sets[name])
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
+    nodes = provider.nodes()
+    _refuse(deployment, action, kind=spec.get("kind"), capabilities=_capabilities(provider))
+    return name, spec, provider, nodes, provider.client(tool)
+
+
 def _benchmark(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
                owner) -> dict:
     """The benchmark action on a set (:mod:`.cluster.benchmark`): its
@@ -1558,16 +1573,11 @@ def _benchmark(deployment: _Deployment, scope: _Scope, options: dict, caller, po
     user's yes - and again under the lock; then, as a task, the run, whose
     results are the task's ``benchmark`` and kept in the history."""
     checked = benchmark_lib.check_options(options)
-    sets = _set_kinds(deployment)
-    [name] = _scoped_sets(deployment, scope, sets)
-    spec = as_dict(sets[name])
-    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
-    nodes = provider.nodes()
-    _refuse(deployment, "benchmark", kind=spec.get("kind"), capabilities=_capabilities(provider))
-    client = provider.benchmark_client()
+    name, spec, provider, nodes, client = _client_action(deployment, "benchmark", scope, context, store,
+                                                         provider_lib.TOOL_SYSBENCH)
 
     def holding(handles) -> list:
-        targets = benchmark_lib.targets_of(name, spec, handles)
+        targets = client_run.targets_of(name, spec, handles)
         found = benchmark_lib.schemas_with_data(handles.access(targets.writer))
         if found and not checked["allow_data"]:
             raise DbaError(f"`{name}` holds data in {quoted(found)}. The benchmark adds a schema of its own and "
@@ -1595,6 +1605,31 @@ def _benchmark(deployment: _Deployment, scope: _Scope, options: dict, caller, po
                            shared=(provider, nodes), labels=deployment.labels(dba_set=name),
                            subject=f"`benchmark` of `{name}` in `{deployment.name}`",
                            title=f"Benchmark {name} of {deployment.name}", body=body)
+
+
+def _backup(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
+            owner) -> dict:
+    """The backup action on a set (:mod:`.cluster.backup`): its options,
+    its S3 target and its writer checked before the task; then, as a task,
+    the dump, whose location and figures are the task's ``backup`` and kept
+    in the history."""
+    checked = backup_lib.check_options(options)
+    name, spec, provider, nodes, client = _client_action(deployment, "backup", scope, context, store,
+                                                         provider_lib.TOOL_SHELL)
+    target = s3_targets.read_target(checked["s3_target"], context)
+    with engine_lib.Nodes(nodes, provider.access) as handles:
+        client_run.targets_of(name, spec, handles)   # a set without a writer is refused before the task
+    prefix = checked["prefix"] or backup_lib.default_prefix(deployment.name, name)
+
+    def body(stages, handles):
+        result = backup_lib.run(stages, name, spec, handles, client, target, checked, prefix)
+        return (lambda state: f"{backup_lib.summary(result)} `{deployment.name}` is {state}.", {"backup": result})
+
+    return _locked_command(deployment, "backup", scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes), labels=deployment.labels(dba_set=name),
+                           subject=f"`backup` of `{name}` in `{deployment.name}`",
+                           title=f"Back up {name} of {deployment.name} to s3://{target['bucket']}/{prefix}",
+                           body=body)
 
 
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
@@ -1664,6 +1699,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
         return _upgrade(deployment, scope, options, caller, policy, ask, store, context, owner)
     if action == "benchmark":
         return _benchmark(deployment, scope, options, caller, policy, ask, store, context, owner)
+    if action == "backup":
+        return _backup(deployment, scope, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)

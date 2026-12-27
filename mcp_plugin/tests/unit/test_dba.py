@@ -876,3 +876,70 @@ def test_a_deployment_named_by_id_is_authorized_by_its_project_file(stub_vendor,
     for named in (deployment_id, doc_lib.deployment_label(deployment_id)):
         with pytest.raises(ToolError, match="not in the MCP server's list of allowed paths|not allowed"):
             _call(tools, "dba.get_deployment", deployment_id=named, detail="history")
+
+
+# --- S3 targets of backups ----------------------------------------------------------------------
+
+
+def test_setup_stores_lists_and_deletes_an_s3_target(stub_vendor, monkeypatch, capsys):
+    from dba_plugin.dba_core.lib import s3_targets
+
+    monkeypatch.setenv("S3_SECRET", "  the-secret  ")
+    setup_cli.apply({"set_dba_s3_target": "nightly", "dba_s3_bucket": "shop-backups", "dba_s3_access_key_id": "AKIA1",
+                     "dba_endpoint": "https://s3.lan:9000", "dba_api_key_env": "S3_SECRET"})
+    assert ("Stored the S3 target nightly: bucket shop-backups in us-east-1 at https://s3.lan:9000, access key id "
+            "AKIA1.") in capsys.readouterr().out
+    assert s3_targets.read_target("nightly", api_keys.CONTEXT_MCP)["secret_access_key"] == "the-secret"
+    assert s3_targets.list_targets(api_keys.CONTEXT_GUI) == []
+    assert setup_cli.configuration()["dba_s3_targets"] == [
+        {"name": "nightly", "bucket": "shop-backups", "region": "us-east-1", "endpoint": "https://s3.lan:9000",
+         "access_key_id": "AKIA1"}]
+    assert "the-secret" not in str(setup_cli.configuration())
+
+    setup_cli.apply({"delete_dba_s3_target": "nightly"})
+    assert "Deleted the S3 target nightly." in capsys.readouterr().out
+    assert s3_targets.list_targets(api_keys.CONTEXT_MCP) == []
+
+
+@pytest.mark.parametrize(
+    "options, refusal",
+    [
+        ({"set_dba_s3_target": "nightly", "dba_s3_access_key_id": "AKIA1"}, "needs --dbaS3Bucket"),
+        ({"set_dba_s3_target": "nightly", "dba_s3_bucket": "shop-backups"}, "needs --dbaS3AccessKeyId"),
+        ({"set_dba_s3_target": "nightly", "dba_s3_bucket": "Bad_Bucket", "dba_s3_access_key_id": "AKIA1"},
+         "is no S3 bucket name"),
+        ({"set_dba_s3_target": "nightly", "dba_s3_bucket": "shop-backups", "dba_s3_access_key_id": "AKIA1",
+          "dba_endpoint": "ftp://s3.lan"}, "is no S3 endpoint"),
+        ({"set_dba_s3_target": "a:b", "dba_s3_bucket": "shop-backups", "dba_s3_access_key_id": "AKIA1"},
+         "An S3 target's name is"),
+        ({"dba_s3_bucket": "shop-backups"}, "only applies to --setDbaS3Target"),
+        ({"set_dba_s3_target": "nightly", "set_dba_api_key": "stubcloud"}, "not both"),
+        ({"set_dba_s3_target": "nightly", "dba_s3_bucket": "shop-backups", "dba_s3_access_key_id": "AKIA1",
+          "dba_organization": "o"}, "--dbaOrganization only applies to --setDbaApiKey"),
+        ({"set_dba_s3_target": "nightly", "dba_s3_bucket": "shop-backups", "dba_s3_access_key_id": "AKIA1",
+          "multi_tenant": True}, "multi-tenant"),
+    ],
+)
+def test_setup_refuses_an_s3_target_before_it_asks_for_the_secret(
+    stub_vendor, saved_settings, monkeypatch, tmp_path, options, refusal
+):
+    from dba_plugin.dba_core.lib import s3_targets
+
+    def read_secret(options):
+        raise AssertionError("the secret was asked for")
+
+    monkeypatch.setattr(setup_cli, "_resolve_dba_api_key", read_secret)
+    before = config.get_allowed_paths()
+    with pytest.raises(mysqlsh.Error, match=refusal):
+        setup_cli.apply({**options, "add_paths": str(tmp_path)})
+    assert config.get_allowed_paths() == before
+    assert s3_targets.list_targets(api_keys.CONTEXT_MCP) == []
+
+
+def test_setup_asks_for_the_secret_of_an_s3_target(stub_vendor, monkeypatch):
+    from mcp_plugin.lib import setup_dba
+
+    monkeypatch.setattr(setup_dba.prompts, "password", lambda message: f"typed for: {message}")
+    monkeypatch.setattr(setup_cli.prompts, "shell", lambda: SimpleNamespace(options=SimpleNamespace(useWizards=True)))
+    secret = setup_cli._resolve_dba_api_key({"set_dba_s3_target": "nightly"})
+    assert secret == "typed for: Enter the secret access key of the S3 target nightly: "

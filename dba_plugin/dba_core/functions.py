@@ -24,7 +24,7 @@ dba_plugin.dba_core.lib.api_keys).
 
 from mysqlsh.plugin_manager import plugin_function
 
-from dba_plugin.dba_core.lib import deployments, operations
+from dba_plugin.dba_core.lib import deployments, operations, s3_targets
 from dba_plugin.dba_core.lib.objects import plain, shell_call, task_answer
 
 
@@ -96,6 +96,58 @@ def set_api_key(
             address_range=address_range,
         )
     )
+
+
+@plugin_function("dba.set.s3Target", shell=True, cli=False, web=True)
+def set_s3_target(
+    name: str, bucket: str, access_key_id: str, secret_access_key: str, region: str = None,
+    endpoint: str = None,
+) -> dict:
+    """Stores an S3 target the backup action dumps to in the shell's secret store.
+
+    The target is stored as GUI:DBA_S3_TARGET:<name>, replacing the one
+    stored before. The targets an MCP server's agents use are stored with
+    mcp setup instead.
+
+    Args:
+        name (str): The target's name, which a backup names. Defaults to default.
+        bucket (str): The bucket, which must exist.
+        access_key_id (str): The access key id that writes to it.
+        secret_access_key (str): Its secret access key.
+        region (str): The bucket's region. Defaults to us-east-1.
+        endpoint (str): The URL of an S3 service other than AWS, such as
+            https://s3.example.com:9000.
+
+    Returns:
+        The name, bucket, region, endpoint and access key id. Never the
+        secret access key.
+    """
+    return shell_call(lambda: s3_targets.store_target(name, bucket, access_key_id, secret_access_key, region,
+                                                      endpoint))
+
+
+@plugin_function("dba.list.s3Targets", shell=True, cli=True, web=True)
+def list_s3_targets() -> list:
+    """Lists the S3 targets the backup action can dump to.
+
+    Returns:
+        One dict per target: name, bucket, region, endpoint and access key
+        id. Never a secret access key.
+    """
+    return shell_call(lambda: s3_targets.list_targets())
+
+
+@plugin_function("dba.delete.s3Target", shell=True, cli=True, web=True)
+def delete_s3_target(name: str = None) -> bool:
+    """Deletes a stored S3 target.
+
+    Args:
+        name (str): The target. Defaults to default.
+
+    Returns:
+        Whether one was stored.
+    """
+    return shell_call(lambda: s3_targets.delete_target(name))
 
 
 @plugin_function("dba.list.vendor.objectSupport", shell=True, cli=True, web=True)

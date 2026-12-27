@@ -51,7 +51,7 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib.cluster import commands, engine as engine_lib
 from dba_plugin.dba_core.lib.policy import CLASS_CHANGE, CLASS_DESTROY, CLASS_OPERATE, CLASS_READ
-from dba_plugin.dba_core.lib.provider import CAP_BENCHMARK_CLIENT, CAP_NODE_ACCESS
+from dba_plugin.dba_core.lib.provider import CAP_CLIENT, CAP_NODE_ACCESS
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 ACTION = "action"
@@ -76,10 +76,10 @@ CONFIRM_NODE = "node"
 # target has node access (SSH) where the provisioner knows the design's
 # keys, so one lacking it - a record of an older version without them - is
 # refused as "not available yet", not as "not supported".
-COMING = frozenset({CAP_NODE_ACCESS, CAP_BENCHMARK_CLIENT})
+COMING = frozenset({CAP_NODE_ACCESS, CAP_CLIENT})
 # How a refusal names a capability the target lacks.
 _CAPABILITY_TEXT = {CAP_NODE_ACCESS: "node access to the nodes",
-                    CAP_BENCHMARK_CLIENT: "a client apart from the servers to run sysbench from"}
+                    CAP_CLIENT: "a client apart from the servers"}
 
 _PROVISIONED = frozenset({PROVISION})
 _ON_NODES = frozenset({PROVISION, CAP_NODE_ACCESS})
@@ -118,9 +118,9 @@ NEEDS = {
                               confirm=CONFIRM_NODE),
     (ACTION, "upgrade"): Need(_ON_NODES, commands.HOOK_UPGRADE_SET, CLASS_CHANGE, (SCOPE_DEPLOYMENT, SCOPE_SET),
                               file=True),
-    (ACTION, "benchmark"): Need(_ON_NODES | {CAP_BENCHMARK_CLIENT}, commands.HOOK_BENCHMARK_TARGETS, CLASS_CHANGE,
+    (ACTION, "benchmark"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE,
                                 _SETS),
-    (ACTION, "backup"): Need(_ON_NODES, ENGINE_KIND, CLASS_OPERATE),
+    (ACTION, "backup"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_OPERATE, _SETS),
     (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE),
     (DETAIL, "status"): Need(_PROVISIONED, scopes=_BUILT),
     (DETAIL, "plan"): Need(_PROVISIONED, scopes=_BUILT, file=True),

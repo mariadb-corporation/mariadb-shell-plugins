@@ -40,7 +40,7 @@ from dba_plugin.dba_core.lib import deployments, operations, server_packages, st
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
 from dba_plugin.dba_core.lib.cluster import galera_arbiter, node_sql, server
-from dba_plugin.dba_core.lib.container import engine as engine_lib, images
+from dba_plugin.dba_core.lib.container import engine as engine_lib, images, layout
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -309,8 +309,17 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     assert files.list_records() == []
 
 
-def _action(action, path, files, timeout=900, **kwargs) -> dict:
-    snapshot = ended(deployments.change_deployment(action, path, "local", store=files, **kwargs), timeout=timeout)
+def _action(action, path, files, timeout=900, on_timeout=None, **kwargs) -> dict:
+    answer = deployments.change_deployment(action, path, "local", store=files, **kwargs)
+    try:
+        snapshot = ended(answer, timeout=timeout)
+    except AssertionError:
+        if on_timeout is not None:
+            on_timeout()
+        # Cancelled, so the lock is let go for the delete; its messages say where it stood.
+        task = task_manager.get(answer["task_id"])
+        task.cancel()
+        raise AssertionError(f"`{action}` still runs after {timeout} s: {task.snapshot()['messages'][-20:]}") from None
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     return snapshot["result"]
 
@@ -1246,5 +1255,132 @@ def test_a_benchmark_of_a_galera_set(opened, run, tmp_path):
         result = _benchmarked(path, files, access, db)
         assert result["benchmark"]["workloads"]["read_only"]["targets"] == db
     finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+# An S3 service on the engine for the backup's tests: Versity's gateway onto
+# a folder, whose buckets are its folders.
+S3_GATEWAY_IMAGE = "versity/versitygw"
+
+
+def _s3_gateway(engine, near: str, labels: dict) -> dict:
+    """An S3 gateway on the network of the node container ``near``, with a
+    bucket; the S3 target that writes to it, its secret included."""
+    node = engine.container(near)
+    [network] = node["NetworkSettings"]["Networks"]
+    if engine.image(S3_GATEWAY_IMAGE) is None:
+        engine.pull(S3_GATEWAY_IMAGE)
+    access_key, secret = "dba" + secrets.token_hex(4), secrets.token_hex(16)
+    name = f"{near}-s3"
+    engine.create_container(name, {
+        "Image": S3_GATEWAY_IMAGE, "Entrypoint": ["sh", "-c"],
+        "Cmd": [f"mkdir -p /data/backups && exec versitygw --access {access_key} --secret {secret} posix /data"],
+        "Labels": labels, "HostConfig": {"NetworkMode": network}})
+    engine.start(name)
+    address = engine.container(name)["NetworkSettings"]["Networks"][network]["IPAddress"]
+    return {"name": name, "bucket": "backups", "endpoint": f"http://{address}:7070", "access_key_id": access_key,
+            "secret_access_key": secret}
+
+
+def _dumped(engine, gateway: dict, prefix: str) -> list:
+    """The files of a dump in the gateway's bucket."""
+    code, out, _ = engine.exec(gateway["name"], ["find", f"/data/{gateway['bucket']}/{prefix}", "-type", "f"])
+    return sorted(line.rsplit("/", 1)[-1] for line in out.decode().splitlines()) if code == 0 else []
+
+
+def _backed_up(path, files, engine, gateway, target_name, access=None, **options) -> dict:
+    def where():
+        for c in engine.containers({layout.LABEL_CLIENT: "shell"}):
+            name = c["Names"][0].lstrip("/")
+            print("client:", name, c["State"], [part[-3000:] for part in engine.logs(name)])
+        for member, a in (access or {}).items():
+            print("processlist:", member, node_sql.query(a, "SHOW FULL PROCESSLIST"))
+
+    result = _action("backup", path, files, timeout=420, on_timeout=where,
+                     options={"s3_target": target_name, **options})
+    found = result["backup"]
+    print("backup:", result["summary"])
+    print("stages:", [(s["name"], s["seconds"]) for s in result["stages"]])
+    dumped = _dumped(engine, gateway, found["prefix"])
+    print("files:", dumped)
+    assert {"@.json", "@.done.json", "@.users.sql", "shop.sql", "shop@t.sql"} <= set(dumped), dumped
+    assert gateway["secret_access_key"] not in str(result)
+    return result
+
+
+@pytest.fixture
+def s3_target():
+    """Stores S3 targets of the run; deletes them at the end."""
+    from dba_plugin.dba_core.lib import s3_targets
+
+    stored = []
+
+    def store(gateway) -> str:
+        name = f"dba-live-{secrets.token_hex(3)}"
+        s3_targets.store_target(name, gateway["bucket"], gateway["access_key_id"], gateway["secret_access_key"],
+                                endpoint=gateway["endpoint"])
+        stored.append(name)
+        return name
+
+    yield store
+    for name in stored:
+        s3_targets.delete_target(name)
+
+
+def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_target):
+    """The shell's dump from a replica, over TLS checked against the
+    deployment's authority, to an S3 bucket; the account gone afterwards."""
+    path, name, files = _set_topology(tmp_path, "s", "async", tls="required")
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = gateway = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        writer = _status(files, deployment_id)["sets"]["main"]["writer"]
+        node_sql.execute(access[writer], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY, v TEXT)",
+                                          "INSERT INTO shop.t VALUES (1, 'a'), (2, 'b')"])
+        gateway = _s3_gateway(provider.engine, writer, run)
+        target = s3_target(gateway)
+
+        result = _backed_up(path, files, provider.engine, gateway, target, prefix="shop/first")
+        found = result["backup"]
+        assert found["source"] != writer and not found["from_writer"] and found["tls"] is True
+        assert found["schemas"] == 1 and found["tables"] == 1 and found["rows"] == 2, found
+        assert result["state"] == "ok", _roles(result)
+        for member in db:
+            assert not node_sql.user_exists(access[member], "dba_backup"), member
+        [kept] = [r for r in deployments.get_deployment(path, "local", detail="history", store=files)["records"]
+                  if r["action"] == "backup"]
+        assert kept["backup"]["url"] == "s3://backups/shop/first"
+    finally:
+        if gateway is not None:
+            provider.engine.remove_container(gateway["name"], force=True)
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def test_a_backup_of_a_galera_set(opened, run, tmp_path, s3_target):
+    path, name, files = _set_topology(tmp_path, "t", "galera")
+    deployment_id = gateway = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+        writer = _status(files, deployment_id)["sets"]["main"]["writer"]
+        node_sql.execute(access[writer], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY, v TEXT)",
+                                          "INSERT INTO shop.t VALUES (1, 'a'), (2, 'b')"])
+        gateway = _s3_gateway(provider.engine, writer, run)
+        result = _backed_up(path, files, provider.engine, gateway, s3_target(gateway), access=access)
+        assert result["backup"]["source"] != writer and result["backup"]["rows"] == 2
+        assert result["state"] == "ok", _roles(result)
+    finally:
+        if gateway is not None:
+            provider.engine.remove_container(gateway["name"], force=True)
         if deployment_id is not None:
             _delete(path, name, files, deployment_id)

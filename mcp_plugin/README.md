@@ -119,8 +119,13 @@ nothing else. Run `mariadb-shell -- mcp setup --help` for the generated list.
 | `--dbaTlsCaFile=<file>` | With `--dbaEndpoint`: a PEM file with the certificate of the CA the API's certificate is signed by, such as a copy of a Proxmox cluster's `/etc/pve/pve-root-ca.pem`. It trusts every node that CA signed, across certificate renewals, and the host name is checked. |
 | `--dbaTlsFingerprint=<sha256>` | With `--dbaEndpoint`, instead: the SHA-256 fingerprint of the API's own certificate (as the browser shows it), read from the server and pinned if it matches. Exactly that certificate is trusted; store the key again when the server's certificate changes. Without this or `--dbaTlsCaFile`, the system's CAs are trusted. |
 | `--dbaAddressRange=<range>` | With `--dbaEndpoint`: the fixed IPv4 addresses the vendor may give the servers it creates, such as `192.0.2.230-239`, outside the network's DHCP range. Without it, servers get their addresses by DHCP. Proxmox VE uses it. |
-| `--dbaApiKeyEnv=<VARNAME>` | Read the API key from the *named* environment variable. |
-| `--dbaApiKeyStdin` | Read the API key from the first line of stdin. |
+| `--setDbaS3Target=<name>` | Store an S3 target the `backup` action of the `dba` tools dumps to (default name `default`), with `--dbaS3Bucket`, `--dbaS3AccessKeyId` and, for a service other than AWS, `--dbaEndpoint`. The secret access key is read from `--dbaApiKeyStdin` or `--dbaApiKeyEnv`, or prompted for. An agent names the target, never its credentials. |
+| `--deleteDbaS3Target=<name>` | Delete an S3 target. |
+| `--dbaS3Bucket=<bucket>` | The bucket of `--setDbaS3Target`, which must exist. |
+| `--dbaS3Region=<region>` | Its region (default `us-east-1`). |
+| `--dbaS3AccessKeyId=<id>` | The access key id of `--setDbaS3Target`. |
+| `--dbaApiKeyEnv=<VARNAME>` | Read the API key, or the S3 target's secret access key, from the *named* environment variable. |
+| `--dbaApiKeyStdin` | Read the API key, or the S3 target's secret access key, from the first line of stdin. |
 | `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
 | `--extensionGroups=<list>` | The [extension groups](#tools-of-other-shell-plugins-extension-groups) a server serves when started without `--functionGroups`. Empty serves none. |
 | `--msmExtensions=<list>` | The [MSM extensions](#msm-extensions) agents may list and run (`msm.list_extensions`, `msm.run_extension`) on a server started without `--gui`. Empty allows none. |
@@ -977,6 +982,8 @@ vault read -field=token cloud/hetzner | mariadb-shell -- mcp setup --setDbaApiKe
 vault read -field=key cloud/mariadb | mariadb-shell -- mcp setup --setDbaApiKey=mariadb_cloud --dbaOrganization=<organization id> --dbaApiKeyStdin
 # A Proxmox VE API token (<user>@<realm>!<token id>=<secret>), at a node of the cluster, trusted by the cluster's CA
 vault read -field=token pve/dba | mariadb-shell -- mcp setup --setDbaApiKey=proxmox --dbaEndpoint=https://192.0.2.10:8006 --dbaTlsCaFile=pve-root-ca.pem --dbaApiKeyStdin
+# The S3 target the backup action dumps to (MCP:DBA_S3_TARGET:<name>), here an S3 service other than AWS
+vault read -field=secret s3/backups | mariadb-shell -- mcp setup --setDbaS3Target=default --dbaS3Bucket=shop-backups --dbaS3AccessKeyId=<key id> --dbaEndpoint=https://s3.example.com:9000 --dbaApiKeyStdin
 ```
 
 The VS Code extension (`--gui`) gets every tool and works with its own keys

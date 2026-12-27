@@ -149,7 +149,7 @@ class ContainerProvider(provider_lib.NodeProvider):
         """Data volumes that outlive a node's containers and node access over
         the engine's API; no firewall, no spreading across hosts and no SSH
         keys on one machine's engine."""
-        return frozenset({provider_lib.CAP_VOLUMES, provider_lib.CAP_NODE_ACCESS, provider_lib.CAP_BENCHMARK_CLIENT})
+        return frozenset({provider_lib.CAP_VOLUMES, provider_lib.CAP_NODE_ACCESS, provider_lib.CAP_CLIENT})
 
     # --- The plan -----------------------------------------------------------------------
 
@@ -375,9 +375,9 @@ class ContainerProvider(provider_lib.NodeProvider):
         ``mariadb`` container made again from it."""
         return ContainerServerInstall(self.engine)
 
-    def benchmark_client(self) -> provider_lib.BenchmarkClient:
+    def client(self, tool: str) -> provider_lib.ToolClient:
         """A one-off container on the deployment's network per client run."""
-        return ContainerBenchmarkClient(self.engine)
+        return ContainerToolClient(self.engine, tool)
 
     def shared_lock(self) -> str:
         """One per engine: two deployments planning at once would pick the
@@ -435,35 +435,41 @@ class ContainerServerInstall(provider_lib.ServerInstall):
 
 def _is_node_container(obj: dict) -> bool:
     """Whether a container of the deployment is a node container: neither a
-    component's nor a benchmark client's, which carry the node's labels."""
+    component's nor a client's, which carry the node's labels."""
     labels = obj["labels"]
-    return not labels.get(layout.LABEL_COMPONENT) and not labels.get(layout.LABEL_BENCHMARK)
+    return not any(labels.get(label) for label in (layout.LABEL_COMPONENT, layout.LABEL_CLIENT,
+                                                   layout.LABEL_BENCHMARK_CLIENT))
 
 
-# The benchmark client's working directory, holding its TLS files.
+# A client's working directory, holding the files it is given.
 _CLIENT_DIR = "/tmp"
 
 
-class ContainerBenchmarkClient(provider_lib.BenchmarkClient):
-    """The benchmark's client on containers: a one-off container of the
-    client image (:func:`images.benchmark_image`) on the network of the
-    member it runs near, carrying the deployment's labels, so that one left
-    behind goes with the deployment."""
+class ContainerToolClient(provider_lib.ToolClient):
+    """A client on containers: a one-off container of the tool's image
+    (:func:`images.client_image`) on the network of the member it runs
+    near, carrying the deployment's labels, so that one left behind goes
+    with the deployment."""
 
-    def __init__(self, engine):
+    def __init__(self, engine, tool: str):
         self.engine = engine
+        self.tool = tool
+        self._image = None
 
     def prepare(self, task) -> bool:
-        return images.ensure_benchmark(self.engine, log=task.message)
+        self._image, built = images.ensure_client(self.engine, self.tool, log=task.message)
+        return built
 
     def run(self, near, argv: list, *, stdin: bytes, timeout: float, files: dict) -> tuple:
         node = self.engine.container(near.node["name"])
         networks = list(((node or {}).get("NetworkSettings") or {}).get("Networks") or {})
         if not networks:
             raise DbaError(f"The node `{near.node['name']}` has no container on a network.")
-        body = {"Image": images.benchmark_image(), "Cmd": list(argv), "WorkingDir": _CLIENT_DIR,
-                "Labels": {**near.labels, layout.LABEL_BENCHMARK: "true"},
+        if self._image is None:
+            raise DbaError("The client is not prepared.")
+        body = {"Image": self._image, "Cmd": list(argv), "WorkingDir": _CLIENT_DIR,
+                "Labels": {**near.labels, layout.LABEL_CLIENT: self.tool},
                 "HostConfig": {"NetworkMode": networks[0], "Init": True}}
-        return self.engine.run_once(f"{near.node['name']}-benchmark-{os.urandom(3).hex()}", body, stdin=stdin,
+        return self.engine.run_once(f"{near.node['name']}-{self.tool}-{os.urandom(3).hex()}", body, stdin=stdin,
                                     timeout=timeout,
                                     files=[(_CLIENT_DIR, engine_lib.single_file_tar(n, d)) for n, d in files.items()])

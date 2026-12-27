@@ -525,7 +525,8 @@ deployment in step shows only `skipped` stages. The task's result carries
 the same list.
 
 A `benchmark` record also carries the run's `benchmark` (section 7.1), so
-runs on other targets or sizes can be compared.
+runs on other targets or sizes can be compared; a `backup` record carries
+the dump's `backup` (where it went and its figures).
 
 ## 7. `dba.change_deployment`
 
@@ -557,7 +558,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `rebuild` | node | destroy | all | `donor` | Wipes a database node's data and seeds it again; needs `confirm` with the node's name |
 | `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to the release the file asks for, within the series the members run |
 | `benchmark` | set | change | all; VMs later | `workloads`, `seconds`, `threads`, `allow_data` | sysbench's OLTP workloads from a client apart from the servers, results kept in the history |
-| `backup` | set | operate | all | `bucket`, `endpoint`, `prefix` | Shell dump from a reader to an S3 endpoint |
+| `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
 
 - **One operation per deployment at a time.** A second is refused with who
@@ -605,6 +606,29 @@ result is the status of section 6.1 as it is after the operation, plus
   `latency_p95_ms`, `ignored_errors` and `targets`; `note` where the
   schema could not be dropped afterwards, or a reader had not applied the
   run's writes in time.
+- **`backup` dumps a set to S3** with the shell's `util.dumpInstance`,
+  run from a client apart from the servers like the benchmark's (on
+  containers a one-off container of the shell's own Linux package of the
+  release the server package index names). The bucket and its
+  credentials are an S3 target of the secret store, named by `s3_target`
+  (default `default`): the user stores one with `mcp setup
+  --setDbaS3Target=<name> --dbaS3Bucket --dbaS3AccessKeyId [--dbaS3Region]
+  [--dbaEndpoint]`, the secret access key on stdin, from the environment or
+  typed (`dba.set.s3Target` in the extension's context); an agent names
+  the target, never its credentials, which reach the client as files of
+  the run only. The dump reads from a reader - an async set's replica that
+  replicates, a Galera set's synced member that takes no writes - and from
+  the writer only where there is none (`from_writer`). It logs in as
+  `dba_backup`, made on the writer with the privileges a dump needs and a
+  random password, waited for on the reader and dropped afterwards, also
+  after a failure; over TLS where the set has it, the server's certificate
+  checked against the deployment's authority. The dump goes to
+  `prefix` in the bucket, by default `<deployment>/<set>/<UTC time>`. The
+  task's result and the history record carry `backup`: `set`, `source`,
+  `from_writer`, `s3_target`, `bucket`, `endpoint` (where not AWS),
+  `prefix`, `url`, `tls` and the shell's `schemas`, `tables`, `rows`,
+  `bytes_written` and `duration`; `note` where the account could not be
+  dropped afterwards.
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
   `kill` ends a service with SIGKILL and it stays down until `start` (on
@@ -1276,10 +1300,10 @@ and their renewal, the server, replication, Galera and state transfer
 settings, and the async seed over TLS.
 
 The `upgrade` action is built for async and Galera sets, within a series
-(arbitrators keep their `garbd`). The `benchmark` action is built for both
-kinds on containers.
+(arbitrators keep their `garbd`). The `benchmark` and `backup` actions are
+built for both kinds on containers.
 
-Not yet: backup and set_collection; upgrades across series; the benchmark on VMs; the engine on VMs (`SshAccess`);
+Not yet: set_collection; restoring a backup; upgrades across series; the benchmark and the backup on VMs; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

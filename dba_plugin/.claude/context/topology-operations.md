@@ -90,20 +90,27 @@ Paths are relative to `dba_core/` unless they say otherwise.
   `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
   models the connect retry. Live: `run_tests.py --containers -k
   set_commands` (async and Galera, publish nothing).
+- **Clients apart from the servers** (benchmark and backup):
+  `NodeProvider.client(tool)` with `provider.TOOL_SYSBENCH` or
+  `TOOL_SHELL` (`provider.ToolClient`: `prepare(task)`, `run(near, argv,
+  stdin=, timeout=, files=)`), capability `client`. Containers
+  (`ContainerToolClient`): a one-off container of
+  `images.ensure_client(engine, tool)` - `mariadb-dba-client:sysbench-<digest>`
+  (Debian 13's sysbench 1.0.20) or `mariadb-dba-client:shell-<release>-<digest>`
+  (the shell's own Linux package, see the backup) - on the network of the
+  member it runs near, labelled `layout.LABEL_CLIENT`, which `nodes()` and
+  the plan pass over. VMs lack it and say "not available yet"
+  (`needs.COMING`) until the management node exists. `cluster/client_run.py`
+  holds what both share: `targets_of` (the kind's `client_targets` hook ->
+  `Targets(writer, readers)`; async: the writer and the replicas
+  replicating from it; Galera: synced members), `wait` (a stage on
+  `server.wait_ready(until=)`) and `try_clean_up` (a clean-up stage that
+  runs also in a cancelled task).
 - **Benchmark action** (`lib/cluster/benchmark.py`, `deployments._benchmark`,
-  needs row `HOOK_BENCHMARK_TARGETS` plus capability `benchmark_client`,
-  `change` class, set scope; contract 7.1). User decisions (2026-12-27):
-  - The sysbench client runs apart from the servers:
-    `NodeProvider.benchmark_client()` (`provider.BenchmarkClient`:
-    `prepare`, `run(near, argv, stdin=, timeout=, files=)`). Containers: a
-    one-off container of `images.benchmark_image()` (Debian 13's sysbench
-    1.0.20, built on first use) on the network of the member it runs near,
-    labelled `layout.LABEL_BENCHMARK`, which `nodes()` and the plan pass
-    over. VMs lack it and say "not available yet" (`needs.COMING`) until
-    the management node exists.
-  - Targets: the kind's `benchmark_targets` hook -> `(writer, readers)`.
-    Writes on the writer; `read_only` over the readers (async: the writer
-    and the replicas replicating from it; Galera: synced members).
+  needs row `HOOK_CLIENT_TARGETS` plus capability `client`, `change`
+  class, set scope; contract 7.1). User decisions:
+  - sysbench runs in the client (above).
+  - Writes on the writer; `read_only` over the readers.
   - A writer holding tables outside the system schemas needs
     `allow_data`, and then the person is asked (`ask`), naming them; no
     `ask` = refused.
@@ -112,7 +119,7 @@ Paths are relative to `dba_core/` unless they say otherwise.
     tables at half its buffer pool, threads 2x `nproc` capped by
     `max_connections` minus spares), readers waited for via
     `server.wait_ready(until=)`, workloads, drop - also on failure or
-    cancel (`_try_drop`), then readers waited for until they dropped it
+    cancel (`client_run.try_clean_up`), then readers waited for until they dropped it
     too (a replica behind is no failover candidate: the set read
     `degraded` right after a write run); a reader still behind is a
     `note`, not a failure.
@@ -131,9 +138,66 @@ Paths are relative to `dba_core/` unless they say otherwise.
     accounts through `FakeServer.replicated` / `sync`, and its sysbench
     exits 0 with FATAL like the real one); live `--containers -k
     a_benchmark_of` (async with `tls: required`, Galera).
+- **Backup action** (`lib/cluster/backup.py`, `deployments._backup`, needs
+  row `HOOK_CLIENT_TARGETS` plus capability `client`, `operate` class, set
+  scope; contract 7.1). User decisions:
+  - The shell's `util.dumpInstance` runs in the client of `TOOL_SHELL`:
+    the Linux package of the release the server package index names
+    (`server_packages.shell_package`: release and platform part taken
+    from the index's server package URLs; `fetch_shell_package` checks it
+    against that release's `SHA256SUMS`, read over HTTPS - the index can't
+    pin it, as the index ships inside that same shell package), unpacked to
+    `/opt/mariadb-shell`.
+    A dump run from this machine could not count on reaching a container
+    node's port (ports are published only for components that ask).
+  - Credentials: S3 targets in the secret store (`lib/s3_targets.py`, one
+    JSON value under `<context>:DBA_S3_TARGET:<name>`: bucket, region,
+    endpoint, access key id, secret access key). `mcp setup
+    --setDbaS3Target=<name> --dbaS3Bucket --dbaS3AccessKeyId
+    [--dbaS3Region] [--dbaEndpoint]` with the secret from
+    `--dbaApiKeyStdin`/`--dbaApiKeyEnv`/a prompt stores MCP ones;
+    `dba.set.s3Target`, `dba.list.s3Targets`, `dba.delete.s3Target` the GUI
+    ones. The action's `s3_target` names one (default `default`); the
+    client gets `s3-credentials` and `s3-config` (AWS formats) as files of
+    the run, passed as `s3CredentialsFile`/`s3ConfigFile`. An endpoint on
+    localhost or a loopback address is refused when stored: the dump runs in
+    a container on the deployment's network, where loopback is the client.
+  - Source: the first reader that is not the writer, else the writer
+    (`from_writer`, said in the summary).
+  - Run: account `dba_backup` made on the writer (SELECT, RELOAD,
+    PROCESS, SHOW VIEW, EVENT, TRIGGER, LOCK TABLES, BINLOG MONITOR, SHOW
+    DATABASES - enough for 11.8, checked live), waited for on the reader,
+    the shell given the password on stdin (`--passwords-from-stdin`), over
+    TLS with `--ssl-mode=VERIFY_CA` and the deployment's CA
+    (`tls.client_certificate`'s `ca`) where the set has TLS; dropped also
+    on failure or cancel. A cancel once the dump is done still drops the
+    account and keeps the result (`note`), so the history says where the
+    dump went; the task manager calls such a task cancelled all the same.
+    Default prefix `<deployment>/<set>/<UTC time>`.
+  - Facts found live: the shell's `--json=raw` output is one JSON object
+    per line, `{"error": ...}` on a failure with exit code 1, the figures
+    as `status` lines (`Schemas dumped`, `Tables dumped`, `Rows written`,
+    `Bytes written`, `Dump duration`); Docker Hub's and quay.io's MinIO
+    images now need a login, so the live tests use `versity/versitygw`
+    (an S3 gateway onto a folder, buckets are folders).
+  - Galera: on a node with wsrep on, FLUSH TABLES WITH READ LOCK and
+    BACKUP STAGE BLOCK_DDL held by two sessions wait for each other, in
+    either order and past `lock_wait_timeout` (11.8.10). The shell's
+    dumper took both, so a Galera backup hung for up to `DUMP_SECONDS`
+    holding the global read lock on the source; mariadb-shell#258 skips
+    BACKUP STAGE on such a node. A Galera backup needs a shell release with
+    that fix (the client uses the published release).
+  - Tests: `test_backup.py` (the fake shell checks the account, the files
+    and TLS and records `servers.dumps`; a fake replica's `sync` copies
+    its primary's accounts, drops included); live `--containers -k
+    a_backup_of` (async with `tls: required`, Galera; a gateway container
+    on the deployment's network, removed before the deployment is
+    deleted, as its network can't go while the gateway is on it). A live
+    action past its wait is cancelled, so the delete gets the lock, and its
+    messages are in the failure.
 - **Upgrade action** (`lib/cluster/upgrade.py`, `deployments._upgrade`,
   needs row `HOOK_UPGRADE_SET`, `change` class, set or deployment scope;
-  contract 7.1). User decisions (2026-12-27):
+  contract 7.1). User decisions:
   - The file decides: an exact `version` is the release; a series is its
     newest published release, and the `version` option may pick an older
     patch of it. The action never writes the file: another series or
