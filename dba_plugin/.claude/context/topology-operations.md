@@ -22,7 +22,8 @@ Paths are relative to `dba_core/` unless they say otherwise.
   `_after_start` (shared with the set's start, non-strict here): a started
   writer is armed again (it booted read-only) and its replicas get the
   STOP/START nudge; a started replica waits until it replicates; a writer
-  that cannot be told is left to deploy, the start succeeds. A node
+  that cannot be told is left to deploy, the start succeeds (the status
+  shows such a set as `no_tolerance`, see the status builder). A node
   container made again for new ports gets its component containers made
   again in its namespace by `define_service` (checked live by
   `test_a_node_container_made_again_keeps_its_tls_files`). Before anyone is asked (shared vendor): the node
@@ -105,8 +106,10 @@ Paths are relative to `dba_core/` unless they say otherwise.
   every member online. Async: writer
   online; tolerates = `failover_candidates`, `unknown` without it. Several
   online writers (read_only off on more than one): `no_tolerance`, 0, a
-  summary naming them and the fix, and the set's `writer` None (`_writer`;
-  otherwise the online writer first).
+  summary naming them and the fix, and the set's `writer` None (`_split`
+  holds the rule for both; `_writer` otherwise names the online writer
+  first). The fix text is `cat.SETTLE_SEVERAL_WRITERS`, which deploy's
+  refusal (`async_set.writer_of`) uses too.
   `deployment_state`: changing > down > degraded (findings, a node not
   ready, a set partial/no_tolerance, a component stopped/failed/missing) >
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
