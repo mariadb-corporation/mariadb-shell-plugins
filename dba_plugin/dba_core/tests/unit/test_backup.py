@@ -25,7 +25,7 @@ import json
 import pytest
 
 from dba_plugin.dba_core.lib import api_keys, deployments, s3_targets
-from dba_plugin.dba_core.lib.cluster import backup as backup_lib
+from dba_plugin.dba_core.lib.cluster import backup as backup_lib, shell_client
 from dba_plugin.dba_core.lib.container import images
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib, needs
@@ -148,14 +148,14 @@ def test_an_async_set_is_dumped_from_a_replica_to_its_target(engine, async_set, 
     assert result["backup"] == {
         "set": "main", "source": DB[1], "from_writer": False, "s3_target": "default", "bucket": "shop-backups",
         "endpoint": "http://s3.lan:7070", "prefix": "shop/first", "url": "s3://shop-backups/shop/first", "tls": True,
-        "schemas": 1, "tables": 1, "rows": 2, "bytes_written": "17 bytes", "duration": "00:00:01s"}
+        "schema_names": ["shop"], "schemas": 1, "tables": 1, "rows": 2, "bytes_written": "17 bytes", "duration": "00:00:01s"}
     assert result["summary"] == ("`main` dumped from shop-local-db-2 to s3://shop-backups/shop/first: 1 schemas, "
                                  "1 tables, 2 rows, 17 bytes. `shop/local` is ok.")
     [dump] = servers.dumps
     assert dump == {"host": address(engine, DB[1]), "prefix": "shop/first", "bucket": "shop-backups",
                     "endpoint": "http://s3.lan:7070", "tls": True, "threads": 4,
                     "credentials": f"[default]\naws_access_key_id = AKIAEXAMPLE\n"
-                                   f"aws_secret_access_key = {SECRET}\n".encode()}
+                                   f"aws_secret_access_key = {SECRET}\n".encode(), "schemas": ["shop"]}
     assert [s["name"] for s in result["stages"]] == [
         "Prepare the backup client", "Read the deployment's certificate authority",
         f"Create the account `dba_backup` on {DB[0]}", f"Wait until {DB[1]} has the account `dba_backup`",
@@ -192,8 +192,9 @@ def test_a_set_without_a_replica_is_dumped_from_its_writer(engine, async_set, fi
 
 def test_a_failed_dump_drops_the_account_and_says_what_failed(engine, async_set, files, target, monkeypatch):
     topology, servers = async_set
-    real = backup_lib._create
-    monkeypatch.setattr(backup_lib, "_create", lambda access, password: real(access, "another password"))
+    real = shell_client.create_account
+    monkeypatch.setattr(shell_client, "create_account",
+                        lambda access, user, password, *args: real(access, user, "another password", *args))
     error = failed("backup", topology, files, options={"prefix": "p"})
     assert error == ("The dump failed: DBError 1045 (28000): Access denied for user 'dba_backup'@'"
                      f"{address(engine, DB[1])}' (using password: YES) (exit code 1)")

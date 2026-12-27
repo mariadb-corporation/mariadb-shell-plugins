@@ -14,21 +14,25 @@
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
 """What the actions that run a client apart from the servers share - the
-benchmark (:mod:`.benchmark`) and the backup (:mod:`.backup`): where a set
-takes writes and reads, a stage waiting for a member, and a clean-up that
-runs also where the task was cancelled."""
+benchmark (:mod:`.benchmark`), the backup (:mod:`.backup`) and the restore
+(:mod:`.restore`): where a set takes writes and reads, the schemas a member
+holds, a stage waiting for a member, and a clean-up that runs also where the
+task was cancelled."""
 
 # cSpell:ignore MariaDB
 
+import time
 from dataclasses import dataclass
 from typing import Optional
 
 from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
-from dba_plugin.dba_core.lib.cluster import commands, server
+from dba_plugin.dba_core.lib.cluster import commands, node_sql, server
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 
 # What a wait for a member to catch up may take, at the least.
 CATCH_UP_SECONDS = 600
+# The server's own schemas, which no dump or load touches.
+SYSTEM_SCHEMAS = ("mysql", "information_schema", "performance_schema", "sys")
 
 
 @dataclass
@@ -55,10 +59,34 @@ def targets_of(set_name: str, spec: dict, nodes) -> Targets:
     return Targets(writer, readers)
 
 
+def schemas_with_tables(access, also_excluded=()) -> list:
+    """The schemas holding tables on a member, sorted, but the system's and
+    ``also_excluded``."""
+    excluded = ", ".join(node_sql.literal(s) for s in (*SYSTEM_SCHEMAS, *also_excluded))
+    rows = node_sql.query(access, "SELECT DISTINCT table_schema AS name FROM information_schema.tables "
+                                  f"WHERE table_schema NOT IN ({excluded}) ORDER BY table_schema")
+    return [row["name"] for row in rows]
+
+
 def wait(stages, access, name: str, until, what: str, seconds: float = CATCH_UP_SECONDS) -> None:
     """A stage waiting until ``until(access)`` says so, up to ``seconds``;
     it fails at once where the server stops."""
     stages.run(name, lambda: not server.wait_ready(access, stages.task, seconds, until=until, what=what))
+
+
+def wait_all(stages, accesses: list, name: str, until, what: str, seconds: float = CATCH_UP_SECONDS) -> list:
+    """:func:`wait` for each member - its stage ``name.format(<node>)`` -
+    under one deadline, so that members behind do not add up their waits;
+    why each that did not get there in time did not."""
+    deadline = time.monotonic() + seconds
+    behind = []
+    for access in accesses:
+        try:
+            wait(stages, access, name.format(access.node["name"]), until, what,
+                 max(deadline - time.monotonic(), 1.0))
+        except (DbaError, NodeUnreachable, NodeTimeout) as e:
+            behind.append(str(e))
+    return behind
 
 
 def try_clean_up(stages, name: str, clean_up) -> Optional[str]:

@@ -685,8 +685,12 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         from a reader to an S3 bucket, run from a client apart from its
         servers; the option s3_target names a target the user stored with
         mcp setup --setDbaS3Target - never ask for its credentials - and the
-        dump's location and figures are kept in the history) and
-        set_collection.
+        dump's location and figures are kept in the history), restore
+        (the shell's load of a dump from an S3 bucket into a set's writer;
+        without the option prefix the newest backup of the set in the
+        history; schemas the set holds already are refused unless the option
+        replace is given, which the user is asked about; the option users
+        also loads the dump's accounts) and set_collection.
         dba.get_topology with detail options lists each with its scopes,
         options and whether this version offers it yet; dba.get_deployment's
         status lists those a set offers. One operation runs per deployment

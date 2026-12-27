@@ -121,6 +121,8 @@ NEEDS = {
     (ACTION, "benchmark"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE,
                                 _SETS),
     (ACTION, "backup"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_OPERATE, _SETS),
+    # with `replace` it drops what the set holds of the dump: destroy, for that run (deployments._restore)
+    (ACTION, "restore"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE, _SETS),
     (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE),
     (DETAIL, "status"): Need(_PROVISIONED, scopes=_BUILT),
     (DETAIL, "plan"): Need(_PROVISIONED, scopes=_BUILT, file=True),
