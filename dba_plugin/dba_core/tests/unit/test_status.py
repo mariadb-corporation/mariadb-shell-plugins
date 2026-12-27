@@ -101,42 +101,41 @@ def test_async_set_states_follow_the_failover_candidates():
         "without the candidates read, what it tolerates is not known")
 
 
-def test_an_async_set_with_two_members_taking_writes_has_no_tolerance_and_no_writer():
-    members = async_set("online", "online", "online")
-    members[1] = member("db-2", "online", "writer", None)
-    state, tolerates, summary = status.set_state(cat.KIND_ASYNC, members, 1)
-    assert (state, tolerates) == ("no_tolerance", 0), "the candidates count for nothing while two take writes"
-    assert "`db-1` and `db-2` all take writes" in summary and "read_only = ON" in summary
-    answer = status.build(deployment_id="dp-1", name="shop/test", vendor="hetzner", vendor_name="Hetzner",
-                          deployed_revision="a", file_revision="a", read_at="2027-01-12T09:14:03Z", operation=None,
-                          nodes=[node(f"db-{i}") for i in (1, 2, 3)], group_counts={"db": 3},
-                          sets={"main": {"kind": cat.KIND_ASYNC, "version": "11.8"}},
-                          readings={"sets": {"main": {"members": members, "failover_candidates": 1}},
-                                    "components": {f"db-{i}/mariadb": "running" for i in (1, 2, 3)}})
-    main = answer["sets"]["main"]
-    assert (main["state"], main["writer"], answer["state"]) == ("no_tolerance", None, "degraded")
-
-
-def test_the_writer_is_the_online_one_and_a_galera_set_takes_writes_on_every_member():
-    members = async_set("offline", "online")
-    members[1] = member("db-2", "online", "writer", None)
-    assert status.set_state(cat.KIND_ASYNC, members, 0)[0] == "no_tolerance"
-    assert status._writer(cat.KIND_ASYNC, members) == "db-2", "the online one of the two"
-    assert status._writer(cat.KIND_ASYNC, async_set("offline", "online")) == "db-1", "one writer, though offline"
-    assert status.set_state(cat.KIND_GALERA, [member(f"db-{i}", role="writer") for i in (1, 2, 3)])[0] == "ok", (
-        "every Galera member takes writes")
-
-
 def node(name, group="db", state="ready", components=("mariadb",)):
     return {"name": name, "group": group, "state": state, "private_address": "10.0.0.2",
             "public_address": None, "components": list(components)}
 
 
-def build(nodes, readings=None, operation=None, counts=None):
+def build(nodes, readings=None, operation=None, counts=None, kind=cat.KIND_GALERA):
     return status.build(deployment_id="dp-1", name="shop/test", vendor="hetzner", vendor_name="Hetzner",
                         deployed_revision="a", file_revision="a", read_at="2027-01-12T09:14:03Z",
                         operation=operation, nodes=nodes, group_counts=counts or {"db": len(nodes)},
-                        sets={"main": {"kind": cat.KIND_GALERA, "version": "11.8"}}, readings=readings)
+                        sets={"main": {"kind": kind, "version": "11.8"}}, readings=readings)
+
+
+def writers(kind, members, candidates=None):
+    """The status of a set whose members are ``members``: its entry, and the deployment's state."""
+    answer = build([node(m["node"]) for m in members],
+                   {"sets": {"main": {"members": members, "failover_candidates": candidates}},
+                    "components": {f"{m['node']}/mariadb": "running" for m in members}}, kind=kind)
+    return answer["sets"]["main"], answer["state"]
+
+
+def test_an_async_set_with_two_members_taking_writes_has_no_tolerance_and_no_writer():
+    members = async_set("online", "online", "online")
+    members[1] = member("db-2", "online", "writer", None)
+    main, state = writers(cat.KIND_ASYNC, members, 1)
+    assert (main["state"], main["tolerates"], main["writer"], state) == ("no_tolerance", 0, None, "degraded"), (
+        "the candidates count for nothing while two take writes")
+    assert "`db-1` and `db-2` all take writes" in main["summary"]
+    assert main["summary"].endswith(cat.SETTLE_SEVERAL_WRITERS)
+
+
+def test_an_async_set_names_its_one_writer_and_a_galera_set_takes_writes_on_every_member():
+    main, _ = writers(cat.KIND_ASYNC, async_set("online", "online"), 1)
+    assert (main["state"], main["writer"]) == ("ok", "db-1")
+    main, _ = writers(cat.KIND_GALERA, [member(f"db-{i}", role="writer") for i in (1, 2, 3)])
+    assert (main["state"], main["writer"]) == ("ok", "db-1"), "several writers are no split in a Galera set"
 
 
 def test_without_readings_sets_and_components_are_unknown():

@@ -89,19 +89,17 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
         complete = len(votes) == total and online == total
     else:
         online = sum(m["state"] == "online" for m in members)
-        writable = any(m["role"] == "writer" and m["state"] == "online" for m in members)
+        writable = bool(_writers(members))
         complete = online == total
     if not writable:
         up = sum(m["state"] in _UP for m in members)
         if up:
             return "no_quorum", 0, f"{up} of {_members(total)} are up, and none accepts writes."
         return "unavailable", 0, "No member is up."
-    if kind == cat.KIND_ASYNC:
-        writers = _writers(members)
-        if len(writers) > 1:
-            return "no_tolerance", 0, (f"{' and '.join(f'`{n}`' for n in writers)} all take writes, and their data "
-                                       "parts ways. Make all but one read-only (SET GLOBAL read_only = ON), then "
-                                       "deploy again.")
+    split = _split(kind, members)
+    if split:
+        return "no_tolerance", 0, (f"{' and '.join(f'`{n}`' for n in split)} all take writes, and their data parts "
+                                   f"ways. {cat.SETTLE_SEVERAL_WRITERS}")
     if total == 1 and complete:
         # a set designed with one member: nothing can take over, by design
         return "ok", 0, "Its one member is online; the set has no other member to take over."
@@ -123,6 +121,13 @@ def _writers(members: list) -> list:
     return [m["node"] for m in members if m["role"] == "writer" and m["state"] == "online"]
 
 
+def _split(kind, members: list) -> list:
+    """The members taking writes of an async set where several do - none
+    of them is the writer then; else none."""
+    writers = _writers(members) if kind == cat.KIND_ASYNC else []
+    return writers if len(writers) > 1 else []
+
+
 def _set(details: dict, reading: dict, vendor, capabilities=None, file=None) -> dict:
     kind = details.get("kind") or reading.get("kind")
     members = list(reading.get("members") or [])
@@ -136,12 +141,11 @@ def _set(details: dict, reading: dict, vendor, capabilities=None, file=None) -> 
 
 def _writer(kind, members: list):
     """The set's writer, an online one first; None where it has none, or
-    an async set has several members taking writes - none of them is the
-    writer then."""
-    online = _writers(members)
-    if kind == cat.KIND_ASYNC and len(online) > 1:
+    several members of an async set take writes (:func:`_split`)."""
+    if _split(kind, members):
         return None
-    return next(iter(online), None) or next((m["node"] for m in members if m["role"] == "writer"), None)
+    online = _writers(members)
+    return online[0] if online else next((m["node"] for m in members if m["role"] == "writer"), None)
 
 
 def _node(node, components: dict) -> dict:

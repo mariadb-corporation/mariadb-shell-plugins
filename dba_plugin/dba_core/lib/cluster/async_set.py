@@ -246,8 +246,7 @@ def writer_of(set_name: str, nodes, names: list, readings: dict) -> Optional[str
         DbaError: Several members take writes, or several hold
             transactions in a set where none replicates.
     """
-    writer = _writers(set_name, names, readings,
-                      "Make all but one read-only (SET GLOBAL read_only = ON), then deploy again.")
+    writer = _writers(set_name, names, readings, cat.SETTLE_SEVERAL_WRITERS)
     if writer is not None:
         return writer
     answered = [n for n in names if _answered(readings[n])]

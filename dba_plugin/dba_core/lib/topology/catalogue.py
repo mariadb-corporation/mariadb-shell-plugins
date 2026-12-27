@@ -34,6 +34,9 @@ KIND_ASYNC = "async"
 KIND_GALERA = "galera"
 # The kinds format version 1 accepts; raft is reserved for a later version.
 KINDS = (KIND_ASYNC, KIND_GALERA)
+# How to settle an async set where several members take writes: deploy
+# refuses it, and the status names it.
+SETTLE_SEVERAL_WRITERS = "Make all but one read-only (SET GLOBAL read_only = ON), then deploy again."
 RESERVED_KINDS = ("raft",)
 
 PACKAGES_COMMUNITY = "community"
