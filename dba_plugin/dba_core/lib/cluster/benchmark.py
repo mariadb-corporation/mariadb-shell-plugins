@@ -61,7 +61,6 @@ import secrets
 from dataclasses import asdict, dataclass
 from typing import Optional
 
-from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import client_run, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.topology.options import COMMON_OPTIONS
@@ -90,7 +89,6 @@ TLS_FILES = {"key": "client-key.pem", "cert": "client-cert.pem", "ca": "cacert.p
 _SPARE_CONNECTIONS = 10
 # Seconds a client run may take beyond the workload's.
 _SLACK_SECONDS = 300
-SYSTEM_SCHEMAS = ("mysql", "information_schema", "performance_schema", "sys")
 _OPTIONS = ("workloads", "seconds", "threads", "allow_data")
 
 
@@ -136,10 +134,7 @@ def check_options(options: dict) -> dict:
 def schemas_with_data(access) -> list:
     """The schemas holding tables on a member, but the system's and a
     benchmark's left behind."""
-    excluded = ", ".join(node_sql.literal(s) for s in (*SYSTEM_SCHEMAS, SCHEMA))
-    rows = node_sql.query(access, "SELECT DISTINCT table_schema AS name FROM information_schema.tables "
-                                  f"WHERE table_schema NOT IN ({excluded}) ORDER BY table_schema")
-    return [row["name"] for row in rows]
+    return client_run.schemas_with_tables(access, also_excluded=(SCHEMA,))
 
 
 def _cores(access) -> int:
@@ -332,13 +327,9 @@ def run(stages, set_name: str, spec: dict, nodes, client, options: dict) -> dict
         return result
     # the drop is the run's last event: a reader without the schema applied every write of it - a replica
     # behind is no failover candidate, which would leave the set without tolerance
-    behind = []
-    for access in others:
-        try:
-            client_run.wait(stages, access, f"Wait until {access.node['name']} applied the benchmark's writes",
-                            _schema_gone, "apply the benchmark's writes")
-        except (DbaError, NodeUnreachable, NodeTimeout) as e:
-            behind.append(str(e))   # the figures stand: a reader still catching up is told, not a failure
+    # the figures stand: a reader still catching up is told, not a failure
+    behind = client_run.wait_all(stages, others, "Wait until {} applied the benchmark's writes", _schema_gone,
+                                 "apply the benchmark's writes")
     if behind:
         result["note"] = "Not every reader applied the benchmark's writes yet: " + " ".join(behind)
     return result

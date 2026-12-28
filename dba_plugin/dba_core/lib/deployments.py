@@ -56,6 +56,7 @@ from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
 from dba_plugin.dba_core.lib.cluster import backup as backup_lib, benchmark as benchmark_lib, client_run
+from dba_plugin.dba_core.lib.cluster import restore as restore_lib, shell_client
 from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
@@ -1396,7 +1397,7 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
 
 
 def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options: dict, caller, policy, ask, store,
-                    context, owner, *, shared, labels, subject, title, body) -> dict:
+                    context, owner, *, shared, labels, subject, title, body, policy_class=None) -> dict:
     """What a node or set command does once its own checks passed: refused
     while someone holds the deployment's lock, the policy asked, then a task
     under the lock with the task's own vendor, running ``body(stages,
@@ -1411,13 +1412,15 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
         body: ``body(stages, handles)`` -> ``summary(state)``, or
             ``(summary(state), details)``: ``details`` (a dict) go into the
             task's result beside the status, and the history keeps them.
+        policy_class (str): The class the policy sees, where this run's
+            options make it another than the action's row says.
     """
     provider, nodes = shared
     lock = _read_lock(provider, store, deployment, nodes)
     if _operation(lock) and options.get("break_lock") is not True:
         raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
-    policy_lib.check_call(policy, caller, "dba.change_deployment", needs.need(action).policy, action, labels=labels,
-                          ask=ask, subject=subject)
+    policy_lib.check_call(policy, caller, "dba.change_deployment", policy_class or needs.need(action).policy, action,
+                          labels=labels, ask=ask, subject=subject)
     deployment_id = deployment.deployment_id
     vendor = _open_vendor(deployment, context)
     provider = _provider(vendor, deployment_id, deployment, store)
@@ -1551,6 +1554,21 @@ def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, poli
                            title=f"Upgrade {what.replace('`', '')} in {deployment.name}", body=body)
 
 
+def _confirm(ask, question: str, action_class: Optional[str] = None) -> None:
+    """The user's yes to ``question``, before an action's task starts;
+    with :class:`policy.AskOnce`, counted for ``action_class``.
+
+    Raises:
+        DbaError: Nobody can be asked, or the user did not confirm.
+    """
+    if ask is None:
+        raise DbaError(f"{question} This needs the user's confirmation, which cannot be asked here. Nothing was done.")
+    confirmed = (ask.confirm(action_class, question) if isinstance(ask, policy_lib.AskOnce) and action_class
+                 else ask(question))
+    if not confirmed:
+        raise DbaError(f"{question} The user did not confirm it. Nothing was done.")
+
+
 def _client_action(deployment: _Deployment, action: str, scope: _Scope, context, store, tool: str) -> tuple:
     """What an action running a client apart from the servers starts from:
     its one set's name and spec, the provider and its nodes, refused where
@@ -1590,11 +1608,8 @@ def _benchmark(deployment: _Deployment, scope: _Scope, options: dict, caller, po
         question = (f"`{name}` in `{deployment.name}` holds data in {quoted(found)}. The benchmark adds the schema "
                     f"`{benchmark_lib.SCHEMA}`, drops it afterwards, and loads the servers for about "
                     f"{len(checked['workloads']) * checked['seconds'] // 60 + 1} minutes. Run it?")
-        if ask is None:
-            raise DbaError(f"{question} This needs the user's confirmation, which cannot be asked here. Nothing "
-                           "was done.")
-        if not ask(question):
-            raise DbaError(f"{question} The user did not confirm it. Nothing was done.")
+        _confirm(ask, question)
+
     def body(stages, handles):
         holding(handles)   # again under the lock
         result = benchmark_lib.run(stages, name, spec, handles, client, checked)
@@ -1630,6 +1645,61 @@ def _backup(deployment: _Deployment, scope: _Scope, options: dict, caller, polic
                            subject=f"`backup` of `{name}` in `{deployment.name}`",
                            title=f"Back up {name} of {deployment.name} to s3://{target['bucket']}/{prefix}",
                            body=body)
+
+
+def _restore(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
+             owner) -> dict:
+    """The restore action on a set (:mod:`.cluster.restore`): its options,
+    the dump - the history's newest backup of the set without ``prefix`` -
+    its S3 target and the schemas the set holds of it checked before the
+    task; with ``replace`` where the set may hold some, the user is asked
+    and the run is of the destroy class. Then, as a task, the load, whose
+    figures are the task's ``restore`` and kept in the history."""
+    checked = restore_lib.check_options(options)
+    name, spec, provider, nodes, client = _client_action(deployment, "restore", scope, context, store,
+                                                         provider_lib.TOOL_SHELL)
+    dump = restore_lib.find_dump(store.list_history(deployment.deployment_id, limit=store_lib.HISTORY_LIMIT), name,
+                                 checked["s3_target"], checked["prefix"])
+    target = s3_targets.read_target(dump["s3_target"], context)
+    url = shell_client.url(target, dump["prefix"])
+
+    def clashing(handles) -> Optional[list]:
+        targets = client_run.targets_of(name, spec, handles)   # a set without a writer is refused here
+        found = restore_lib.conflicts(dump, client_run.schemas_with_tables(handles.access(targets.writer)))
+        if found and not checked["replace"]:
+            raise DbaError(f"`{name}` holds tables in {quoted(found)} already, which the dump in {url} holds too. "
+                           "To drop the dump's objects there and load them again, give the option `replace`.")
+        return found
+
+    with engine_lib.Nodes(nodes, provider.access) as handles:
+        found = clashing(handles)
+    # a replace that may drop something is destroy: what the set holds there is lost
+    # with `users` the shell drops the dump's accounts the set has too, whatever schemas clash
+    destroys = checked["replace"] and (found != [] or checked["users"])
+    if destroys:
+        what = (f"the objects of the dump in {quoted(found)}" if found
+                else "every object of the dump that it holds already" if found is None
+                else "the objects of the dump that it holds already")
+        accounts = ", and the dump's accounts that it has," if checked["users"] else ""
+        question = (f"Restoring {url} into `{name}` in `{deployment.name}` drops {what}{accounts} and loads them "
+                    "again from the dump; what they hold now is lost. Run it?")
+        ask = policy_lib.AskOnce(ask) if ask is not None else None   # an agent's destroy is not asked twice
+        _confirm(ask, question, policy_lib.CLASS_DESTROY)
+
+    def body(stages, handles):
+        # again under the lock: a replace that drops something now was asked about, and is of the destroy class
+        if clashing(handles) != [] and checked["replace"] and not destroys:
+            raise DbaError(f"`{name}` holds tables of the dump in {url} by now, which `replace` would drop. Nothing "
+                           "was done; run the restore again to be asked about it.")
+        result = restore_lib.run(stages, name, spec, handles, client, target, checked, dump)
+        return (lambda state: f"{restore_lib.summary(result)} `{deployment.name}` is {state}.", {"restore": result})
+
+    return _locked_command(deployment, "restore", scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes), labels=deployment.labels(dba_set=name),
+                           policy_class=policy_lib.CLASS_DESTROY if destroys else None,
+                           subject=f"`restore` of {url} into `{name}` in `{deployment.name}`"
+                                   + (", replacing what it holds of the dump" if destroys else ""),
+                           title=f"Restore {url} into {name} of {deployment.name}", body=body)
 
 
 def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
@@ -1701,6 +1771,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
         return _benchmark(deployment, scope, options, caller, policy, ask, store, context, owner)
     if action == "backup":
         return _backup(deployment, scope, options, caller, policy, ask, store, context, owner)
+    if action == "restore":
+        return _restore(deployment, scope, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)

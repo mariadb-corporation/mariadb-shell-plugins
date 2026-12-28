@@ -111,6 +111,18 @@ ACTIONS = {
         "does": "Dumps the set from a reader to an S3 bucket with the shell's util.dumpInstance; "
                 "the dump's location and figures are kept in the history.",
     },
+    "restore": {
+        "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
+        "options": {"s3_target": "The stored S3 target the dump is in (default: the newest backup's, else default).",
+                    "prefix": "The dump's folder in the bucket (default: the newest backup of the set in the "
+                              "history); another deployment's dump copies that one into the set.",
+                    "threads": "The load's threads (default 4).",
+                    "replace": "true to drop the objects of the dump the set has already and load them again; "
+                               "the user is asked then, and the run is of the destroy class.",
+                    "users": "true to load the dump's accounts too, never the deployment's own."},
+        "does": "Loads a dump from an S3 bucket into the set's writer with the shell's util.loadDump; the members "
+                "get it by replication. Objects the set has already are refused without `replace`.",
+    },
     "set_collection": {
         "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE), "kinds": cat.KINDS,
         "options": {"interval": "Seconds between collections.", "duration": "Seconds until the design's value applies again.",

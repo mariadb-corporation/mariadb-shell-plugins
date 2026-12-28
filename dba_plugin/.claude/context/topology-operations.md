@@ -90,7 +90,7 @@ Paths are relative to `dba_core/` unless they say otherwise.
   `test_cluster_galera_set.py` (`set_command`); `FakeServer.retry_later`
   models the connect retry. Live: `run_tests.py --containers -k
   set_commands` (async and Galera, publish nothing).
-- **Clients apart from the servers** (benchmark and backup):
+- **Clients apart from the servers** (benchmark, backup and restore):
   `NodeProvider.client(tool)` with `provider.TOOL_SYSBENCH` or
   `TOOL_SHELL` (`provider.ToolClient`: `prepare(task)`, `run(near, argv,
   stdin=, timeout=, files=)`), capability `client`. Containers
@@ -103,9 +103,16 @@ Paths are relative to `dba_core/` unless they say otherwise.
   (`needs.COMING`) until the management node exists. `cluster/client_run.py`
   holds what both share: `targets_of` (the kind's `client_targets` hook ->
   `Targets(writer, readers)`; async: the writer and the replicas
-  replicating from it; Galera: synced members), `wait` (a stage on
-  `server.wait_ready(until=)`) and `try_clean_up` (a clean-up stage that
-  runs also in a cancelled task).
+  replicating from it; Galera: synced members), `schemas_with_tables`,
+  `wait` (a stage on `server.wait_ready(until=)`), `wait_all` (each reader
+  under one deadline, so readers behind do not add up their waits; the
+  failures as text) and `try_clean_up` (a clean-up stage that runs also in
+  a cancelled task). `cluster/shell_client.py` holds what the shell's two
+  actions (backup, restore) share: the S3 option checks, `prepare` (client
+  and CA stages), the client's `files` and `argv`, `lines`/`figures` of its
+  `--json=raw` output, `run`, and `with_account` (a random-password account
+  on the writer for `work(password)`, dropped also on failure or cancel; a
+  cancel once the work is done keeps its result with a note).
 - **Benchmark action** (`lib/cluster/benchmark.py`, `deployments._benchmark`,
   needs row `HOOK_CLIENT_TARGETS` plus capability `client`, `change`
   class, set scope; contract 7.1). User decisions:
@@ -163,7 +170,9 @@ Paths are relative to `dba_core/` unless they say otherwise.
     localhost or a loopback address is refused when stored: the dump runs in
     a container on the deployment's network, where loopback is the client.
   - Source: the first reader that is not the writer, else the writer
-    (`from_writer`, said in the summary).
+    (`from_writer`, said in the summary). The result's `schema_names` (the
+    source's schemas holding tables, read before the dump) let a restore
+    name what clashes before anyone is asked.
   - Run: account `dba_backup` made on the writer (SELECT, RELOAD,
     PROCESS, SHOW VIEW, EVENT, TRIGGER, LOCK TABLES, BINLOG MONITOR, SHOW
     DATABASES - enough for 11.8, checked live), waited for on the reader,
@@ -195,6 +204,40 @@ Paths are relative to `dba_core/` unless they say otherwise.
     deleted, as its network can't go while the gateway is on it). A live
     action past its wait is cancelled, so the delete gets the lock, and its
     messages are in the failure.
+- **Restore action** (`lib/cluster/restore.py`, `deployments._restore`,
+  needs row `HOOK_CLIENT_TARGETS` plus capability `client`, `change`
+  class, set scope; contract 7.1). User decisions:
+  - The dump: without `prefix`, the newest succeeded `backup` record of the
+    set in this machine's history (of `s3_target` where named); `prefix`
+    names any dump, another deployment's too (target: the matching
+    record's, else `s3_target`, else `default`).
+  - Clashes: schemas of the dump (`schema_names`) the writer holds tables
+    in are refused before the task without `replace`; without recorded
+    names the shell's own pre-existing-object check refuses before it loads
+    anything. `replace` = `dropExistingObjects`; where something may be
+    dropped (clashes found or unknown, or `users` set) the user is asked,
+    naming the schemas where known, and the run is `destroy`
+    (`_locked_command(policy_class=)`, `policy.AskOnce` so an agent is not
+    asked twice). Under the lock, a replace not asked about that would now
+    drop something is refused.
+  - Accounts: only with `users` (`loadUsers`), never `restore.OWN_ACCOUNTS`
+    (`root`, `mysql`, `mariadb.sys`, `PUBLIC`, `dba_replication`,
+    `dba_backup`, `dba_benchmark`, `dba_restore`) via `excludeUsers:json`.
+  - Run: load into the writer as `dba_restore` (ALL PRIVILEGES WITH GRANT
+    OPTION, `shell_client.with_account`); the readers waited for until they
+    have the account first, then until they dropped it again (they applied
+    the whole load); a reader behind is a `note`. The progress file stays in
+    the client (`--progressFile:str=load-progress.json`; the shell's default
+    writes it into the bucket).
+  - Facts found live (11.8, published shell): `rows`/`duration` are the
+    shell's text with units (`1.20K rows`, `1 sec`); a dump without rows
+    says `No data loaded.`; MariaDB's default `local_infile=ON` is what the
+    load needs.
+  - Tests: `test_restore.py` (the fake shell's `load-dump` refuses clashes
+    unless `dropExistingObjects`, `FakeServer.loaded` replicates); live
+    `--containers -k a_backup_of` runs the restores after each backup
+    (refusal, `users`, `replace`); the Galera one needs a shell release with
+    mariadb-shell#258 for its backup.
 - **Upgrade action** (`lib/cluster/upgrade.py`, `deployments._upgrade`,
   needs row `HOOK_UPGRADE_SET`, `change` class, set or deployment scope;
   contract 7.1). User decisions:

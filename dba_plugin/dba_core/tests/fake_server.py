@@ -123,6 +123,7 @@ class FakeServer:
         self.upgraded = None        # the version mariadb-upgrade last brought the system tables to
         self.schemas = set()        # CREATE DATABASE
         self.user_data = []         # the schemas holding tables, besides the system's
+        self.loaded = {}            # schema -> the dump's prefix a load brought it from, replicated
         self.benchmark_tables = None   # (tables, rows each) sysbench loaded
         self.peers = lambda: []     # the other members of its Galera cluster, which get what it writes
         self.binlog_start = ""      # BINLOG_GTID_POS of the first binary log
@@ -211,7 +212,7 @@ class FakeServer:
             name = re.search(r"schema_name = '([^']*)'", text).group(1)
             return xml(text, [{"n": int(name in self.schemas)}])
         if "FROM INFORMATION_SCHEMA.TABLES" in upper:
-            return xml(text, [{"name": name} for name in self.user_data])
+            return xml(text, [{"name": name} for name in self.schemas_with_tables()])
         found = _LAST_ROW.findall(text)
         if found:
             self.sync()
@@ -233,6 +234,11 @@ class FakeServer:
                 row[alias] = self.variables.get(variable.lower()) if variable else whole
             return xml(text, [row]) if row else False
         return False
+
+    def schemas_with_tables(self) -> list:
+        """The schemas holding tables, besides the system's: its own and
+        those a load brought."""
+        return sorted({*self.user_data, *self.loaded})
 
     # --- replication ---------------------------------------------------------------
 
@@ -281,6 +287,7 @@ class FakeServer:
             self.users = dict(primary.users)
             self.require_ssl = set(primary.require_ssl)
             self.schemas, self.benchmark_tables = set(primary.schemas), primary.benchmark_tables
+            self.loaded = dict(primary.loaded)
 
     def replica_row(self):
         if self.master is None:
@@ -459,14 +466,26 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
             return 0, b"Creating table 'sbtest1'...\n", b""
         return 0, SYSBENCH_REPORT, b""
 
-    def dump(container, argv, stdin):
-        """The shell's util.dumpInstance to S3, as its JSON lines say it:
-        it reads the password from stdin, logs in to the server the URI
-        names - over TLS with the CA file where it is asked to - and writes
-        to the bucket with the credentials file it is given."""
-        def error(text):
-            return 1, json.dumps({"error": text + "\n"}).encode() + b"\n", b""
+    class Refused(Exception):
+        """What the shell answers where it fails, as its JSON lines say it."""
 
+        def __init__(self, *texts):
+            super().__init__(texts[-1])
+            self.answer = 1, b"".join(json.dumps({"error": text + "\n"}).encode() + b"\n" for text in texts), b""
+
+    def output(lines):
+        return 0, b"".join(json.dumps(line).encode() + b"\n" for line in lines), b""
+
+    def shell_session(container, argv, stdin):
+        """What the shell's dump utilities do first: the password read from
+        stdin, a login to the server the URI names - over TLS with the CA
+        file where it is asked to - and the credentials file it is given
+        read. ``(server, options, run)``: ``run`` the fields the fake's
+        ``dumps`` and ``loads`` keep of every run.
+
+        Raises:
+            Refused: It failed.
+        """
         options = dict(arg.split("=", 1) for arg in argv if arg.startswith("--") and "=" in arg)
         folder = (container.get("Config") or {}).get("WorkingDir") or "/"
 
@@ -477,32 +496,75 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
         host = host_port.rsplit(":", 1)[0]
         target = resolve(host)
         if target is None:
-            return error(f"MySQL Error 2003 (HY000): Can't connect to MySQL server on '{host}:3306'")
+            raise Refused(f"MySQL Error 2003 (HY000): Can't connect to MySQL server on '{host}:3306'")
         if options.get("--ssl-mode") and path(options.get("--ssl-ca", "")) not in container["files"]:
-            return error(f"MySQL Error 2026: SSL connection error: Error while reading file {options['--ssl-ca']}")
+            raise Refused(f"MySQL Error 2026: SSL connection error: Error while reading file {options['--ssl-ca']}")
         target.sync()
         password = (stdin or b"").decode("utf-8").strip()
         if target.users.get((user, "%")) != node_sql.native_password_hash(password):
-            return error(f"DBError 1045 (28000): Access denied for user '{user}'@'{host}' (using password: YES)")
+            raise Refused(f"DBError 1045 (28000): Access denied for user '{user}'@'{host}' (using password: YES)")
         credentials = (container["files"].get(path(options["--s3CredentialsFile:str"])) or {}).get("data", b"")
         if b"aws_secret_access_key = " not in credentials:
-            return error("Failed to read the credentials file")
-        prefix = argv[argv.index("dump-instance") + 1]
-        servers.dumps.append({"host": host, "prefix": prefix, "bucket": options["--s3BucketName:str"],
-                              "endpoint": options.get("--s3EndpointOverride:str"),
-                              "tls": bool(options.get("--ssl-mode")), "threads": int(options["--threads"]),
-                              "credentials": credentials})
-        lines = [{"info": "Locking instance for backup\n"}, {"status": "Dump duration: 00:00:01s\n"},
-                 {"status": f"Schemas dumped: {len(target.user_data)}\n"},
-                 {"status": f"Tables dumped: {len(target.user_data)}\n"}, {"status": "Rows written: 2\n"},
-                 {"status": "Bytes written: 17 bytes\n"}]
-        return 0, b"".join(json.dumps(line).encode() + b"\n" for line in lines), b""
+            raise Refused("Failed to read the credentials file")
+        run = {"host": host, "prefix": argv[argv.index("util") + 2], "bucket": options["--s3BucketName:str"],
+               "endpoint": options.get("--s3EndpointOverride:str"), "tls": bool(options.get("--ssl-mode")),
+               "threads": int(options["--threads"]), "credentials": credentials}
+        return target, options, run
+
+    def dump(container, argv, stdin):
+        """The shell's util.dumpInstance to S3: the dump keeps the schemas
+        the server holds tables in."""
+        target, _, run = shell_session(container, argv, stdin)
+        servers.dumps.append({**run, "schemas": target.schemas_with_tables()})
+        return output([{"info": "Locking instance for backup\n"}, {"status": "Dump duration: 00:00:01s\n"},
+                       {"status": f"Schemas dumped: {len(target.user_data)}\n"},
+                       {"status": f"Tables dumped: {len(target.user_data)}\n"}, {"status": "Rows written: 2\n"},
+                       {"status": "Bytes written: 17 bytes\n"}])
+
+    def load(container, argv, stdin):
+        """The shell's util.loadDump from S3 of a dump the fake wrote (or
+        one put in ``servers.dumps``): it refuses schemas the server holds
+        tables in already unless it drops them (``dropExistingObjects``),
+        and the server logs what it loads."""
+        target, options, run = shell_session(container, argv, stdin)
+        prefix = run["prefix"]
+        found = next((d for d in reversed(servers.dumps) if (d["bucket"], d["prefix"]) == (run["bucket"], prefix)),
+                     None)
+        if found is None:
+            raise Refused(f"Util.loadDump: Cannot open file '{prefix}/@.json': Not Found (404)")
+        replace = options.get("--dropExistingObjects:bool") == "true"
+        users = options["--loadUsers:bool"] == "true"
+        existing = sorted(set(found["schemas"]) & set(target.schemas_with_tables()))
+        if existing and not replace:
+            raise Refused(*[f"ERROR: Schema `{name}` already contains a table named `t1`" for name in existing],
+                          "Util.loadDump: Duplicate objects found in destination database (MYSQLSH 53021)")
+        servers.loads.append({**run, "users": users,
+                              "exclude_users": json.loads(options.get("--excludeUsers:json", "null")),
+                              "replace": replace, "progress": options.get("--progressFile:str")})
+        if replace:
+            target.user_data = [name for name in target.user_data if name not in existing]
+        target.replicated(lambda server: server.loaded.update({name: prefix for name in found["schemas"]}))
+        count = len(found["schemas"])
+        lines = [{"info": f"Loading DDL and Data from '{prefix}' using {options['--threads']} threads.\n"}]
+        lines.append({"info": f"{count} chunks (2 rows, 17 bytes) for {count} tables in {count} schemas were loaded "
+                              "in 1 sec (avg throughput 17.00 B/s, 2.00 rows/s)\n"} if count else
+                     {"info": "No data loaded.\n"})
+        if users:
+            lines.append({"info": "3 accounts were loaded\n"})
+        lines += [{"info": "Total duration: 1 sec\n"}, {"info": "0 warnings were reported during the load.\n"}]
+        return output(lines)
+
+    def shell(container, argv, stdin):
+        try:
+            return (dump if "dump-instance" in argv else load)(container, argv, stdin)
+        except Refused as e:
+            return e.answer
 
     def commands(container, argv, stdin, user):
         if argv[:2] == ["sh", "-c"] and "exec sysbench " in argv[2]:
             return sysbench(container, argv[2], stdin)
-        if argv[:1] == ["mariadb-shell"] and "dump-instance" in argv:
-            return dump(container, argv, stdin)
+        if argv[:1] == ["mariadb-shell"] and ("dump-instance" in argv or "load-dump" in argv):
+            return shell(container, argv, stdin)
         if argv == ["nproc"]:
             return 0, b"4\n", b""
         found = of(container)
@@ -595,10 +657,12 @@ def serve(docker, version: str = "11.8.10-MariaDB") -> dict:
 
 class _Servers(dict):
     """:func:`serve`'s servers by node name, with the ``sysbench_runs`` the
-    benchmark's client made: ``(script, hosts, command)`` in order, and the
-    ``dumps`` the backup's client wrote."""
+    benchmark's client made: ``(script, hosts, command)`` in order, the
+    ``dumps`` the backup's client wrote and the ``loads`` the restore's
+    client ran."""
 
     def __init__(self):
         super().__init__()
         self.sysbench_runs = []
         self.dumps = []
+        self.loads = []

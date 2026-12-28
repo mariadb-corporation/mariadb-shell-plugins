@@ -332,10 +332,12 @@ See [topology-live-tests.md](topology-live-tests.md).
    package republished under the same version; staging members in
    parallel; one release rule for both provisioners (VM `set_release`,
    containers `_release`).
-9. Benchmark and backup actions, open: the client on VMs (with the
-   management node of phase 6); comparing benchmark runs across targets in
-   a UI (the history holds the figures); restoring a backup (`util.loadDump`
-   from the bucket into a set); a menu entry for S3 targets
+9. Benchmark, backup and restore actions, open: the client on VMs (with
+   the management node of phase 6); comparing benchmark runs across targets
+   in a UI (the history holds the figures); a restore's `replace` question
+   names schemas holding tables only, not the views and routines of dump
+   schemas without tables; a failed load leaves what it loaded so far,
+   unsaid in the error; a menu entry for S3 targets
    in `mcp setup`'s interactive menu; scheduled backups; the live Galera
    backup test passing, once a shell release carries mariadb-shell#258.
 10. Proxmox VE private layout (analysis 7.1), with the management node

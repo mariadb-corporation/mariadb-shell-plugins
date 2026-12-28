@@ -1309,6 +1309,42 @@ def _backed_up(path, files, engine, gateway, target_name, access=None, **options
     return result
 
 
+def _rows(access, members) -> dict:
+    return {member: node_sql.query(access[member], "SELECT COUNT(*) AS n FROM shop.t")[0]["n"] for member in members}
+
+
+def _restored(path, files, access, members, gateway, **options) -> dict:
+    """A restore of the newest backup; every member holds what it loaded,
+    and none the account."""
+    result = _action("restore", path, files, timeout=420, options=options,
+                     ask=lambda question: print("asked:", question) or True)
+    print("restore:", result["summary"])
+    print("stages:", [(s["name"], s["seconds"]) for s in result["stages"]])
+    assert result["state"] == "ok", _roles(result)
+    assert gateway["secret_access_key"] not in str(result)
+    assert {str(n) for n in _rows(access, members).values()} == {"2"}, _rows(access, members)
+    for member in members:
+        assert not node_sql.user_exists(access[member], "dba_restore"), member
+    return result
+
+
+def _restores(path, files, access, members, writer, gateway) -> None:
+    """What a set's restores do with the newest backup: refused while the
+    set holds its schema; loaded into the writer, with the accounts where
+    asked for, once the schema is gone; and with replace, the rows written
+    since dropped again."""
+    with pytest.raises(DbaError, match="holds tables in `shop` already"):
+        deployments.change_deployment("restore", path, "local", store=files)
+    node_sql.execute(access[writer], ["DROP DATABASE shop", "DROP USER 'shop_app'@'%'"])
+    result = _restored(path, files, access, members, gateway, users=True)
+    assert result["restore"]["tables"] == 1 and result["restore"]["accounts"] >= 1, result["restore"]
+    for member in members:
+        assert node_sql.user_exists(access[member], "shop_app"), member
+    node_sql.execute(access[writer], ["INSERT INTO shop.t VALUES (3, 'c')"])
+    result = _restored(path, files, access, members, gateway, replace=True)
+    assert result["restore"]["replace"] is True
+
+
 @pytest.fixture
 def s3_target():
     """Stores S3 targets of the run; deletes them at the end."""
@@ -1342,7 +1378,9 @@ def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_ta
         access = {n["name"]: provider.access(n) for n in provider.nodes()}
         writer = _status(files, deployment_id)["sets"]["main"]["writer"]
         node_sql.execute(access[writer], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY, v TEXT)",
-                                          "INSERT INTO shop.t VALUES (1, 'a'), (2, 'b')"])
+                                          "INSERT INTO shop.t VALUES (1, 'a'), (2, 'b')",
+                                          f"CREATE USER 'shop_app'@'%' IDENTIFIED BY '{secrets.token_hex(8)}'",
+                                          "GRANT SELECT ON shop.* TO 'shop_app'@'%'"])
         gateway = _s3_gateway(provider.engine, writer, run)
         target = s3_target(gateway)
 
@@ -1355,7 +1393,8 @@ def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_ta
             assert not node_sql.user_exists(access[member], "dba_backup"), member
         [kept] = [r for r in deployments.get_deployment(path, "local", detail="history", store=files)["records"]
                   if r["action"] == "backup"]
-        assert kept["backup"]["url"] == "s3://backups/shop/first"
+        assert kept["backup"]["url"] == "s3://backups/shop/first" and kept["backup"]["schema_names"] == ["shop"]
+        _restores(path, files, access, db, writer, gateway)
     finally:
         if gateway is not None:
             provider.engine.remove_container(gateway["name"], force=True)
@@ -1364,7 +1403,10 @@ def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_ta
 
 
 def test_a_backup_of_a_galera_set(opened, run, tmp_path, s3_target):
+    """The backup from a member that takes no writes, then the restores,
+    loaded into the writer and spread by the cluster."""
     path, name, files = _set_topology(tmp_path, "t", "galera")
+    db = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
     deployment_id = gateway = None
     try:
         assert _deploy(path, files)["state"] == "ok"
@@ -1374,11 +1416,13 @@ def test_a_backup_of_a_galera_set(opened, run, tmp_path, s3_target):
         access = {n["name"]: provider.access(n) for n in provider.nodes()}
         writer = _status(files, deployment_id)["sets"]["main"]["writer"]
         node_sql.execute(access[writer], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY, v TEXT)",
-                                          "INSERT INTO shop.t VALUES (1, 'a'), (2, 'b')"])
+                                          "INSERT INTO shop.t VALUES (1, 'a'), (2, 'b')",
+                                          f"CREATE USER 'shop_app'@'%' IDENTIFIED BY '{secrets.token_hex(8)}'"])
         gateway = _s3_gateway(provider.engine, writer, run)
         result = _backed_up(path, files, provider.engine, gateway, s3_target(gateway), access=access)
         assert result["backup"]["source"] != writer and result["backup"]["rows"] == 2
         assert result["state"] == "ok", _roles(result)
+        _restores(path, files, access, db, writer, gateway)
     finally:
         if gateway is not None:
             provider.engine.remove_container(gateway["name"], force=True)

@@ -526,7 +526,8 @@ the same list.
 
 A `benchmark` record also carries the run's `benchmark` (section 7.1), so
 runs on other targets or sizes can be compared; a `backup` record carries
-the dump's `backup` (where it went and its figures).
+the dump's `backup` (where it went, the schemas it held and its figures);
+a `restore` record the load's `restore`.
 
 ## 7. `dba.change_deployment`
 
@@ -559,6 +560,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to the release the file asks for, within the series the members run |
 | `benchmark` | set | change | all; VMs later | `workloads`, `seconds`, `threads`, `allow_data` | sysbench's OLTP workloads from a client apart from the servers, results kept in the history |
 | `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
+| `restore` | set | change; destroy with `replace` | all; VMs later | `s3_target`, `prefix`, `threads`, `replace`, `users` | The shell's `util.loadDump` of a dump in an S3 bucket into the set's writer, from a client apart from the servers |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
 
 - **One operation per deployment at a time.** A second is refused with who
@@ -627,8 +629,34 @@ result is the status of section 6.1 as it is after the operation, plus
   task's result and the history record carry `backup`: `set`, `source`,
   `from_writer`, `s3_target`, `bucket`, `endpoint` (where not AWS),
   `prefix`, `url`, `tls` and the shell's `schemas`, `tables`, `rows`,
-  `bytes_written` and `duration`; `note` where the account could not be
-  dropped afterwards.
+  `bytes_written` and `duration`, and `schema_names`: the schemas holding
+  tables on the source as the dump began; `note` where the account could
+  not be dropped afterwards.
+- **`restore` loads a dump into a set** with the shell's `util.loadDump`,
+  run from the same client as the backup's. Without `prefix` it loads the
+  newest backup of the set that the deployment's history on this machine
+  holds (of `s3_target` where that is named); `s3_target` (default
+  `default`) and `prefix` name any dump, another deployment's too. The
+  load goes to the writer: an async set's replicas get it by replication,
+  a Galera set's members by the cluster. It logs in as `dba_restore`, made
+  on the writer with every privilege and a random password and dropped
+  afterwards, also after a failure; over TLS where the set has it. Objects
+  the set holds already are refused: before the task, naming the schemas,
+  where the backup recorded `schema_names`, and otherwise by the shell
+  before it loads anything. `replace` drops those objects first and loads
+  them again; where the set may hold some - always with `users`, whose
+  accounts the set has are dropped too - the user is asked, naming the
+  schemas where they are known, and the run is of the `destroy` class. The
+  dump's accounts are loaded only with `users`, and never the server's or
+  the deployment's own (`root`, `mysql`, `mariadb.sys`, `PUBLIC` and the
+  `dba_*` accounts). After the load the readers are waited for until they
+  dropped the account too, so that they applied the whole load. The
+  task's result and the history record carry `restore`: `set`, `writer`,
+  `s3_target`, `bucket`, `endpoint` (where not AWS), `prefix`, `url`,
+  `tls`, `replace`, `users` and the shell's `schemas`, `tables`, `rows`,
+  `bytes_loaded`, `accounts` (with `users`), `duration` and `warnings`;
+  `note` where the account could not be dropped afterwards, or a reader
+  had not applied the load in time.
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
   `kill` ends a service with SIGKILL and it stays down until `start` (on
@@ -1300,10 +1328,10 @@ and their renewal, the server, replication, Galera and state transfer
 settings, and the async seed over TLS.
 
 The `upgrade` action is built for async and Galera sets, within a series
-(arbitrators keep their `garbd`). The `benchmark` and `backup` actions are
-built for both kinds on containers.
+(arbitrators keep their `garbd`). The `benchmark`, `backup` and `restore`
+actions are built for both kinds on containers.
 
-Not yet: set_collection; restoring a backup; upgrades across series; the benchmark and the backup on VMs; the engine on VMs (`SshAccess`);
+Not yet: set_collection; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.
