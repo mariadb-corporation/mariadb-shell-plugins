@@ -68,14 +68,8 @@ opt-in), 93%**; **585 passed, 3 skipped** after the Arcade round below; **584 pa
     Claude Code identifies by **CIMD** (`client_id=https://claude.ai/oauth/claude-code-client-metadata`)
     with a `localhost:<port>/callback` redirect.
   - VS Code was not tested (no Copilot).
-- **Reference docs** for all of this were written in
-  `../mariadb-shell/docs-ref/content/mariadb-shell/mcp-server/`:
-  - new pages `multi-tenant-mode.md` and `oauth-authentication.md`
-  - updates to README, starting-the-mcp-server, configuring-access, automated-setup,
-    security-and-session-handling, connecting-mcp-clients and SUMMARY.md
-
-  Committed and pushed on that repo's `wip/docs-ref` (the user's `5ae870fa5`, then
-  `42ea44ca4` for tool names, binding and Arcade).
+- **Reference docs** for all of this: `multi-tenant-mode.md` and `oauth-authentication.md` of the
+  MCP pages in the mariadb-shell repository (see [siblings.md](siblings.md)).
 
 - New modules: `lib/oauth_config.py` (settings, public URL, clients, keys),
   `lib/oauth_keycloak.py` (`KeycloakVerifier`), `lib/oauth_builtin.py` (the provider,

@@ -14,7 +14,7 @@ produced most of this is in [security-review.md](security-review.md).
   (`GUI:CONN:`, the extension's own). Neither prefix is a prefix of the other, so
   the listings cannot bleed. Every connection function takes `kind` and **defaults it to
   `mcp`**, which is what every caller written before this means — `mcp.setup`,
-  `sandbox.deploy` and the migrator tools were therefore not touched and stay MCP-only.
+  the sandbox deploy and the migrator tools were therefore not touched and stay MCP-only.
   - `normalize_connection_kind()` refuses an unknown kind rather than defaulting it: a
     misspelling would otherwise act on the other list.
   - `usable_connection_kinds()` is `(gui, mcp)` in GUI mode and `(mcp,)` otherwise, so
@@ -66,7 +66,7 @@ produced most of this is in [security-review.md](security-review.md).
   - `db.update_connection` must check `configured_uri not in superseded` before deleting the
     old key — `delete_secret` RAISES on a missing key, and storing the new spelling of the
     same connection may already have taken it.
-  - `sandbox.deploy` registers `mariadb://root@127.0.0.1:<port>` and `sandbox.delete`
+  - `sandbox.run_action`'s `deploy` registers `mariadb://root@127.0.0.1:<port>` and its `delete`
     RESOLVES rather than comparing, so an instance deployed before the change is still
     cleaned up.
 
@@ -122,7 +122,7 @@ produced most of this is in [security-review.md](security-review.md).
     UTF-8 bytes and is enforced on EVERY platform, at the top of `store_connection`, before
     anything is written. `db.add_connection`, `mcp.setup` (menu) and `--addConnection` also
     call it early, before verifying or asking for the password.
-  - `sandbox.deploy` files its connection under `SANDBOX_CONNECTION_PATH` (`/Sandboxes`).
+  - `sandbox.run_action`'s `deploy` files its connection under `SANDBOX_CONNECTION_PATH` (`/Sandboxes`).
     `test_sandbox_servers.py` stubs `store_connection` with a lambda - it has to accept
     `path=`.
   - `delete_connection` / `get_connection_password` on a URI that is NOT stored raise the
@@ -239,7 +239,7 @@ produced most of this is in [security-review.md](security-review.md).
   - **12-hour hard TTL** (`general.CONNECTION_MAX_LIFETIME = 43200`, S6 — the user chose 12h
     over the 4h first proposed): counted from `_Connection.opened_at`, NOT reset by use.
     `has_expired(max_lifetime)`. Enforced in TWO places on purpose: in `_get_connection`
-    (so it holds in EVERY transport — the reaper is HTTP-only, and `sandbox.delete` can
+    (so it holds in EVERY transport — the reaper is HTTP-only, and `sandbox.run_action`'s `delete` can
     revoke a connection over stdio) and by the reaper's `_drop_expired_connections` pass (so
     it also reaches connections nobody comes back to). Both go through `_drop_connection(id,
     reason)` — pop under `_sessions_lock`, log, THEN `close_session()` (which WAITS for a
@@ -247,7 +247,7 @@ produced most of this is in [security-review.md](security-review.md).
     gets the byte-identical unknown-UUID error, so it still tells a guesser nothing.
   - **URI re-validation on EVERY open** (S6): `_open_session` itself checks
     `config.list_connection_uris()` before reading the password, so a reopen after an idle
-    period cannot come back on a connection removed with `mcp.setup` or `sandbox.delete`.
+    period cannot come back on a connection removed with `mcp.setup` or `sandbox.run_action`'s `delete`.
     `db.connect` keeps its own check for the nicer first-time message. Error text differs
     deliberately ("is no longer a configured connection" vs "is not a configured
     connection") — the reopen only ever happens for the connection's own owner, after the
@@ -335,7 +335,7 @@ produced most of this is in [security-review.md](security-review.md).
 
 - tests/unit/test_db_recovery.py -> T3: a real session, KILLed from a second session, is
   discarded and replaced on the next call. Needs the shared sandbox (and relies on
-  sandbox.deploy having registered its URI, since every open re-validates it). Cannot be done
+  the deploy having registered its URI, since every open re-validates it). Cannot be done
   with a stub: only the real client library produces the 2013/2006 codes the fix reads.
 
 - tests/unit/test_db_threading.py -> T2: proves a shell session can be opened on one
@@ -423,7 +423,7 @@ produced most of this is in [security-review.md](security-review.md).
   entry again.
 
 - **The hard TTL is enforced in `_get_connection`, not only by the reaper** — the reaper is
-  HTTP-only, and `sandbox.delete` can revoke a connection over stdio. Same lesson as S2: a
+  HTTP-only, and `sandbox.run_action`'s `delete` can revoke a connection over stdio. Same lesson as S2: a
   safeguard that only runs when the transport global says so is one that can be off.
   `test_the_lifetime_holds_without_a_reaper` runs under `stdio_transport` for exactly this.
 

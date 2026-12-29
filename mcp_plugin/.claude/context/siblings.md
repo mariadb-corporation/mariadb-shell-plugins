@@ -33,8 +33,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - **A project left out** is the server's working directory, `os.getcwd()`. `_authorize_project`
   resolves it, checks it as if it had been given (allowed paths, MCP access) and returns the
   path the tool must hand on. Never call an msm function without `schema_project_path`: msm
-  then takes its own working directory, the one `msm.cd` stored, which nobody checked (fixed
-  2026-12-29: an agent could read and change a project kept from LLMs that way).
+  then takes its own working directory, the one `msm.cd` stored, which nobody checked: an agent
+  could read and change a project kept from LLMs that way. The shell functions do use the
+  `msm.cd` folder. Tests: `_WITHOUT_A_PROJECT` in `test_msm.py` calls every agent tool that takes
+  a project without one; a new tool goes in there.
 - **Schema rename (`msm.rename_schema`, msm_plugin `lib/renaming.py`, design in msm_plugin's
   PROJECT_CONTEXT):** called with the path normalized (`os.getcwd()` for none). On a
   non-gui server a project kept from LLMs gets the dry-run answer `reason: "restricted"`
@@ -84,8 +86,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   around `run_sync`. `lsp_path` is only `mcp setup --lspPath` (`config.get_lsp_path()`);
   without it msm searches itself (shell folder, PATH, ~/.local/bin), so no `--version`
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
+- **The MCP docs live in the mariadb-shell repository**, `docs-ref/content/community/mariadb-shell/`.
+  The pages in `mcp-server/` are written by hand: a tool, group or `mcp setup` option added,
+  renamed or removed here needs its change there, in a PR of its own. `api-reference/` is generated
+  from the plugins' `release/candidate` branch: never edit it, regenerate it for a release.
 - **The msm tool set** (the user's rules: never merge a read with a write, as clients
-  approve per tool - since 2026-12-29 with one exception, the `dry_run` of `msm.import_schema`, to stay
+  approve per tool - with one exception, the `dry_run` of `msm.import_schema`, to stay
   under the clients' tool limits; merge only where one call does what several could not; one tool name
   for agents and `--gui`, no aliases; the shell functions stay apart). Every read carries
   `readOnlyHint` (`read_only=True` on `tool_registrar`'s decorator; listed in `_READS` of
@@ -133,8 +139,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   `projects.find_restricted_project(path, owner)`, which compares `realpath`s with
   `commonpath`, `""` taken as the cwd, case folded where the disk ignores it
   (macOS by default, not only Windows as `os.path.normcase` assumes). The argument is hidden outside `--gui` by
-  `tool_registrar.register_with_gui_argument`, shared with `sandbox.deploy` (signature + `{gui_argument_doc}` placeholder at
-  column 0, as `sandbox.deploy` does), not refused. Tests: the "MCP access to a
+  `tool_registrar.register_with_gui_argument`, shared with `sandbox.run_action` (signature + `{gui_argument_doc}` placeholder at
+  column 0, as `sandbox.run_action` does), not refused. Tests: the "MCP access to a
   project" block of `test_msm.py`, the "MCP access" block of `test_projects.py`.
 - **Sibling `msm_plugin` was changed in an EARLIER session** (own commit, own suite: 9 pass
   — see the invocation note in Gotchas):
