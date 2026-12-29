@@ -16,10 +16,11 @@
 """MCP tools for the MariaDB REST Daemon (mariadb-restd).
 
 The daemon serves the REST services defined in a server's REST metadata.
-``restd.configure_restd`` sets one up for a server and starts it - for a
-sandbox in the sandbox's own folder, so that it follows the sandbox - and the
-other tools start, stop, list and delete the deployments. What a deployment
-is, and how its daemon is run, is in :mod:`mcp_plugin.lib.restd`.
+``restd.run_action`` sets one up for a server and starts it - for a
+sandbox in the sandbox's own folder, so that it follows the sandbox - and
+starts, stops and deletes the deployments; ``restd.get_status`` lists them.
+What a deployment is, and how its daemon is run, is in
+:mod:`mcp_plugin.lib.restd`.
 
 A daemon keeps running when the MCP server ends, as a sandbox's server does.
 """
@@ -32,7 +33,19 @@ import re
 from typing import Optional
 
 from mcp_plugin.lib import db_functions, general, restd, restd_certs, restd_install
-from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+from mcp_plugin.lib.tool_registrar import check_arguments, tool_error, tool_registrar
+
+# What each detail of restd.get_status needs, and what it takes besides.
+_STATUS_DETAILS = {"deployments": ((), ()), "certificate": ((), ())}
+# The same for each action of restd.run_action.
+_ACTIONS = {
+    "configure": (("connection_id",), ("password", "sandbox_port", "sandbox_dir", "port", "metadata_schema",
+                                       "restd_path", "restd_version")),
+    "start": (("directory",), ("restd_path",)),
+    "stop": (("directory",), ()),
+    "delete": (("directory",), ("connection_id", "drop_accounts")),
+    "trust_certificate": ((), ()),
+}
 
 # The part of a metadata schema's name its roles are named after; the roles
 # carry the schema's prefix and postfix around it.
@@ -202,9 +215,8 @@ def register_restd_tools(server, function_groups=()) -> None:
     """Registers the REST Daemon tools on the given server.
 
     Starting, stopping, listing and deleting deployments works on their
-    folders and is always registered; restd.configure_restd sets one up for a
-    connection opened with db.connect, so it is registered only together with
-    the db group.
+    folders; the action configure sets one up for a connection opened with
+    db.connect, so it is refused where the db group is not served.
 
     Args:
         server: The MCPServer instance to register the tools on.
@@ -228,7 +240,7 @@ def register_restd_tools(server, function_groups=()) -> None:
         """Authorizes a deployment folder a tool is to work on.
 
         One the server lists - a sandbox's in the default sandbox path, or
-        one in the deployments root, where restd.configure_restd puts them
+        one in the deployments root, where the action configure puts them
         without asking - needs no allowed path: refusing what the server
         made itself would only have the agent ask the user to trust a
         folder they never chose. Any other folder is checked as every
@@ -244,90 +256,17 @@ def register_restd_tools(server, function_groups=()) -> None:
         await general.require_allowed_path(ctx, directory)
         return resolved
 
-    @tool(name="restd.get_restd_status", read_only=True)
-    def get_restd_status() -> list:
-        """Lists the REST Daemon deployments, and whether each is running.
-
-        The deployments of the sandboxes in the default sandbox path and
-        those set up for other servers.
-
-        Returns:
-            One object per deployment, with its 'directory', the 'host' and
-            'server_port' of the server it serves, its own 'port' and 'url',
-            'status' ('running' or 'stopped'), 'pid' (None when stopped),
-            'log_path', 'metadata_schema', 'connection_uri' (the connection
-            it was set up with), 'socket' (the server's, where it was set up
-            through one, else None) and 'sandbox_port' (None when it is not a
-            sandbox's).
-        """
+    def _deployments() -> list:
+        """The deployments of the sandboxes in the default sandbox path and
+        those set up for other servers."""
         return [
             restd.status(directory)
             for directory in restd.deployment_dirs(_sandbox_base_dir())
         ]
 
-    @tool(name="restd.start_restd")
-    async def start_restd(
-        ctx: Context,
-        directory: str,
-        restd_path: Optional[str] = None,
-    ) -> dict:
-        """Starts the REST Daemon of a deployment.
-
-        Nothing is done when it is running already. It keeps running after
-        the MCP server ends.
-
-        Args:
-            directory: The deployment's folder, as restd.get_restd_status lists
-                it.
-            restd_path: The mariadb-restd executable to run, or its folder.
-                It is run, so it must lie within the allowed paths. Found on
-                the PATH or among the installed releases when empty.
-
-        Returns:
-            The deployment's status, as restd.get_restd_status reports it.
-        """
-        directory = await _require_deployment_access(ctx, directory)
-        await general.require_allowed_executable(ctx, restd_path)
-
-        def work():
-            executable = restd.find_restd(restd_path)
-            return restd.start(executable, directory)
-
-        return await anyio.to_thread.run_sync(work)
-
-    @tool(name="restd.stop_restd")
-    async def stop_restd(ctx: Context, directory: str) -> dict:
-        """Stops the REST Daemon of a deployment.
-
-        Nothing is done when it is stopped already. A daemon that does not
-        end within 30 seconds is killed.
-
-        Args:
-            directory: The deployment's folder, as restd.get_restd_status lists
-                it.
-
-        Returns:
-            The deployment's status, as restd.get_restd_status reports it.
-        """
-        directory = await _require_deployment_access(ctx, directory)
-        return await anyio.to_thread.run_sync(lambda: restd.stop(directory))
-
-    @tool(name="restd.get_certificate_status", read_only=True)
-    def get_certificate_status() -> dict:
-        """Says whether this system trusts the REST Daemons' HTTPS certificate.
-
-        Asks the system itself, so a certificate that is stored but not
-        trusted counts as not trusted. Makes nothing: before the first REST
-        Daemon setup there is no certificate yet.
-
-        Behind a TLS proxy (MARIADB_RESTD_PROXY_HOST) the daemons serve no
-        certificate: the proxy serves the server's own, which is trusted.
-
-        Returns:
-            'exists' (whether the first setup made it), 'trusted',
-            'ca_path', the local certificate authority's certificate, and
-            'proxied', whether a TLS proxy serves the daemons.
-        """
+    def _certificate() -> dict:
+        """Whether this system trusts the daemons' certificate, as the system
+        itself says: one that is stored but not trusted is not trusted."""
         if restd.proxy() is not None:
             return {"exists": False, "trusted": True, "ca_path": None, "proxied": True}
 
@@ -340,67 +279,69 @@ def register_restd_tools(server, function_groups=()) -> None:
             "proxied": False,
         }
 
-    @tool(name="restd.trust_certificate")
-    async def trust_certificate(ctx: Context) -> dict:
-        """Has this system trust the HTTPS certificate of the REST Daemons.
+    @tool(name="restd.get_status", read_only=True)
+    def get_status(detail: str = "deployments") -> dict:
+        """Lists the MariaDB REST Daemons set up on this machine, or says whether the system trusts their certificate.
 
-        Every REST Daemon on this machine serves one certificate, made by the
-        first setup and signed by a local certificate authority. Trusting
-        that authority once makes browsers accept every daemon's
-        https://localhost address. It is added to the user's own store - the
-        login keychain on macOS, the Root store on Windows, the NSS database
-        on Linux - and macOS and Windows ask the user to confirm in a system
-        dialog. Nothing is done where it is trusted already, nor behind a TLS
-        proxy (MARIADB_RESTD_PROXY_HOST), which serves the server's own
-        certificate.
+        Args:
+            detail: What to read.
+                deployments (the default): every deployment, running or not,
+                of the sandboxes in the default sandbox path and of other
+                servers: its directory, the host and server_port of the
+                server it serves, its own port and url, status (running or
+                stopped), pid (null when stopped), log_path, metadata_schema,
+                connection_uri (the connection it was set up with), socket
+                (the server's, where it was set up through one, else null)
+                and sandbox_port (null when it is not a sandbox's).
+                certificate: exists (whether the first setup made it),
+                trusted, ca_path (the local certificate authority's
+                certificate) and proxied (whether a TLS proxy, see
+                MARIADB_RESTD_PROXY_HOST, serves the daemons with the
+                server's own certificate, which is trusted). Makes nothing.
 
         Returns:
-            'trusted' (True), 'changed' (whether it was added now) and
-            'ca_path', the authority's certificate (None behind a proxy).
+            An object holding the answer under the detail's name.
         """
+        check_arguments("detail", detail, _STATUS_DETAILS, {})
+        return {detail: _deployments() if detail == "deployments" else _certificate()}
+
+    # The actions. The arguments are checked and the paths authorized by run_action.
+
+    async def _start(directory, restd_path) -> dict:
+        def work():
+            executable = restd.find_restd(restd_path)
+            return restd.start(executable, directory)
+
+        deployment = await anyio.to_thread.run_sync(work)
+        return {"message": f"The REST Daemon serves {deployment['url']}.", "deployment": deployment}
+
+    async def _stop(directory) -> dict:
+        deployment = await anyio.to_thread.run_sync(lambda: restd.stop(directory))
+        return {"message": f"The REST Daemon in '{directory}' is stopped.", "deployment": deployment}
+
+    async def _trust(ctx) -> dict:
+        """Adds the local certificate authority to the user's own store."""
         if restd.proxy() is not None:
-            return {"trusted": True, "changed": False, "ca_path": None}
+            return {"message": "A TLS proxy serves the REST Daemons, with the server's own certificate.",
+                    "certificate": {"trusted": True, "changed": False, "ca_path": None}}
 
         def trusted():
             restd_certs.ensure()
             return restd_certs.is_trusted()
 
         if await anyio.to_thread.run_sync(trusted):
-            return {"trusted": True, "changed": False,
-                    "ca_path": restd_certs.ca_path()}
+            return {"message": "This system trusts the REST Daemons' certificate already.",
+                    "certificate": {"trusted": True, "changed": False, "ca_path": restd_certs.ca_path()}}
         # A trusted root is the user's to grant; Linux asks nothing itself.
         if not general.is_gui_mode() and not await _confirm_trust(ctx):
             raise tool_error("The certificate was not trusted: the user did not confirm.")
 
-        return await anyio.to_thread.run_sync(restd_certs.trust)
+        return {"message": "This system now trusts the REST Daemons' certificate.",
+                "certificate": await anyio.to_thread.run_sync(restd_certs.trust)}
 
-    @tool(name="restd.delete_restd_config")
-    async def delete_restd_config(
-        ctx: Context,
-        directory: str,
-        connection_id: Optional[str] = None,
-        drop_accounts: bool = True,
-    ) -> str:
-        """Deletes a REST Daemon deployment.
-
-        The daemon is stopped, the server account the setup created for it is
-        dropped together with its registration in the REST metadata, and the
-        deployment's folder is deleted.
-
-        Args:
-            directory: The deployment's folder, as restd.get_restd_status lists
-                it.
-            connection_id: A connection to the deployment's server, opened
-                with db.connect, to drop the account with. Needed unless
-                drop_accounts is False.
-            drop_accounts: Whether to drop the account and the registration.
-                Pass False to delete the folder only, when the server is gone
-                or will be.
-
-        Returns:
-            A message saying what was deleted.
-        """
-        directory = await _require_deployment_access(ctx, directory)
+    async def _delete(ctx, directory, connection_id, drop_accounts) -> dict:
+        """Stops the daemon, drops its account and registration and deletes
+        the deployment's folder."""
         if not restd.is_deployment(directory):
             raise tool_error(f"'{directory}' is no {restd.RESTD_NAME} deployment.")
 
@@ -409,7 +350,7 @@ def register_restd_tools(server, function_groups=()) -> None:
         def work():
             deployment = restd.read_deployment(directory)
             notes = []
-            if drop_accounts:
+            if drop_accounts is not False:
                 if connection_id is None:
                     raise tool_error(
                         "Pass the connection_id of a connection to "
@@ -422,7 +363,7 @@ def register_restd_tools(server, function_groups=()) -> None:
             restd.delete_directory(directory)
             return " ".join([f"Deleted the REST Daemon deployment '{directory}'."] + notes)
 
-        return await anyio.to_thread.run_sync(work)
+        return {"message": await anyio.to_thread.run_sync(work)}
 
     def _drop_server_objects(deployment, connection_id, client) -> list:
         """Drops a deployment's account and registration; says what failed."""
@@ -445,10 +386,117 @@ def register_restd_tools(server, function_groups=()) -> None:
                     )
         return notes
 
-    # Registered only together with the db group, and last (see server.md):
-    # it sets a daemon up for a connection opened with db.connect.
-    if general.FUNCTION_GROUP_DB in function_groups:
-        _register_configure_restd(tool, Context, anyio, _sandbox_base_dir)
+    _configure = _configure_action(anyio, _sandbox_base_dir)
+
+    @tool(name="restd.run_action", destructive=True)
+    async def run_action(
+        ctx: Context,
+        action: str,
+        directory: Optional[str] = None,
+        connection_id: Optional[str] = None,
+        password: Optional[str] = None,
+        sandbox_port: Optional[int] = None,
+        sandbox_dir: Optional[str] = None,
+        port: Optional[int] = None,
+        metadata_schema: Optional[str] = None,
+        restd_path: Optional[str] = None,
+        restd_version: Optional[str] = None,
+        drop_accounts: Optional[bool] = None,
+    ) -> dict:
+        """Sets up, starts, stops or deletes a MariaDB REST Daemon, which serves a server's REST services.
+
+        Args:
+            action: configure: sets a daemon up for a server and starts it:
+                configures the REST metadata if the server has none, installs
+                mariadb-restd if it cannot be found, and creates the
+                deployment (an account of its own on the server, a keyring, a
+                TLS certificate and its configuration). The daemon keeps
+                running after the MCP server ends. A sandbox's deployment is
+                in the sandbox's folder and follows the sandbox's start, stop
+                and delete; any other is in ~/.mariadb-restd/<host>_<port>.
+                start: starts a deployment's daemon; nothing is done when it
+                runs already.
+                stop: stops it; one that does not end within 30 seconds is
+                killed.
+                delete: stops it, drops the server account the setup created
+                for it with its registration in the REST metadata, and deletes
+                the deployment's folder.
+                trust_certificate: has this system trust the local certificate
+                authority of the one certificate all daemons on this machine
+                serve, so that browsers accept their https://localhost
+                addresses. It is added to the user's own store, and the user
+                is asked to confirm.
+            directory: start, stop, delete: the deployment's folder, as
+                restd.get_status lists it.
+            connection_id: configure, delete: a connection to the server,
+                opened with db.connect. To configure, its account needs CREATE
+                USER WITH GRANT OPTION, SELECT, INSERT and UPDATE on the
+                metadata schema and its roles WITH ADMIN OPTION, or the
+                privileges to create the metadata. To delete, it drops the
+                account, so it is needed unless drop_accounts is false.
+            password: configure: the account's password. The connection's
+                stored one when empty.
+            sandbox_port: configure: the port of the sandbox the server is,
+                for a sandbox's daemon.
+            sandbox_dir: configure: path the sandbox is in. The default
+                sandbox path when empty.
+            port: configure: the port the daemon serves HTTPS on. The first
+                free one from 8443 up when empty. Behind a TLS proxy
+                (MARIADB_RESTD_PROXY_HOST), one of the proxy's public ports.
+            metadata_schema: configure: the REST metadata schema to serve.
+                Needed only when the server has several.
+            restd_path: configure, start: the mariadb-restd executable to run,
+                or its folder. It is run, so it must lie within the allowed
+                paths. Found on the PATH or among the installed releases when
+                empty.
+            restd_version: configure: the lowest mariadb-restd version to use,
+                such as '26.10.1'. An installed one that is older is passed
+                over, and when none is new enough, exactly this release is
+                installed. When empty, the lowest is MARIADB_RESTD_VERSION or
+                a built-in default, and the newest release is installed,
+                stable preferred. Not applied to restd_path.
+            drop_accounts: delete: whether to drop the account and the
+                registration (the default). Pass false to delete the folder
+                only, when the server is gone or will be.
+
+        Returns:
+            'message', saying what was done; 'deployment', its status as
+            restd.get_status reports it (null after delete and
+            trust_certificate); and 'certificate', for trust_certificate:
+            'trusted', 'changed' (whether it was added now) and 'ca_path'
+            (null behind a TLS proxy). configure adds 'installed' (whether
+            mariadb-restd was installed for it) and 'setup_output', what the
+            setup printed; 'install_output', what the search for mariadb-restd
+            and the install logged, when none was found at first; and
+            'install_warning' when the one used is not the one wanted: older
+            than the lowest version, or not this install's.
+        """
+        check_arguments("action", action, _ACTIONS, {
+            "directory": directory, "connection_id": connection_id, "password": password,
+            "sandbox_port": sandbox_port, "sandbox_dir": sandbox_dir, "port": port,
+            "metadata_schema": metadata_schema, "restd_path": restd_path, "restd_version": restd_version,
+            "drop_accounts": drop_accounts})
+        if action == "configure" and general.FUNCTION_GROUP_DB not in function_groups:
+            raise tool_error(
+                "The action `configure` sets a daemon up for a connection opened with the db tools, which this "
+                "server does not serve: start it with the function group db as well."
+            )
+        if directory is not None:
+            directory = await _require_deployment_access(ctx, directory)
+        if sandbox_dir is not None:
+            await general.require_allowed_path(ctx, sandbox_dir)
+        await general.require_allowed_executable(ctx, restd_path)
+
+        run = {
+            "configure": lambda: _configure(
+                ctx, connection_id, password, sandbox_port, sandbox_dir, port, metadata_schema, restd_path,
+                restd_version),
+            "start": lambda: _start(directory, restd_path),
+            "stop": lambda: _stop(directory),
+            "delete": lambda: _delete(ctx, directory, connection_id, drop_accounts),
+            "trust_certificate": lambda: _trust(ctx),
+        }
+        return {"deployment": None, "certificate": None, **await run[action]()}
 
 
 async def _confirm_trust(ctx) -> bool:
@@ -576,67 +624,12 @@ def _install(tag: Optional[str], minimum: str, strict: bool, lines: list) -> tup
     )
 
 
-def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
-    """Registers restd.configure_restd."""
+def _configure_action(anyio, sandbox_base_dir):
+    """Returns the action configure of restd.run_action."""
 
-    @tool(name="restd.configure_restd")
-    async def configure_restd(
-        ctx: Context,
-        connection_id: str,
-        password: Optional[str] = None,
-        sandbox_port: Optional[int] = None,
-        sandbox_dir: Optional[str] = None,
-        port: Optional[int] = None,
-        metadata_schema: Optional[str] = None,
-        restd_path: Optional[str] = None,
-        restd_version: Optional[str] = None,
+    async def configure(
+        ctx, connection_id, password, sandbox_port, sandbox_dir, port, metadata_schema, restd_path, restd_version,
     ) -> dict:
-        """Sets up a MariaDB REST Daemon for a server and starts it.
-
-        Configures the REST metadata if the server has none, installs
-        mariadb-restd if it cannot be found, creates the deployment with
-        `mariadb-restd --setup` (an account of its own on the server, a
-        keyring, a TLS certificate and its configuration) and starts the
-        daemon, which keeps running after the MCP server ends. A sandbox's
-        deployment is in the sandbox's folder and follows the sandbox's
-        start, stop and delete; any other is in
-        ~/.mariadb-restd/<host>_<port>.
-
-        Args:
-            connection_id: A connection to the server, opened with db.connect.
-                Its account needs CREATE USER WITH GRANT OPTION, SELECT, INSERT
-                and UPDATE on the metadata schema and its roles WITH ADMIN
-                OPTION, or the privileges to create the metadata.
-            password: The account's password. The connection's stored one when
-                empty.
-            sandbox_port: The port of the sandbox the server is, for a
-                sandbox's daemon.
-            sandbox_dir: Path the sandbox is in. The default sandbox path when
-                empty.
-            port: The port the daemon serves HTTPS on. The first free one
-                from 8443 up when empty. Behind a TLS proxy
-                (MARIADB_RESTD_PROXY_HOST), one of the proxy's public ports.
-            metadata_schema: The REST metadata schema to serve. Needed only
-                when the server has several.
-            restd_path: The mariadb-restd executable to use, or its folder.
-                It is run, so it must lie within the allowed paths.
-            restd_version: The lowest mariadb-restd version to use, such as
-                '26.10.1'. An installed one that is older is passed over, and
-                when none is new enough, exactly this release is installed.
-                When empty, the lowest is MARIADB_RESTD_VERSION or a built-in
-                default, and the newest release is installed, stable
-                preferred. Not applied to restd_path.
-
-        Returns:
-            The deployment's status, as restd.get_restd_status reports it, plus
-            'installed' (whether mariadb-restd was installed for it) and
-            'setup_output', what the setup printed; 'install_output', what the
-            search for mariadb-restd and the install logged, when none was
-            found at first; and 'install_warning' when the one used is not the
-            one wanted: older than the lowest version, or not this install's.
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
-        await general.require_allowed_executable(ctx, restd_path)
         # The same two ways the shell is installed. A version given is pinned
         # as the extension pins the shell: the release tag it names is the one
         # installed, strictly. Without one, as the ai-plugins launchers: a
@@ -733,7 +726,7 @@ def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
             if restd.is_deployment(directory):
                 raise tool_error(
                     f"There is a REST Daemon deployment in '{directory}' "
-                    "already. Delete it with restd.delete_restd_config first."
+                    "already. Delete it with the action delete first."
                 )
 
             session = _open_session(connection, secret)
@@ -782,9 +775,13 @@ def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
                     "created": general.utc_timestamp(),
                 },
             )
-            report = restd.start(executable, directory)
-            report["installed"] = installed
-            report["setup_output"] = output
+            deployment = restd.start(executable, directory)
+            report = {
+                "message": f"Set up a REST Daemon that serves {deployment['url']}.",
+                "deployment": deployment,
+                "installed": installed,
+                "setup_output": output,
+            }
             if install_output is not None:
                 report["install_output"] = install_output
             if install_warning:
@@ -792,3 +789,5 @@ def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
             return report
 
         return await anyio.to_thread.run_sync(work)
+
+    return configure

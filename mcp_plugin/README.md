@@ -724,24 +724,26 @@ its `task_id` at once; the client follows the task with the [task tools](#backgr
 ### REST Daemon tools (`restd`)
 
 Tools for the MariaDB REST Daemon, `mariadb-restd`, which serves the REST services
-defined in a server's REST metadata. `restd.configure_restd` sets one up for a server and
+defined in a server's REST metadata. `restd.run_action` sets one up for a server and
 starts it; it keeps running when the MCP server ends.
 
 | MCP tool | Does |
 | --- | --- |
-| `restd.configure_restd` | Sets up and starts a daemon for a connection opened with `db.connect` |
-| `restd.start_restd` | Starts a deployment's daemon |
-| `restd.stop_restd` | Stops a deployment's daemon |
-| `restd.delete_restd_config` | Stops a daemon, drops the server account it was given and deletes its deployment |
-| `restd.get_restd_status` | Lists the deployments, running and stopped |
-| `restd.get_certificate_status` | Says whether the system trusts the daemons' HTTPS certificate |
-| `restd.trust_certificate` | Has the system trust that certificate, once for every daemon |
+| `restd.get_status` | Reads one `detail`: `deployments` (the default), those running and stopped, or `certificate`, whether the system trusts the daemons' HTTPS certificate. The answer is an object holding it under the detail's name. |
+| `restd.run_action` | Runs an `action`: see below. It answers a `message`, the `deployment` and the `certificate`, null where the action is not about one. |
+
+| Action | Does |
+| --- | --- |
+| `configure` | Sets up and starts a daemon for a connection opened with `db.connect` |
+| `start`, `stop` | Starts or stops a deployment's daemon |
+| `delete` | Stops a daemon, drops the server account it was given and deletes its deployment |
+| `trust_certificate` | Has the system trust the daemons' certificate, once for every daemon |
 
 Every REST Daemon on the machine serves one HTTPS certificate for `localhost`
 (`127.0.0.1` and `::1` too), signed by a local certificate authority. The first
-`restd.configure_restd` makes both, in `~/.mariadb-restd/web-certs`
+setup makes both, in `~/.mariadb-restd/web-certs`
 (`%APPDATA%\MariaDB\mariadb-restd\web-certs` on Windows), and every setup after it
-uses them. `restd.trust_certificate` adds the authority to the user's own store: the
+uses them. The action `trust_certificate` adds the authority to the user's own store: the
 login keychain on macOS and the user's Root store on Windows, where the system asks
 the user to confirm, and the NSS database Chromium-based browsers read on Linux. An
 agent is asked first, through MCP elicitation.
@@ -763,9 +765,9 @@ environment (the MCP SDK's stdio client passes on only `HOME`, `LOGNAME`, `PATH`
 
 A new daemon then listens on `127.0.0.1` only, without TLS, on the first of the public
 ports whose daemon port is free, plus the offset: public port 8443 is daemon port 18443.
-The proxy passes each public port on to its daemon port. `restd.configure_restd`'s `port`
+The proxy passes each public port on to its daemon port. The `port` of `configure`
 is a public port, a deployment's `url` is `https://<proxy host>:<public port>`, and its
-`public_port` says which; no certificate is made, and the certificate tools report it
+`public_port` says which; no certificate is made, and `restd.get_status` reports it
 trusted. A daemon set up before keeps serving HTTPS itself, at its own address. MRS's
 links are relative, so a response says the same behind the proxy.
 
@@ -777,7 +779,7 @@ daemon is stopped, and the proxy then serves that user's content under the host'
 and certificate. Under the site's own name, browsers would send that content the site's
 cookies, a login session included, and it could pose as the site's login page.
 
-`restd.configure_restd`, in this order:
+The action `configure`, in this order:
 
 1. Connects with the password given, or the connection's stored one.
 2. Picks the REST metadata schema: the one named, else the one the server has. A server
@@ -834,7 +836,7 @@ daemon of its own.
 Either daemon listens on the first free port from 8443 up, a stopped deployment's port
 counting as taken (behind a TLS proxy, see above). The daemon logs to `log/mariadb-restd.log` in its deployment.
 
-`restd.configure_restd` is registered only when the `db` group is served as well. The
+The action `configure` is refused where the `db` group is not served as well. The
 group is never served in multi-tenant mode.
 
 ### Migrator tools (`migrator`)
@@ -1611,7 +1613,7 @@ docstring for the rest.
 `test_a_sandbox_really_gets_a_rest_daemon` in `tests/unit/test_restd.py` deploys a sandbox,
 sets a REST Daemon up for it with the real `mariadb-restd`, checks that it serves HTTPS,
 and that it stops, starts and goes with the sandbox. It skips itself when there is no
-`mariadb-restd` where `restd.configure_restd` looks for one.
+`mariadb-restd` where `restd.run_action` looks for one.
 
 ## License
 

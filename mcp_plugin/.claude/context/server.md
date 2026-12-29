@@ -311,8 +311,7 @@ session machinery the db tools sit on is in
 - **An argument that names a file the shell runs goes through
   `general.require_allowed_executable`** (None or empty skipped: the tool finds its own;
   any other path checked like `require_allowed_path`): `mariadbd_path` of sandbox.deploy,
-  start, vendor and version, `openssl_path` of deploy (with `ssl` only, when it is run), `restd_path` of restd.start_restd and
-  configure_restd; the docstrings say it must lie within the allowed paths. A path the
+  start, vendor and version, `openssl_path` of deploy (with `ssl` only, when it is run), `restd_path` of restd.run_action; the docstrings say it must lie within the allowed paths. A path the
   tool resolves itself (deploy's `server_version`) is not checked. Known limit:
   `mariadbd_options` passes `[mysqld]` options as given, so `plugin_dir`, `plugin_load`
   or `init_file` can still point the server at files outside the allowed paths.

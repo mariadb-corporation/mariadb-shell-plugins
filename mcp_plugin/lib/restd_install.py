@@ -427,7 +427,7 @@ def install(tag: str = None, on_start=None) -> str:
     # one, as they do the shell's) belongs to the tag it was set with: kept
     # only for that tag, since the scripts refuse one without a tag and a
     # different release's would fail every checksum. The environment's tag
-    # may lack the 'v' (configure_restd accepts either).
+    # may lack the 'v' (restd.run_action accepts either).
     env_tag = (os.environ.get("MARIADB_RESTD_TAG") or "").strip().lstrip("vV")
     if not tag or env_tag != tag.lstrip("vV"):
         env.pop("MARIADB_RESTD_SHA256SUMS", None)
