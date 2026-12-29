@@ -421,8 +421,10 @@ def dump_service_as_project(**kwargs):
         schemas (list): The list of schemas to include in the project.
         settings (dict): The details for the project.
         destination (str): The destination where the project should be created.
-        overwrite (bool): Overwrite the file, if already exists.
-        zip (bool): The final directory is to be zipped.
+        overwrite (bool): Write to the destination even if it is a file that
+            exists or a folder that is not empty. Defaults to false.
+        zip (bool): Write the project to a ZIP file, the destination, instead
+            of a folder.
         session (object): The database session to use.
 
 
@@ -471,6 +473,7 @@ def dump_service_as_project(**kwargs):
             schemas=schemas,
             project_settings=project_settings,
             create_zip=create_zip,
+            overwrite=bool(kwargs.get("overwrite")),
         )
 
         lib.services.store_project(

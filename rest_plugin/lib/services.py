@@ -34,6 +34,7 @@ import mysqlsh
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse, ParseResult
 import urllib.request
+import uuid
 import ssl
 
 
@@ -338,8 +339,21 @@ def store_project_validations(
     schemas: list,
     project_settings: dict,
     create_zip: bool,
+    overwrite: bool = False,
 ):
     core.validate_path_for_filesystem(destination)
+
+    # What is there already is the user's: never replaced without overwrite,
+    # and a folder never by a file.
+    target = os.path.expanduser(destination)
+    if create_zip and os.path.isdir(target):
+        raise ValueError(f"The destination '{destination}' is a folder, not a ZIP file.")
+    if not create_zip and os.path.isfile(target):
+        raise ValueError(f"The destination '{destination}' is a file, not a folder.")
+    if not overwrite and (os.path.isfile(target) or (os.path.isdir(target) and os.listdir(target))):
+        raise ValueError(
+            f"The destination '{destination}' already exists. Set overwrite to write to it."
+        )
 
     for service_data in services:
         service_name = service_data["name"]
@@ -515,9 +529,41 @@ def store_project(
     project_settings: dict,
     create_zip: bool,
 ):
+    """Writes a project to a folder, or to a ZIP file.
 
+    A ZIP file's content is put together in a temporary folder of its own,
+    never next to the file: a folder there could be the user's. The file is
+    replaced only once it is complete.
+    """
     # expand the destination path
     destination = os.path.expanduser(destination)
+
+    if not create_zip:
+        os.makedirs(destination, exist_ok=True)
+        _write_project(session, destination, services, schemas, project_settings)
+        return
+
+    os.makedirs(os.path.dirname(os.path.abspath(destination)), exist_ok=True)
+    with TemporaryDirectory() as project_dir:
+        _write_project(session, project_dir, services, schemas, project_settings)
+
+        # beside the destination, so that it is put in place in one step
+        partial = f"{destination}.{uuid.uuid4().hex}.part"
+        try:
+            with ZipFile(partial, "x") as zf:
+                for dirname, _, files in os.walk(project_dir):
+                    for filename in files:
+                        path = os.path.join(dirname, filename)
+                        zf.write(path, arcname=os.path.relpath(path, project_dir))
+            os.replace(partial, destination)
+        except BaseException:
+            if os.path.exists(partial):
+                os.unlink(partial)
+            raise
+
+
+def _write_project(session, directory: str, services: list, schemas: list, project_settings: dict):
+    """Writes the files of a project into an existing folder."""
 
     config = {
         "name": project_settings["name"],
@@ -533,17 +579,10 @@ def store_project(
     if project_settings.get("description"):
         config["description"] = project_settings["description"]
 
-    # remove the ".zip" from the destination to create the temp directory
-    temp_dir = (
-        destination[:-4] if create_zip and destination.endswith(".zip") else destination
-    )
-
-    os.makedirs(temp_dir, exist_ok=True)
-
     # copy icon if set to do so
     if project_settings.get("icon_path"):
         config["icon"] = f"appIcon{os.path.splitext(project_settings["icon_path"])[1]}"
-        icon_target_path = os.path.join(temp_dir, config["icon"])
+        icon_target_path = os.path.join(directory, config["icon"])
         shutil.copy(project_settings["icon_path"], icon_target_path)
 
     for service_data in services:
@@ -560,7 +599,7 @@ def store_project(
 
         # create the path by removing the '/' in the service request path
         target_file_name = f"{service_data["name"][1:]}.service.mrs.sql"
-        file_path = os.path.join(temp_dir, target_file_name)
+        file_path = os.path.join(directory, target_file_name)
 
         dump_service_script(
             session,
@@ -581,7 +620,7 @@ def store_project(
         )
 
     for schema_data in schemas:
-        schema_target = os.path.join(temp_dir, schema_data["name"])
+        schema_target = os.path.join(directory, schema_data["name"])
         schema_format = None
         schema_relative_path = core.make_string_valid_for_filesystem(
             schema_data["name"]
@@ -621,20 +660,8 @@ def store_project(
             }
         )
 
-    with open(os.path.join(temp_dir, "mrs.package.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(directory, "mrs.package.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, indent=4)
-
-    if create_zip:
-        zf = ZipFile(destination, "w")
-        for dirname, subdirs, files in os.walk(temp_dir):
-            for filename in files:
-                zip_filename = os.path.join(dirname, filename)[
-                    len(temp_dir) + 1 :
-                ]  # truncate the base directory
-                zf.write(os.path.join(dirname, filename), arcname=zip_filename)
-        zf.close()
-
-        shutil.rmtree(temp_dir)
 
 
 def split_sql_script(sql_script):

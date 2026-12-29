@@ -643,3 +643,93 @@ def test_the_only_service_becomes_the_current_one(phone_book):
         ).fetch_all():
             solo.run_sql(f"DROP ROLE `{role}`")
         solo.close()
+
+
+_PROJECT = {
+    "services": [{
+        "name": "/test",
+        "include_database_endpoints": False,
+        "include_static_endpoints": False,
+        "include_dynamic_endpoints": False,
+    }],
+    "settings": {"name": "kept", "version": "1.0.0"},
+}
+
+
+@pytest.mark.parametrize("name", ["shop.zip", "shop.ZIP", "shop"])
+def test_a_zipped_project_leaves_a_folder_of_its_name_alone(phone_book, tmp_path, name):
+    """The folder was once taken as the place to build the project in, its
+    files added to the ZIP file, and then deleted."""
+    from rest_plugin.services import dump_service_as_project
+
+    folder = tmp_path / "shop"
+    if name != "shop":
+        folder.mkdir()
+        (folder / "mine.txt").write_text("mine", encoding="utf-8")
+    destination = tmp_path / name
+
+    dump_service_as_project(
+        session=phone_book["session"], destination=str(destination), zip=True, **_PROJECT
+    )
+
+    with zipfile.ZipFile(destination) as project:
+        names = project.namelist()
+    assert "mrs.package.json" in names and "test.service.mrs.sql" in names
+    assert "mine.txt" not in names
+    if name != "shop":
+        assert (folder / "mine.txt").read_text(encoding="utf-8") == "mine"
+        assert sorted(os.listdir(tmp_path)) == sorted(["shop", name])
+
+
+def test_a_project_replaces_nothing_without_overwrite(phone_book, tmp_path):
+    from rest_plugin.services import dump_service_as_project
+
+    def dump(destination, **options):
+        dump_service_as_project(
+            session=phone_book["session"], destination=str(destination), **_PROJECT, **options
+        )
+
+    archive = tmp_path / "shop.zip"
+    archive.write_text("mine", encoding="utf-8")
+    with pytest.raises(Exception, match="already exists"):
+        dump(archive, zip=True)
+    assert archive.read_text(encoding="utf-8") == "mine"
+    dump(archive, zip=True, overwrite=True)
+    assert zipfile.is_zipfile(archive)
+
+    folder = tmp_path / "project"
+    folder.mkdir()
+    dump(folder)  # an empty folder is free to use
+    with pytest.raises(Exception, match="already exists"):
+        dump(folder)
+
+    used = tmp_path / "used"
+    used.mkdir()
+    (used / "mine.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(Exception, match="already exists"):
+        dump(used)
+    assert os.listdir(used) == ["mine.txt"]
+    dump(used, overwrite=True)
+    assert (used / "mine.txt").read_text(encoding="utf-8") == "mine"
+
+    # never a folder by a file, nor the other way round
+    with pytest.raises(Exception, match="is a folder"):
+        dump(folder, zip=True, overwrite=True)
+    with pytest.raises(Exception, match="is a file"):
+        dump(archive, overwrite=True)
+
+
+def test_a_failing_zipped_project_keeps_the_old_file(phone_book, tmp_path, monkeypatch):
+    archive = tmp_path / "shop.zip"
+    archive.write_text("old", encoding="utf-8")
+
+    def fail(*_):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(lib.services.os, "replace", fail)
+    with pytest.raises(RuntimeError, match="disk full"):
+        lib.services.store_project(
+            phone_book["session"], str(archive), _PROJECT["services"], [], _PROJECT["settings"], True
+        )
+    assert archive.read_text(encoding="utf-8") == "old"
+    assert os.listdir(tmp_path) == ["shop.zip"]
