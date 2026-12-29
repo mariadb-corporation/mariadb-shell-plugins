@@ -139,7 +139,7 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
   `--gui`: without asking. Agent mode: MCP elicitation first.
 - **Sandbox hooks live in the `sandbox.*` tools**, not only in the extension,
   so an agent deleting a sandbox never leaves a daemon serving from a deleted
-  folder. They work whether or not `restd` is served. `sandbox.start` starts
+  folder. They work whether or not `restd` is served. The sandbox action `start` starts
   the daemon after the server; stop/kill stop it first; delete stops it (only
   if the server is not running, else the delete is refused and nothing is
   touched) and the sandbox's rmtree removes the folder. A daemon that fails

@@ -53,8 +53,9 @@ def start_server(**options) -> None:
             "stdio". Defaults to streamable-http.
         function_groups (list): The function groups to expose, allowing them to
             be loaded independently. Supported groups are "db", "msm",
-            "rest", "sandbox", "migrator", "util", "restd" and "sql". Defaults to all
-            groups, or to "db" in multi-tenant mode, which serves no other.
+            "rest", "sandbox", "migrator", "util", "restd", "sql" and "dba".
+            Defaults to all groups, or to "db" and "msm" in multi-tenant
+            mode, which serves no other.
             The "migrator" group registers its tools only where the
             MySQL-to-MariaDB migration tooling is installed (see mcp.setup),
             the "util" group only alongside "db", whose connections it works

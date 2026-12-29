@@ -225,11 +225,11 @@ def server_instructions(
         else:
             stored = ""
         rules.append(
-            f"- For a local test server use {name('sandbox', 'deploy')} "
-            "and leave its password out: it sets a random root password "
+            f"- For a local test server use {name('sandbox', 'run_action')} "
+            "with the action deploy and leave its password out: it sets a random root password "
             f"of its own.{stored} Pass a password only when the user "
             "explicitly asks for a particular one. Clean up with "
-            f"{name('sandbox', 'stop')} and {name('sandbox', 'delete')}."
+            "the actions stop and delete."
         )
     if general.FUNCTION_GROUP_UTIL in groups:
         rules.append(

@@ -32,9 +32,12 @@ it, stopped before it, and stopped before the sandbox's folder is deleted with
 it (see :mod:`mcp_plugin.lib.restd`). That holds whether or not the restd group
 is served, so a daemon is never left running on a deleted folder.
 
-A sandbox normally runs whatever server binary is on the PATH. ``sandbox.deploy``
-can be asked for a particular version instead, and
-``sandbox.list_available_versions`` says which ones can be had; both are served
+Two tools serve all of it, as clients limit how many may be active at once:
+``sandbox.get_info`` reads and ``sandbox.run_action`` changes.
+
+A sandbox normally runs whatever server binary is on the PATH. The action
+``deploy`` can be asked for a particular version instead, and the detail
+``available_versions`` says which ones can be had; both are served
 by :mod:`mcp_plugin.lib.sandbox_servers`, which is also what downloads a version
 this machine does not have yet.
 """
@@ -48,9 +51,9 @@ import string
 from typing import Optional
 
 from mcp_plugin.lib import config, general, restd, sandbox_servers
-from mcp_plugin.lib.tool_registrar import register_with_gui_argument, tool_error, tool_registrar
+from mcp_plugin.lib.tool_registrar import check_arguments, register_with_gui_argument, tool_error, tool_registrar
 
-# How a resolved server's origin reads in the message sandbox.deploy answers
+# How a resolved server's origin reads in the message a deploy answers
 # with. Worth saying: "downloaded now" is the difference between a deploy that
 # took two seconds and one that took two minutes, and only the server knows
 # which happened.
@@ -80,20 +83,36 @@ def _is_listening(port: int) -> bool:
     """Returns True if something accepts TCP connections on localhost:port.
 
     The same check the shell's sandbox makes to decide whether an instance is
-    running, so a status reported here agrees with what sandbox.stop and
-    sandbox.delete will find.
+    running, so a status reported here agrees with what the actions stop and
+    delete will find.
     """
     return restd.is_listening(port)
 
 
-# The lines of sandbox.deploy's description only a --gui server gives.
+# What each detail of sandbox.get_info needs, and what it takes besides.
+_INFO_DETAILS = {
+    "instances": ((), ("port", "sandbox_dir")),
+    "instance": (("port",), ("sandbox_dir", "mariadbd_path")),
+    "available_versions": ((), ("series",)),
+}
+# The same for each action of sandbox.run_action, of what not every action takes.
+_ACTIONS = {
+    "deploy": ((), ("password", "mariadbd_path", "timeout", "server_version", "allow_root_from", "server_id", "ssl",
+                    "openssl_path", "mariadbd_options", "mcp_access")),
+    "start": ((), ("mariadbd_path", "timeout")),
+    "stop": ((), ("password", "timeout")),
+    "kill": ((), ()),
+    "delete": ((), ()),
+}
+
+# The lines of sandbox.run_action's description only a --gui server gives.
 # Which list a sandbox's connection goes into is a choice only the MariaDB
 # VS Code extension can make: its own list exists for it alone. Without
 # --gui the function keeps the shared list, which is where an agent's
 # sandbox has to go for the agent to open it.
-_MCP_ACCESS_DOC = """            mcp_access: Whether the connection registered for the instance
-                goes into the shared MCP connection list, which every MCP
-                client on this machine can open (the default), or into the
+_MCP_ACCESS_DOC = """            mcp_access: deploy: whether the connection registered for the
+                instance goes into the shared MCP connection list, which every
+                MCP client on this machine can open (the default), or into the
                 MariaDB VS Code extension's own list only.
 """
 
@@ -175,111 +194,14 @@ def register_sandbox_tools(server, function_groups=()) -> None:
                 return config.get_connection_password(*found)
         return None
 
-    # Sync, and with no ``ctx``: it touches no path and asks the user nothing,
-    # so it needs neither the request context nor a coroutine. It reads one
-    # small file that ships with the plugin.
-    @tool(name="sandbox.list_available_versions", read_only=True)
-    def list_available_versions(series: Optional[str] = None) -> list:
-        """Lists the MariaDB server versions sandbox.deploy can be asked for.
+    # The actions. Paths and executables are authorized by run_action.
 
-        By default one version per release series - the latest patch release of
-        each. Pass a series to see every release published below it instead.
-
-        Only versions with a package built for this machine's platform are
-        listed. A version that is listed can always be deployed: if it is not
-        on this machine already, sandbox.deploy downloads it.
-
-        Args:
-            series: A major.minor version (for example '11.8') to list its
-                patch releases, or a major version (for example '11') to list
-                every release under it. Leave empty to list the latest patch
-                release of every series.
-
-        Returns:
-            The versions as 'major.minor.patch' strings, oldest first.
-        """
-        return sandbox_servers.available_versions(series)
-
-    async def deploy(
-        ctx: Context,
-        port: int,
-        password: Optional[str] = None,
-        sandbox_dir: Optional[str] = None,
-        allow_root_from: Optional[str] = None,
-        server_id: Optional[int] = None,
-        ssl: bool = False,
-        openssl_path: Optional[str] = None,
-        server_version: Optional[str] = None,
-        mariadbd_path: Optional[str] = None,
-        mariadbd_options: Optional[list] = None,
-        timeout: Optional[int] = None,
-        mcp_access: bool = True,
-    ) -> str:
-        """Deploys a new MariaDB sandbox instance on localhost.
-
-        A plain standalone instance of the server on the PATH, at
-        mariadbd_path or of the requested server_version is started with a
-        random root password and left running. It is registered as a
-        connection that db.connect opens, its root password kept in the
-        secret store: work with it through the db.* tools, never by running
-        the mariadb client or mariadb-shell from a shell.
-
-        Args:
-            port: The port the new instance will listen on.
-            password: Leave this out: a random root password is generated,
-                stored with the connection and never shown, and db.connect
-                opens the instance without it. Pass one only when the user
-                explicitly asks for a particular root password, and never
-                repeat it in a command, a file or a reply. Never pass an
-                empty string unless the user explicitly asks: root then has
-                no password, and with the default allow_root_from anyone who
-                can reach the port logs in.
-            sandbox_dir: Path to deploy in. Leave empty for the default
-                sandbox path.
-            allow_root_from: Host pattern for a remote root account to create.
-                Defaults to '%'. Set to an empty string to skip creating it.
-            server_id: server_id value for the instance.
-            ssl: Whether to generate certificates and enable TLS. Defaults
-                to False, so that openssl is not needed.
-            openssl_path: Path to the openssl executable or its directory.
-                It is run, so it must lie within the allowed paths.
-            server_version: The MariaDB server version to run: '11.8.9',
-                '11.8' (the latest patch release of that series) or '11'
-                (the latest release of that major version). The server on
-                the PATH is used when it satisfies the request, else a copy
-                already downloaded, else the package is downloaded first
-                (a few hundred megabytes). sandbox.list_available_versions
-                lists the versions on offer. Leave empty for the server on
-                the PATH. Not with mariadbd_path.
-            mariadbd_path: Path to the mariadbd binary or its
-                installation directory. It is run, so it must lie within
-                the allowed paths.
-            mariadbd_options: Additional server options for the [mysqld]
-                section, as 'option=value' strings.
-            timeout: Seconds to wait for the instance to start. Defaults to 60.
-{gui_argument_doc}
-
-        Returns:
-            A message confirming the deployment, naming the server version it
-            runs when one was requested.
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
-
-        # Both name the server to run, so honouring both is impossible and
-        # silently preferring one would deploy a version the client did not ask
-        # for and has no way of noticing.
-        if server_version is not None and mariadbd_path is not None:
-            raise tool_error(
-                "server_version and mariadbd_path cannot be combined: both say "
-                "which server to run. Pass server_version to have the right "
-                "one found or downloaded, or mariadbd_path to use a specific "
-                "binary."
-            )
-        await general.require_allowed_executable(ctx, mariadbd_path)
-        if ssl:
-            # Only run when certificates are generated.
-            await general.require_allowed_executable(ctx, openssl_path)
-
+    def _deploy(
+        port, sandbox_dir, password, allow_root_from, server_id, ssl, openssl_path, server_version, mariadbd_path,
+        mariadbd_options, timeout, mcp_access,
+    ) -> dict:
+        """Deploys an instance, on the server found or downloaded where a
+        version was asked for, and registers its connection."""
         # Generated here, not by the agent: a password the agent made up sits
         # in its tool call, and so in the transcript and the client's logs.
         # "" is kept: it is the explicit request for a root without one.
@@ -298,7 +220,7 @@ def register_sandbox_tools(server, function_groups=()) -> None:
                 sandboxDir=sandbox_dir,
                 allowRootFrom=allow_root_from,
                 serverId=server_id,
-                ssl=ssl,
+                ssl=bool(ssl),
                 opensslPath=openssl_path,
                 mariadbdPath=mariadbd_path,
                 mariadbdOptions=mariadbd_options,
@@ -320,14 +242,14 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             password,
             kind=(
                 config.CONNECTION_KIND_MCP
-                if mcp_access
+                if mcp_access is not False
                 else config.CONNECTION_KIND_GUI
             ),
             path=config.SANDBOX_CONNECTION_PATH,
         )
 
         if resolved is None:
-            return f"Sandbox instance deployed and started on port {port}."
+            return {"message": f"Sandbox instance deployed and started on port {port}.", "restd": []}
 
         message = (
             f"Sandbox instance deployed and started on port {port}, running "
@@ -335,51 +257,21 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             f"({_SERVER_SOURCE_DESCRIPTIONS[resolved.source]})."
         )
         if resolved.mariadbd_path is not None:
-            # sandbox.start takes no server_version, and the server this
+            # The action start takes no server_version, and the server this
             # instance was built with is not the one on the PATH - so say what
             # it takes to start this instance again after it is stopped.
             #
-            # sandbox.stop needs no such help since shell 26.9.2: it no
+            # Stopping needs no such help since shell 26.9.2: it no
             # longer depends on a server being on the PATH.
             message += (
                 " To start it again later, pass "
-                f"mariadbd_path='{resolved.mariadbd_path}' to sandbox.start."
+                f"mariadbd_path='{resolved.mariadbd_path}' to the action start."
             )
 
-        return message
+        return {"message": message, "restd": []}
 
-    register_with_gui_argument(
-        tool, "sandbox.deploy", deploy, "mcp_access", _MCP_ACCESS_DOC
-    )
-
-    @tool(name="sandbox.start")
-    async def start(
-        ctx: Context,
-        port: int,
-        sandbox_dir: Optional[str] = None,
-        mariadbd_path: Optional[str] = None,
-        timeout: Optional[int] = None,
-    ) -> dict:
-        """Starts an existing MariaDB sandbox instance on localhost.
-
-        Its REST Daemons, if it has any, are started after it.
-
-        Args:
-            port: The port of the instance to start.
-            sandbox_dir: Path where the instance is located.
-            mariadbd_path: Path to the mariadbd binary or its
-                installation directory. It is run, so it must lie within
-                the allowed paths.
-            timeout: Seconds to wait for the instance to start. Defaults to 60.
-
-        Returns:
-            'message', confirming the instance was started, and 'restd', one
-            entry per REST Daemon of the sandbox: its 'directory', 'port',
-            'url', 'status' and 'log_path', and 'error' where it did not
-            start (the instance is started all the same).
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
-        await general.require_allowed_executable(ctx, mariadbd_path)
+    def _start(port, sandbox_dir, mariadbd_path, timeout) -> dict:
+        """Starts an instance, and its REST Daemons after it."""
         sandbox.start(
             port,
             _options(
@@ -404,31 +296,8 @@ def register_sandbox_tools(server, function_groups=()) -> None:
 
         return {"message": message, "restd": outcomes}
 
-    @tool(name="sandbox.stop")
-    async def stop(
-        ctx: Context,
-        port: int,
-        sandbox_dir: Optional[str] = None,
-        password: Optional[str] = None,
-        timeout: Optional[int] = None,
-    ) -> dict:
-        """Gracefully stops a running sandbox instance on localhost.
-
-        Its REST Daemons, if it has any, are stopped before it.
-
-        Args:
-            port: The port of the instance to stop.
-            sandbox_dir: Path where the instance is located.
-            password: Leave this out: the root password stored when the
-                instance was deployed is used (on Windows, to request the
-                shutdown).
-            timeout: Seconds to wait for the instance to stop. Defaults to 60.
-
-        Returns:
-            'message', confirming the instance was stopped, and 'restd', one
-            entry per REST Daemon of the sandbox, as sandbox.start has them.
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
+    def _stop(port, sandbox_dir, password, timeout) -> dict:
+        """Stops an instance, and its REST Daemons before it."""
         # The shell signals a POSIX server to stop and shuts any other down
         # over the client protocol, as root. Only then is the secret store
         # read: elsewhere the shell would ignore the password.
@@ -450,21 +319,8 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             "restd": outcomes,
         }
 
-    @tool(name="sandbox.kill")
-    async def kill(ctx: Context, port: int, sandbox_dir: Optional[str] = None) -> dict:
-        """Forcefully kills the process of a running sandbox instance.
-
-        Use sandbox.stop for a graceful shutdown.
-
-        Args:
-            port: The port of the instance to kill.
-            sandbox_dir: Path where the instance is located.
-
-        Returns:
-            'message', confirming the instance was killed, and 'restd', one
-            entry per REST Daemon of the sandbox, as sandbox.start has them.
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
+    def _kill(port, sandbox_dir) -> dict:
+        """Kills an instance's process, after stopping its REST Daemons."""
         outcomes = _follow_restd(port, sandbox_dir, restd.stop)
         sandbox.kill(port, _options(sandboxDir=sandbox_dir))
         return {
@@ -472,22 +328,8 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             "restd": outcomes,
         }
 
-    @tool(name="sandbox.delete")
-    async def delete(ctx: Context, port: int, sandbox_dir: Optional[str] = None) -> dict:
-        """Deletes an existing sandbox instance on localhost.
-
-        The instance must be stopped before it can be deleted. Its REST
-        Daemon, if it has one, is stopped and deleted with it.
-
-        Args:
-            port: The port of the instance to delete.
-            sandbox_dir: Path where the instance is located.
-
-        Returns:
-            'message', confirming the instance was deleted, and 'restd', one
-            entry per REST Daemon deleted with it, as sandbox.start has them.
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
+    def _delete(port, sandbox_dir) -> dict:
+        """Deletes a stopped instance with its REST Daemons and connection."""
         # The daemon's folder is inside the sandbox's, so deleting the sandbox
         # deletes it - but a running daemon would be left serving from a
         # folder that is gone, and on Windows would keep the delete from
@@ -515,112 +357,203 @@ def register_sandbox_tools(server, function_groups=()) -> None:
             "restd": outcomes,
         }
 
-    # Sync, and with no ctx or sandbox_dir: it only ever looks in the default
-    # sandbox path, so there is no path to authorize and nothing to ask.
-    @tool(name="sandbox.list_instances", read_only=True)
-    def list_instances(port: Optional[int] = None) -> list:
-        """Lists the sandbox instances deployed in the default sandbox path.
+    async def run_action(
+        ctx: Context,
+        action: str,
+        port: int,
+        sandbox_dir: Optional[str] = None,
+        password: Optional[str] = None,
+        server_version: Optional[str] = None,
+        mariadbd_path: Optional[str] = None,
+        mariadbd_options: Optional[list] = None,
+        allow_root_from: Optional[str] = None,
+        server_id: Optional[int] = None,
+        ssl: Optional[bool] = None,
+        openssl_path: Optional[str] = None,
+        timeout: Optional[int] = None,
+        mcp_access: Optional[bool] = None,
+    ) -> dict:
+        """Deploys, starts, stops, kills or deletes a MariaDB sandbox instance: a local server for development and tests.
 
-        Instances deployed with an explicit sandbox_dir are not listed.
-
-        Listing every instance asks each one for its version and probes its
-        port, so pass a port to look at that one instance alone - after
-        starting, stopping or deploying it, say.
+        A deployed instance is a plain standalone server on localhost with a
+        random root password, left running. It is registered as a connection
+        that db.connect opens, its root password kept in the secret store:
+        work with it through the db.* tools, never by running the mariadb
+        client or mariadb-shell from a shell.
 
         Args:
-            port: The port of the one instance to report. Leave empty to list
-                every instance.
+            action: deploy: creates an instance and starts it.
+                start: starts a stopped one, then its REST Daemons if it has
+                any.
+                stop: shuts one down gracefully, its REST Daemons first.
+                kill: ends its process at once; prefer stop.
+                delete: deletes a stopped instance with its data, its REST
+                Daemons and its connection.
+            port: The port of the instance.
+            sandbox_dir: The folder it is in, or to deploy it in. Leave empty
+                for the default sandbox path.
+            password: deploy, stop. Leave this out: a deploy generates a
+                random root password, stored with the connection and never
+                shown, and db.connect and stop work without it. Pass one only
+                when the user explicitly asks for a particular root password,
+                and never repeat it in a command, a file or a reply. Never
+                pass an empty string unless the user explicitly asks: root
+                then has no password, and with the default allow_root_from
+                anyone who can reach the port logs in.
+            server_version: deploy: the MariaDB server version to run:
+                '11.8.9', '11.8' (the latest patch release of that series) or
+                '11' (the latest release of that major version). The server on
+                the PATH is used when it satisfies the request, else a copy
+                already downloaded, else the package is downloaded first (a
+                few hundred megabytes). sandbox.get_info lists the versions on
+                offer. Leave empty for the server on the PATH. Not with
+                mariadbd_path.
+            mariadbd_path: deploy, start: path to the mariadbd binary or its
+                installation directory. It is run, so it must lie within the
+                allowed paths.
+            mariadbd_options: deploy: additional server options for the
+                [mysqld] section, as 'option=value' strings.
+            allow_root_from: deploy: host pattern for a remote root account to
+                create. Defaults to '%'. Set to an empty string to skip
+                creating it.
+            server_id: deploy: server_id value for the instance.
+            ssl: deploy: whether to generate certificates and enable TLS.
+                Defaults to false, so that openssl is not needed.
+            openssl_path: deploy: path to the openssl executable or its
+                directory. It is run, so it must lie within the allowed paths.
+            timeout: deploy, start, stop: seconds to wait. Defaults to 60.
+{gui_argument_doc}
 
         Returns:
-            One object per instance, ordered by port, each with its 'port', its
-            server 'version' as major.minor.patch (None if it cannot be
-            determined) and its 'status', 'running' or 'stopped'. With a port,
-            a list of that one instance, or an empty list when there is no
-            sandbox on it.
+            'message', confirming what was done - for a deploy naming the
+            server version where one was requested - and 'restd', one entry
+            per REST Daemon of the sandbox: its 'directory', 'port', 'url',
+            'status' and 'log_path', and 'error' where the daemon failed (the
+            action on the instance is done all the same).
         """
+        check_arguments("action", action, _ACTIONS, {
+            "password": password, "server_version": server_version, "mariadbd_path": mariadbd_path,
+            "mariadbd_options": mariadbd_options, "allow_root_from": allow_root_from, "server_id": server_id,
+            "ssl": ssl, "openssl_path": openssl_path, "timeout": timeout, "mcp_access": mcp_access})
+        # Both name the server to run, so honouring both is impossible and
+        # silently preferring one would deploy a version the client did not ask
+        # for and has no way of noticing.
+        if server_version is not None and mariadbd_path is not None:
+            raise tool_error(
+                "server_version and mariadbd_path cannot be combined: both say "
+                "which server to run. Pass server_version to have the right "
+                "one found or downloaded, or mariadbd_path to use a specific "
+                "binary."
+            )
+        await general.require_allowed_path(ctx, sandbox_dir)
+        await general.require_allowed_executable(ctx, mariadbd_path)
+        if ssl:
+            # Only run when certificates are generated.
+            await general.require_allowed_executable(ctx, openssl_path)
+
+        run = {
+            "deploy": lambda: _deploy(
+                port, sandbox_dir, password, allow_root_from, server_id, ssl, openssl_path, server_version,
+                mariadbd_path, mariadbd_options, timeout, mcp_access),
+            "start": lambda: _start(port, sandbox_dir, mariadbd_path, timeout),
+            "stop": lambda: _stop(port, sandbox_dir, password, timeout),
+            "kill": lambda: _kill(port, sandbox_dir),
+            "delete": lambda: _delete(port, sandbox_dir),
+        }
+        return run[action]()
+
+    register_with_gui_argument(
+        tool, "sandbox.run_action", run_action, "mcp_access", _MCP_ACCESS_DOC, destructive=True
+    )
+
+    def _instance_ports(base_dir: str, port: Optional[int]) -> list:
+        """The ports with an instance in a sandbox path: all, or the one asked about."""
         # The shell has no listing of its own, so its layout is read directly:
         # an instance is a <sandboxDir>/<port> directory holding a my.cnf, the
-        # same test sandbox.version applies. The boilerplate data directory
-        # the shell keeps beside the instances has no numeric name.
-        base_dir = os.path.abspath(
-            os.path.expanduser(shell.options["sandboxDir"])
-        )
-
+        # same test the shell's sandbox.version applies. The boilerplate data
+        # directory the shell keeps beside the instances has no numeric name.
         def is_instance(name: str) -> bool:
             return name.isdigit() and os.path.isfile(
                 os.path.join(base_dir, name, "my.cnf")
             )
 
+        # No directory is walked for one port: it alone is looked at.
         if port is not None:
-            # A list either way, so a caller reads one answer the way it
-            # reads all of them. No directory is walked: the one asked about
-            # is the only one looked at.
-            ports = [port] if is_instance(str(port)) else []
-        else:
-            try:
-                entries = os.listdir(base_dir)
-            except FileNotFoundError:
-                return []
-            ports = sorted(int(entry) for entry in entries if is_instance(entry))
+            return [port] if is_instance(str(port)) else []
+        try:
+            entries = os.listdir(base_dir)
+        except FileNotFoundError:
+            return []
+        return sorted(int(entry) for entry in entries if is_instance(entry))
 
-        return [
-            {
-                "port": port,
-                "version": sandbox.version(port, {"sandboxDir": base_dir}),
-                "status": "running" if _is_listening(port) else "stopped",
-            }
-            for port in ports
-        ]
-
-    @tool(name="sandbox.vendor", read_only=True)
-    async def vendor(
+    @tool(name="sandbox.get_info", read_only=True)
+    async def get_info(
         ctx: Context,
-        port: int,
+        detail: str = "instances",
+        port: Optional[int] = None,
         sandbox_dir: Optional[str] = None,
         mariadbd_path: Optional[str] = None,
-    ) -> Optional[str]:
-        """Reports the server vendor ('MariaDB' or 'MySQL') of a sandbox.
+        series: Optional[str] = None,
+    ) -> dict:
+        """Reads the MariaDB sandbox instances deployed on this machine, or the server versions one can be deployed with.
 
         Args:
-            port: The port of the existing sandbox to report the vendor of.
-            sandbox_dir: Path where the instance is located.
-            mariadbd_path: Path to the mariadbd/mysqld binary or its
-                installation directory. It is run, so it must lie within
-                the allowed paths.
+            detail: What to read.
+                instances (the default): the instances in the sandbox path,
+                ordered by port, each with its port, its server version as
+                major.minor.patch (null if it cannot be determined) and its
+                status, running or stopped. Each one is asked for its version,
+                so pass a port to look at that one alone.
+                instance: the one on port, with its vendor (MariaDB or MySQL,
+                null if it cannot be determined) too.
+                available_versions: the MariaDB versions the action deploy of
+                sandbox.run_action can be asked for on this platform, oldest
+                first: the latest patch release of every series, or with
+                series every release below it. One that is not on this machine
+                yet is downloaded by the deploy.
+            port: instances, instance: the port of the one to report.
+            sandbox_dir: instances, instance: the folder to look in. Leave
+                empty for the default sandbox path; an instance deployed with
+                a sandbox_dir is found only there.
+            mariadbd_path: instance: path to the mariadbd binary or its
+                installation directory. It is run, so it must lie within the
+                allowed paths.
+            series: available_versions: a major.minor version (for example
+                '11.8') or a major version (for example '11').
 
         Returns:
-            "MariaDB", "MySQL", or None if the vendor cannot be determined.
+            An object holding the answer under the detail's name: a list, or
+            for instance an object. A port without a sandbox is an empty list,
+            or null for instance.
         """
+        check_arguments("detail", detail, _INFO_DETAILS, {
+            "port": port, "sandbox_dir": sandbox_dir, "mariadbd_path": mariadbd_path, "series": series})
+        if detail == "available_versions":
+            return {detail: sandbox_servers.available_versions(series)}
+
         await general.require_allowed_path(ctx, sandbox_dir)
         await general.require_allowed_executable(ctx, mariadbd_path)
-        return sandbox.vendor(
-            port,
-            _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),
+        base_dir = os.path.abspath(
+            os.path.expanduser(sandbox_dir or shell.options["sandboxDir"])
         )
+        options = _options(sandboxDir=base_dir, mariadbdPath=mariadbd_path)
 
-    @tool(name="sandbox.version", read_only=True)
-    async def version(
-        ctx: Context,
-        port: int,
-        sandbox_dir: Optional[str] = None,
-        mariadbd_path: Optional[str] = None,
-    ) -> Optional[str]:
-        """Reports the server version of a sandbox.
+        def read() -> list:
+            return [
+                {
+                    "port": found,
+                    "version": sandbox.version(found, options),
+                    "status": "running" if _is_listening(found) else "stopped",
+                }
+                for found in _instance_ports(base_dir, port)
+            ]
 
-        Args:
-            port: The port of the existing sandbox to report the version of.
-            sandbox_dir: Path where the instance is located.
-            mariadbd_path: Path to the mariadbd binary or its
-                installation directory. It is run, so it must lie within
-                the allowed paths.
+        # In a thread, as it starts a server binary per instance.
+        import anyio.to_thread
 
-        Returns:
-            The version as major.minor.patch, or None if it cannot be
-            determined.
-        """
-        await general.require_allowed_path(ctx, sandbox_dir)
-        await general.require_allowed_executable(ctx, mariadbd_path)
-        return sandbox.version(
-            port,
-            _options(sandboxDir=sandbox_dir, mariadbdPath=mariadbd_path),
-        )
+        instances = await anyio.to_thread.run_sync(read)
+        if detail == "instances":
+            return {detail: instances}
+        if not instances:
+            return {detail: None}
+        return {detail: {**instances[0], "vendor": sandbox.vendor(port, options)}}

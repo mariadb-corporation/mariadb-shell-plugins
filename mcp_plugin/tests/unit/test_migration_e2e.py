@@ -315,6 +315,7 @@ def _deploy_sandbox(port, sandbox_dir, mariadbd_path=None) -> None:
             one on the PATH, which is the MariaDB server here.
     """
     arguments = {
+        "action": "deploy",
         "port": port,
         "sandbox_dir": sandbox_dir,
         "password": SANDBOX_PASSWORD,
@@ -327,7 +328,7 @@ def _deploy_sandbox(port, sandbox_dir, mariadbd_path=None) -> None:
 
     result = helpers.call_tool(
         function_groups=["sandbox"],
-        tool_name="sandbox.deploy",
+        tool_name="sandbox.run_action",
         arguments=arguments,
         timeout=DEPLOY_TIMEOUT,
     )
@@ -379,14 +380,14 @@ def migration_instances(clean_config):
         for port in (source_port, target_port):
             for tool_name, arguments in (
                 (
-                    "sandbox.stop",
+                    "sandbox.run_action",
                     {
-                        "port": port,
+                        "action": "stop", "port": port,
                         "sandbox_dir": sandbox_dir,
                         "password": SANDBOX_PASSWORD,
                     },
                 ),
-                ("sandbox.delete", {"port": port, "sandbox_dir": sandbox_dir}),
+                ("sandbox.run_action", {"action": "delete", "port": port, "sandbox_dir": sandbox_dir}),
             ):
                 try:
                     helpers.call_tool(["sandbox"], tool_name, arguments)

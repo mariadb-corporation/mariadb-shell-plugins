@@ -1258,18 +1258,18 @@ def test_a_sandboxs_daemon_follows_it(fake_restd, tmp_path, monkeypatch, gui_mod
     monkeypatch.setattr(sandbox_functions, "_is_listening", lambda port: False)
 
     try:
-        result = asyncio.run(tools["sandbox.start"](None, 3311, sandbox_dir=sandboxes))
+        result = asyncio.run(tools["sandbox.run_action"](None, "start", 3311, sandbox_dir=sandboxes))
         assert f"serves https://localhost:{port}" in result["message"]
         assert [(o["port"], o["status"], o["error"]) for o in result["restd"]] == [
             (port, "running", None)
         ]
         assert restd.status(directory)["status"] == "running"
 
-        asyncio.run(tools["sandbox.stop"](None, 3311, sandbox_dir=sandboxes))
+        asyncio.run(tools["sandbox.run_action"](None, "stop", 3311, sandbox_dir=sandboxes))
         assert restd.status(directory)["status"] == "stopped"
 
         restd.start(executable, directory)
-        asyncio.run(tools["sandbox.delete"](None, 3311, sandbox_dir=sandboxes))
+        asyncio.run(tools["sandbox.run_action"](None, "delete", 3311, sandbox_dir=sandboxes))
         assert restd.status(directory)["status"] == "stopped"
         assert calls == [("start", 3311), ("stop", 3311), ("delete", 3311)]
     finally:
@@ -1286,7 +1286,7 @@ def test_a_daemon_that_does_not_start_leaves_the_sandbox_started(
     monkeypatch.setenv("FAKE_RESTD_MODE", "start-fails")
     tools = _sandbox_tools(monkeypatch, [])
 
-    result = asyncio.run(tools["sandbox.start"](None, 3311, sandbox_dir=sandboxes))
+    result = asyncio.run(tools["sandbox.run_action"](None, "start", 3311, sandbox_dir=sandboxes))
 
     assert result["message"].startswith("Sandbox instance on port 3311 started.")
     assert "Its REST Daemon did not start" in result["message"]
@@ -1311,7 +1311,7 @@ def test_a_daemon_that_does_not_stop_does_not_keep_the_sandbox(
         raise RuntimeError("will not stop")
 
     monkeypatch.setattr(restd, "stop", refuse)
-    result = asyncio.run(tools["sandbox.stop"](None, 3311, sandbox_dir=sandboxes))
+    result = asyncio.run(tools["sandbox.run_action"](None, "stop", 3311, sandbox_dir=sandboxes))
 
     assert calls == [("stop", 3311)]
     assert [outcome["error"] for outcome in result["restd"]] == ["will not stop"]
@@ -1747,7 +1747,7 @@ def test_a_sandbox_really_gets_a_rest_daemon():
 
     async def run():
         async with helpers.mcp_session(["db", "sandbox", "restd"], timeout=300) as call:
-            deployed = await call("sandbox.deploy", {"port": port, "password": "Sandbox1!"})
+            deployed = await call("sandbox.run_action", {"action": "deploy", "port": port, "password": "Sandbox1!"})
             assert not deployed.is_error, helpers.tool_payload(deployed)
             try:
                 connected = await call(
@@ -1771,9 +1771,9 @@ def test_a_sandbox_really_gets_a_rest_daemon():
                         ssl.PEM_cert_to_DER_cert(f.read())
                 await call("db.close", {"connection_id": connection_id})
 
-                await call("sandbox.stop", {"port": port, "password": "Sandbox1!"})
+                await call("sandbox.run_action", {"action": "stop", "port": port, "password": "Sandbox1!"})
                 assert not served(daemon["url"])
-                started = await call("sandbox.start", {"port": port})
+                started = await call("sandbox.run_action", {"action": "start", "port": port})
                 assert "Its REST Daemon serves" in helpers.tool_payload(started)["message"]
                 assert served(daemon["url"])
 
@@ -1784,8 +1784,8 @@ def test_a_sandbox_really_gets_a_rest_daemon():
                     "running"
                 ]
             finally:
-                await call("sandbox.stop", {"port": port, "password": "Sandbox1!"})
-                await call("sandbox.delete", {"port": port})
+                await call("sandbox.run_action", {"action": "stop", "port": port, "password": "Sandbox1!"})
+                await call("sandbox.run_action", {"action": "delete", "port": port})
 
             assert not os.path.exists(daemon["directory"])
 
@@ -1818,7 +1818,7 @@ def test_a_server_reached_through_its_socket_gets_the_daemon_of_its_port():
         async with helpers.mcp_session(
             ["db", "sandbox", "restd"], timeout=300, gui=True
         ) as call:
-            deployed = await call("sandbox.deploy", {"port": port, "password": "Sandbox1!"})
+            deployed = await call("sandbox.run_action", {"action": "deploy", "port": port, "password": "Sandbox1!"})
             assert not deployed.is_error, helpers.tool_payload(deployed)
             socket_uri = None
             try:
@@ -1857,8 +1857,8 @@ def test_a_server_reached_through_its_socket_gets_the_daemon_of_its_port():
                     restd.delete_directory(directory)
                 if socket_uri is not None:
                     await call("db.delete_connection", {"uri": socket_uri})
-                await call("sandbox.stop", {"port": port, "password": "Sandbox1!"})
-                await call("sandbox.delete", {"port": port})
+                await call("sandbox.run_action", {"action": "stop", "port": port, "password": "Sandbox1!"})
+                await call("sandbox.run_action", {"action": "delete", "port": port})
 
     asyncio.run(run())
 

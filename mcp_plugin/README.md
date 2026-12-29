@@ -289,7 +289,7 @@ needs the password on its command line or in its environment, where it lands
 in the process list, in logs and in the transcript the model provider sees.
 What no tool covers is left to the clients. They also tell the agent never to
 ask for a password, and to deploy sandboxes without passing a password so that
-`sandbox.deploy` sets a random one of its own. For a
+a deploy sets a random one of its own. For a
 missing server, a server that does not authenticate has the agent ask the user
 to add it with `mariadb-shell -- mcp setup`; a multi-tenant or OAuth server,
 whose connections come from a sign-in or from its administrator, has the agent
@@ -537,37 +537,34 @@ shell's `sandbox` global object. Sandbox instances are only meant for local test
 > name a `server_version` the plugin can download (see
 > [Deploying a specific server version](#deploying-a-specific-server-version)).
 
-| MCP tool | Wraps |
+| MCP tool | Does |
 | --- | --- |
-| `sandbox.list_available_versions` | - (`lib/sandbox_servers.py`, over the dba plugin's `server_packages`) |
-| `sandbox.deploy` | `sandbox.deploy` |
-| `sandbox.start` | `sandbox.start` |
-| `sandbox.stop` | `sandbox.stop` |
-| `sandbox.kill` | `sandbox.kill` |
-| `sandbox.delete` | `sandbox.delete` |
-| `sandbox.vendor` | `sandbox.vendor` |
-| `sandbox.version` | `sandbox.version` |
+| `sandbox.get_info` | Reads one `detail`: `instances` (the default: port, version and status of each, or of the one on `port`), `instance` (the one on `port`, with its vendor too) or `available_versions` (`lib/sandbox_servers.py`, over the dba plugin's `server_packages`). The answer is an object holding it under the detail's name. |
+| `sandbox.run_action` | Runs an `action` on the instance on `port`: `deploy`, `start`, `stop`, `kill` or `delete`, each the shell's `sandbox` function of that name. It answers a `message` and a `restd` list. |
 
-`sandbox.deploy` registers the instance as a connection, `mariadb://root@127.0.0.1:<port>`,
+An argument that the detail or action does not take is refused by name. Both take a
+`sandbox_dir`, which has to lie within the allowed paths, as have the executables named.
+
+A deploy registers the instance as a connection, `mariadb://root@127.0.0.1:<port>`,
 that `db.connect` opens, with the root password in the secret store. Its description tells an agent to
-leave `password` out: `sandbox.deploy` then generates a random root password (24 letters
+leave `password` out: the deploy then generates a random root password (24 letters
 and digits), stores it with the connection and never returns it, so it appears in no tool
 call, reply or log. A password is passed only when the user asks for a particular one. An
 empty string is accepted and gives root no password - which, with the default
 `allow_root_from` of `%`, opens root to any host that can reach the port - so the
-description tells the agent to pass one only when the user asks for it. `sandbox.stop` uses the stored password where the
+description tells the agent to pass one only when the user asks for it. `stop` uses the stored password where the
 shutdown needs it (on Windows), so it does not have to be passed again.
 
 A sandbox can have a MariaDB REST Daemon (see [REST Daemon tools](#rest-daemon-tools-rest)).
-It follows the sandbox: `sandbox.start` starts it after the server, `sandbox.stop` and
-`sandbox.kill` stop it first, and `sandbox.delete` stops it before the sandbox's folder,
-which holds it, is deleted. These four tools answer with a `message` and a `restd` list,
+It follows the sandbox: `start` starts it after the server, `stop` and
+`kill` stop it first, and `delete` stops it before the sandbox's folder,
+which holds it, is deleted. Every action answers with a `message` and a `restd` list,
 one entry per daemon with its `directory`, `port`, `url`, `log_path` and an `error` where
 it failed; a daemon that fails does not fail the sandbox's call.
 
 #### Deploying a specific server version
 
-`sandbox.deploy` normally runs whatever `mariadbd` is on the PATH, which is one version
+A deploy normally runs whatever `mariadbd` is on the PATH, which is one version
 per machine. Its `server_version` option asks for a particular one instead, as precisely
 or as loosely as you like:
 
@@ -580,7 +577,7 @@ or as loosely as you like:
 Each level left off is satisfied by the newest release below it. A leading `v` is
 accepted, so a version copied off a release page works as it stands.
 
-`sandbox.list_available_versions` says which versions are on offer - one per series by
+`sandbox.get_info` with the detail `available_versions` says which versions are on offer - one per series by
 default, or everything below a `series` argument, which takes the same `major.minor` or
 bare `major` shapes.
 
@@ -626,7 +623,7 @@ deploy without it runs the server on the PATH as before.
 One thing to know about the lifecycle of an instance deployed on a downloaded server,
 which the deploy's message spells out:
 
-- **`sandbox.start` takes no `server_version`.** Pass that server's `mariadbd_path`,
+- **The action `start` takes no `server_version`.** Pass that server's `mariadbd_path`,
   which the deploy's message names, to start the instance again.
 
 Verified on Windows 11 ARM64 against shell 26.9.1.
@@ -1506,7 +1503,7 @@ shell keeps secrets out of it.
 ### Removing a connection revokes it
 
 Deleting a connection with `mcp.setup` - or deleting the sandbox that registered
-one, with `sandbox.delete` - also invalidates the UUIDs that are open on it. The
+one, with the sandbox action `delete` - also invalidates the UUIDs that are open on it. The
 URI is checked against the configured connections **every time a session is
 opened**, not only by `db.connect`: since the stored password is read again on
 each open, a session reopened after an idle period would otherwise come back on a
@@ -1603,7 +1600,7 @@ published version on purpose, so it cannot quietly resolve to the one on the PAT
 download nothing.
 
 `tests/unit/test_migration_e2e.py`: it deploys a MySQL
-source and a MariaDB target with `sandbox.deploy`, registers both through the
+source and a MariaDB target with `sandbox.run_action`, registers both through the
 `mcp setup` command line, creates a schema on the source with the `db.*` tools,
 installs the migration tooling with `mcp setup --installMigrator`, migrates with
 `migrator.set_config` / `migrator.run`, and then checks every migrated object and

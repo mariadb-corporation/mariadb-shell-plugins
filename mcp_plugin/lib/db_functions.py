@@ -115,7 +115,7 @@ loses their open connections as soon as the server notices (see
 :class:`mcp_plugin.lib.auth.UserDirectory`).
 
 Removing a connection with ``mcp.setup``, or deleting the sandbox that
-registered one with ``sandbox.delete``, therefore does revoke it: the URI is
+registered one with sandbox.run_action's ``delete``, therefore does revoke it: the URI is
 checked again every time a session is opened - a first open and a reopen alike -
 and no connection outlives its maximum lifetime.
 
@@ -824,7 +824,7 @@ def _open_session(uri: str, kind=None, mcp_user_id=None):
     and not only in ``db.connect``, because a connection can be taken away while
     a UUID for it is still live: an operator can remove it with ``mcp.setup``,
     the extension can remove it with ``db.delete_connection``, and
-    ``sandbox.delete`` removes the one its ``sandbox.deploy`` registered.
+    a sandbox's ``delete`` removes the one its ``deploy`` registered.
     Without this check, a session reopened after an idle period would come back
     on a URI that is no longer configured - the stored password is read again on
     every open, so the connection would keep working and removing it would not
@@ -1146,7 +1146,7 @@ def _get_connection(connection_id: str, client):
     dropped here and reported as not existing, which is exactly what it is from
     that moment on. Enforcing it here rather than only in the reaper is what
     makes the lifetime hold in every mode the tools can be served in: the reaper
-    only runs over HTTP, while ``sandbox.delete`` can revoke a connection over
+    only runs over HTTP, while a sandbox's ``delete`` can revoke a connection over
     stdio just as well.
 
     Args:

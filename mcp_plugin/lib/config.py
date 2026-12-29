@@ -116,7 +116,7 @@ SUPPORTED_CONNECTION_KINDS = (CONNECTION_KIND_MCP, CONNECTION_KIND_GUI)
 CONNECTION_KIND_ALL = "all"
 
 # The list everything that does not say otherwise means. Every caller that
-# predates the GUI list - mcp.setup, sandbox.deploy, the migrator tools - works
+# predates the GUI list - mcp.setup, a sandbox's deploy, the migrator tools - works
 # on the MCP connections, so leaving the kind out has to go on meaning that.
 DEFAULT_CONNECTION_KIND = CONNECTION_KIND_MCP
 
@@ -168,7 +168,7 @@ _SCHEME_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 # connection with no folder in connections.json is at the top level.
 ROOT_CONNECTION_PATH = "/"
 
-# The folder sandbox.deploy files the connections it registers under.
+# The folder a sandbox's deploy files the connections it registers under.
 SANDBOX_CONNECTION_PATH = "/Sandboxes"
 
 # The most bytes a stored key - prefix and URI together - may take. The

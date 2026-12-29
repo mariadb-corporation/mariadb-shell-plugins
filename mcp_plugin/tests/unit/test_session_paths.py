@@ -133,14 +133,14 @@ def test_the_instructions_name_the_scratch_folder():
 
 
 def _vendor_call(roots, sandbox_dir):
-    """sandbox.vendor on a folder, over stdio, from a client with those roots.
+    """sandbox.get_info on a folder, over stdio, from a client with those roots.
     sandbox_dir is given the server's instructions and returns the folder."""
 
     async def run():
         async with helpers.mcp_session(["sandbox"], roots=roots) as call:
             folder = sandbox_dir(call.instructions)
             return await call(
-                "sandbox.vendor", {"port": helpers.find_free_port(), "sandbox_dir": str(folder)}
+                "sandbox.get_info", {"port": helpers.find_free_port(), "sandbox_dir": str(folder)}
             )
 
     return asyncio.run(run())

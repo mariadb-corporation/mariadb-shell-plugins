@@ -345,14 +345,14 @@ def sandbox():
         # Safety-net teardown in case test_sandbox_shutdown did not run.
         for tool_name, arguments in (
             (
-                "sandbox.stop",
+                "sandbox.run_action",
                 {
-                    "port": port,
+                    "action": "stop", "port": port,
                     "sandbox_dir": sandbox_dir,
                     "password": ctx.password,
                 },
             ),
-            ("sandbox.delete", {"port": port, "sandbox_dir": sandbox_dir}),
+            ("sandbox.run_action", {"action": "delete", "port": port, "sandbox_dir": sandbox_dir}),
         ):
             try:
                 helpers.call_tool(["sandbox"], tool_name, arguments)
