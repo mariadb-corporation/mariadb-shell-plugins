@@ -55,13 +55,13 @@ def topology(tmp_path):
 
 
 def run(action, topology, files, **kwargs) -> dict:
-    snapshot = ended(deployments.change_deployment(action, topology, "local", store=files, **kwargs))
+    snapshot = ended(deployments.run_action(action, topology, "local", store=files, **kwargs))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     return snapshot["result"]
 
 
 def failed(action, topology, files, **kwargs) -> str:
-    snapshot = ended(deployments.change_deployment(action, topology, "local", store=files, **kwargs))
+    snapshot = ended(deployments.run_action(action, topology, "local", store=files, **kwargs))
     assert snapshot["status"] != task_manager.COMPLETED, snapshot
     return str(snapshot.get("error") or snapshot)
 
@@ -264,7 +264,7 @@ def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed
     plan = deployments.get_deployment(topology, "local", detail="plan", store=files)
     assert ("leave", "member", f"{DB[2]}/mariadb") in [(c["op"], c["what"], c["name"]) for c in plan["changes"]]
     with pytest.raises(DbaError, match=f"`{DB[0]}` is, or may be, the writer of `main`"):
-        deployments.change_deployment("deploy", topology, "local", options={"remove_nodes": [DB[0]]}, store=files)
+        deployments.run_action("deploy", topology, "local", options={"remove_nodes": [DB[0]]}, store=files)
     result = run("deploy", topology, files, options={"remove_nodes": [DB[1]]})
     assert result["state"] == "ok" and sorted(m["node"] for m in result["sets"]["main"]["members"]) == [DB[0], DB[2]]
     assert the_record(files)["server_ids"] == {"main": {DB[0]: 10, DB[2]: 12}}
@@ -272,7 +272,7 @@ def test_scaling_down_never_removes_the_writer(engine, topology, files, deployed
 
 def test_an_action_the_kind_does_not_have_is_not_offered(engine, topology, files, deployed):
     with pytest.raises(NotOffered, match="`set_collection` is not offered for `shop/local`"):
-        deployments.change_deployment("set_collection", topology, "local", store=files)
+        deployments.run_action("set_collection", topology, "local", store=files)
 
 
 def _failing(monkeypatch, module, name, when):
@@ -467,11 +467,11 @@ def test_a_rolling_restart_is_refused_without_a_writer_or_with_a_replica_elsewhe
     servers[DB[1]].replicating, servers[DB[1]].master = False, None   # it replicates from no one
     with pytest.raises(DbaError, match=f"`{DB[1]}` does not replicate from `{DB[0]}`: deploy or rebuild it before a "
                                        "rolling restart of `main`."):
-        deployments.change_deployment("restart", topology, "local", store=files)
+        deployments.run_action("restart", topology, "local", store=files)
     run("deploy", topology, files)
     kill(engine, DB[0])
     with pytest.raises(DbaError, match="`main` has no writer that answers, and its rolling restart moves the writer"):
-        deployments.change_deployment("restart", topology, "local", set_name="main", store=files)
+        deployments.run_action("restart", topology, "local", set_name="main", store=files)
     history = deployments.get_deployment(topology, "local", detail="history", store=files)["records"]
     assert [r["action"] for r in history] == ["deploy", "deploy"], "refused before anything ran"
 

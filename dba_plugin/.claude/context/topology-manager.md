@@ -15,7 +15,7 @@ files, commits or PRs.
 - `../docs/topology-manager-analysis.md`: phase 1 analysis (scope, risks,
   phases 0-7, decisions, the management node, central-host alignment).
 - `../docs/topology-manager-contract.md`: phase 2 contract (file format,
-  the five tools, status, actions, interfaces, open decisions). Section 11
+  the four tools, status, actions, interfaces, open decisions). Section 11
   says what of phase 2 is built.
 
 ## Architecture / key decisions
@@ -65,28 +65,27 @@ files, commits or PRs.
   `add_set`/`remove_set`/`add_link`/`remove_link` are reserved.
 - **Options and actions** (`lib/topology/options.py`): `ACTIONS` (scopes,
   kinds, options, what it does) is the action table of
-  `dba.change_deployment`; `COMMON_OPTIONS` adds `break_lock`.
+  `dba.run_action`; `action_options(name)` adds
+  `COMMON_OPTIONS` (`break_lock`), not for `delete` (`breaks_lock: False`).
   `options()` is `dba.get_topology`'s `detail: "options"`; fields have the
   `dba.get_vendor_object_settings_info` shape (key, position, defaults);
   each action has `class`, `available` (offered for a set of some kind
   somewhere) and `available_scopes`.
 - **What each action and detail needs** (`lib/topology/needs.py`): one
-  table `NEEDS`, keyed `(ACTION|DETAIL|TOOL, name)` (the tool row is
-  `delete_deployment`), rows `Need(target, engine, policy, scopes, file,
+  table `NEEDS`, keyed `(ACTION|DETAIL, name)`, rows `Need(target, engine, policy, scopes, file,
   confirm, deployed)`: `target` = `PROVISION` (not a managed service) plus
   provisioner capabilities (`node_access`, ...), `engine` = None,
   `ENGINE_KIND` (a module for the set's kind), `ENGINE_ACTION` (the action
   is in the kind module's `ACTIONS`: `switchover`, `failover`, run by
   `deployments._engine_action` -> `engine.act`) or a hook name, `policy` the
   class, `scopes` those this version carries out (none = not built),
-  `confirm` = `CONFIRM_NODE`. `needs.refusal(name, what, vendor=, kind=,
+  `confirm` = `CONFIRM_NODE` or `CONFIRM_DEPLOYMENT` (`delete`). `needs.refusal(name, what, vendor=, kind=,
   capabilities=, scope=)` judges only what is given, in this order:
   vendor (managed -> "not supported by this target"), not built, missing
   capability (`COMING` = node_access -> "not available yet", else not
   supported), scope, engine for the kind (not yet). `options.offered_actions
   (kind, vendor, capabilities, file)`, the status's per-set `actions`
-  (`status.build(capabilities=)`), `deployments._refuse` (both tools and the
-  delete) read it; messages: "`<action>` is not offered for `<name>`: it is
+  (`status.build(capabilities=)`), `deployments._refuse` (both tools) read it; messages: "`<action>` is not offered for `<name>`: it is
   not available in this version yet: ... Offered: ...".
 - **Policy** (`lib/policy.py`): action classes read/operate/change/
   provision/destroy live here. `check_call(policy, caller, tool, class,
@@ -96,7 +95,7 @@ files, commits or PRs.
   function, read only through the cached `is_billed` (it may ask the
   vendor); `subject` names the call in messages. A deploy checks twice
   (`change` before planning, then the plan's class, with other labels):
-  `change_deployment` wraps `ask` in `AskOnce`, whose `confirm` asks about
+  `run_action` wraps `ask` in `AskOnce`, whose `confirm` asks about
   an action class once per call (keyed by the class alone, so a question
   worded otherwise is not put again). `DefaultPolicy(allow_billed)`:
   a person may do anything; an agent may not provision billed objects unless
@@ -114,8 +113,9 @@ files, commits or PRs.
   record's `topology_path`; at most 500 per deployment; ids `op-NNNNNN`).
   `create` adds the history pattern to the folder's `.gitignore`. An
   unchanged record is not rewritten.
-- **The five tools** (`lib/deployments.py`, shell functions in
-  `functions.py` under `dba.get/edit/change/delete`, MCP wrappers in
+- **The four tools** (`lib/deployments.py`, shell functions in
+  `functions.py`: `dba.get.topology`, `dba.edit.topology`,
+  `dba.get.deployment`, `dba.run.action`, MCP wrappers in
   `mcp_plugin/lib/dba_functions.py` `_register_topology_tools`): every
   function takes `caller`, `policy` and `store` (defaults: a person, the
   default policy, the machine's file store), and `ask` where the policy can
@@ -123,7 +123,7 @@ files, commits or PRs.
   against `base_hash`, `set` keeping the file's deployment records and
   refusing what the edits refuse while deployed, `dry_run`,
   `changed_targets`). A target's record is this machine's, else the one in
-  the file's `deployments`. `get/change/delete_deployment` also take
+  the file's `deployments`. `get_deployment` and `run_action` also take
   `context` (whose vendor API keys; MCP passes its own) and `owner` (task
   owner).
 - **Deployments on the provisioner** (`deployments.py`; a target whose
@@ -169,8 +169,9 @@ files, commits or PRs.
     A deploy whose task never started keeps the record it made, as a
     failed deploy does: another first deploy of the target (same id) may
     run with it and keep its history through it. Deploying again completes
-    the target; `delete_deployment` removes it.
-  - `delete_deployment`: confirmations, policy (an agent is asked), then a
+    the target; the `delete` action removes it.
+  - `delete` (`_delete`, an action of `run_action`; its confirmations but
+    `confirm` are options): confirmations, policy (an agent is asked), then a
     task: `destroy` (returns the kept volumes), and `finish` strips the
     file entry to `{deployment_id}` (only if it names this id; a non-UUID
     id's entry goes) - the next deploy finds kept volumes by it - and
@@ -200,7 +201,7 @@ files, commits or PRs.
 - `tests/unit/test_topology.py` (file and validation),
   `tests/unit/test_status.py` (set and deployment states, the builder),
   `tests/unit/test_topology_tools.py` (edits, options, store, policy, the
-  five functions; the `files` fixture is a store in the test's own folder),
+  four functions; the `files` fixture is a store in the test's own folder),
   `tests/unit/test_provider.py`, `tests/unit/test_deployments.py` (the tools
   on the provider; the `cloud` fixture patches `operations.open_vendor` /
   `shared_vendor` to the fake). `tests/fake_cloud.py`: `fake_vendor(...)`, a

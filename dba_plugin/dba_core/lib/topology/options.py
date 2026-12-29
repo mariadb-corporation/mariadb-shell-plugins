@@ -17,13 +17,14 @@
 acting on a deployment (dba_plugin/docs/topology-manager-contract.md,
 sections 4 and 7.1), so that neither hard-codes it.
 
-:data:`ACTIONS` is the action table of ``dba.change_deployment``;
+:data:`ACTIONS` is the action table of ``dba.run_action``;
 :func:`options` is ``dba.get_topology``'s ``detail: "options"`` answer.
 """
 
 # cSpell:ignore mysqlsh MariaDB
 
 from dba_plugin.dba_core.lib import settings_fields as sf
+from dba_plugin.dba_core.lib.packages import service
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import edits, needs
 from dba_plugin.dba_core.lib.topology.document import FORMAT
@@ -129,10 +130,26 @@ ACTIONS = {
                     "collectors": "The collectors to run meanwhile."},
         "does": "Changes the agents' collection for a time.",
     },
+    "delete": {
+        "scopes": (SCOPE_DEPLOYMENT,), "kinds": cat.KINDS, "breaks_lock": False,
+        "options": {"confirm_project": "On a cloud vendor, required: the vendor project the deployment is in.",
+                    "delete_data": "true to delete the data volumes too; they are kept without it, and the next "
+                                   "deploy of the target takes them again.",
+                    "confirm_delete_data": "Required with `delete_data`: the deployment's name again."},
+        "does": "Deletes the deployment and everything carrying its label at the vendor; `confirm` must be its "
+                "name, `<topology>/<target>`.",
+    },
 }
 
-# An option every action takes: taking over a lock someone else holds.
+# An option every action takes, but one with ``breaks_lock`` False (the
+# delete): taking over a lock someone else holds.
 COMMON_OPTIONS = {"break_lock": "Take over the deployment's lock from whoever holds it."}
+
+
+def action_options(name: str) -> dict:
+    """The options an action takes, each with what it means."""
+    action = ACTIONS[name]
+    return {**action["options"], **(COMMON_OPTIONS if action.get("breaks_lock", True) else {})}
 
 
 def offered_actions(kind=None, vendor=None, capabilities=None, file=None) -> list:
@@ -161,7 +178,7 @@ def _action(name: str, action: dict) -> dict:
     carries it out for a set of some kind somewhere."""
     row = needs.need(name)
     return {"scopes": list(action["scopes"]), "class": row.policy, "kinds": list(action["kinds"]),
-            "options": {**action["options"], **COMMON_OPTIONS}, "does": action["does"],
+            "options": action_options(name), "does": action["does"],
             "available": any(needs.refusal(name, kind=kind) is None for kind in action["kinds"]),
             "available_scopes": list(row.scopes)}
 
@@ -179,7 +196,8 @@ def options(download_key: bool = False, versions=None) -> dict:
         dict: ``format``; ``kinds`` and ``reserved_kinds``; ``components``,
         ``package_sources`` (each with the ``versions`` it offers) and
         ``tls_modes``; ``download_key``;
-        ``vendors`` (what a target on each takes); ``actions``; ``edits``
+        ``vendors`` (what a target on each takes); ``actions``;
+        ``package_actions`` (those on the package repository); ``edits``
         (each edit op with its members). ``available`` says what this
         version can deploy or do yet.
     """
@@ -219,5 +237,6 @@ def options(download_key: bool = False, versions=None) -> dict:
             for name, vendor in cat.VENDORS.items()
         },
         "actions": {name: _action(name, action) for name, action in ACTIONS.items()},
+        "package_actions": service.describe_actions(),
         "edits": edits.ops(),
     }

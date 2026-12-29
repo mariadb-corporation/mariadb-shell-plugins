@@ -91,6 +91,8 @@ class PolicyRequest:
             :attr:`is_billed`, never directly.
         subject: How a message names what the call does; the action or the
             tool without one.
+        large: Whether it takes so much, such as a download's size, that an
+            agent's is put to the user.
     """
 
     caller: Caller
@@ -100,6 +102,7 @@ class PolicyRequest:
     labels: dict = field(default_factory=dict)
     billed: bool | Callable[[], bool] = False
     subject: str | None = None
+    large: bool = False
 
     @functools.cached_property
     def is_billed(self) -> bool:
@@ -149,6 +152,8 @@ class DefaultPolicy(Policy):
                 "objects that are pay-per-use at their smallest.",
                 billed=True,
             )
+        if request.large and request.action_class != CLASS_DESTROY:
+            return Decision(ASK, f"An agent asks for the {what}. Allow it?")
         if request.action_class == CLASS_DESTROY:
             if request.subject:
                 return Decision(ASK, f"An agent asks for the {request.subject}. Allow it?")
@@ -183,7 +188,7 @@ class AskOnce:
 
 
 def check_call(policy, caller, tool: str, action_class: str, action=None, *, labels=None, billed=False,
-               subject=None, ask=None) -> None:
+               subject=None, ask=None, large=False) -> None:
     """Checks a tool's call: :func:`enforce` with a person as the caller
     without one, and :class:`DefaultPolicy` without a policy.
 
@@ -192,7 +197,7 @@ def check_call(policy, caller, tool: str, action_class: str, action=None, *, lab
         BilledRefusal: An agent asked to create or delete billed objects.
     """
     enforce(policy or DefaultPolicy(),
-            PolicyRequest(caller or Caller(), tool, action, action_class, labels or {}, billed, subject), ask)
+            PolicyRequest(caller or Caller(), tool, action, action_class, labels or {}, billed, subject, large), ask)
 
 
 def enforce(policy: Policy, request: PolicyRequest, ask=None) -> None:

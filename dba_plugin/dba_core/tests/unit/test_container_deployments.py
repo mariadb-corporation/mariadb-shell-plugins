@@ -72,7 +72,7 @@ def project(tmp_path):
 
 
 def deploy(project, files, **kwargs) -> dict:
-    snapshot = ended(deployments.change_deployment("deploy", project, "local", store=files, **kwargs))
+    snapshot = ended(deployments.run_action("deploy", project, "local", store=files, **kwargs))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     return snapshot["result"]
 
@@ -123,7 +123,7 @@ def test_what_the_engine_cannot_host_blocks_the_plan(engine, project, files):
     [memory, port] = [b["message"] for b in plan["blocked"]]
     assert "memory" in memory and "13307" in port and "someone-elses" in port
     with pytest.raises(DbaError, match="`shop/local` cannot be deployed: "):
-        deployments.change_deployment("deploy", project, "local", store=files)
+        deployments.run_action("deploy", project, "local", store=files)
     assert files.list_records() == [] and engine.builds == []
 
 
@@ -209,7 +209,7 @@ def test_a_deploy_holds_the_engines_port_lock_until_its_containers_exist_and_wai
     document = doc_lib.load(project)
     document["design"]["groups"]["db"]["count"] = 4
     doc_lib.save(project, document)
-    snapshot = ended(deployments.change_deployment("deploy", project, "local", store=files))
+    snapshot = ended(deployments.run_action("deploy", project, "local", store=files))
     assert snapshot["status"] != task_manager.COMPLETED
     assert "Another deploy on the same container engine has held its ports" in str(snapshot), snapshot
     assert "shop-local-db-4" not in node_containers(engine), "nothing created without the lock"
@@ -401,7 +401,7 @@ def test_deploying_a_single_node_again_completes_what_is_missing(engine, single,
 def test_a_deleted_single_node_leaves_nothing_but_its_volumes(engine, single, files):
     serve(engine)
     deploy(single, files)
-    snapshot = ended(deployments.delete_deployment(single, "local", confirm="solo/local", store=files))
+    snapshot = ended(deployments.run_action("delete", single, "local", confirm="solo/local", store=files))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 2
 
@@ -425,7 +425,7 @@ def test_node_access_to_a_container_node(engine, project, files):
 def test_delete_keeps_the_data_volumes_for_the_next_deploy(engine, project, files):
     deploy(project, files)
     deployment_id = the_record(files)["deployment_id"]
-    snapshot = ended(deployments.delete_deployment(project, "local", confirm="shop/local", store=files))
+    snapshot = ended(deployments.run_action("delete", project, "local", confirm="shop/local", store=files))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert sorted(snapshot["result"]["kept_volumes"]) == sorted(f"{n}-{v}" for n in NODES for v in ("data", "tls"))
     assert engine.containers == {} and engine.networks == {} and len(engine.volumes) == 6
@@ -439,8 +439,8 @@ def test_delete_keeps_the_data_volumes_for_the_next_deploy(engine, project, file
 
 def test_delete_with_its_data(engine, project, files):
     deploy(project, files)
-    snapshot = ended(deployments.delete_deployment(project, "local", confirm="shop/local", delete_data=True,
-                                                   confirm_delete_data="shop/local", store=files))
+    snapshot = ended(deployments.run_action("delete", project, "local", confirm="shop/local", store=files,
+                                            options={"delete_data": True, "confirm_delete_data": "shop/local"}))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert engine.containers == {} and engine.volumes == {} and engine.networks == {}
     assert engine.images, "the node image stays for the next deployment"

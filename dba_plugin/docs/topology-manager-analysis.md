@@ -326,7 +326,7 @@ many and some harnesses limit how many they accept. The means are the ones
 - **The existing task tools** (`task.get`, `task.list`, `task.cancel`) for
   following an operation. No cluster-specific task tools.
 
-Proposed set, for review. Five tools cover the table in 4.4, the node-level
+Proposed set, for review. Four tools cover the table in 4.4, the node-level
 commands and the views of 15:
 
 | Tool | Kind | Covers |
@@ -334,8 +334,7 @@ commands and the views of 15:
 | `dba.get_topology` | read-only | The project file: design, targets, layouts, validation findings, its hash; components locked for lack of a download key |
 | `dba.edit_topology` | write | `action` create, edit or set. Edit takes a list of edits (add, change or remove a group, target, option or team key; move figures) and the `base_hash` |
 | `dba.get_deployment` | read-only | Without a deployment: the list. With one, by `detail`: status (overall state, nodes, components, writer), plan (difference to the file), resources (15.3), history (15.2, item 3), logs of a component |
-| `dba.change_deployment` | starts a task | `action` deploy, switchover, failover, recover, restart, upgrade, backup; and for one node: stop, start, restart, kill, rebuild |
-| `dba.delete_deployment` | destructive, starts a task | Delete with the confirmations of 10. Its own tool, so the destructive hint is not attached to every other action |
+| `dba.run_action` | destructive, starts a task | `action` deploy, switchover, failover, recover, restart, upgrade, backup; and for one node: stop, start, restart, kill, rebuild; and delete, with the confirmations of 10. The destructive hint applies to every action (changed 2026-12-29: delete was a tool of its own, merged to lower the tool count) |
 
 The download key (9.1) is stored like a vendor API key, through the existing
 `dba.set_api_key` and `mcp setup`, with no tool of its own.
@@ -343,7 +342,7 @@ The download key (9.1) is stored like a vendor API key, through the existing
 The tools are generic over what is deployed. Nothing in their names or
 arguments says Galera or async replication:
 
-- **Scope.** `dba.change_deployment` takes an optional `set` and an optional
+- **Scope.** `dba.run_action` takes an optional `set` and an optional
   `node`. An action applies to the whole deployment, to one database set or
   to one node. With one set, which is all version 1 allows, `set` is left
   out.
@@ -848,7 +847,7 @@ of the community sandbox packages of 6.5.
 | 25 | The project file holds one layout; a logical and a physical view need one each (15.3) | One logical layout per design and one physical layout per target, in the file format of phase 2 |
 | 26 | The provisioner lists nodes only; the physical view also shows volumes, networks, firewalls and placement groups (15.3) | A resource listing by label on `NodeProvider`, phase 2 |
 | 27 | Status has one state per node and no id for a component on a node (15.3) | Status per component and the id "node name plus component" in the status contract, phase 2 |
-| 28 | Each new function adds to an already large number of MCP tools, and some harnesses limit the count | Five tools with `action` arguments and edit lists (4.5) |
+| 28 | Each new function adds to an already large number of MCP tools, and some harnesses limit the count | Four tools with `action` arguments and edit lists (4.5) |
 | 29 | `garbd` needs a compiled Boost library (program options), which the Galera library build avoided | Link it statically in the builder; confirm in the first build (16.2) |
 | 30 | A management node on the same host as the database nodes adds no fault tolerance, as on containers | Accepted on containers; on VMs it goes into the same spread placement group as the database nodes (16.2) |
 | 31 | The monitoring agent is work outside this repository; its package, licence and control interface are not settled | Agree the control interface (16.3) before phase 6c |
@@ -1072,7 +1071,7 @@ Here:
   collection interval; deploy applies them.
 - **Collection rate at runtime.** The interval can be raised for a time, for
   example while a test runs, and falls back to the design's value when that
-  time ends. This is not a design change, so it is a `dba.change_deployment`
+  time ends. This is not a design change, so it is a `dba.run_action`
   action with a duration, on the deployment, a set or a node.
 - **Control path.** The agent keeps listening on no port. The engine changes
   its settings through node access (4.2): it writes the settings file and
@@ -1123,7 +1122,7 @@ charts, and the shell, all next to the deployment, in the browser.
   agent's collectors and rate). The management node gets its own SSH key,
   added to the nodes by the engine, and the project file. It runs every
   action except those that create or delete VMs, which stay with the user's
-  machine (on Proxmox VE a target may opt out of this, 7.1); `dba.change_deployment` refuses them there with a message saying
+  machine (on Proxmox VE a target may opt out of this, 7.1); `dba.run_action` refuses them there with a message saying
   so. No vendor API key and no download key leaves the user's machine. The
   rule is a policy of that node (17.2), not code in the tools.
 - **Open: upgrades from the management node.** An upgrade needs the new
@@ -1140,7 +1139,7 @@ charts, and the shell, all next to the deployment, in the browser.
 - **No new MCP tools.** The management node is a node group in
   `dba.edit_topology`. `dba.get_deployment` reports its components with
   their state and the addresses of Grafana and the Workbench.
-  `dba.change_deployment` restarts, stops and starts them like any other
+  `dba.run_action` restarts, stops and starts them like any other
   component, and changes the collection rate (16.3).
 - **Logical view:** `garbd` is drawn as a member of its Galera set, marked as
   arbitrator; monitoring and the Workbench are figures connected to the

@@ -405,6 +405,13 @@ def _index_versions(platforms, latest: bool = False) -> list:
     return sorted(found, key=_sort_key)
 
 
+def index_packages() -> list:
+    """Every ``(version, package)`` of the index; a package has its ``os``,
+    the platform key, its ``url`` and its ``sha256sum``."""
+    return [(version, package) for entry in load_index().get("serverVersions", [])
+            for version, packages in _series_versions(entry).items() for package in packages]
+
+
 def published_versions(platforms, latest: bool = False) -> list:
     """Returns the releases a node of the platforms can be given: those in
     the package repository and, where downloads are on, those of the index.
@@ -1147,6 +1154,11 @@ def package_info(version: str, for_platform: str) -> dict:
         return {"version": version, "url": "", "sha256": sha256}
     version, package = _release_package(version, for_platform, "fetch")
     return {"version": version, "url": package.get("url") or "", "sha256": (package.get("sha256sum") or "").lower()}
+
+
+def download(url: str, path: str, sha256: str) -> None:
+    """Downloads a package to a file, checked against its SHA-256."""
+    _download_package(url, path, sha256)
 
 
 def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:

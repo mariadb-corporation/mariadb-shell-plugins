@@ -32,7 +32,7 @@ VMs and the scripted access of the tests are the same to it.
 * :func:`read` - the readings :func:`dba_plugin.dba_core.lib.topology.status.build`
   takes: each set's members and each component's state, read from the
   nodes;
-* :func:`act` - a ``dba.change_deployment`` action on a set or a node
+* :func:`act` - a ``dba.run_action`` action on a set or a node
   (contract 7.1), in stages like deploy.
 
 What a set of a kind needs is the kind's module (:func:`handler`): ``async``
@@ -312,7 +312,7 @@ def actions(kind) -> list:
 
 def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, options: Optional[dict] = None,
         confirm: Optional[str] = None) -> Outcome:
-    """Carries out a ``dba.change_deployment`` action on a set in stages.
+    """Carries out a ``dba.run_action`` action on a set in stages.
 
     Args:
         task: The task the work runs in.

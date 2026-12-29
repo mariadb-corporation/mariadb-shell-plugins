@@ -258,7 +258,16 @@ unless they say otherwise.
   the machine's settings (`settings.py`, `packages.json` beside the
   deployment records; damaged settings are an error, never the defaults).
   Shell functions `dba.set.packageRepository`, `dba.get.packages`,
-  `dba.change.packages`; no MCP tools yet.
+  `dba.change.packages`. No MCP tools of its own (user decision, to keep
+  the tool count low): `dba.get_topology` details `packages` and
+  `package_updates`, `dba.run_action` actions `*_packages`
+  (`service.ACTIONS`, apart from `options.ACTIONS`: no target, no lock).
+  `publishers.py` lists what can be fetched (GitHub's listing with its
+  digests, Grafana's own); servers the index names are offered as the index
+  has them, so that a deploy does not replace a fetched one. An agent's
+  fetch above 2 GB is asked (`PolicyRequest.large`). Settings:
+  `mcp setup --setDbaPackageRepository`, `--dbaPackageDownloads`,
+  `--dbaPackageRequireChecksums`.
   - With downloads on, a package whose checksum differs from the index's is
     fetched again (a rebuilt release); with downloads off the repository
     decides, and nothing contacts the internet.
@@ -268,8 +277,9 @@ unless they say otherwise.
     and settings; the live ones share `mariadb-packages-tests` beside it. `test_a_node_is_installed_from_a_package_repository`
     (`--proxmox`) deploys with downloads off; the node still uses its Debian
     mirror. S3 was checked live against versitygw.
-  - Next: `fetch`, `copy`, `remove`, `updates`, the MCP tools and `mcp setup`
-    options; then `node-tools` and `container-base` for sites without a
+  - `Repository._cached` keeps single-package units only: a product of
+    several files in S3 needs it extended (step 3).
+  - Next: `node-tools` and `container-base` for sites without a
     Debian mirror (both in the first version); then the GUI.
 - **Server packages** (`lib/server_packages.py`, contract section 11 item
   8). The published Linux packages (26.12.2: 11.8.10, 12.3.4, 13.2.1)

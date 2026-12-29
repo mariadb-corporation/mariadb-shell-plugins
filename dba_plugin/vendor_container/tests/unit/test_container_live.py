@@ -183,7 +183,7 @@ def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_pat
     assert [c["what"] for c in plan["changes"]].count("container") == 2
     assert [c["op"] for c in plan["changes"] if c["what"] == "member"] == ["join", "join"]
 
-    snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
+    snapshot = ended(deployments.run_action("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert [n["name"] for n in snapshot["result"]["nodes"]] == nodes
     [record] = files.list_records()
@@ -227,8 +227,8 @@ def test_a_container_target_is_deployed_reached_and_deleted(opened, run, tmp_pat
     assert access.run(["hostname"], component="mariadb").stdout.decode().strip() == node["name"]
 
     # delete with the data: nothing of the deployment is left
-    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                   confirm_delete_data=f"{name}/local", store=files),
+    snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                            options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                      timeout=300)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
@@ -248,7 +248,7 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
     node = f"{name}-local-db-1"
 
-    snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
+    snapshot = ended(deployments.run_action("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     result = snapshot["result"]
     assert result["state"] == "ok", result
@@ -295,12 +295,12 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
     # deploying again finds everything done
     plan = deployments.get_deployment(path, "local", detail="plan", store=files)
     assert plan["changes"] == [] and plan["in_sync"] is True, plan
-    snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=600)
+    snapshot = ended(deployments.run_action("deploy", path, "local", store=files), timeout=600)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert {s["status"] for s in snapshot["result"]["stages"]} == {"skipped"}
 
-    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                   confirm_delete_data=f"{name}/local", store=files),
+    snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                            options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                      timeout=300)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
@@ -310,7 +310,7 @@ def test_the_engine_deploys_a_single_node(opened, run, tmp_path):
 
 
 def _action(action, path, files, timeout=900, on_timeout=None, **kwargs) -> dict:
-    answer = deployments.change_deployment(action, path, "local", store=files, **kwargs)
+    answer = deployments.run_action(action, path, "local", store=files, **kwargs)
     try:
         snapshot = ended(answer, timeout=timeout)
     except AssertionError:
@@ -434,8 +434,8 @@ def test_the_engine_runs_an_async_set(opened, run, tmp_path):
     result = _action("deploy", path, files, options={"remove_nodes": [db[3]]})
     assert result["state"] == "ok" and len(result["sets"]["main"]["members"]) == 3, _roles(result)
 
-    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                   confirm_delete_data=f"{name}/local", store=files),
+    snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                            options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                      timeout=300)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
@@ -494,8 +494,8 @@ def test_a_second_async_member_turns_semi_sync_on_without_a_restart(opened, run,
         assert {s["status"] for s in again["stages"]} == {"skipped"}, again["stages"]
     finally:
         if deployment_id is not None:
-            snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                           confirm_delete_data=f"{name}/local", store=files),
+            snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                                    options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                              timeout=300)
             assert snapshot["status"] == task_manager.COMPLETED, snapshot
 
@@ -621,8 +621,8 @@ def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
     assert f"Re-form the quorum of `main` on {survivor}" in stages
     assert all(rows(member) == ["1", "2", "3"] for member in names)
 
-    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                   confirm_delete_data=f"{name}/local", store=files),
+    snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                            options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                      timeout=300)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
@@ -631,8 +631,8 @@ def test_the_engine_deploys_and_repairs_a_galera_set(opened, run, tmp_path):
 
 
 def _delete(path, name, files, deployment_id) -> None:
-    snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                   confirm_delete_data=f"{name}/local", store=files),
+    snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                            options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                      timeout=300)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     with engine_lib.EngineClient(engine_lib.discover()) as engine:
@@ -993,7 +993,7 @@ def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path):
     names = [f"{name}-local-db-{i}" for i in (1, 2)]
     deployment_id = None
     try:
-        snapshot = ended(deployments.change_deployment("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
+        snapshot = ended(deployments.run_action("deploy", path, "local", store=files), timeout=DEPLOY_TIMEOUT)
         assert snapshot["status"] == task_manager.COMPLETED, snapshot
         [record] = files.list_records()
         deployment_id = record["deployment_id"]
@@ -1032,7 +1032,7 @@ def test_node_commands_on_a_single_node(opened, run, tmp_path):
     node = f"{name}-local-db-1"
 
     def act(action, **scope):
-        snapshot = ended(deployments.change_deployment(action, path, "local", store=files, **scope), timeout=600)
+        snapshot = ended(deployments.run_action(action, path, "local", store=files, **scope), timeout=600)
         assert snapshot["status"] == task_manager.COMPLETED, snapshot
         return snapshot["result"]
 
@@ -1066,8 +1066,8 @@ def test_node_commands_on_a_single_node(opened, run, tmp_path):
             (action, "succeeded") for action in ("deploy", "kill", "restart", "start", "stop", "deploy")]
     finally:
         if files.list_records():
-            snapshot = ended(deployments.delete_deployment(path, "local", confirm=f"{name}/local", delete_data=True,
-                                                           confirm_delete_data=f"{name}/local", store=files),
+            snapshot = ended(deployments.run_action("delete", path, "local", confirm=f"{name}/local", store=files,
+                                                    options={"delete_data": True, "confirm_delete_data": f"{name}/local"}),
                              timeout=300)
             assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert files.list_records() == []
@@ -1124,7 +1124,7 @@ def _upgraded(path, files, access, names) -> dict:
     assert {n: images.release_of(access[n].image("mariadb")) for n in names} == {n: "11.8.10" for n in names}
     assert result["state"] == "ok", result
     with pytest.raises(DbaError, match="runs MariaDB 11.8.10 already"):
-        deployments.change_deployment("upgrade", path, "local", store=files)
+        deployments.run_action("upgrade", path, "local", store=files)
     return result
 
 
@@ -1233,7 +1233,7 @@ def test_a_benchmark_of_an_async_set_with_tls_required(opened, run, tmp_path):
 
         node_sql.execute(access[writer], ["CREATE DATABASE shop", "CREATE TABLE shop.t (id INT PRIMARY KEY)"])
         with pytest.raises(DbaError, match="holds data in `shop`"):
-            deployments.change_deployment("benchmark", path, "local", store=files)
+            deployments.run_action("benchmark", path, "local", store=files)
         _benchmarked(path, files, access, db, options={"allow_data": True, "workloads": ["read_write"]},
                      ask=lambda question: True)
         assert node_sql.query(access[writer], "SELECT COUNT(*) AS n FROM shop.t") == [{"n": "0"}], "kept"
@@ -1334,7 +1334,7 @@ def _restores(path, files, access, members, writer, gateway) -> None:
     asked for, once the schema is gone; and with replace, the rows written
     since dropped again."""
     with pytest.raises(DbaError, match="holds tables in `shop` already"):
-        deployments.change_deployment("restore", path, "local", store=files)
+        deployments.run_action("restore", path, "local", store=files)
     node_sql.execute(access[writer], ["DROP DATABASE shop", "DROP USER 'shop_app'@'%'"])
     result = _restored(path, files, access, members, gateway, users=True)
     assert result["restore"]["tables"] == 1 and result["restore"]["accounts"] >= 1, result["restore"]

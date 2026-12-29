@@ -96,16 +96,16 @@ def _ended(answer) -> dict:
 
 
 def _deploy(path, files) -> dict:
-    return _ended(deployments.change_deployment("deploy", path, "lab", store=files))
+    return _ended(deployments.run_action("deploy", path, "lab", store=files))
 
 
 def _command(path, files, action, node) -> dict:
-    return _ended(deployments.change_deployment(action, path, "lab", node=node, store=files))
+    return _ended(deployments.run_action(action, path, "lab", node=node, store=files))
 
 
 def _delete(path, files, name) -> None:
-    _ended(deployments.delete_deployment(path, "lab", confirm=f"{name}/lab", confirm_project="default",
-                                         store=files))
+    _ended(deployments.run_action("delete", path, "lab", confirm=f"{name}/lab", store=files,
+                                  options={"confirm_project": "default"}))
 
 
 def _state(path, files) -> str:
@@ -281,7 +281,7 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
         lost = next(vm for vm in vms if vm["name"] == f"{name}-lab-db-3")
         _cut_ssh(proxmox, lost, 120)
         time.sleep(3)
-        snapshot = task_ended(deployments.change_deployment("deploy", path, "lab", store=files),
+        snapshot = task_ended(deployments.run_action("deploy", path, "lab", store=files),
                               timeout=DEPLOY_SECONDS)
         assert snapshot["status"] == task_manager.COMPLETED, (snapshot.get("error"), snapshot["messages"][-15:])
         warnings = [m["text"] for m in snapshot["messages"] if m["level"] == "warning"]

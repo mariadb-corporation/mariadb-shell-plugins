@@ -315,7 +315,7 @@ class ContainerProvider(provider_lib.NodeProvider):
                 if object_type == types.VOLUMES:
                     not_applied.append({"what": "volume", "name": obj["name"], "message": (
                         f"{obj['name']} is kept with its data: a node it belonged to is gone. "
-                        "dba.delete_deployment with delete_data deletes it.")})
+                        "dba.run_action's delete with delete_data deletes it.")})
                     continue
                 if object_type == types.CONTAINERS and obj["labels"].get(layout.LABEL_COMPONENT) and node in nodes:
                     continue  # a component's container, which the engine looks after

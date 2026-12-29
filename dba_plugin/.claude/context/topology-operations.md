@@ -308,7 +308,7 @@ Paths are relative to `dba_core/` unless they say otherwise.
   `deployment_state`: changing > down > degraded (findings, a node not
   ready, a set partial/no_tolerance, a component stopped/failed/missing) >
   unknown (anything unknown, or nothing read) > ok. Per set `actions` is
-  `options.offered_actions(kind, vendor)`, the same `change_deployment`
+  `options.offered_actions(kind, vendor)`, the same `run_action`
   refuses with, and none for a set whose kind is not one of `cat.KINDS`
   (its state is `unknown`); it reads `needs` with the provisioner's
   capabilities, and without the file leaves out what needs it (deploy).

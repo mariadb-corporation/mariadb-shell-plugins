@@ -129,7 +129,7 @@ def test_a_set_holding_data_needs_allow_data_and_a_yes(engine, async_set, files)
     topology, servers = async_set
     servers[DB[0]].user_data = ["shop"]
     with pytest.raises(DbaError, match="`main` holds data in `shop`. .*give the option `allow_data`"):
-        deployments.change_deployment("benchmark", topology, "local", store=files)
+        deployments.run_action("benchmark", topology, "local", store=files)
     asked = []
 
     def no(question):
@@ -137,12 +137,12 @@ def test_a_set_holding_data_needs_allow_data_and_a_yes(engine, async_set, files)
         return False
 
     with pytest.raises(DbaError, match="The user did not confirm it. Nothing was done."):
-        deployments.change_deployment("benchmark", topology, "local", store=files, options={"allow_data": True},
-                                      ask=no)
+        deployments.run_action("benchmark", topology, "local", store=files, options={"allow_data": True},
+                               ask=no)
     assert asked == ["`main` in `shop/local` holds data in `shop`. The benchmark adds the schema `dba_benchmark`, "
                      "drops it afterwards, and loads the servers for about 4 minutes. Run it?"]
     with pytest.raises(DbaError, match="cannot be asked here"):
-        deployments.change_deployment("benchmark", topology, "local", store=files, options={"allow_data": True})
+        deployments.run_action("benchmark", topology, "local", store=files, options={"allow_data": True})
     assert servers.sysbench_runs == []
 
     result = run("benchmark", topology, files, options={"allow_data": True, "workloads": ["read_only"],
@@ -210,10 +210,10 @@ def test_a_set_without_a_writer_is_refused_before_anyone_is_asked(engine, async_
     for name in DB:
         servers[name].variables["read_only"] = "1"
     with pytest.raises(DbaError, match="No member of `main` takes writes: start the set, or deploy, first."):
-        deployments.change_deployment("benchmark", topology, "local", store=files)
+        deployments.run_action("benchmark", topology, "local", store=files)
 
 
 def test_the_benchmark_is_on_a_set_only(engine, async_set, files):
     topology, _ = async_set
     with pytest.raises(DbaError, match="`benchmark` applies to a set, not to a node."):
-        deployments.change_deployment("benchmark", topology, "local", node=DB[0], store=files)
+        deployments.run_action("benchmark", topology, "local", node=DB[0], store=files)

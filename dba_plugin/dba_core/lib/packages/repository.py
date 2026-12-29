@@ -239,6 +239,51 @@ class Repository:
                 found.append({"path": path, "state": state})
         return found
 
+    def remove(self, unit: Unit) -> None:
+        """Deletes a unit."""
+        self.storage.remove_unit(unit.path)
+
+    def copy_to(self, unit: Unit, target: "Repository", replace: bool = False, log=_quiet) -> str:
+        """Copies a unit into another repository, its checksums checked.
+
+        Returns:
+            str: ``copied``; ``present`` where the target holds the same, or
+            ``different`` where it holds other content and not ``replace``.
+
+        Raises:
+            DbaError: A package is damaged, or cannot be read or written.
+        """
+        with tempfile.TemporaryDirectory(prefix="dba-package-") as folder:
+            there = next(iter(target.units(unit.product, unit.version, unit.platform)), None)
+            same_files = there is not None and there.usable and there.files == unit.files
+            recorded = {name: self.recorded_checksum(unit, name) for name in unit.files}
+            if same_files and all(recorded[name] and target.recorded_checksum(there, name) == recorded[name]
+                                  for name in unit.files):
+                return "present"
+            if there is not None and there.usable and not replace \
+                    and (not same_files or all(recorded.values())):
+                return "different"
+            paths, sums = [], {}
+            for name in unit.files:
+                path = self.storage.local(f"{unit.path}/{name}")
+                if path is None:
+                    log(f"downloading {name}")
+                    path = os.path.join(folder, name)
+                    self.storage.download(f"{unit.path}/{name}", path)
+                sums[name] = file_sha256(path)
+                if recorded[name] not in (None, sums[name]):
+                    raise DbaError(f"{unit.path}/{name} of the package repository {self.location} does not match its "
+                                   "checksum: it is damaged or was changed. It was not copied.")
+                paths.append(path)
+            try:
+                target.add(unit.product, unit.version, unit.platform, paths, replace=replace or (
+                    there is not None and not there.usable), checksums=sums, log=log)
+            except DbaError:
+                if same_files and not replace:
+                    return "different"
+                raise
+        return "copied"
+
     def _content_checksum(self, path: str) -> str:
         local = self.storage.local(path)
         try:

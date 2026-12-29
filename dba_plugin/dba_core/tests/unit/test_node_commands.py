@@ -62,9 +62,9 @@ def test_the_policy_classes_follow_the_contract():
     assert classes == {"deploy": "change", "switchover": "operate", "failover": "operate", "recover": "operate",
                        "start": "operate", "stop": "operate", "restart": "operate", "kill": "operate",
                        "rebuild": "destroy", "upgrade": "change", "benchmark": "change", "backup": "operate", "restore": "change",
-                       "set_collection": "operate"}
-    assert needs.need("delete_deployment", needs.TOOL).policy == "destroy"
+                       "set_collection": "operate", "delete": "destroy"}
     assert needs.need("rebuild").confirm == needs.CONFIRM_NODE
+    assert needs.need("delete").confirm == needs.CONFIRM_DEPLOYMENT
 
 
 def _kinds(vendor, capabilities, kind, names, what=needs.ACTION) -> dict:
@@ -81,7 +81,7 @@ NOT_YET, NOT_SUPPORTED = needs.NOT_YET, needs.NOT_SUPPORTED
 @pytest.mark.parametrize("kind", ["async", "galera"])
 def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
     actions = _kinds("hetzner", VM, kind, options.ACTIONS)
-    assert actions == {"deploy": None, **{name: NOT_YET for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
+    assert actions == {"deploy": None, "delete": None, **{name: NOT_YET for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
                                                                      "benchmark", "backup", "restore", *LATER]}}
     details = _kinds("hetzner", VM, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL)
     assert details == {"status": None, "plan": None, "resources": None, "history": None, "logs": NOT_YET}
@@ -104,7 +104,7 @@ def test_a_vm_target_with_node_access_runs_what_a_container_target_runs(vendor):
 
 def test_a_container_target_runs_the_actions_of_an_async_set():
     actions = _kinds("container", CONTAINERS, "async", options.ACTIONS)
-    assert actions == {"deploy": None, **{name: None for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
+    assert actions == {"deploy": None, "delete": None, **{name: None for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
                                                                      "benchmark", "backup", "restore"]},
                        **{name: NOT_YET for name in LATER}}
     assert _kinds("container", CONTAINERS, "async", deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
@@ -113,7 +113,7 @@ def test_a_container_target_runs_the_actions_of_an_async_set():
 
 def test_a_container_target_runs_the_node_commands_of_a_galera_set_but_no_switchover_yet():
     actions = _kinds("container", CONTAINERS, "galera", options.ACTIONS)
-    assert actions == {"deploy": None, **{name: None for name in ["recover", *NODE_COMMANDS, "rebuild", "upgrade",
+    assert actions == {"deploy": None, "delete": None, **{name: None for name in ["recover", *NODE_COMMANDS, "rebuild", "upgrade",
                                                                      "benchmark", "backup", "restore"]},
                        **{name: NOT_YET for name in [*SET_ACTIONS, *LATER] if name != "recover"}}
     assert needs.refusal("switchover", vendor="container", kind="galera").reason == \
@@ -127,7 +127,6 @@ def test_a_managed_target_supports_none_of_it(kind):
     details = _kinds("mariadb_cloud", None, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL)
     assert details == {"status": NOT_SUPPORTED, "plan": NOT_SUPPORTED, "resources": NOT_SUPPORTED,
                        "history": None, "logs": NOT_SUPPORTED}
-    assert needs.refusal("delete_deployment", needs.TOOL, vendor="mariadb_cloud").kind == NOT_SUPPORTED
 
 
 def test_a_scope_this_version_does_not_carry_out_yet():
@@ -146,16 +145,16 @@ def test_start_stop_and_restart_are_carried_out_for_every_scope(action):
 
 def test_the_offered_actions_read_the_table():
     assert options.offered_actions("async", "container", CONTAINERS) == [
-        "deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore"]
+        "deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "delete"]
     assert options.offered_actions("async", "container", CONTAINERS, file=False) == [
-        *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "benchmark", "backup", "restore"]
-    assert options.offered_actions("galera", "hetzner", VM) == ["deploy"]
+        *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "benchmark", "backup", "restore", "delete"]
+    assert options.offered_actions("galera", "hetzner", VM) == ["deploy", "delete"]
     assert options.offered_actions("async", "mariadb_cloud") == []
     answer = options.options()
     assert answer["kinds"]["async"]["actions"] == ["deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
-                                                   "benchmark", "backup", "restore"]
+                                                   "benchmark", "backup", "restore", "delete"]
     assert answer["kinds"]["galera"]["actions"] == ["deploy", "recover", *NODE_COMMANDS, "rebuild", "upgrade",
-                                                    "benchmark", "backup", "restore"]
+                                                    "benchmark", "backup", "restore", "delete"]
     assert answer["actions"]["kill"]["available_scopes"] == ["node", "component"]
     assert answer["actions"]["rebuild"]["class"] == "destroy"
     assert answer["actions"]["rebuild"]["available"] and answer["actions"]["switchover"]["available"]
@@ -377,7 +376,7 @@ def test_rebuild_needs_its_kinds_hook_and_another_member(monkeypatch):
 
 
 def act(action, single, files, **kwargs) -> dict:
-    snapshot = ended(deployments.change_deployment(action, single, "local", store=files, **kwargs))
+    snapshot = ended(deployments.run_action(action, single, "local", store=files, **kwargs))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     return snapshot["result"]
 
@@ -409,9 +408,10 @@ def test_stop_start_restart_and_kill_a_single_node(engine, single, files):
     status = deployments.get_deployment(single, "local", store=files)
     offered = [*SET_ACTIONS, *NODE_COMMANDS, "rebuild"]
     assert status["state"] == "down"
-    assert status["sets"]["main"]["actions"] == ["deploy", *offered, "upgrade", "benchmark", "backup", "restore"]
+    assert status["sets"]["main"]["actions"] == ["deploy", *offered, "upgrade", "benchmark", "backup", "restore",
+                                                 "delete"]
     by_id = deployments.get_deployment(deployment_id=the_record(files)["deployment_id"], store=files)
-    assert by_id["sets"]["main"]["actions"] == [*offered, "benchmark", "backup", "restore"], "deploy and upgrade need the file"
+    assert by_id["sets"]["main"]["actions"] == [*offered, "benchmark", "backup", "restore", "delete"], "deploy and upgrade need the file"
 
     assert deploy(single, files)["state"] == "ok", "deploy starts what was killed"
     history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
@@ -428,15 +428,15 @@ def test_node_commands_are_refused_where_this_version_does_not_carry_them_out(en
     monkeypatch.delattr(async_set, "rebuild_member")
     with pytest.raises(NotOffered, match="`rebuild` is not offered for `solo/local`: it is not available in this "
                                          "version yet: the engine does not do it for `async` sets yet. Offered: "
-                                         "`deploy`, `switchover`, `failover`, `start`, `stop`, `restart`, `kill`."):
-        deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, store=files)
+                                         "`deploy`, `switchover`, `failover`, `start`, `stop`, `restart`, `kill`"):
+        deployments.run_action("rebuild", single, "local", node=SOLO, confirm=SOLO, store=files)
     with pytest.raises(DbaError, match="The deployment has no node `solo-local-db-7`"):
-        deployments.change_deployment("stop", single, "local", node="solo-local-db-7", store=files)
+        deployments.run_action("stop", single, "local", node="solo-local-db-7", store=files)
     with pytest.raises(DbaError, match="hosts no `nginx`"):
-        deployments.change_deployment("stop", single, "local", component=f"{SOLO}/nginx", store=files)
+        deployments.run_action("stop", single, "local", component=f"{SOLO}/nginx", store=files)
     with pytest.raises(DbaError, match="`node` and `component` name different nodes"):
-        deployments.change_deployment("stop", single, "local", node="solo-local-db-2", component=f"{SOLO}/mariadb",
-                                      store=files)
+        deployments.run_action("stop", single, "local", node="solo-local-db-2", component=f"{SOLO}/mariadb",
+                               store=files)
 
 
 def test_stop_start_and_restart_a_set_and_the_deployment(engine, single, files):
@@ -458,8 +458,8 @@ def test_stop_start_and_restart_a_set_and_the_deployment(engine, single, files):
     assert restarted["state"] == "ok" and [s["name"] for s in restarted["stages"]] == [
         f"Restart mariadb on {SOLO}", f"Wait until the server of {SOLO} answers"]
 
-    by_id = ended(deployments.change_deployment("stop", deployment_id=the_record(files)["deployment_id"],
-                                                set_name="main", store=files))
+    by_id = ended(deployments.run_action("stop", deployment_id=the_record(files)["deployment_id"],
+                                         set_name="main", store=files))
     assert by_id["status"] == task_manager.COMPLETED and by_id["result"]["state"] == "down"
     assert act("start", single, files)["state"] == "ok", "a set and a deployment already started are started"
 
@@ -473,12 +473,12 @@ def test_a_set_the_topology_lacks_is_refused_before_anything_runs(engine, single
     serve(engine)
     deploy(single, files)
     with pytest.raises(DbaError, match="The topology has no database set `other`. It has: `main`."):
-        deployments.change_deployment("stop", single, "local", set_name="other", store=files)
+        deployments.run_action("stop", single, "local", set_name="other", store=files)
     with pytest.raises(DbaError, match="`solo/local` has no database set `other`. It has: `main`."):
-        deployments.change_deployment("stop", deployment_id=the_record(files)["deployment_id"], set_name="other",
-                                      store=files)
+        deployments.run_action("stop", deployment_id=the_record(files)["deployment_id"], set_name="other",
+                               store=files)
     with pytest.raises(DbaError, match="`kill` applies to a node or a component, not to a set."):
-        deployments.change_deployment("kill", single, "local", set_name="main", store=files)
+        deployments.run_action("kill", single, "local", set_name="main", store=files)
     history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
     assert [r["action"] for r in history] == ["deploy"]
 
@@ -494,8 +494,8 @@ def test_the_policy_sees_the_set_of_a_set_command_and_none_of_the_deployments(en
             return Decision(ALLOW)
 
     for kwargs in ({"set_name": "main"}, {}):
-        snapshot = ended(deployments.change_deployment("restart", single, "local", store=files, policy=Recording(),
-                                                       **kwargs))
+        snapshot = ended(deployments.run_action("restart", single, "local", store=files, policy=Recording(),
+                                                **kwargs))
         assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert seen == [("restart", "operate", "main", "`restart` of `main` in `solo/local`"),
                     ("restart", "operate", None, "`restart` of `solo/local`")]
@@ -515,17 +515,17 @@ def test_an_agents_rebuild_needs_the_confirmation_and_is_asked(engine, single, f
     deploy(single, files)
     monkeypatch.setattr(async_set, "rebuild_member", lambda *args: None, raising=False)
     with pytest.raises(DbaError, match=f'To rebuild `{SOLO}`, pass `confirm`: "{SOLO}". Its data is wiped'):
-        deployments.change_deployment("rebuild", single, "local", node=SOLO, caller=AN_AGENT, store=files)
+        deployments.run_action("rebuild", single, "local", node=SOLO, caller=AN_AGENT, store=files)
     with pytest.raises(DbaError, match=f"`{SOLO}` is the only member of `main`: there is no member to seed it from"):
-        deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
-                                      ask=lambda message: pytest.fail("refused before asking"), store=files)
+        deployments.run_action("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
+                               ask=lambda message: pytest.fail("refused before asking"), store=files)
 
     _members(single, 2)
     deploy(single, files)
     asked = []
     with pytest.raises(PolicyRefusal, match="did not confirm it"):
-        deployments.change_deployment("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
-                                      ask=lambda message: asked.append(message) and False, store=files)
+        deployments.run_action("rebuild", single, "local", node=SOLO, confirm=SOLO, caller=AN_AGENT,
+                               ask=lambda message: asked.append(message) and False, store=files)
     assert asked == [f"An agent asks for the `rebuild` of `{SOLO}` in `solo/local`, which wipes its data. Allow it?"]
     history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
     assert [r["action"] for r in history] == ["deploy", "deploy"], "nothing ran"
@@ -557,7 +557,7 @@ def test_removing_a_member_by_name_goes_through_its_kind(engine, single, files, 
     assert [b["message"] for b in plan["blocked"]] == [
         "Removing a member of a `async` set is not available in this version yet: `solo-local-db-2` stays in `main`."]
     with pytest.raises(DbaError, match="`solo/local` cannot be deployed: Removing a member"):
-        deployments.change_deployment("deploy", single, "local", store=files)
+        deployments.run_action("deploy", single, "local", store=files)
 
     left = []
     monkeypatch.setattr(async_set, "remove_member", lambda stages, set_name, spec, node, nodes: stages.run(
@@ -582,12 +582,12 @@ def test_the_policy_sees_the_nodes_set_and_group_also_by_id(engine, single, file
             return Decision(ALLOW)
 
     deployment_id = the_record(files)["deployment_id"]
-    snapshot = ended(deployments.change_deployment("stop", deployment_id=deployment_id, node=SOLO, store=files,
-                                                   policy=Recording()))
+    snapshot = ended(deployments.run_action("stop", deployment_id=deployment_id, node=SOLO, store=files,
+                                            policy=Recording()))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert seen == [("stop", "operate", "main", "db")]
     with pytest.raises(DbaError, match="`set` and `node` name different sets"):
-        deployments.change_deployment("stop", single, "local", set_name="other", node=SOLO, store=files)
+        deployments.run_action("stop", single, "local", set_name="other", node=SOLO, store=files)
     with pytest.raises(DbaError, match="`lines` must be a whole number from 1 to 10000"):
         deployments.get_deployment(single, "local", detail="logs", component=f"{SOLO}/mariadb", lines=10 ** 6,
                                    store=files)

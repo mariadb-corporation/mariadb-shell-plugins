@@ -5,7 +5,7 @@ of it is built.
 
 This document fixes what phase 2 of
 [topology-manager-analysis.md](topology-manager-analysis.md) builds against:
-the project file, the five MCP tools, the status answer, the actions, and
+the project file, the four MCP tools, the status answer, the actions, and
 the Python interfaces between the layers. The extension, the Workbench and
 agents build on the tools; the engine of phases 3 to 6 builds on the
 interfaces. Section numbers of the analysis are cited as "A 4.5".
@@ -188,7 +188,7 @@ A target holds only what differs per place.
   is a deployment, which lets a colleague's shell find it. It is no
   status. Each node the tool created has its public SSH host key in
   `host_keys`, by node name (section 9.1), written as the node is made.
-  `dba.delete_deployment` takes them all out again and keeps the id,
+  A `delete` takes them all out again and keeps the id,
   under which the next deploy finds the volumes a delete kept. A container
   target has no entry here; its id is random, made at its first deploy,
   and its record is in the store (section 9.4).
@@ -246,6 +246,9 @@ use, and checked by that description. A file is stricter than a dialog:
   basis of the plan.
 
 ## 4. `dba.get_topology`
+
+The details `packages` and `package_updates` read the package repository: see
+[package-repository.md](package-repository.md), section 8.
 
 Read-only.
 
@@ -440,7 +443,7 @@ Rules:
 - **`view`** is what a Galera member itself reports about the cluster
   (`primary`, `non_primary`, `disconnected`). Members can disagree in a
   partition, so it is per member.
-- **`actions`** per set lists the `dba.change_deployment` actions its kind
+- **`actions`** per set lists the `dba.run_action` actions its kind
   and this target support (A 4). A missing action is refused with a message
   naming those that are offered.
 - **`operation`** is the running operation, if any:
@@ -497,7 +500,7 @@ complete.
 Everything that carries the deployment's label, as the vendor contract's
 uniform objects (`object_type`, `id`, `name`, `state`, `labels`,
 `properties`), grouped by object type, with `node` set on those that belong
-to one. This feeds the physical view and is what `dba.delete_deployment`
+to one. This feeds the physical view and is what the `delete` action
 will delete.
 
 ### 6.4 `detail: "history"`
@@ -529,7 +532,12 @@ runs on other targets or sizes can be compared; a `backup` record carries
 the dump's `backup` (where it went, the schemas it held and its figures);
 a `restore` record the load's `restore`.
 
-## 7. `dba.change_deployment`
+## 7. `dba.run_action`
+
+The actions `fetch_packages`, `add_packages`, `copy_packages`,
+`verify_packages` and `remove_packages` work on the package repository, not on a
+deployment, and none of the rules below applies to them: see
+[package-repository.md](package-repository.md), section 8.
 
 Starts a task and answers `{"task_id", "status"}`. The task is followed
 with `task.get` and stopped with `task.cancel`, like every other task. Its
@@ -542,7 +550,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `topology_path`, `target` | The deployment. `deploy` and `upgrade` need the file; the other actions also take `deployment_id` |
 | `set`, `node`, `component` | The scope. `set` may be left out while there is one set |
 | `options` | The action's options, section 7.1 |
-| `confirm` | For a forced choice, and for `rebuild`: the name of the node chosen |
+| `confirm` | For a forced choice, and for `rebuild`: the name of the node chosen; for `delete` the deployment's name |
 
 ### 7.1 Actions
 
@@ -562,6 +570,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
 | `restore` | set | change; destroy with `replace` | all; VMs later | `s3_target`, `prefix`, `threads`, `replace`, `users` | The shell's `util.loadDump` of a dump in an S3 bucket into the set's writer, from a client apart from the servers |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
+| `delete` | deployment | destroy | all | `confirm_project`, `delete_data`, `confirm_delete_data` | Deletes the deployment, section 8 |
 
 - **One operation per deployment at a time.** A second is refused with who
   runs the first, read from the lock.
@@ -685,17 +694,22 @@ result is the status of section 6.1 as it is after the operation, plus
   `mariadb-backup` copy to the node, starts its binary log at the copy's
   GTID position and points it at the writer.
 
-## 8. `dba.delete_deployment`
+## 8. The `delete` action
 
-Starts a task. Destructive.
+An action of `dba.run_action`, not a tool of its own: clients limit how many
+tools may be active at once. The tool therefore carries the destructive hint
+for all its actions.
 
 | Argument | Meaning |
 |---|---|
 | `topology_path`, `target` or `deployment_id` | The deployment |
 | `confirm` | The deployment's name, `<topology>/<target>` |
-| `confirm_project` | Cloud targets: the vendor project |
-| `delete_data` | Also delete the data volumes. `false` by default |
-| `confirm_delete_data` | Required with `delete_data`: the name again |
+| `options.confirm_project` | Cloud targets: the vendor project |
+| `options.delete_data` | Also delete the data volumes. `false` by default |
+| `options.confirm_delete_data` | Required with `delete_data`, refused without it: the name again |
+
+- It takes no `set`, `node` or `component`, and no `break_lock`: a lock held
+  by another operation is never taken over by a delete.
 
 - A wrong or missing confirmation is refused with what will be deleted: the
   list of `detail: "resources"`.
@@ -717,7 +731,7 @@ Proposed modules, all under `dba_plugin/dba_core/lib`:
 | `provider.py` | `NodeProvider` over the vendor contract |
 | `policy.py` | The policy check, the action classes and the default policy |
 | `store.py` | The storage interface and its file-backed implementation |
-| `deployments.py` | What the five tools call: status, plan, resources, history, the task per action |
+| `deployments.py` | What the four tools call: status, plan, resources, history, the task per action |
 | `cluster/` | The engine (A 3.2), from phase 3 on |
 
 ### 9.1 Node access
@@ -1056,7 +1070,7 @@ class Store:
   history lives next to its project file, in
   `<name>.topology.history.jsonl`; `dba.edit_topology` `create` adds that
   pattern to the folder's `.gitignore`, or says that it could not.
-- **The five tools take the store as an argument**, as they take the
+- **The four tools take the store as an argument**, as they take the
   policy, so a host can supply its own; without one they use this file
   store.
 - **A deployment record** holds `deployment_id`, `topology`, `target`,
@@ -1212,7 +1226,7 @@ the tests:
 5. The store, file-backed.
 6. `dba.get_deployment` with `plan`, `resources`, `history` and the list;
    `status` for nodes and components. Set status arrives with the engine.
-7. `dba.change_deployment` and `dba.delete_deployment` with their
+7. `dba.run_action`, the delete included, with its
    arguments, confirmations, policy check, lock and history. `deploy`
    creates and deletes vendor objects. Every other action answers "not
    available yet" through the same capability refusal that later says "not
@@ -1235,7 +1249,7 @@ whose nodes the provisioner creates (Hetzner and UpCloud):
 - `deploy` runs as a task: it plans, refuses a blocked plan, checks the
   policy again with `billed`, takes the lock, applies the plan, and writes
   the record, the file's `deployments` entry (once a deploy succeeded) and
-  the history. `dba.delete_deployment` destroys as a task under the lock,
+  the history. `delete` destroys as a task under the lock,
   then strips the file's entry to the id and removes the record. A first
   deploy runs under the id the file holds, so kept volumes are reused (a
   container target's under the id its objects carry).
@@ -1348,7 +1362,7 @@ it as coming and an agent does not plan with it.
 
 | # | Point | Proposal |
 |---|---|---|
-| 1 | `dba.get_deployment` with `detail` serves five different answers from one tool | Kept, to hold the tool count at five (A 4.5). The answers share the top-level keys `deployment_id` and `name` |
+| 1 | `dba.get_deployment` with `detail` serves five different answers from one tool | Kept, to hold the tool count down (A 4.5). The answers share the top-level keys `deployment_id` and `name` |
 | 2 | Whether the per-target `count` override (section 3.4) is wanted | Kept; a laptop target with fewer nodes is the common case |
 | 3 | The lock's known limit (section 10.2) | Accepted here |
 | 4 | Where the authority's key lives (section 10.3) | On the nodes (decided with 10.3) |

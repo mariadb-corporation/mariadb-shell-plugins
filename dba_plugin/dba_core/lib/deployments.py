@@ -13,18 +13,18 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""What the five topology tools do (dba_plugin/docs/topology-manager-contract.md,
+"""What the four topology tools do (dba_plugin/docs/topology-manager-contract.md,
 sections 4 to 8): one function per tool, shared by the shell functions and
 the MCP tools.
 
 * :func:`get_topology` and :func:`edit_topology` read and change a project
   file. They are complete.
-* :func:`get_deployment`, :func:`change_deployment` and
-  :func:`delete_deployment` act on a deployment. They check their
-  arguments, the confirmations and the policy, and read the store. On a
-  target whose nodes the provisioner creates (:mod:`.provider`) the plan,
-  the status of the nodes and the resources are read, and ``deploy`` and the
-  delete run as tasks holding the deployment's lock. Where the provisioner
+* :func:`get_deployment` and :func:`run_action` - the delete is one of its
+  actions - act on a deployment. They check their arguments, the
+  confirmations and the policy, and read the store. On a target whose nodes
+  the provisioner creates (:mod:`.provider`) the plan, the status of the
+  nodes and the resources are read, and ``deploy`` and ``delete`` run as
+  tasks holding the deployment's lock. Where the provisioner
   reaches the nodes (containers), the engine (:mod:`.cluster.engine`) plans
   and sets up what runs on them after the provisioner's part, and reads the
   state of the sets for the status; elsewhere the sets are ``unknown``.
@@ -61,7 +61,7 @@ from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as 
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
-from dba_plugin.dba_core.lib.packages import layout, settings as package_settings
+from dba_plugin.dba_core.lib.packages import layout, service as package_service, settings as package_settings
 from dba_plugin.dba_core.lib.policy import Caller
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -70,7 +70,7 @@ from dba_plugin.dba_core.lib.topology import options as options_lib
 from dba_plugin.dba_core.lib.topology import status as status_lib
 from dba_plugin.dba_core.lib.topology import validation
 
-DETAILS_TOPOLOGY = ("document", "options")
+DETAILS_TOPOLOGY = ("document", "options", "packages", "package_updates")
 DETAILS_DEPLOYMENT = ("status", "plan", "resources", "history", "logs")
 EDIT_ACTIONS = ("create", "edit", "set")
 DEFAULT_NODES = 3
@@ -137,8 +137,7 @@ def _package_findings(document: dict, published) -> list:
             found.append(finding(
                 "package_without_checksum", path,
                 f"{quoted(bare)} in the package repository has no checksum, so a damaged copy would not be noticed. "
-                "Check the package, then write one with dba.change.packages, action `verify`, option "
-                "`write_checksums`.", validation.ERROR if settings.require_checksums else validation.WARNING))
+                "Check the package, then write one with the action `verify_packages`, option `write_checksums`.", validation.ERROR if settings.require_checksums else validation.WARNING))
         missing = [key for key, unit in units.items() if unit is None]
         if missing and not settings.downloads:
             found.append(finding(
@@ -211,8 +210,10 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
     """``dba.get_topology``: a project file with its validation, or the options.
 
     Args:
-        topology_path (str): The project file; not needed for ``options``.
-        detail (str): ``document`` (the default) or ``options``.
+        topology_path (str): The project file; not needed for ``options``
+            and the packages.
+        detail (str): ``document`` (the default), ``options``, ``packages``
+            or ``package_updates`` (:mod:`.packages.service`).
         caller (Caller): Who asks.
         policy (Policy): The policy; the default one if None.
         store (Store): The store; this machine's if None.
@@ -223,6 +224,9 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
     detail = detail or "document"
     if detail not in DETAILS_TOPOLOGY:
         raise DbaError(f"`detail` is one of {quoted(DETAILS_TOPOLOGY)}.")
+    if detail in (package_service.DETAIL_PACKAGES, package_service.DETAIL_UPDATES):
+        return package_service.get_packages(detail, document=topology_document(topology_path), caller=caller,
+                                            policy=policy)
     policy_lib.check_call(policy, caller, "dba.get_topology", policy_lib.CLASS_READ)
     if detail == "options":
         return options_lib.options(api_keys.download_key_registered(),
@@ -231,6 +235,11 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
         raise DbaError("Name the topology file with `topology_path`, or ask for `detail: \"options\"`.")
     path = doc_lib.resolve_path(topology_path)
     return _topology_answer(path, doc_lib.load(path), _records(store or store_lib.FileStore(), path))
+
+
+def topology_document(topology_path) -> dict | None:
+    """The document of a project file; None without one."""
+    return None if topology_path is None else doc_lib.load(doc_lib.resolve_path(topology_path))
 
 
 def _require_base(current: dict, base_hash) -> None:
@@ -704,8 +713,6 @@ def _refuse(deployment: _Deployment, name: str, what: str = needs.ACTION, **judg
         return
     if what == needs.DETAIL:
         raise NotOffered(f"The {name} of `{deployment.name}` is not offered: {refused.text}.")
-    if what == needs.TOOL:
-        raise NotOffered(f"`{deployment.name}` cannot be deleted here: {refused.text}.")
     offered = options_lib.offered_actions(judged.get("kind"), deployment.vendor, judged.get("capabilities"),
                                           deployment.document is not None)
     raise NotOffered(f"`{name}` is not offered for `{deployment.name}`: {refused.text}. "
@@ -959,7 +966,7 @@ def _logs(deployment: _Deployment, component: str, lines: int, context, store) -
 
 @dataclasses.dataclass
 class _Scope:
-    """What a call of dba.change_deployment is about: its scope, the set
+    """What a call of dba.run_action is about: its scope, the set
     and its kind where known, the node and the component."""
 
     scope: str
@@ -1289,7 +1296,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
             raise DbaError(f"`{deployment.name}` cannot be deployed: "
                            + " ".join(b["message"] for b in answer["blocked"]))
         # checked again, now that the plan says whether it creates or deletes billed objects
-        policy_lib.check_call(policy, caller, "dba.change_deployment", answer["action_class"], "deploy",
+        policy_lib.check_call(policy, caller, "dba.run_action", answer["action_class"], "deploy",
                               labels=deployment.labels(dba_deployment=provider.label), ask=ask, billed=plan.billed,
                               subject=_deploy_subject(deployment, options))
         _remember(store, deployment, deployment_id)
@@ -1367,7 +1374,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
     # A record made for a task that then does not start stays, as it does
     # for a deploy that fails: another first deploy of the target - from
     # this file - has the same id and may run with it, its history kept
-    # through it. Deploying again completes the target; delete_deployment
+    # through it. Deploying again completes the target; the delete action
     # removes it.
     return _run_locked("deploy", f"Deploy {deployment.name} to {vendor.display_name}", deployment_id, vendor,
                        deployment.project, store, caller, owner, work, break_lock=break_lock, locks=locks)
@@ -1467,7 +1474,7 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
     lock = _read_lock(provider, store, deployment, nodes)
     if _operation(lock) and options.get("break_lock") is not True:
         raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
-    policy_lib.check_call(policy, caller, "dba.change_deployment", policy_class or needs.need(action).policy, action,
+    policy_lib.check_call(policy, caller, "dba.run_action", policy_class or needs.need(action).policy, action,
                           labels=labels, ask=ask, subject=subject)
     deployment_id = deployment.deployment_id
     vendor = _open_vendor(deployment, context)
@@ -1750,10 +1757,10 @@ def _restore(deployment: _Deployment, scope: _Scope, options: dict, caller, poli
                            title=f"Restore {url} into {name} of {deployment.name}", body=body)
 
 
-def change_deployment(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
-                      node=None, component=None, options=None, confirm=None, caller=None, policy=None,
-                      ask=None, store=None, context=api_keys.CONTEXT_GUI, owner=None) -> dict:
-    """``dba.change_deployment``: starts an action on a deployment, a set, a
+def run_action(action: str, topology_path=None, target=None, deployment_id=None, *, set_name=None,
+               node=None, component=None, options=None, confirm=None, caller=None, policy=None,
+               ask=None, store=None, context=api_keys.CONTEXT_GUI, owner=None) -> dict:
+    """``dba.run_action``: starts an action on a deployment, a set, a
     node or a component, as a task.
 
     What an action needs - of the target, the engine, the file and the
@@ -1762,7 +1769,9 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     is asked.
 
     Args:
-        action (str): One of the actions of options.ACTIONS.
+        action (str): One of the actions of options.ACTIONS, or of the
+            package repository's (:data:`.packages.service.ACTIONS`), which
+            takes ``options`` and at most ``topology_path``.
         topology_path (str): The project file, with ``target``.
         target (str): The target whose deployment is meant.
         deployment_id (str): Or the deployment's id; not for deploy and upgrade.
@@ -1771,7 +1780,8 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
         component (str): The component instance id.
         options (dict): The action's options.
         confirm (str): For a forced choice, and for rebuild: the name of
-            the node chosen.
+            the node chosen; for delete the deployment's,
+            ``<topology>/<target>``.
         caller (Caller): Who asks.
         policy (Policy): The policy; the default one if None.
         ask: ``ask(message) -> bool``, putting a question to the user.
@@ -1785,31 +1795,40 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     Raises:
         DbaError: Refused, or not offered.
     """
+    if action in package_service.ACTIONS:
+        if any(value is not None for value in (target, deployment_id, set_name, node, component, confirm)):
+            raise DbaError(f"`{action}` works on the package repository, not on a deployment: it takes `options`"
+                           + (" and `topology_path` only." if package_service.ACTIONS[action]["topology"]
+                              else " only."))
+        return package_service.change_packages(action, options, topology_document(topology_path), caller=caller,
+                                               policy=policy, owner=owner, ask=ask, context=context)
     if action not in options_lib.ACTIONS:
-        raise DbaError(f"`{action}` is no action. Use one of {quoted(options_lib.ACTIONS)}.")
-    spec = options_lib.ACTIONS[action]
+        raise DbaError(f"`{action}` is no action. Use one of "
+                       f"{quoted([*options_lib.ACTIONS, *package_service.ACTIONS])}.")
     row = needs.need(action)
     options = options or {}
     if not isinstance(options, dict):
         raise DbaError("`options` must be a JSON object.")
-    allowed = {**spec["options"], **options_lib.COMMON_OPTIONS}
+    allowed = options_lib.action_options(action)
     unknown = sorted(set(options) - set(allowed))
     if unknown:
         raise DbaError(f"`{action}` takes the options {quoted(allowed)}, not {quoted(unknown)}.")
     if confirm is not None and not isinstance(confirm, str):
-        raise DbaError("`confirm` is the name of the node chosen.")
+        raise DbaError("`confirm` is a text: the name of the node chosen, or of the deployment to delete.")
     if row.file and topology_path is None:
         raise DbaError(f"`{action}` works from the project file; name it with `topology_path` and `target`.")
 
     store = store or store_lib.FileStore()
     deployment = _find(store, topology_path, target, deployment_id)
     scope = _scope(deployment, action, set_name, node, component)
+    if action == "delete":
+        return _delete(deployment, options, confirm, caller, policy, ask, store, context, owner)
     if deployment.record is None and row.deployed:
         raise DbaError(f"`{deployment.name}` is not deployed. Deploy it first with the deploy action.")
     _refuse(deployment, action, kind=scope.kind, scope=scope.scope)
     if action == "deploy":
         ask = policy_lib.AskOnce(ask) if ask is not None else None   # checked again with the plan's class
-        policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
+        policy_lib.check_call(policy, caller, "dba.run_action", row.policy, action,
                               labels=deployment.labels(dba_set=scope.set_name), ask=ask,
                               subject=_deploy_subject(deployment, options))
         return _deploy(deployment, options, caller, policy, ask, store, context, owner)
@@ -1849,7 +1868,7 @@ def _engine_action(deployment: _Deployment, action: str, scope: _Scope, options:
         lock = _read_lock(provider, store, deployment)
         if _operation(lock) and options.get("break_lock") is not True:
             raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
-        policy_lib.check_call(policy, caller, "dba.change_deployment", row.policy, action,
+        policy_lib.check_call(policy, caller, "dba.run_action", row.policy, action,
                               labels=deployment.labels(dba_set=set_name), ask=ask,
                               subject=f"`{action}` of `{set_name}` in `{deployment.name}`")
         locks = _locks(provider, store, deployment)
@@ -1873,56 +1892,36 @@ def _engine_action(deployment: _Deployment, action: str, scope: _Scope, options:
                        scope=scope.as_dict(), locks=locks)
 
 
-def delete_deployment(topology_path=None, target=None, deployment_id=None, *, confirm=None,
-                      confirm_project=None, delete_data: bool = False, confirm_delete_data=None,
-                      caller=None, policy=None, ask=None, store=None, context=api_keys.CONTEXT_GUI,
-                      owner=None) -> dict:
-    """``dba.delete_deployment``: starts deleting a deployment, as a task.
-
-    Everything carrying its label at the vendor is deleted, the data volumes
-    only with ``delete_data``; the record, the file's entry and the lock go
-    last, the history stays.
-
-    Args:
-        topology_path (str): The project file, with ``target``.
-        target (str): The target whose deployment is meant.
-        deployment_id (str): Or the deployment's id.
-        confirm (str): The deployment's name, ``<topology>/<target>``.
-        confirm_project (str): On a vendor with projects: the vendor project.
-        delete_data (bool): Also delete the data volumes.
-        confirm_delete_data (str): With delete_data: the name again.
-        caller (Caller): Who asks.
-        policy (Policy): The policy; the default one if None.
-        ask: ``ask(message) -> bool``, putting a question to the user.
-        store (Store): The store; this machine's if None.
-        context (str): Whose vendor API keys to use.
-        owner: Who starts the task, as the task manager compares owners.
-
-    Returns:
-        dict: The task's ``task_id`` and ``status``.
-
-    Raises:
-        DbaError: Refused, or not offered.
-    """
-    store = store or store_lib.FileStore()
-    deployment = _find(store, topology_path, target, deployment_id)
+def _delete(deployment: _Deployment, options: dict, confirm, caller, policy, ask, store, context, owner) -> dict:
+    """The delete action: once the deployment's name - and its vendor
+    project, and the name again for its data - confirm it, starts deleting
+    everything carrying its label at the vendor, as a task; the data volumes
+    only with ``delete_data``. The record, the file's entry and the lock go
+    last, the history stays."""
     if deployment.record is None:
         raise DbaError(f"`{deployment.name}` is not deployed; there is nothing to delete.")
+    options = {name: value for name, value in options.items() if value is not None}
+    delete_data = options.get("delete_data", False)
+    if not isinstance(delete_data, bool):
+        raise DbaError("The option `delete_data` is true or false.")
+    if "confirm_delete_data" in options and not delete_data:
+        raise DbaError("The option `confirm_delete_data` goes with `delete_data`: true. Without it the data volumes "
+                       "are kept.")
     project = deployment.record.get("project")
     wrong = []
     if confirm != deployment.name:
         wrong.append(f"`confirm`: \"{deployment.name}\"")
-    if cat.has_projects(deployment.vendor) and confirm_project != project:
-        wrong.append(f"`confirm_project`: \"{project}\"")
-    if delete_data and confirm_delete_data != deployment.name:
-        wrong.append(f"`confirm_delete_data`: \"{deployment.name}\"")
+    if cat.has_projects(deployment.vendor) and options.get("confirm_project") != project:
+        wrong.append(f"the option `confirm_project`: \"{project}\"")
+    if delete_data and options.get("confirm_delete_data") != deployment.name:
+        wrong.append(f"the option `confirm_delete_data`: \"{deployment.name}\"")
     if wrong:
         raise DbaError(f"To delete `{deployment.name}`, pass {' and '.join(wrong)}. Everything carrying its "
                        "label at the vendor is deleted" + (", its data volumes included." if delete_data else
                                                          "; its data volumes are kept."))
-    _refuse(deployment, "delete_deployment", needs.TOOL)
-    policy_lib.check_call(policy, caller, "dba.delete_deployment", needs.need("delete_deployment", needs.TOOL).policy,
-                          "delete", labels=deployment.labels(), ask=ask)
+    _refuse(deployment, "delete")
+    policy_lib.check_call(policy, caller, "dba.run_action", needs.need("delete").policy, "delete",
+                          labels=deployment.labels(), ask=ask)
     deployment_id = deployment.deployment_id
     vendor = _open_vendor(deployment, context)
     locks = None

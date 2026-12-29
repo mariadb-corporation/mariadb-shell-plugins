@@ -18,6 +18,7 @@ the policy and the functions in deployments.py."""
 
 # cSpell:ignore mysqlsh MariaDB garbd jsonl
 
+import ast
 import copy
 import json
 import os
@@ -341,7 +342,7 @@ def test_the_store_files_are_ignored_in_git_once(tmp_path):
 # --- Policy ------------------------------------------------------------------------
 
 def _request(action_class, caller=AN_AGENT, billed=False):
-    return PolicyRequest(caller=caller, tool="dba.change_deployment", action="deploy", action_class=action_class,
+    return PolicyRequest(caller=caller, tool="dba.run_action", action="deploy", action_class=action_class,
                          labels={"dba_topology": "shop", "dba_target": "test"}, billed=billed)
 
 
@@ -572,7 +573,7 @@ def test_get_deployment_checks_its_arguments(project, files, arguments, message)
         deployments.get_deployment(project, **{"target": "local", **arguments}, store=files)
 
 
-# --- dba.change_deployment and dba.delete_deployment -------------------------------
+# --- dba.run_action ------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -590,31 +591,64 @@ def deployed(project, files):
     ({"action": "restart", "node": "other-db-1"}, "are named `shop-test-<group>-<index>`"),
     ({"action": "restart", "component": "shop-test-db-1/redis"}, "`component` is a component instance id"),
     ({"action": "switchover", "set_name": "dr"}, "has no database set `dr`"),
+    ({"action": "delete", "set_name": "main"}, "`delete` applies to the deployment, not to a set"),
+    ({"action": "delete", "node": "shop-test-db-1"}, "`delete` applies to the deployment, not to a node"),
+    ({"action": "delete", "options": {"break_lock": True}}, "takes the options .*, not `break_lock`"),
+    ({"action": "delete", "options": {"delete_data": "yes"}}, "The option `delete_data` is true or false"),
+    ({"action": "delete", "options": {"confirm_delete_data": "shop/test"}}, "goes with `delete_data`: true"),
+    ({"action": "delete", "confirm": True}, "`confirm` is a text"),
 ])
-def test_change_deployment_checks_its_arguments(deployed, files, arguments, message):
+def test_run_action_checks_its_arguments(deployed, files, arguments, message):
     with pytest.raises(DbaError, match=message):
-        deployments.change_deployment(**{"topology_path": deployed, "target": "test", **arguments},
-                                      store=files)
+        deployments.run_action(**{"topology_path": deployed, "target": "test", **arguments},
+                               store=files)
 
 
 def test_an_action_on_a_deployment_is_not_offered_yet(deployed, files):
     with pytest.raises(NotOffered, match="`set_collection` is not offered for `shop/test`: it is not available in "
                                          r"this version yet: a later version brings it. Offered: `deploy`."):
-        deployments.change_deployment("set_collection", deployed, "test", store=files)
+        deployments.run_action("set_collection", deployed, "test", store=files)
     with pytest.raises(DbaError, match="`shop/local` is not deployed. Deploy it first"):
-        deployments.change_deployment("restart", deployed, "local", store=files)
+        deployments.run_action("restart", deployed, "local", store=files)
     with pytest.raises(DbaError, match="`deploy` works from the project file"):
-        deployments.change_deployment("deploy", deployment_id="dp-00000001", store=files)
+        deployments.run_action("deploy", deployment_id="dp-00000001", store=files)
+
+
+def test_every_object_a_shell_function_is_on_is_declared():
+    """The shell reports an object it finds no declaration, and so no help, for."""
+    folder = os.path.dirname(os.path.dirname(deployments.__file__))
+    trees = {}
+    for name in ("init.py", "functions.py"):
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            trees[name] = ast.parse(f.read())
+
+    def declared(node, prefix=""):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                yield prefix + child.name
+                yield from declared(child, f"{prefix}{child.name}.")
+
+    names = [decorator.args[0].value for function in trees["functions.py"].body
+             if isinstance(function, ast.FunctionDef) for decorator in function.decorator_list
+             if isinstance(decorator, ast.Call) and getattr(decorator.func, "id", None) == "plugin_function"]
+    assert "dba.run.action" in names
+    assert {name.rpartition(".")[0] for name in names} <= set(declared(trees["init.py"]))
+
+
+def test_the_options_describe_the_delete():
+    delete = options_lib.options()["actions"]["delete"]
+    assert (delete["class"], delete["scopes"], delete["available"]) == ("destroy", ["deployment"], True)
+    assert list(delete["options"]) == ["confirm_project", "delete_data", "confirm_delete_data"], "no break_lock"
 
 
 def test_delete_needs_its_confirmations(deployed, files):
     with pytest.raises(DbaError, match="`shop/local` is not deployed; there is nothing to delete"):
-        deployments.delete_deployment(deployed, "local", store=files)
-    with pytest.raises(DbaError, match=r'pass `confirm`: "shop/test" and `confirm_project`: "shop-test"'):
-        deployments.delete_deployment(deployed, "test", store=files)
+        deployments.run_action("delete", deployed, "local", store=files)
+    with pytest.raises(DbaError, match=r'pass `confirm`: "shop/test" and the option `confirm_project`: "shop-test"'):
+        deployments.run_action("delete", deployed, "test", store=files)
     with pytest.raises(DbaError, match=r'`confirm_delete_data`: "shop/test".*data volumes included'):
-        deployments.delete_deployment(deployed, "test", confirm="shop/test", confirm_project="shop-test",
-                                      delete_data=True, store=files)
+        deployments.run_action("delete", deployed, "test", confirm="shop/test", store=files,
+                               options={"confirm_project": "shop-test", "delete_data": True})
 
 
 def test_an_agents_delete_is_asked_before_anything_else(deployed, files, monkeypatch):
@@ -622,11 +656,13 @@ def test_an_agents_delete_is_asked_before_anything_else(deployed, files, monkeyp
         raise DbaError("the vendor was opened")
 
     monkeypatch.setattr(deployments.operations, "open_vendor", opened)
-    confirmed = {"confirm": "shop/test", "confirm_project": "shop-test", "caller": AN_AGENT, "store": files}
+    confirmed = {"confirm": "shop/test", "options": {"confirm_project": "shop-test"}, "caller": AN_AGENT, "store": files}
     with pytest.raises(PolicyRefusal, match="did not confirm it"):
-        deployments.delete_deployment(deployed, "test", ask=lambda message: False, **confirmed)
+        deployments.run_action("delete", deployed, "test", ask=lambda message: False, **confirmed)
     with pytest.raises(DbaError, match="the vendor was opened"):
-        deployments.delete_deployment(deployed, "test", ask=lambda message: True, **confirmed)
+        deployments.run_action("delete", deployed, "test", ask=lambda message: True, **confirmed)
+    with pytest.raises(PolicyRefusal, match="cannot be asked here"):
+        deployments.run_action("delete", deployed, "test", **confirmed)
 
 
 def test_the_records_file_is_json(project, files):
@@ -641,7 +677,7 @@ def test_a_managed_target_runs_no_actions(project, files):
     doc_lib.save(project, document)
     files.put_record("dp-00000002", {**_record(project, "cloud"), "vendor": "mariadb_cloud", "project": None})
     with pytest.raises(NotOffered, match="is a service its vendor runs"):
-        deployments.change_deployment("restart", project, "cloud", store=files)
+        deployments.run_action("restart", project, "cloud", store=files)
 
 
 @pytest.mark.parametrize("change, message", [
@@ -670,4 +706,4 @@ def test_the_history_of_a_deployment_made_elsewhere_is_empty_here(project, files
 
 def test_a_set_action_by_id_needs_no_set(deployed, files):
     with pytest.raises(NotOffered, match="`set_collection` is not offered for `shop/test`"):
-        deployments.change_deployment("set_collection", deployment_id="dp-00000001", store=files)
+        deployments.run_action("set_collection", deployment_id="dp-00000001", store=files)

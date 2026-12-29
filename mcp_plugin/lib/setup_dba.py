@@ -243,6 +243,52 @@ def list_s3_targets():
     return s3_targets.list_targets(api_keys.CONTEXT_MCP)
 
 
+def _package_settings():
+    api_keys, _, DbaError = _dba("there is no package repository to set")
+    from dba_plugin.dba_core.lib.packages import settings
+
+    return settings, api_keys, DbaError
+
+
+def set_package_repository(location=None, downloads=None, require_checksums=None) -> str:
+    """Sets where the dba tools take packages from; what is None stays.
+
+    Returns:
+        str: The settings, for the user.
+
+    Raises:
+        mysqlsh.Error: The dba plugin is missing, or the location is no
+            folder or S3 target.
+    """
+    settings, api_keys, DbaError = _package_settings()
+    try:
+        changed = settings.change(location, downloads, require_checksums, api_keys.CONTEXT_MCP)
+    except DbaError as e:
+        raise mysqlsh.Error(f"{e} Nothing was changed.") from e
+    return f"Package repository: {describe_package_repository(changed.as_dict())}"
+
+
+def package_repository():
+    """The package repository's settings, or None without the dba plugin;
+    ``damaged`` says why they cannot be read."""
+    if not is_available():
+        return None
+    settings, _, DbaError = _package_settings()
+    try:
+        return settings.read().as_dict()
+    except DbaError as e:
+        return {"damaged": str(e)}
+
+
+def describe_package_repository(current: dict) -> str:
+    """The settings, as --show prints them."""
+    if current.get("damaged"):
+        return current["damaged"]
+    return (f"{current['location']}, downloads {'on' if current['downloads'] else 'off'}, "
+            + ("packages without a checksum refused" if current["require_checksums"]
+               else "packages without a checksum allowed"))
+
+
 def ask_s3_secret(name: str) -> str:
     """Asks for the secret access key of an S3 target, hidden."""
     return prompts.password(f"Enter the secret access key of the S3 target {name}: ")

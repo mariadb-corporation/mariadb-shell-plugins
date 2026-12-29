@@ -220,8 +220,8 @@ def test_a_cancel_after_the_dump_keeps_where_it_went(engine, async_set, files, t
         return figures
 
     monkeypatch.setattr(backup_lib, "_dump", dump_then_cancel)
-    snapshot = task_ended(deployments.change_deployment("backup", topology, "local", store=files,
-                                                        options={"prefix": "p"}))
+    snapshot = task_ended(deployments.run_action("backup", topology, "local", store=files,
+                                                 options={"prefix": "p"}))
     # the task manager calls it cancelled, as asked; the result says where the dump went all the same
     assert snapshot["status"] == task_manager.CANCELLED
     result = snapshot["result"]
@@ -257,7 +257,7 @@ def test_a_galera_set_is_dumped_from_a_member_that_takes_no_writes(engine, tmp_p
 def test_a_backup_without_a_stored_target_is_refused_before_the_task(engine, async_set, files, clean_api_keys):  # noqa: F811
     topology, servers = async_set
     with pytest.raises(DbaError, match="No S3 target `nightly` is stored. Store one with dba.set.s3Target"):
-        deployments.change_deployment("backup", topology, "local", store=files, options={"s3_target": "nightly"})
+        deployments.run_action("backup", topology, "local", store=files, options={"s3_target": "nightly"})
     assert servers.dumps == []
 
 
@@ -266,10 +266,10 @@ def test_a_set_without_a_writer_is_refused_before_the_task(engine, async_set, fi
     for name in DB:
         servers[name].variables["read_only"] = "1"
     with pytest.raises(DbaError, match="No member of `main` takes writes: start the set, or deploy, first."):
-        deployments.change_deployment("backup", topology, "local", store=files)
+        deployments.run_action("backup", topology, "local", store=files)
 
 
 def test_the_backup_is_on_a_set_only(engine, async_set, files, target):
     topology, _ = async_set
     with pytest.raises(DbaError, match="`backup` applies to a set, not to a node."):
-        deployments.change_deployment("backup", topology, "local", node=DB[0], store=files)
+        deployments.run_action("backup", topology, "local", node=DB[0], store=files)

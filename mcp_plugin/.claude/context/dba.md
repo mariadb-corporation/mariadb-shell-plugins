@@ -55,11 +55,11 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   fails - and ends the sessions open on them (`db_functions._drop_connections_on`,
   as `db.delete_connection` does); `store_connection` does the same for the
   spellings it supersedes. Objects without an address (VMs) get none.
-- **The five topology tools** (`_register_topology_tools`, see dba_plugin's
+- **The four topology tools** (`_register_topology_tools`, see dba_plugin's
   `context/topology-manager.md`): `dba.get_topology`, `dba.edit_topology`,
-  `dba.get_deployment`, `dba.change_deployment` (`starts_tasks`),
-  `dba.delete_deployment` (`starts_tasks`, destructive), served to every
-  client; the two reads are `read_only`. Async: `_call` authorizes
+  `dba.get_deployment`, `dba.run_action` (`starts_tasks`, destructive: the
+  delete is one of its actions, a merged tool carries its strictest
+  action's hint), served to every client; the two reads are `read_only`. Async: `_call` authorizes
   `topology_path` with `general.require_allowed_path` (as msm does; a
   deployment named by id is authorized by the project file its record
   names), then runs the library off the event loop through the same `_run`
@@ -92,6 +92,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `--setDbaApiKey` in one call; checked before the secret is read;
   `--deleteDbaS3Target=<name>`; `--show` lists them (never the secret).
   The store is dba_plugin's `lib/s3_targets.py`.
+- **The package repository** has no tools of its own: `dba.get_topology` and
+  `dba.run_action` carry it (dba_plugin's topology-nodes context). The
+  paths in a package action's `options` are authorized like topology paths
+  (`service.local_paths`). `mcp setup --setDbaPackageRepository`,
+  `--dbaPackageDownloads` and `--dbaPackageRequireChecksums` each change one
+  setting; a user's to set, never an agent's.
 - **`mcp setup`** (`lib/setup_dba.py`, `lib/setup_cli.py`):
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`, `--dbaOrganization=<id>` (only
@@ -185,8 +191,9 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
 - `task.list` in the shell and `task.list` here see different tasks: the
   shell's own (owner None) vs. the client's. An MCP server never waits for
   its tasks at exit.
-- `test_tool_names.py` lists every read-only tool: a new reading tool goes
-  there too.
+- `test_tool_names.py` lists every read-only tool (`_READS`) and pins every
+  tool an agent is served (`_AGENT_TOOLS`, with the total): clients limit how
+  many may be active, so add an action or a detail before a new tool.
 - The `--gui` server's `owner` for stdio is `ClientIdentity(None, None, None)`
   normalized - not None - which is what keeps the exit wait away from it.
 - `drop_connections` deliberately drops the connections of both kinds, also

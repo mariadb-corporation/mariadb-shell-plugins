@@ -59,8 +59,7 @@ TOPOLOGY_TOOLS = {
     "dba.get_topology",
     "dba.edit_topology",
     "dba.get_deployment",
-    "dba.change_deployment",
-    "dba.delete_deployment",
+    "dba.run_action",
 }
 AGENT_TOOLS = READ_TOOLS | TOPOLOGY_TOOLS | {
     "dba.create_vendor_object",
@@ -804,8 +803,58 @@ def test_an_agent_needs_an_allowed_path_for_a_topology(stub_vendor, clean_config
 
 def test_a_topology_refusal_is_a_tool_error(stub_vendor, gui_mode, tmp_path):
     with pytest.raises(ToolError, match="`explode` is no action"):
-        _call(_tools(), "dba.change_deployment", action="explode", topology_path=str(tmp_path / "x.topology.json"),
+        _call(_tools(), "dba.run_action", action="explode", topology_path=str(tmp_path / "x.topology.json"),
               target="local")
+
+
+@pytest.fixture
+def package_settings(monkeypatch, tmp_path):
+    """The package repository's settings and default folder, the test's own."""
+    from dba_plugin.dba_core.lib.packages import settings
+
+    monkeypatch.setattr(settings, "_path", lambda: str(tmp_path / "packages.json"))
+    monkeypatch.setattr(settings, "default_folder", lambda: str(tmp_path / "own"))
+    return settings
+
+
+def test_an_agent_adds_and_copies_packages_in_allowed_paths_only(
+    stub_vendor, clean_config, package_settings, tmp_path, allowed_temp_dir
+):
+    tools = _tools()
+    name = "mariadb-11.8.10-linux.tar.gz"
+    options = {"product": "mariadb-server", "version": "11.8.10", "platform": "linux-x64"}
+    for folder in (str(tmp_path), allowed_temp_dir):
+        with open(f"{folder}/{name}", "wb") as f:
+            f.write(b"a server")
+    refused = "not in the MCP server's list of allowed paths|not allowed"
+    with pytest.raises(ToolError, match=refused):
+        _call(tools, "dba.run_action", action="add_packages",
+              options={**options, "files": [f"{allowed_temp_dir}/{name}", f"{tmp_path}/{name}"]})
+    task = _call(tools, "dba.run_action", action="add_packages",
+                 options={**options, "files": [f"{allowed_temp_dir}/{name}"]})
+    deadline = time.monotonic() + 20
+    while not (listed := _call(tools, "dba.get_topology", detail="packages"))["packages"]:
+        assert time.monotonic() < deadline, task
+        time.sleep(0.05)
+    assert listed["packages"][0]["version"] == "11.8.10"
+    with pytest.raises(ToolError, match=refused):
+        _call(tools, "dba.run_action", action="copy_packages", options={"to": str(tmp_path / "disk")})
+    assert not (tmp_path / "disk").exists()
+
+
+def test_setup_sets_the_package_repository_one_setting_at_a_time(stub_vendor, package_settings, tmp_path, capsys):
+    share = tmp_path / "share"
+    share.mkdir()
+    setup_cli.apply({"set_dba_package_repository": str(share), "dba_package_downloads": "false"})
+    assert f"Package repository: {share}, downloads off" in capsys.readouterr().out
+    setup_cli.apply({"dba_package_require_checksums": True})
+    setup_cli.apply({"dba_package_downloads": False})
+    assert setup_cli.configuration()["dba_package_repository"] == {
+        "location": str(share), "downloads": False, "require_checksums": True}
+    setup_cli.apply({"set_dba_package_repository": ""})
+    assert setup_cli.configuration()["dba_package_repository"]["location"] == str(tmp_path / "own")
+    with pytest.raises(mysqlsh.Error, match="Nothing was changed"):
+        setup_cli.apply({"set_dba_package_repository": str(tmp_path / "unmounted")})
 
 
 @pytest.fixture
@@ -836,8 +885,8 @@ def test_an_agents_delete_is_put_to_the_user(stub_vendor, clean_config, deployed
 
     monkeypatch.setattr(general, "confirm", confirm)
     with pytest.raises(ToolError, match="The user did not confirm it"):
-        _call(_tools(), "dba.delete_deployment", topology_path=deployed_shop, target="test", confirm="shop/test",
-              confirm_project="shop-test")
+        _call(_tools(), "dba.run_action", action="delete", topology_path=deployed_shop, target="test",
+              confirm="shop/test", options={"confirm_project": "shop-test"})
     assert asked == ["An agent asks to delete `shop/test` and everything in it. Allow it?"]
 
 
@@ -853,15 +902,14 @@ def test_the_deployment_tools_use_the_agents_keys_and_own_their_tasks(stub_vendo
             return {"task_id": "t", "status": "running"}
         return call
 
-    for name in ("change", "delete", "get"):
-        monkeypatch.setattr(deployments, f"{name}_deployment", stub(name))
+    for name in ("run_action", "get_deployment"):
+        monkeypatch.setattr(deployments, name, stub(name))
     tools = _tools()
-    _call(tools, "dba.change_deployment", action="deploy", topology_path=deployed_shop, target="test")
-    _call(tools, "dba.delete_deployment", topology_path=deployed_shop, target="test")
+    _call(tools, "dba.run_action", action="deploy", topology_path=deployed_shop, target="test")
     _call(tools, "dba.get_deployment", topology_path=deployed_shop, target="test")
     assert {name: kwargs["context"] for name, kwargs in seen.items()} == {
-        "change": api_keys.CONTEXT_MCP, "delete": api_keys.CONTEXT_MCP, "get": api_keys.CONTEXT_MCP}
-    assert seen["change"]["owner"] is not None and seen["delete"]["owner"] == seen["change"]["owner"]
+        "run_action": api_keys.CONTEXT_MCP, "get_deployment": api_keys.CONTEXT_MCP}
+    assert seen["run_action"]["owner"] is not None
 
 
 def test_a_deployment_named_by_id_is_authorized_by_its_project_file(stub_vendor, clean_config, deployed_shop):

@@ -621,7 +621,7 @@ def _rebuild(stages, set_name: str, spec: dict, nodes, node: str, donor: Optiona
     return f"{node} was seeded from {donor} and replicates from {writer}."
 
 
-#: The change_deployment actions on a set of this kind, each
+#: The run_action actions on a set of this kind, each
 #: ``f(stages, set_name, spec, nodes, *, options, confirm) -> summary``.
 ACTIONS = {"switchover": switchover, "failover": failover}
 
