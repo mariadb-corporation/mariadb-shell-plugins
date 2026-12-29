@@ -270,6 +270,75 @@ _READS = {
 }
 
 
+# Every tool an agent is served, by group. Clients limit how many tools may be
+# active at once, across all their servers: a new tool is a decision, not a
+# side effect, so think of an action or a detail of an existing one first.
+_AGENT_TOOLS = {
+    "db": {
+        "close", "connect", "execute_sql", "execute_sql_script", "get_object_details", "get_schema_columns",
+        "list_connections", "list_objects", "list_schemas",
+    },
+    "dba": {
+        "get_topology", "edit_topology", "get_deployment", "run_action",
+        "list_vendors", "list_vendor_object_support", "get_vendor_object_info", "get_vendor_object_settings_info",
+        "validate_vendor_object_settings", "list_vendor_objects", "get_vendor_object_status",
+        "create_vendor_object", "delete_vendor_object",
+    },
+    "msm": {
+        "compare_schema", "create_project", "deploy_schema", "edit_schema", "edit_schema_diagram",
+        "generate_deployment_script", "get_project_information", "get_schema_diagrams", "get_section_sql_content",
+        "import_live_schema", "import_schema_reference", "import_workbench_model", "list_live_schema_objects",
+        "list_projects", "prepare_release", "set_development_version", "set_schema_statements",
+        "set_section_sql_content",
+    },
+    "rest": {
+        "dump_audit_log", "dump_sdk_service_files", "dump_service", "dump_service_project",
+        "get_file_mrs_script_definitions", "get_folder_mrs_script_definitions", "get_folder_mrs_script_language",
+        "get_runtime_management_code", "get_sdk_base_classes", "get_sdk_options", "get_sdk_service_classes",
+        "load_content_set", "load_service", "load_service_project", "version",
+    },
+    "restd": {
+        "configure_restd", "delete_restd_config", "get_certificate_status", "get_restd_status", "start_restd",
+        "stop_restd", "trust_certificate",
+    },
+    "sandbox": {
+        "delete", "deploy", "kill", "list_available_versions", "list_instances", "start", "stop", "vendor", "version",
+    },
+    "sql": {"check", "format", "outline"},
+    "task": {"cancel", "get", "list"},
+    "util": {
+        "copy_instance", "copy_schemas", "copy_tables", "dump_instance", "dump_schemas", "dump_tables",
+        "export_table", "import_table", "inspect_dump", "load_dump",
+    },
+}
+
+
+def test_an_agent_is_served_exactly_these_tools(tenant_config):
+    """Of every group this machine can serve (see below) exactly the tools
+    listed, and no group that is not listed."""
+    previous = general.is_gui_mode()
+    general.set_gui_mode(False)
+    try:
+        _, tools = _tools(groups=list(general.SUPPORTED_FUNCTION_GROUPS))
+    finally:
+        general.set_gui_mode(previous)
+    served = {}
+    for tool in tools:
+        group, _, name = tool.name.partition(".")
+        served.setdefault(group, set()).add(name)
+    assert served == {group: _AGENT_TOOLS.get(group) for group in served}
+    assert {"db", "msm", "task"} <= set(served)
+    assert sum(map(len, _AGENT_TOOLS.values())) == 87
+
+
+def test_the_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):
+    _, tools = _tools(groups=["dba"])
+    hints = {tool.name: tool.annotations for tool in tools}
+    if "dba.run_action" not in hints:
+        pytest.skip("the dba plugin is not installed")
+    assert hints["dba.run_action"].destructive_hint is True
+
+
 def test_every_group_publishes_its_reads_as_read_only(tenant_config):
     """Of every tool a server serves, with --gui and without, exactly the
     reads carry readOnlyHint, and every read listed of a group served is

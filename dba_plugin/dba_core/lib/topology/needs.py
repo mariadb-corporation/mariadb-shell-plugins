@@ -13,10 +13,9 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""What each action of ``dba.change_deployment`` and each detail of
+"""What each action of ``dba.run_action`` and each detail of
 ``dba.get_deployment`` needs (dba_plugin/docs/topology-manager-contract.md,
-sections 6 to 8): one table, :data:`NEEDS`, with ``dba.delete_deployment``
-too, read by the options answer,
+sections 6 to 8): one table, :data:`NEEDS`, read by the options answer,
 each set's ``actions`` in the status and the refusals of both tools, so
 that none of them decides on its own what a target can do.
 
@@ -35,7 +34,7 @@ A row (:class:`Need`) says:
 * ``policy`` - its policy class (``deploy`` goes up to ``provision`` where
   its plan creates or deletes billed objects);
 * ``confirm`` - what ``confirm`` must name: :data:`CONFIRM_NODE`, the node
-  it acts on;
+  it acts on, or :data:`CONFIRM_DEPLOYMENT`, the deployment;
 * ``scopes`` - the scopes this version carries it out for; none where it
   does not yet.
 
@@ -56,7 +55,6 @@ from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 ACTION = "action"
 DETAIL = "detail"
-TOOL = "tool"
 
 SCOPE_DEPLOYMENT = "deployment"
 SCOPE_SET = "set"
@@ -71,6 +69,8 @@ ENGINE_KIND = "kind"
 ENGINE_ACTION = "action"
 # `confirm` names the node the action is about.
 CONFIRM_NODE = "node"
+# `confirm` names the deployment, `<topology>/<target>`.
+CONFIRM_DEPLOYMENT = "deployment"
 
 # Target capabilities every target that hosts nodes gets once it can: a VM
 # target has node access (SSH) where the provisioner knows the design's
@@ -92,7 +92,7 @@ _EVERY = (SCOPE_DEPLOYMENT, SCOPE_SET, *_NODES)
 @dataclass(frozen=True)
 class Need:
     """One row of :data:`NEEDS`; see the module. ``file``, ``confirm`` and
-    ``deployed`` are read for actions; a detail or the delete is built where it has a
+    ``deployed`` are read for actions; a detail is built where it has a
     scope."""
 
     target: frozenset = frozenset()
@@ -124,12 +124,12 @@ NEEDS = {
     # with `replace` it drops what the set holds of the dump: destroy, for that run (deployments._restore)
     (ACTION, "restore"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE, _SETS),
     (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE),
+    (ACTION, "delete"): Need(_PROVISIONED, None, CLASS_DESTROY, _BUILT, confirm=CONFIRM_DEPLOYMENT),
     (DETAIL, "status"): Need(_PROVISIONED, scopes=_BUILT),
     (DETAIL, "plan"): Need(_PROVISIONED, scopes=_BUILT, file=True),
     (DETAIL, "resources"): Need(_PROVISIONED, scopes=_BUILT),
     (DETAIL, "history"): Need(scopes=_BUILT),
     (DETAIL, "logs"): Need(_ON_NODES, scopes=_BUILT),
-    (TOOL, "delete_deployment"): Need(_PROVISIONED, None, CLASS_DESTROY, _BUILT),
 }
 
 NOT_YET = "not_yet"
@@ -172,7 +172,7 @@ def refusal(name: str, what: str = ACTION, *, vendor=None, kind=None, capabiliti
 
     Args:
         name (str): The action or detail.
-        what (str): :data:`ACTION`, :data:`DETAIL` or :data:`TOOL`.
+        what (str): :data:`ACTION` or :data:`DETAIL`.
         vendor (str): The target's vendor.
         kind (str): The kind of the set it acts on.
         capabilities: What the target's provisioner offers.

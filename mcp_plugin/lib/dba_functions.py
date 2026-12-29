@@ -488,7 +488,7 @@ def _policy_args(gui: bool, ctx) -> dict:
 
 
 def _register_topology_tools(tool, gui: bool, run_dba) -> None:
-    """Registers the five topology tools (dba_plugin/docs/topology-manager-contract.md,
+    """Registers the four topology tools (dba_plugin/docs/topology-manager-contract.md,
     sections 4 to 8), for every client.
 
     Every call is checked by the dba plugin's policy: the extension's calls
@@ -551,7 +551,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
                 published than it holds. options lists the
                 set kinds, components with their settings, package sources,
                 vendors with the settings a target takes, the actions of
-                dba.change_deployment, its package_actions, and the edits of
+                dba.run_action, its package_actions, and the edits of
                 dba.edit_topology, each saying whether this version offers
                 it yet.
 
@@ -665,8 +665,8 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
             component=component, lines=lines, limit=limit, before=before, **_policy_args(gui, ctx),
             context=context), deployment_id)
 
-    @tool(name="dba.change_deployment", starts_tasks=True)
-    async def change_deployment(
+    @tool(name="dba.run_action", starts_tasks=True, destructive=True)
+    async def run_action(
         ctx: Context,
         action: str,
         topology_path: Optional[str] = None,
@@ -682,7 +682,12 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
 
         Actions: deploy (create, change and delete what the file asks for;
         remove_nodes names the nodes to remove where a count went down),
-        switchover, failover, recover, start, stop, restart, kill (ends a
+        delete (deletes the deployment and everything carrying its label at
+        the vendor; an agent's is put to the user first. It needs confirm
+        and, on a cloud vendor, the option confirm_project: the vendor
+        project. The data volumes are kept, and a later deploy of the target
+        reuses them, unless the option delete_data is true and
+        confirm_delete_data is the deployment's name again), switchover, failover, recover, start, stop, restart, kill (ends a
         node's or component's service without a clean shutdown, to simulate
         a failure), rebuild (wipes a member's data and seeds it again; an
         agent's is put to the user), upgrade (a rolling upgrade to the
@@ -727,51 +732,17 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
                 shop-test-db-2/mariadb.
             options: The action's options, such as {"to": "shop-test-db-2"}.
             confirm: For a forced choice, and for rebuild: the name of the
-                node chosen.
+                node chosen; for delete the deployment's name,
+                <topology>/<target>.
 
         Returns:
             The task_id and status of the task. Follow it with task.get; its
             result is the deployment's status afterwards, with a summary; of
-            a package action, what was done.
+            a delete or a package action, what was done.
         """
         for path in package_service.local_paths(action, options):
             await general.require_allowed_path(ctx, path)
-        return await _call(ctx, topology_path, lambda: deployments.change_deployment(
+        return await _call(ctx, topology_path, lambda: deployments.run_action(
             action, topology_path, target, deployment_id, set_name=set, node=node, component=component,
             options=options, confirm=confirm, **_policy_args(gui, ctx), ask=_ask(ctx),
             context=context, owner=_owner(ctx)), deployment_id)
-
-    @tool(name="dba.delete_deployment", starts_tasks=True, destructive=True)
-    async def delete_deployment(
-        ctx: Context,
-        topology_path: Optional[str] = None,
-        target: Optional[str] = None,
-        deployment_id: Optional[str] = None,
-        confirm: Optional[str] = None,
-        confirm_project: Optional[str] = None,
-        delete_data: bool = False,
-        confirm_delete_data: Optional[str] = None,
-    ) -> dict:
-        """Starts deleting a deployment and everything carrying its label at the vendor, as a background task.
-
-        An agent's delete is put to the user first. The data volumes are
-        kept unless delete_data is given, so that a later deploy of the
-        target reuses them.
-
-        Args:
-            topology_path: The project file, with target.
-            target: The target whose deployment is meant.
-            deployment_id: Or the deployment's id.
-            confirm: The deployment's name, <topology>/<target>.
-            confirm_project: On a cloud vendor: the vendor project.
-            delete_data: Also delete the data volumes.
-            confirm_delete_data: With delete_data: the deployment's name
-                again.
-
-        Returns:
-            The task_id and status of the task. Follow it with task.get.
-        """
-        return await _call(ctx, topology_path, lambda: deployments.delete_deployment(
-            topology_path, target, deployment_id, confirm=confirm, confirm_project=confirm_project,
-            delete_data=delete_data, confirm_delete_data=confirm_delete_data, **_policy_args(gui, ctx),
-            ask=_ask(ctx), context=context, owner=_owner(ctx)), deployment_id)

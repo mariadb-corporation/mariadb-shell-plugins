@@ -19,7 +19,7 @@ repository: reading it (:func:`get_packages`) and changing it
 
 The MCP server has no tools of its own for it: ``dba.get_topology`` answers
 the details ``packages`` and ``package_updates``, and
-``dba.change_deployment`` takes the actions of :data:`ACTIONS`.
+``dba.run_action`` takes the actions of :data:`ACTIONS`.
 """
 
 # cSpell:ignore mysqlsh MariaDB
@@ -225,7 +225,7 @@ def _need_downloads(settings) -> None:
 
 
 def change_packages(action, options=None, document=None, *, caller=None, policy=None, owner=None, ask=None,
-                    context=api_keys.CONTEXT_GUI, tool="dba.change_deployment") -> dict:
+                    context=api_keys.CONTEXT_GUI, tool="dba.run_action") -> dict:
     """Starts a task changing or checking the package repository.
 
     What a fetch, copy or removal takes is found before the task starts, so

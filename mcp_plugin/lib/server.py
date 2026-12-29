@@ -258,7 +258,7 @@ def server_instructions(
             "- Deployments install MariaDB and its companions from a package "
             f"repository: {name('dba', 'get_topology')} lists what it holds "
             "(detail packages) and newer releases (package_updates), and "
-            f"{name('dba', 'change_deployment')} fetches, adds, copies, "
+            f"{name('dba', 'run_action')} fetches, adds, copies, "
             "verifies and removes packages (fetch_packages and so on). Where "
             "it is and whether downloads are allowed is the user's to set, "
             "with `mariadb-shell -- mcp setup --setDbaPackageRepository=<path>` "

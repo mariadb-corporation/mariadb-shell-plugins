@@ -13,7 +13,7 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""The node commands of ``dba.change_deployment`` (contract section 7.1,
+"""The node commands of ``dba.run_action`` (contract section 7.1,
 analysis 15.2 item 5): ``start``, ``stop``, ``restart`` and ``kill`` of a
 node or one of its components, ``start``, ``stop`` and ``restart`` of a
 set or the whole deployment, ``rebuild`` of a member, and the engine's part

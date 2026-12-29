@@ -204,7 +204,7 @@ def test_schemas_the_set_holds_are_refused_before_the_task_without_replace(engin
     with pytest.raises(DbaError, match=r"`main` holds tables in `shop` already, which the dump in "
                                        r"s3://shop-backups/shop/first holds too\. To drop the dump's objects there "
                                        r"and load them again, give the option `replace`\."):
-        deployments.change_deployment("restore", topology, "local", store=files)
+        deployments.run_action("restore", topology, "local", store=files)
     assert servers.loads == []
 
 
@@ -230,10 +230,10 @@ def test_an_agents_replace_is_asked_once(engine, backed_up, files):
 def test_replace_without_a_yes_does_nothing(engine, backed_up, files):
     topology, servers = backed_up
     with pytest.raises(DbaError, match="The user did not confirm it. Nothing was done."):
-        deployments.change_deployment("restore", topology, "local", store=files, options={"replace": True},
-                                      ask=lambda question: False)
+        deployments.run_action("restore", topology, "local", store=files, options={"replace": True},
+                               ask=lambda question: False)
     with pytest.raises(DbaError, match="This needs the user's confirmation, which cannot be asked here."):
-        deployments.change_deployment("restore", topology, "local", store=files, options={"replace": True})
+        deployments.run_action("restore", topology, "local", store=files, options={"replace": True})
     assert servers.loads == []
 
 
@@ -288,7 +288,7 @@ def test_a_set_without_a_backup_in_the_history_is_refused(engine, tmp_path, file
     serve(engine)
     run("deploy", topology, files)
     with pytest.raises(DbaError, match="The history holds no backup of `main` on this machine."):
-        deployments.change_deployment("restore", topology, "local", store=files)
+        deployments.run_action("restore", topology, "local", store=files)
 
 
 def test_a_galera_set_is_loaded_into_its_writer(engine, tmp_path, files, target):
@@ -306,4 +306,4 @@ def test_the_restore_is_of_the_change_class_and_on_a_set_only(engine, backed_up,
     topology, _ = backed_up
     assert needs.need("restore").policy == "change"
     with pytest.raises(DbaError, match="`restore` applies to a set, not to a node."):
-        deployments.change_deployment("restore", topology, "local", node=DB[0], store=files)
+        deployments.run_action("restore", topology, "local", node=DB[0], store=files)

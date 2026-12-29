@@ -152,7 +152,7 @@ def test_an_async_set_upgrades_replicas_first_and_the_writer_last(engine, releas
     assert server_images(engine, DB) == {name: "11.8.11" for name in DB}, "a deploy keeps the upgraded image"
     assert redeployed["state"] == "ok"
     with pytest.raises(DbaError, match="Every member of `main` runs MariaDB 11.8.11 already."):
-        deployments.change_deployment("upgrade", topology, "local", store=files)
+        deployments.run_action("upgrade", topology, "local", store=files)
 
 
 def test_a_node_added_after_an_upgrade_runs_what_the_others_run(engine, releases, async_set, files):
@@ -237,9 +237,9 @@ def test_what_the_file_does_not_ask_for_is_refused_before_anyone_is_asked(engine
     topology, _ = async_set
     releases.append("11.8.11")
     with pytest.raises(DbaError, match="is of another series"):
-        deployments.change_deployment("upgrade", topology, "local", store=files, options={"version": "12.3.4"})
+        deployments.run_action("upgrade", topology, "local", store=files, options={"version": "12.3.4"})
     with pytest.raises(DbaError, match="`upgrade` takes the options"):
-        deployments.change_deployment("upgrade", topology, "local", store=files, options={"to": DB[1]})
+        deployments.run_action("upgrade", topology, "local", store=files, options={"to": DB[1]})
     assert server_images(engine, DB) == {name: "11.8.10" for name in DB}
 
 

@@ -108,7 +108,7 @@ def project(tmp_path):
 
 
 def deploy(project, files, **kwargs) -> dict:
-    snapshot = ended(deployments.change_deployment("deploy", project, "test", store=files, **kwargs))
+    snapshot = ended(deployments.run_action("deploy", project, "test", store=files, **kwargs))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     return snapshot["result"]
 
@@ -141,7 +141,7 @@ def test_validation_errors_block_the_plan(cloud, project, files):
     plan = deployments.get_deployment(project, "test", detail="plan", store=files)
     assert plan["changes"] == [] and [b["what"] for b in plan["blocked"]] == ["validation"]
     with pytest.raises(DbaError, match="`shop/test` cannot be deployed: "):
-        deployments.change_deployment("deploy", project, "test", store=files)
+        deployments.run_action("deploy", project, "test", store=files)
     assert files.list_records() == [] and cloud.created == []
 
 
@@ -207,7 +207,7 @@ def test_a_node_gone_missing_degrades_the_status(cloud, project, files):
 
 def test_an_agent_may_not_create_billed_objects_unless_allowed(cloud, project, files):
     with pytest.raises(BilledRefusal, match="objects the vendor bills"):
-        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files)
+        deployments.run_action("deploy", project, "test", caller=AN_AGENT, store=files)
     assert files.list_records() == [] and cloud.created == []
     deploy(project, files, caller=AN_AGENT, policy=DefaultPolicy(allow_billed=True))
     assert the_record(files)["design_revision"]
@@ -220,7 +220,7 @@ def test_one_operation_at_a_time(cloud, project, files):
                                     "task_id": "task-9", "started": "2027-01-12T08:59:10Z",
                                     "expires": "2999-01-01T00:00:00Z"})
     with pytest.raises(store_lib.LockHeld, match="ben@laptop runs `restart` since 2027-01-12T08:59:10Z, task task-9"):
-        deployments.change_deployment("deploy", project, "test", store=files)
+        deployments.run_action("deploy", project, "test", store=files)
     plan = deployments.get_deployment(project, "test", detail="plan", store=files)
     assert [b["what"] for b in plan["blocked"]] == ["lock"]
     status = deployments.get_deployment(project, "test", store=files)
@@ -238,7 +238,7 @@ def test_a_failed_deploy_is_in_the_history_and_leaves_no_lock(cloud, project, fi
 
     with monkeypatch.context() as patched:
         patched.setattr(cloud, "_create_vms", refused)
-        snapshot = ended(deployments.change_deployment("deploy", project, "test", store=files))
+        snapshot = ended(deployments.run_action("deploy", project, "test", store=files))
     assert snapshot["status"] == task_manager.FAILED
     record = the_record(files)
     assert record["design_revision"] is None, "nothing is deployed yet"
@@ -301,7 +301,7 @@ def test_a_copied_file_or_target_is_refused_where_its_id_is_another_ones(cloud, 
     [blocked] = plan["blocked"]
     assert blocked["what"] == "deployment_id" and "is that of `shop/test` at Fake Cloud" in blocked["message"]
     with pytest.raises(DbaError, match="the target, or its file, was copied"):
-        deployments.change_deployment("deploy", path, "test", store=files)
+        deployments.run_action("deploy", path, "test", store=files)
 
 
 def test_objects_of_the_target_under_another_id_block_the_deploy(cloud, project, files):
@@ -321,7 +321,7 @@ def test_a_second_first_deploy_of_a_target_meets_the_first_ones_lock(cloud, proj
                                        "action": "deploy", "started": "2027-01-12T08:59:10Z",
                                        "expires": "2999-01-01T00:00:00Z"})
     with pytest.raises(DbaError, match="ben@laptop runs `deploy` since 2027-01-12T08:59:10Z"):
-        deployments.change_deployment("deploy", project, "test", store=files)
+        deployments.run_action("deploy", project, "test", store=files)
     assert cloud.created == []
     assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)], \
         "the record is left to the deploy holding the lock"
@@ -338,7 +338,7 @@ def test_a_first_deploy_losing_the_lock_leaves_the_record_to_the_one_that_won(cl
 
     monkeypatch.setattr(files, "take_lock", won_meanwhile)
     with pytest.raises(DbaError, match="ben@laptop runs `deploy`"):
-        deployments.change_deployment("deploy", project, "test", store=files)
+        deployments.run_action("deploy", project, "test", store=files)
     assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
 
 
@@ -351,7 +351,7 @@ def test_a_deploy_whose_task_does_not_start_keeps_the_record(cloud, project, fil
     with monkeypatch.context() as patched:
         patched.setattr(deployments.operations, "start_task", refused)
         with pytest.raises(DbaError, match="cannot start"):
-            deployments.change_deployment("deploy", project, "test", store=files)
+            deployments.run_action("deploy", project, "test", store=files)
     assert [r["deployment_id"] for r in files.list_records()] == [_new_id(project)]
     assert files.get_lock(_new_id(project)) is None, "the lock goes with the task that did not start"
     deploy(project, files)
@@ -364,8 +364,8 @@ def test_a_deploy_whose_task_does_not_start_keeps_the_record(cloud, project, fil
 def test_delete_keeps_the_data_volumes_for_the_next_deploy(cloud, project, files):
     deploy(project, files)
     deployment_id = the_record(files)["deployment_id"]
-    answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
-                                           store=files)
+    answer = deployments.run_action("delete", project, "test", confirm="shop/test", store=files,
+                                    options={"confirm_project": "shop-test"})
     snapshot = ended(answer)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert snapshot["result"]["kept_volumes"] == ["shop-test-db-1-data", "shop-test-db-2-data"]
@@ -383,8 +383,9 @@ def test_delete_keeps_the_data_volumes_for_the_next_deploy(cloud, project, files
 
 def test_delete_with_its_data(cloud, project, files):
     deploy(project, files)
-    answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
-                                           delete_data=True, confirm_delete_data="shop/test", store=files)
+    answer = deployments.run_action("delete", project, "test", confirm="shop/test", store=files,
+                                    options={"confirm_project": "shop-test", "delete_data": True,
+                                             "confirm_delete_data": "shop/test"})
     assert ended(answer)["status"] == task_manager.COMPLETED
     assert all(objects == {} for objects in cloud.objects.values())
 
@@ -406,9 +407,9 @@ def test_a_vm_target_offers_the_node_commands_and_logs(cloud, project, files):
     deploy(project, files)
     status = deployments.get_deployment(project, "test", store=files)
     assert status["sets"]["main"]["actions"] == ["deploy", "recover", "start", "stop", "restart", "kill", "rebuild",
-                                                 "upgrade"]
+                                                 "upgrade", "delete"]
     with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`: .*for `galera` sets yet"):
-        deployments.change_deployment("switchover", project, "test", store=files)
+        deployments.run_action("switchover", project, "test", store=files)
 
 
 def test_the_login_comes_from_the_file_else_from_the_record(cloud, project, files, vms):
@@ -468,8 +469,8 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
     document["targets"]["test"]["groups"]["db"]["size"] = "cx42"   # both db nodes are made again
     doc_lib.save(project, document)
     with pytest.raises(BilledRefusal):
-        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files,
-                                      options={"forget_host_keys": ["shop-test-db-1", "192.0.2.1"]})
+        deployments.run_action("deploy", project, "test", caller=AN_AGENT, store=files,
+                               options={"forget_host_keys": ["shop-test-db-1", "192.0.2.1"]})
     assert the_record(files)["host_keys"] and the_record(files)["jump_host_keys"], "a refused deploy forgets nothing"
     deploy(project, files, caller=None)
     assert the_record(files)["host_keys"] == {}, "a node made again has a new host key"
@@ -478,7 +479,7 @@ def test_host_keys_are_kept_when_first_met_and_forgotten_with_their_node(cloud, 
     deploy(project, files, options={"forget_host_keys": ["192.0.2.1"]})
     assert the_record(files)["jump_host_keys"] == {}, "a jump host named without its port is port 22"
     with pytest.raises(DbaError, match="`forget_host_keys` is a list"):
-        deployments.change_deployment("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
+        deployments.run_action("deploy", project, "test", options={"forget_host_keys": "x"}, store=files)
 
 
 def test_a_machine_without_the_record_keeps_the_host_keys_it_meets_outside_the_records(cloud, project, files,
@@ -612,8 +613,8 @@ def test_the_nodes_get_host_keys_made_here_and_the_file_holds_their_public_keys(
     assert sorted(kept) == ["shop-test-db-1", "shop-test-db-2", "shop-test-proxy-1"]
     assert sorted(the_record(files)["made_host_keys"]) == sorted(kept)
 
-    deployments_answer = ended(deployments.delete_deployment(project, "test", confirm="shop/test",
-                                                             confirm_project="shop-test", store=files))
+    deployments_answer = ended(deployments.run_action("delete", project, "test", confirm="shop/test", store=files,
+                                                      options={"confirm_project": "shop-test"}))
     assert deployments_answer["status"] == task_manager.COMPLETED
     assert doc_lib.load(project)["deployments"]["test"] == {"deployment_id": record["deployment_id"]}
 
@@ -621,7 +622,7 @@ def test_the_nodes_get_host_keys_made_here_and_the_file_holds_their_public_keys(
 def test_a_planned_deploy_makes_no_host_key(cloud, project, files):
     deployments.get_deployment(project, "test", detail="plan", store=files)
     with pytest.raises(BilledRefusal):
-        deployments.change_deployment("deploy", project, "test", caller=AN_AGENT, store=files)
+        deployments.run_action("deploy", project, "test", caller=AN_AGENT, store=files)
     assert "host_keys" not in doc_lib.load(project)["deployments"]["test"] and cloud.created == []
 
 
@@ -672,7 +673,7 @@ def test_vm_operations_hold_the_lock_on_a_node_once_there_are_nodes(cloud, proje
     assert status["state"] == "changing" and status["operation"]["caller"]["user"] == "ben@laptop", \
         "the node's lock is the one read"
     with pytest.raises(store_lib.LockHeld, match="ben@laptop runs `restart`"):
-        deployments.change_deployment("deploy", project, "test", store=files)
+        deployments.run_action("deploy", project, "test", store=files)
 
 
 def test_a_lock_the_store_holds_keeps_the_store_the_place(cloud, project, files, monkeypatch, tmp_path):
@@ -690,7 +691,7 @@ def test_a_lock_the_store_holds_keeps_the_store_the_place(cloud, project, files,
     status = deployments.get_deployment(project, "test", store=files)
     assert status["operation"]["caller"]["user"] == "ann@desk", "a first deploy's lock in the store is seen"
     with pytest.raises(store_lib.LockHeld, match="ann@desk runs `deploy`"):
-        deployments.change_deployment("deploy", project, "test", store=files)
+        deployments.run_action("deploy", project, "test", store=files)
     assert avoided == [], "no lock is looked for on a node while the store holds one"
     files.release_lock(deployment_id, "t")
 
@@ -705,8 +706,8 @@ def test_a_lock_on_a_node_the_delete_deletes_goes_with_it(cloud, project, files,
     deploy(project, files)
     lock = _NodeLock(str(tmp_path / "node" / "deployments.json"), fail_release=True)
     monkeypatch.setattr(provider_lib.NodeProvider, "node_lock", lambda provider, nodes, sets, avoid=(): lock)
-    answer = deployments.delete_deployment(project, "test", confirm="shop/test", confirm_project="shop-test",
-                                           store=files)
+    answer = deployments.run_action("delete", project, "test", confirm="shop/test", store=files,
+                                    options={"confirm_project": "shop-test"})
     snapshot = ended(answer)
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert not [m for m in snapshot["messages"] if m["level"] == "warning"] and lock.closed

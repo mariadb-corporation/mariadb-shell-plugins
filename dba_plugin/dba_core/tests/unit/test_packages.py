@@ -874,16 +874,16 @@ def test_the_topology_tools_carry_the_packages(tmp_path):
     _share(tmp_path)
     listed = deployments.get_topology(detail="options")
     assert set(listed["package_actions"]) == set(service.ACTIONS) and not set(service.ACTIONS) & set(listed["actions"])
-    ended = task_ended(deployments.change_deployment("add_packages", options=_added(tmp_path)))
+    ended = task_ended(deployments.run_action("add_packages", options=_added(tmp_path)))
     assert ended["result"]["summary"].endswith(f"is in {tmp_path / 'share'}.")
     assert len(deployments.get_topology(detail="packages")["packages"]) == 1
     path = str(tmp_path / "shop.topology.json")
     doc_lib.save(path, doc_lib.new_document("shop", "11.8", "async", 3))
     assert deployments.get_topology(path, "packages")["needs"][0]["version"] == "11.8.10"
     with pytest.raises(DbaError, match="not on a deployment"):
-        deployments.change_deployment("verify_packages", target="lab")
+        deployments.run_action("verify_packages", target="lab")
     with pytest.raises(DbaError, match="takes no topology"):
-        deployments.change_deployment("verify_packages", path)
+        deployments.run_action("verify_packages", path)
 
 
 def test_settings_change_one_by_one(tmp_path):

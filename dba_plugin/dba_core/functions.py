@@ -587,8 +587,8 @@ def get_deployment(
     )
 
 
-@plugin_function("dba.change.deployment", shell=True, cli=True, web=True)
-def change_deployment(
+@plugin_function("dba.run.action", shell=True, cli=True, web=True)
+def run_action(
     action: str,
     topology_path: str = None,
     target: str = None,
@@ -602,10 +602,15 @@ def change_deployment(
     """Starts an action on a deployment, one of its database sets, a node or a component, as a background task.
 
     The actions, with their scopes and options, are listed by
-    dba.get.topology(detail="options").
+    dba.get.topology(detail="options"). delete deletes everything carrying
+    the deployment's label at the vendor. It needs the deployment's name in
+    confirm and, on a cloud vendor, the vendor project in the option
+    confirm_project. The data volumes are kept unless the option
+    delete_data is true and confirm_delete_data repeats the name.
 
     Args:
-        action (str): The action, such as deploy, switchover or restart.
+        action (str): The action, such as deploy, switchover, restart or
+            delete.
         topology_path (str): The project file, with target.
         target (str): The target whose deployment is meant.
         deployment_id (str): Or the deployment's id; not for deploy and
@@ -616,50 +621,14 @@ def change_deployment(
             shop-test-db-2/mariadb.
         options (dict): The action's options.
         confirm (str): For a forced choice, and for rebuild: the name of the
-            node chosen.
+            node chosen; for delete the deployment's, <topology>/<target>.
 
     Returns:
         The task_id and status of the task.
     """
     return shell_call(
-        lambda: deployments.change_deployment(
+        lambda: deployments.run_action(
             action, topology_path, target, deployment_id, set_name=set, node=node,
             component=component, options=plain(options), confirm=confirm,
-        )
-    )
-
-
-@plugin_function("dba.delete.deployment", shell=True, cli=True, web=True)
-def delete_deployment(
-    topology_path: str = None,
-    target: str = None,
-    deployment_id: str = None,
-    confirm: str = None,
-    confirm_project: str = None,
-    delete_data: bool = False,
-    confirm_delete_data: str = None,
-) -> dict:
-    """Starts deleting a deployment and everything carrying its label at the vendor, as a background task.
-
-    The data volumes are kept unless delete_data is given, so that a later
-    deploy of the same target reuses them.
-
-    Args:
-        topology_path (str): The project file, with target.
-        target (str): The target whose deployment is meant.
-        deployment_id (str): Or the deployment's id.
-        confirm (str): The deployment's name, <topology>/<target>.
-        confirm_project (str): On a cloud vendor: the vendor project.
-        delete_data (bool): Also delete the data volumes.
-        confirm_delete_data (str): With delete_data: the deployment's name
-            again.
-
-    Returns:
-        The task_id and status of the task.
-    """
-    return shell_call(
-        lambda: deployments.delete_deployment(
-            topology_path, target, deployment_id, confirm=confirm, confirm_project=confirm_project,
-            delete_data=delete_data, confirm_delete_data=confirm_delete_data,
         )
     )

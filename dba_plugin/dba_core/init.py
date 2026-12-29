@@ -65,7 +65,10 @@ class dba:
         """Creates and changes topology project files."""
 
     class change:
-        """Runs actions on deployments of topologies."""
+        """Changes the package repository."""
+
+    class run:
+        """Runs actions on deployments of topologies, their delete included."""
 
     class update:
         """Updates vendor objects."""
@@ -74,7 +77,7 @@ class dba:
             """Updates an object at a vendor."""
 
     class delete:
-        """Deletes vendor objects and deployments of topologies."""
+        """Deletes vendor objects and stored S3 targets."""
 
         class vendor:
             """Deletes an object at a vendor."""

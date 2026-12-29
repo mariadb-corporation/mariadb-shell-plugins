@@ -141,7 +141,7 @@ def _set_tls(path, setting) -> None:
 
 
 def run(action, topology, files, **kwargs) -> dict:
-    snapshot = ended(deployments.change_deployment(action, topology, "local", store=files, **kwargs))
+    snapshot = ended(deployments.run_action(action, topology, "local", store=files, **kwargs))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     return snapshot["result"]
 
@@ -187,7 +187,7 @@ def test_an_async_set_with_tls_gets_an_authority_on_one_node_and_certificates_ev
         assert f.read() == trusted
     again = run("deploy", topology, files)
     assert {s["status"] for s in again["stages"]} == {"skipped"}
-    snapshot = ended(deployments.delete_deployment(topology, "local", confirm="shop/local", store=files))
+    snapshot = ended(deployments.run_action("delete", topology, "local", confirm="shop/local", store=files))
     assert snapshot["status"] == task_manager.COMPLETED, snapshot
     assert not os.path.exists(endpoint["path"])
 

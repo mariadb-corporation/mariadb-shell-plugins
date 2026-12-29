@@ -254,7 +254,7 @@ values of `detail`:
 | `packages` | The repository's settings, the packages it holds with size and findings, and the products it can hold. With `topology_path` also `needs`: what its deployment takes and which platforms are missing |
 | `package_updates` | Newer releases published than the repository holds. Needs downloads on |
 
-**`dba.change_deployment`** takes these actions. They have no target, need no
+**`dba.run_action`** takes these actions. They have no target, need no
 deployment lock, and take their arguments in `options`; `detail: "options"`
 lists them under `package_actions`.
 
@@ -303,7 +303,7 @@ URLs contain the key, so URLs of such products are not recorded either.
 | `lib/vm_install.py`, `lib/access/ssh.py` | Install `node-tools` where present |
 | `lib/container/images.py` | Load `container-base` and install `node-tools` in the image build |
 | `lib/deployments.py` | Findings for a repository that cannot be read, a package without a checksum, and a version or platform it lacks when downloads are off |
-| `lib/deployments.py` | `get_topology` and `change_deployment` pass the package details and actions on |
+| `lib/deployments.py` | `get_topology` and `run_action` pass the package details and actions on |
 | `mcp_plugin` | Path checks for them, and the settings in `mcp setup` |
 | `mariadb-shell` | Publish `node-tools`, `container-base` and `garbd` with a release |
 

@@ -260,7 +260,7 @@ unless they say otherwise.
   Shell functions `dba.set.packageRepository`, `dba.get.packages`,
   `dba.change.packages`. No MCP tools of its own (user decision, to keep
   the tool count low): `dba.get_topology` details `packages` and
-  `package_updates`, `dba.change_deployment` actions `*_packages`
+  `package_updates`, `dba.run_action` actions `*_packages`
   (`service.ACTIONS`, apart from `options.ACTIONS`: no target, no lock).
   `publishers.py` lists what can be fetched (GitHub's listing with its
   digests, Grafana's own); servers the index names are offered as the index

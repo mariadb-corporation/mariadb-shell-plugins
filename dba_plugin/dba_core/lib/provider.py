@@ -1113,7 +1113,7 @@ class NodeProvider:
                 if object_type == types.VOLUMES:
                     not_applied.append(_not_applied("volume", obj["name"], (
                         f"{obj['name']} is kept with its data: a node it belonged to is gone, or its group has no "
-                        "volume any more. dba.delete_deployment with delete_data deletes it.")))
+                        "volume any more. dba.run_action's delete with delete_data deletes it.")))
                     continue
                 changes.append(Change(OP_DELETE, object_type, obj["name"], {},
                                       f"The file no longer asks for {obj['name']}.",
