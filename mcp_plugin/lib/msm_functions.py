@@ -207,17 +207,18 @@ def register_msm_tools(server, function_groups=()) -> None:
         """Builds a kwargs dict, dropping keys whose value is None."""
         return {key: value for key, value in pairs.items() if value is not None}
 
-    async def _authorize_project(ctx, schema_project_path) -> None:
-        """Authorizes a project path; None is the working directory.
+    async def _authorize_project(ctx, schema_project_path) -> str:
+        """Authorizes the project a tool works on, and returns its path.
 
-        The working directory is where the plugin goes for a project left
-        out, so a project LLMs may not work on is refused there too.
+        A project left out is the server's working directory, checked like a
+        path that was given: leaving it out is no way around a check. The
+        tools hand on the path returned, never None, for which msm would take
+        its own working directory - the one msm.cd stored, which may be a
+        project nobody checked.
         """
-        await general.require_allowed_path(ctx, schema_project_path)
-        # In multi-tenant mode require_allowed_path checks the working
-        # directory for None itself.
-        if schema_project_path is None and not general.is_multi_tenant():
-            general.require_project_access(ctx, os.getcwd())
+        path = schema_project_path or os.getcwd()
+        await general.require_allowed_path(ctx, path)
+        return path
 
     async def _in_project(ctx, schema_project_path, function, *args, **kwargs):
         """Runs an msm function on an authorized project, off the event loop.
@@ -227,9 +228,9 @@ def register_msm_tools(server, function_groups=()) -> None:
         with the rule db.execute_sql_script's includes are, inside
         source.checked_includes().
         """
-        await _authorize_project(ctx, schema_project_path)
+        path = await _authorize_project(ctx, schema_project_path)
         user = general.get_client_identity(ctx).user
-        kwargs = _kwargs(schema_project_path=schema_project_path, **kwargs)
+        kwargs = _kwargs(schema_project_path=path, **kwargs)
         return await _with_checked_includes(user, function, *args, **kwargs)
 
     async def _with_checked_includes(user, function, *args, **kwargs):
@@ -405,8 +406,8 @@ def register_msm_tools(server, function_groups=()) -> None:
             return {detail: msm.get_sql_content_from_section(
                 file_path=file_path, section_id=section_id)}
 
-        await _authorize_project(ctx, schema_project_path)
-        info = msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
+        path = await _authorize_project(ctx, schema_project_path)
+        info = msm.get_project_information(schema_project_path=path)
         if info is not None:
 
             def edit_ops():
@@ -586,8 +587,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         if action == "set_version":
             await _in_project(ctx, schema_project_path, msm.set_development_version, version=version)
             files = [msm_management.get_schema_development_file_path(
-                msm.lib.core.get_working_dir() if schema_project_path is None
-                else schema_project_path)]
+                schema_project_path or os.getcwd())]
         elif action == "prepare":
             files = await _in_project(
                 ctx, schema_project_path, msm.prepare_release,
@@ -992,11 +992,16 @@ def register_msm_tools(server, function_groups=()) -> None:
             are not offered.
         """
         from msm_plugin import extension_functions
+        from msm_plugin.lib import extensions as msm_extensions
 
-        result = await _in_project(
-            ctx, schema_project_path, extension_functions.list_extensions,
-            **_kwargs(target=target),
-        )
+        if schema_project_path or msm_projects.is_project_folder(os.getcwd()):
+            result = await _in_project(
+                ctx, schema_project_path, extension_functions.list_extensions,
+                **_kwargs(target=target),
+            )
+        else:
+            # Outside a project there are no last runs to read
+            result = await anyio.to_thread.run_sync(msm_extensions.list_extensions, None, target)
         if served is not None:
             result["extensions"] = [
                 extension for extension in result["extensions"]
@@ -1043,9 +1048,17 @@ def register_msm_tools(server, function_groups=()) -> None:
                 "the user allows one with `mcp setup --msmExtensions`."
             )
         from msm_plugin import extension_functions
+        from msm_plugin.lib import extensions as msm_extensions
 
+        path = await _authorize_project(ctx, schema_project_path)
+        # A folder an option names is read or written like any other path
+        for parameter in msm_extensions.get_extension(extension).parameters:
+            directory = (options or {}).get(parameter["name"])
+            if parameter["input"] == "directory" and directory is not None:
+                await general.require_allowed_path(
+                    ctx, msm_extensions.directory_path(path, directory))
         return await _in_project(
-            ctx, schema_project_path, extension_functions.run_extension, extension,
+            ctx, path, extension_functions.run_extension, extension,
             **_kwargs(objects=objects, object=object, options=options, diagram=diagram,
                       lsp_path=_lsp_path()),
         )
@@ -1703,10 +1716,8 @@ def register_msm_tools(server, function_groups=()) -> None:
                 except ValueError as error:
                     raise tool_error(str(error)) from error
 
-        await _authorize_project(ctx, schema_project_path)
-        return await _with_checked_includes(
-            client.user, _import, schema_project_path or os.getcwd()
-        )
+        path = await _authorize_project(ctx, schema_project_path)
+        return await _with_checked_includes(client.user, _import, path)
 
     async def _import_workbench_model(
         ctx, model_path, target_path, schema, mcp_access, options
@@ -2007,7 +2018,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                 fingerprint showed both unchanged) or comparison,
                 uncertain}, where the check ran.
             """
-            await _authorize_project(ctx, schema_project_path)
+            path = await _authorize_project(ctx, schema_project_path)
             await general.require_allowed_path(ctx, backup_directory)
 
             # Read here, while this is still the request's own context; the
@@ -2020,7 +2031,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                         session=session,
                         **_kwargs(
                             version=version,
-                            schema_project_path=schema_project_path,
+                            schema_project_path=path,
                             backup_directory=backup_directory,
                             backup=backup,
                             online_alter=online_alter,
@@ -2273,7 +2284,5 @@ def register_msm_tools(server, function_groups=()) -> None:
 
             if not of_project:
                 return await anyio.to_thread.run_sync(_compare)
-            await _authorize_project(ctx, schema_project_path)
-            return await _with_checked_includes(
-                client.user, _compare, schema_project_path or os.getcwd()
-            )
+            path = await _authorize_project(ctx, schema_project_path)
+            return await _with_checked_includes(client.user, _compare, path)

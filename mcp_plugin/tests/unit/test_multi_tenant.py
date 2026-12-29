@@ -1084,6 +1084,33 @@ def test_a_user_lists_projects_from_their_allowed_paths_only(multi_tenant, proje
     assert _projects(tools, _context(ada)) == []
 
 
+def test_a_project_left_out_is_the_servers_working_directory(multi_tenant, project_lists,
+                                                            tmp_path, monkeypatch):
+    """Never msm's own, which the shell user's msm.cd stored: it is no
+    user's, and was not what the allowed paths were checked for."""
+    from msm_plugin.lib import core
+
+    ada = _add("ada")
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    tenants.set_allowed_paths(ada, [str(allowed)])
+    elsewhere = _make_project(tmp_path / "elsewhere", "shop")
+    monkeypatch.setattr(core, "get_working_dir", lambda: elsewhere)
+    monkeypatch.chdir(allowed)
+    tools = helpers.msm_tools()
+
+    for call in (
+        lambda: tools["msm.get_project"](_context(ada)),
+        lambda: tools["msm.run_release_action"](_context(ada), "set_version", "9.9.9"),
+    ):
+        with pytest.raises(Exception, match="does not contain a MSM project") as refused:
+            asyncio.run(call())
+        assert elsewhere not in str(refused.value)
+    monkeypatch.chdir(elsewhere)
+    with pytest.raises(ToolError, match="Ask the administrator"):
+        asyncio.run(tools["msm.get_project"](_context(ada)))
+
+
 def test_a_project_a_user_creates_goes_to_their_own_list(multi_tenant, project_lists,
                                                         tmp_path):
     ada = _add("ada")

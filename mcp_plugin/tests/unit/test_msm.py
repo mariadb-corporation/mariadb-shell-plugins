@@ -923,6 +923,83 @@ def test_the_working_directory_counts_for_a_project_left_out(
         _call(tools, "msm.get_project", schema_project_path="")
 
 
+# Every agent tool that takes a project, called without one
+_WITHOUT_A_PROJECT = [
+    ("msm.get_project", {}),
+    ("msm.run_release_action", {"action": "set_version", "version": "9.9.9"}),
+    ("msm.run_release_action", {"action": "prepare", "version": "9.9.9", "next_version": "9.9.10"}),
+    ("msm.run_release_action", {"action": "generate_script", "version": "9.9.9"}),
+    ("msm.set_schema_statements", {"statements": ["CREATE TABLE `t` (`id` INT)"]}),
+    ("msm.edit_schema", {"edits": [{"op": "drop_table", "table": "t"}], "base_hash": "sha256:0"}),
+    ("msm.get_schema_diagrams", {}),
+    ("msm.edit_schema_diagram", {"action": "create", "diagram": "Main"}),
+    ("msm.deploy_schema", {"connection_id": "c"}),
+    ("msm.compare_schema", {"expected": "previous", "actual": "development"}),
+    ("msm.import_schema", {"source": "reference", "connection_id": "c", "schema": "sakila"}),
+]
+
+
+@pytest.fixture
+def msm_working_dir(monkeypatch):
+    """Sets msm's own working directory, the one msm.cd stores."""
+    from msm_plugin.lib import core
+
+    return lambda path: monkeypatch.setattr(core, "get_working_dir", lambda: path)
+
+
+def _files(folder):
+    """The files below a folder with their contents."""
+    found = {}
+    for root, _, names in os.walk(folder):
+        for name in names:
+            with open(os.path.join(root, name), "rb") as f:
+                found[os.path.join(root, name)] = f.read()
+    return found
+
+
+@pytest.mark.parametrize("name, arguments", _WITHOUT_A_PROJECT)
+def test_a_project_left_out_is_never_msms_own_working_directory(
+    project_lists, allowed_temp_dir, monkeypatch, msm_working_dir, name, arguments
+):
+    """What is checked is what is worked on: the server's working directory,
+    not the project msm.cd left behind, here one kept from LLMs."""
+    tools = _served_with_db()
+    shop = _call(tools, "msm.create_project", "shop", allowed_temp_dir)
+    project_lists.update_project(shop, mcp_access=False)
+    before = _files(shop)
+    msm_working_dir(shop)
+    elsewhere = os.path.join(allowed_temp_dir, "elsewhere")
+    os.makedirs(elsewhere)
+    monkeypatch.chdir(elsewhere)
+
+    with pytest.raises(Exception) as refused:
+        _call(tools, name, **arguments)
+    assert "shop" not in str(refused.value)
+    assert _files(shop) == before
+
+
+@pytest.mark.parametrize("name, arguments", _WITHOUT_A_PROJECT)
+def test_a_project_left_out_is_checked_like_one_given(
+    project_lists, clean_config, tmp_path, monkeypatch, name, arguments
+):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    tools = _served_with_db()
+    shop = _make_project(str(tmp_path), "shop")
+    before = _files(shop)
+    monkeypatch.chdir(shop)
+
+    # Not within the allowed paths
+    with pytest.raises(ToolError, match="not allowed"):
+        _call(tools, name, **arguments)
+    # Within them, but kept from LLMs
+    config.add_allowed_path(str(tmp_path))
+    project_lists.add_project(shop, mcp_access=False)
+    with pytest.raises(ToolError, match="keeps to the MariaDB VS Code extension"):
+        _call(tools, name, **arguments)
+    assert _files(shop) == before
+
+
 def test_an_agent_cannot_recreate_a_missing_project_kept_from_it(
     project_lists, allowed_temp_dir
 ):
@@ -1103,10 +1180,8 @@ def test_a_release_action_names_the_files_it_wrote(project_lists, allowed_temp_d
     assert _call(tools, "msm.run_release_action", "set_version", "0.2.0",
                  schema_project_path=path) == {"version": "0.2.0", "files": [script]}
     assert _project(tools, path)["currentDevelopmentVersion"] == "0.2.0"
-    # msm's working directory, for a project left out
-    from msm_plugin.lib import core
-
-    monkeypatch.setattr(core, "get_working_dir", lambda: path)
+    # The server's working directory, for a project left out
+    monkeypatch.chdir(path)
     answer = _call(tools, "msm.run_release_action", "set_version", "0.3.0")
     assert os.path.samefile(answer["files"][0], script)
     assert _project(tools, path)["currentDevelopmentVersion"] == "0.3.0"
@@ -1790,6 +1865,76 @@ def test_agents_get_only_the_msm_extensions_the_user_allows(
                  schema_project_path=project)["message"] == "hello shop.msm.project"
     with pytest.raises(ToolError, match="greeter.wave is not allowed on this server"):
         _call(tools, "msm.run_extension", "greeter.wave", schema_project_path=project)
+
+
+def test_a_directory_an_extension_is_given_has_to_be_allowed(
+        monkeypatch, gui_mode, saved_settings, project_lists, allowed_temp_dir, tmp_path):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mysqlsh.plugin_manager import registrar
+    from mcp_plugin.lib import general
+    from msm_plugin.lib import extensions
+
+    written = []
+
+    def export(schema_project_path, directory):
+        """Exports the project.
+
+        Args:
+            schema_project_path (str): The project.
+            directory (str): The folder to write into.
+        """
+        written.append(directory)
+
+    entry = registrar.PluginRegistrar.FunctionData(
+        export, fully_qualified_name="exporter.export", shell=False)
+    entry.msm = {"caption": "Export", "parameters": {"directory": {"input": "directory"}}}
+    monkeypatch.setattr(extensions, "_registry", lambda: [entry])
+    general.set_gui_mode(False)
+    config.set_msm_extensions(["exporter.export"])
+    tools = _registered_tools()
+    project = _make_project(allowed_temp_dir, "shop")
+    kept = _make_project(allowed_temp_dir, "kept")
+    project_lists.add_project(kept, mcp_access=False)
+
+    def run(directory):
+        _call(tools, "msm.run_extension", "exporter.export", schema_project_path=project,
+              options={"directory": directory})
+
+    outside = str(tmp_path / "outside")
+    for directory in (outside, os.path.relpath(outside, project)):
+        with pytest.raises(ToolError, match="not allowed"):
+            run(directory)
+    with pytest.raises(ToolError, match="keeps to the MariaDB VS Code extension"):
+        run(kept)
+    assert written == []
+    # A relative one is the project folder's
+    run("docs")
+    assert written == [os.path.join(project, "docs")]
+
+
+def test_extensions_are_listed_outside_a_project_too(
+        msm_extensions, gui_mode, saved_settings, allowed_temp_dir, monkeypatch, msm_working_dir):
+    """Without their last runs, and not with those of the project in msm's
+    own working directory, which nobody checked."""
+    from mcp_plugin.lib import general
+
+    tools = _registered_tools()
+    project = management_lib.create_schema_project_folder(
+        schema_name="shop", target_path=allowed_temp_dir, copyright_holder="X", license="MIT")
+    _call(tools, "msm.run_extension", "greeter.wave", schema_project_path=project)
+    general.set_gui_mode(False)
+    config.set_msm_extensions(["greeter.wave"])
+    tools = _registered_tools()
+
+    def last_run():
+        [wave] = _call(tools, "msm.list_extensions")["extensions"]
+        return wave.get("last_run")
+
+    monkeypatch.chdir(allowed_temp_dir)
+    msm_working_dir(project)
+    assert last_run() is None
+    monkeypatch.chdir(project)
+    assert last_run() is not None
 
 
 def test_msm_extension_ids_are_checked_when_allowed(saved_settings):

@@ -30,6 +30,11 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   and the "project list per user" block of `test_multi_tenant.py`; both monkeypatch
   `projects.get_data_path` to a tmp dir. With it the msm group is back in
   multi-tenant mode (multi-tenant.md decision 5).
+- **A project left out** is the server's working directory, `os.getcwd()`. `_authorize_project`
+  resolves it, checks it as if it had been given (allowed paths, MCP access) and returns the
+  path the tool must hand on. Never call an msm function without `schema_project_path`: msm
+  then takes its own working directory, the one `msm.cd` stored, which nobody checked (fixed
+  2026-12-29: an agent could read and change a project kept from LLMs that way).
 - **Schema rename (`msm.rename_schema`, msm_plugin `lib/renaming.py`, design in msm_plugin's
   PROJECT_CONTEXT):** called with the path normalized (`os.getcwd()` for none). On a
   non-gui server a project kept from LLMs gets the dry-run answer `reason: "restricted"`
