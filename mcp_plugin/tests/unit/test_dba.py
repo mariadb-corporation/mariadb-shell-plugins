@@ -53,20 +53,7 @@ TOPOLOGY_TOOLS = {
     "dba.run_action",
 }
 AGENT_TOOLS = TOPOLOGY_TOOLS | {"dba.get_vendor_info", "dba.change_vendor_object"}
-# The names published in 26.12.2, which the extension alone still gets.
-FORMER_TOOLS = {
-    "dba.list_vendors",
-    "dba.list_vendor_object_support",
-    "dba.get_vendor_object_info",
-    "dba.get_vendor_object_settings_info",
-    "dba.validate_vendor_object_settings",
-    "dba.list_vendor_objects",
-    "dba.get_vendor_object_status",
-    "dba.create_vendor_object",
-    "dba.update_vendor_object",
-    "dba.delete_vendor_object",
-}
-GUI_TOOLS = AGENT_TOOLS | FORMER_TOOLS | {"dba.set_api_key"}
+GUI_TOOLS = AGENT_TOOLS | {"dba.set_api_key"}
 
 
 # A request over stdio, where there is only ever the one client.
@@ -255,16 +242,17 @@ def test_changing_an_object_refuses_what_an_action_does_not_take(stub_vendor, gu
     assert stub_vendor.opened_with == [] and stub_vendor.gone == []
 
 
-def test_the_reads_answer_what_the_former_tools_did(stub_vendor, gui_mode):
+def test_each_detail_answers_an_object(stub_vendor, gui_mode):
     api_keys.store_api_key("stubcloud", "gui-key")
-    tools = _tools()
-    read, vm = tools["dba.get_vendor_info"], ("stubcloud", "vms")
-    assert read("vendors", feature_set="CoreCompute") == {"vendors": tools["dba.list_vendors"]("CoreCompute")}
-    assert read("object_types") == {"object_types": tools["dba.list_vendor_object_support"]()}
-    assert read("object_types", "stubcloud") == {"object_types": tools["dba.list_vendor_object_support"]("stubcloud")}
-    assert read("settings", *vm) == tools["dba.get_vendor_object_settings_info"](*vm)
-    assert read("objects", *vm) == {"objects": tools["dba.list_vendor_objects"](*vm)}
-    assert read("status", *vm, "db1") == tools["dba.get_vendor_object_status"](*vm, "db1")
+    read, vm = _tools()["dba.get_vendor_info"], ("stubcloud", "vms")
+    assert "stubcloud" in [v["name"] for v in read("vendors", feature_set="CoreCompute")["vendors"]]
+    assert read("vendors", feature_set="ManagedService") == {
+        "vendors": operations.list_vendors("ManagedService", api_keys.CONTEXT_GUI)}
+    assert "vms" in [t["object_type"] for t in read("object_types")["object_types"]]
+    assert read("object_types", "stubcloud") == {"object_types": operations.object_support("stubcloud")}
+    assert read("settings", *vm)["object_type"] == "vms"
+    assert [o["name"] for o in read("objects", *vm)["objects"]] == ["db1"]
+    assert read("status", *vm, "db1") == operations.object_status(*vm, "db1")
 
 
 def test_an_agent_only_checks_the_settings_to_update_an_object_with(agent_keys):

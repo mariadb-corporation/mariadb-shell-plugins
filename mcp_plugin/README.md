@@ -961,12 +961,6 @@ that only has the `dba` tools that read.
 | `dba.change_vendor_object` | Starts a task with an `action`: `create`, `update` (`--gui` only) or `delete`; it ends once the object is ready to use, or gone. With `dry_run`, `create` and `update` only check the settings against what the vendor offers. |
 | `dba.set_api_key` | `--gui` only. Stores a vendor's API key. |
 
-With `--gui` the names of 26.12.2 are still served, for extensions that have not moved to
-these: `dba.list_vendors`, `dba.list_vendor_object_support`, `dba.get_vendor_object_info`,
-`dba.get_vendor_object_settings_info`, `dba.validate_vendor_object_settings`,
-`dba.list_vendor_objects`, `dba.get_vendor_object_status` and
-`dba.create_`/`update_`/`delete_vendor_object`.
-
 They wrap the [dba plugin](../dba_plugin/dba_core/README.md) and are registered **only where it is
 installed**; the vendors are its vendor plugins (Hetzner, UpCloud, MariaDB Cloud, Proxmox VE).
 

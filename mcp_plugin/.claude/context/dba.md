@@ -27,9 +27,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   action (`_INFO_DETAILS`, `_CHANGE_ACTIONS`) needs and lacks, or does not
   take. List answers are wrapped (`{"vendors": [...]}`), so the tool always
   answers an object (user decision 2026-12-29). With `--gui` also
-  `dba.set_api_key`, and the ten vendor tool names published in 26.12.2
-  (`gui_only`) with their old parameters and answers, until the extension has
-  moved. The shell functions (`dba.list.vendors` and so on) keep their names.
+  `dba.set_api_key`. The names of 26.12.2 are gone without aliases: the
+  extension is released in parallel (user decision 2026-12-29). The shell functions (`dba.list.vendors` and so on) keep their names.
 - **Agents create and delete only objects that are pay-per-use at their
   smallest** (user decision 2026-12-11; nothing is truly free: MariaDB Cloud
   serverless bills compute past a monthly allowance and storage per GB-hour): every
