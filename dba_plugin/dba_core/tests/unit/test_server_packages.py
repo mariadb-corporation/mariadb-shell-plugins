@@ -1286,7 +1286,7 @@ def test_available_versions_lists_another_platform(monkeypatch, platform_key):
     assert server_packages.available_versions(None, ("linux-arm64",)) == ["11.8.4"]
 
 
-def test_fetch_package_downloads_checks_and_keeps_it(monkeypatch, server_root):
+def test_fetch_package_downloads_checks_and_keeps_it(monkeypatch, server_root, own_packages):
     payload = b"a linux package"
     _stub_platforms(monkeypatch, {"11.8.4": {"linux-arm64": payload}})
     url = "https://example.invalid/linux-arm64/mariadb-11.8.4-linux-arm64.tar.gz"
@@ -1295,12 +1295,14 @@ def test_fetch_package_downloads_checks_and_keeps_it(monkeypatch, server_root):
 
     path = server_packages.fetch_package("11.8.4", "linux-arm64", log=logged.append)
 
-    assert path == os.path.join(server_root, "packages", "linux-arm64", "mariadb-11.8.4-linux-arm64.tar.gz")
+    assert path == os.path.join(own_packages, "mariadb-server", "11.8.4", "linux-arm64",
+                                "mariadb-11.8.4-linux-arm64.tar.gz")
     with open(path, "rb") as package_file:
         assert package_file.read() == payload
     assert requested == [url]
     assert logged and "linux-arm64" in logged[0]
-    assert os.listdir(os.path.dirname(path)) == [os.path.basename(path)], "no partial download is left"
+    assert sorted(os.listdir(os.path.dirname(path))) == [os.path.basename(path), os.path.basename(path) + ".sha256"]
+    assert os.listdir(os.path.join(own_packages, ".incoming")) == [], "no partial download is left"
     assert server_packages.installed_versions() == [], "a kept package is not an installation"
 
 
@@ -1333,7 +1335,7 @@ def test_fetch_package_fetches_a_kept_package_that_changed_again(monkeypatch, se
         assert package_file.read() == payload
 
 
-def test_fetch_package_keeps_nothing_that_does_not_match(monkeypatch, server_root):
+def test_fetch_package_keeps_nothing_that_does_not_match(monkeypatch, server_root, own_packages):
     _stub_platforms(monkeypatch, {"11.8.4": {"linux-x64": b"the published one"}})
     url = "https://example.invalid/linux-x64/mariadb-11.8.4-linux-x64.tar.gz"
     _stub_download(monkeypatch, {url: b"something else"})
@@ -1341,7 +1343,7 @@ def test_fetch_package_keeps_nothing_that_does_not_match(monkeypatch, server_roo
     with pytest.raises(DbaError, match="does not match"):
         server_packages.fetch_package("11.8.4", "linux-x64", log=lambda line: None)
 
-    assert os.listdir(os.path.join(server_root, "packages", "linux-x64")) == []
+    assert os.listdir(own_packages) == [".mariadb-packages"]
 
 
 def test_fetch_package_refuses_a_series_and_an_unpublished_platform(monkeypatch, server_root):

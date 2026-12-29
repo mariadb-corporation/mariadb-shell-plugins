@@ -25,7 +25,7 @@ both the GUI and agents (see the context file below).
 | [context/topology-manager.md](context/topology-manager.md) | The topology manager outside the engine: design documents, the project file, validation, edits, the five tools, policy and store; what comes next |
 | [context/topology-live-tests.md](context/topology-live-tests.md) | The topology manager's live tests: the shell they need, Proxmox VE first and local containers, the billed Hetzner host key test, the start script's crash recovery and pending container definitions they check |
 | [context/topology-operations.md](context/topology-operations.md) | The topology manager's operations: node commands, set and deployment commands (`start`/`stop`/`restart` of a set or the deployment), the rolling `upgrade`, the `benchmark`, `backup` and `restore` actions and their clients, the status builder, the deployment lock |
-| [context/topology-nodes.md](context/topology-nodes.md) | The topology manager's nodes: node access over SSH (host keys made, kept and replaced, the node lock, the `jump_host` setting), the provisioner and the VM install step, the server packages (also the sandbox's) |
+| [context/topology-nodes.md](context/topology-nodes.md) | The topology manager's nodes: node access over SSH (host keys made, kept and replaced, the node lock, the `jump_host` setting), the provisioner and the VM install step, the package repository and the server packages (also the sandbox's) |
 | [context/topology-engine.md](context/topology-engine.md) | The topology manager's engine (`lib/cluster/`): the part ported from mariadb-operator, the container backend, SQL on a node (`node_sql.py`), the engine for single and async sets (deploy, status, switchover, failover, rebuild, scaling, the start script), TLS with a deployment-internal authority |
 | [context/topology-galera.md](context/topology-galera.md) | The Galera engine: deploy, the primary component's re-forming and recovery, the `recover` action, the shared rolling restart, the node and set hooks, the arbitrator (`garbd`) |
 
@@ -42,6 +42,8 @@ both the GUI and agents (see the context file below).
 - `lib/server_packages.py`: the published MariaDB server packages, for the
   sandbox (this machine) and the topology's Linux nodes; the index
   `lib/sandbox_server_versions.json` beside it.
+- `lib/packages/`: the package repository (a folder or an S3 bucket) they
+  are taken from and kept in.
 - `lib/endpoints.py`: a self-hosted API's URL, TLS trust and fixed
   address range, stored with its key.
 - `lib/api_keys.py`, `lib/vendors.py` (discovery of the group's `vendor_*`),

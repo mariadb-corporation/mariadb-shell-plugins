@@ -269,6 +269,22 @@ class MockApi:
         )
 
 
+@pytest.fixture(autouse=True)
+def own_packages(request, monkeypatch, tmp_path_factory):
+    """Keeps the tests off the user's own package repository and settings:
+    some add packages that are none. The live ones share a folder that stays,
+    so that the published packages are fetched once."""
+    from dba_plugin.dba_core.lib.packages import settings
+
+    own = tmp_path_factory.mktemp("own")
+    folder = str(own / settings.FOLDER_NAME)
+    if any(request.node.get_closest_marker(name) for name in ("containers", "ssh", "proxmox", "deploy")):
+        folder = settings.default_folder() + "-tests"
+    monkeypatch.setattr(settings, "_path", lambda: str(own / settings.SETTINGS_FILE))
+    monkeypatch.setattr(settings, "default_folder", lambda: folder)
+    yield folder
+
+
 @pytest.fixture
 def mock_api(monkeypatch):
     import httpx2

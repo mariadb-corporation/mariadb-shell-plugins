@@ -125,7 +125,7 @@ The listing reports what it does not understand instead of hiding it:
 | Finding | Meaning |
 |---|---|
 | `unknown_product` | A folder the plugin has no entry for, perhaps from a newer plugin |
-| `bad_version`, `bad_platform` | A folder name that does not follow section 3 |
+| `bad_name` | A folder or file name that does not follow section 3 |
 | `incomplete` | A file the unit needs is missing |
 | `no_checksum` | A package without a `.sha256` file |
 
@@ -142,9 +142,13 @@ repository.
 
 **What it protects against.** Damaged and half-copied files. It does not
 protect against someone who can write to the share, since they can replace
-both files. Two things do: write access for the DBAs only, and, for the
-server versions this plugin knows, the checksums in its own index, which are
-compared as well. Verifying the publishers' signatures is a later step.
+both files. Write access for the DBAs only does. Verifying the publishers'
+signatures is a later step.
+
+**The index's checksums.** With downloads on, a server package is compared
+with the checksum in the plugin's index as well. If it differs, because the
+release was rebuilt, it is fetched again and replaced. With downloads off the
+repository decides: a closed network goes on with the build it has.
 
 **Files placed by hand** without a checksum are listed with `no_checksum`.
 They can be deployed, with a warning in the plan, so that copying a file into
@@ -154,6 +158,10 @@ place is enough. A setting (section 6) refuses them for stricter sites.
 renames the finished platform folder into place, on the same file system. A
 reader never sees half a package, and two people fetching the same version do
 not collide: the second finds it there.
+
+In S3, which has no rename, the checksum files are uploaded first. A checksum
+file without its package marks the version as `incomplete`, so it cannot be
+used until its last package is there.
 
 **A published version does not change.** Adding different content under an
 existing version and platform is refused. Replacing it takes an explicit
@@ -173,6 +181,13 @@ mariadb-shell -- mcp setup --setDbaPackageRepository=/mnt/mariadb-packages
 
 Downloads are on and checksums are not required by default.
 
+**S3.** The repository can also be a bucket, or a prefix in one:
+`s3://<target>/<prefix>`. `<target>` is the name of a stored S3 target, as the
+backups use, so the credentials stay in the secret store and are not in the
+setting. The layout is the same. A package is copied once into the folder
+repository in the user's data directory and its checksum is checked on every
+use. One upload takes at most 5 GB.
+
 | Setup | Repository | Downloads |
 |---|---|---|
 | Default | A folder in the user's data directory | On: a missing package is fetched into it |
@@ -185,7 +200,11 @@ offline use then share one code path: a package always comes from the
 repository, and the only difference is whether a missing one may be fetched.
 
 With downloads off, nothing contacts the internet. The versions a topology
-can choose are those in the repository, not those in the plugin's index.
+can choose are those in the repository, not those in the plugin's index. One
+architecture is enough for a version to be offered, and validation warns about
+the one that is missing. A repository that cannot be read, such as a share
+that is not mounted, is a validation error, so it is found before any node is
+created.
 
 The management node gets a repository of its own, holding the packages its
 deployment needs. This answers the open question in section 16.4 of
@@ -265,18 +284,19 @@ contain the key, so URLs of such products are not recorded either.
 | Where | Change |
 |---|---|
 | `lib/packages/` (new) | Layout, listing, products, fetch, add, copy, verify, remove |
-| `lib/server_packages.py` | `published_versions`, `package_info`, `fetch_package` and `shell_package` read the repository; the sandbox keeps its installed servers where they are |
+| `lib/server_packages.py` | `published_versions`, `package_info`, `fetch_package` and `shell_package` read the repository; the sandbox keeps its installed servers where they are, and installs from the repository when downloads are off |
 | `lib/vm_install.py`, `lib/access/ssh.py` | Install `node-tools` where present |
 | `lib/container/images.py` | Load `container-base` and install `node-tools` in the image build |
-| `lib/topology/validation.py` | A finding for a version or platform the repository lacks, when downloads are off |
+| `lib/deployments.py` | Findings for a repository that cannot be read, a package without a checksum, and a version or platform it lacks when downloads are off |
 | `mcp_plugin` | The two tools, and the settings in `mcp setup` |
 | `mariadb-shell` | Publish `node-tools`, `container-base` and `garbd` with a release |
 
 Proposed order, each step usable on its own:
 
-1. Layout, listing, `add`, `verify`, and the engine reading from the
-   repository. An offline VM deployment works, given a Debian mirror.
-2. `fetch`, `copy`, `updates` and the settings.
+1. Layout, listing, `add`, `verify`, folder and S3 storage, and the engine
+   reading from the repository. An offline VM deployment works, given a Debian mirror.
+2. `fetch`, `copy`, `remove`, `updates`, the MCP tools and the `mcp setup`
+   options. Until then the settings are made with `dba.set.packageRepository`.
 3. `node-tools` and `container-base`: offline without a mirror. Steps 1 to 3
    are the first version.
 4. The GUI, and the phase 6 products as each becomes deployable.
@@ -293,7 +313,7 @@ Agreed 2026-12-29.
 | 1 | A folder per series (`11.8/11.8.10/`)? | No, one folder per version (section 3) |
 | 2 | May a package without a checksum be deployed? | Yes, with a warning; a setting refuses it (section 5) |
 | 3 | Who provides the Debian packages without a mirror? | We publish `node-tools` and `container-base`, in the first version (section 7) |
-| 4 | Is a mounted folder enough, or is HTTP or S3 needed as well? | A folder only at first. A plain web server has no reliable folder listing, so it would need a manifest. S3 can list and may come later |
+| 4 | Is a mounted folder enough, or is HTTP or S3 needed as well? | A folder or an S3 bucket, both in the first version. A plain web server has no reliable folder listing, so it would need a manifest |
 | 5 | Do approved versions need a mark of their own? | No. A site that approves versions keeps two repositories and copies from one to the other |
 | 6 | May an agent change the repository without asking? | It may `fetch`, `add` and `copy`; a `fetch` above a size limit and every `remove` are asked. Only a person sets the path and allows downloads (sections 6 and 8) |
 | 7 | How are our own builds named? | With a `-dev.<date>` version, never taken as the newest (section 3) |
@@ -301,6 +321,8 @@ Agreed 2026-12-29.
 ## 11. Open points
 
 - The size limit above which an agent's `fetch` is asked.
+- Deploying a `-dev.<date>` server by its full version. It is listed, but a
+  topology's `version` takes three numbers only.
 - Which part of the tool chain adds the `-dev.<date>` version: the build, or
   `add` with a `version` argument.
 - The licence check for `node-tools` and `container-base` (section 7).

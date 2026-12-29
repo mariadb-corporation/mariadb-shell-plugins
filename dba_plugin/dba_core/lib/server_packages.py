@@ -25,7 +25,10 @@ Two callers, with different questions:
   is. It asks which releases are published for Linux (:func:`newest_series`,
   :func:`published_versions`) and, once the engine installs servers, fetches the
   Linux package to copy to a node (:func:`fetch_package`). The PATH and the
-  installed copies are no answer to that question, so it never looks there.
+  installed copies are no answer to that question, so it never looks there. It
+  takes every package from this machine's package repository
+  (:mod:`.packages`), which a missing one is downloaded into - unless the user
+  turned downloads off: then the repository alone says what there is.
 
 Both read one index, the one ``tools/update_version`` writes, and every package
 of it is checked against its SHA-256 before it is used.
@@ -82,6 +85,7 @@ import urllib.request
 from typing import NamedTuple, Optional
 
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.packages import layout, repository as repository_lib, settings as package_settings
 
 # The published index of downloadable server packages, shipped beside this
 # module. See the module docstring for why it is a file and not a URL.
@@ -146,12 +150,6 @@ LINUX_PLATFORMS = ("linux-x64", "linux-arm64")
 # the same one, and a user looking for "where did that server go" should find it
 # somewhere a server belongs.
 SERVER_DIR_NAME = "mariadb-sandbox-server"
-
-# The folder below the server root that keeps the packages fetched for other
-# machines (:func:`fetch_package`), one folder per platform key. Not a version,
-# so :func:`installed_versions` never takes it for an installation.
-PACKAGES_DIR_NAME = "packages"
-
 
 def _stderr_log(message) -> None:
     """The default ``log``: one line to stderr, never raising."""
@@ -382,8 +380,8 @@ def _published(packages, platforms) -> bool:
     return all(_package_of(packages, key) is not None for key in platforms)
 
 
-def published_versions(platforms, latest: bool = False) -> list:
-    """Returns the releases with a package for every one of the platform keys.
+def _index_versions(platforms, latest: bool = False) -> list:
+    """Returns the releases the index has a package of for every one of the platform keys.
 
     Args:
         platforms: The platform keys, such as :data:`LINUX_PLATFORMS`.
@@ -405,6 +403,49 @@ def published_versions(platforms, latest: bool = False) -> list:
                 found.append(version)
 
     return sorted(found, key=_sort_key)
+
+
+def published_versions(platforms, latest: bool = False) -> list:
+    """Returns the releases a node of the platforms can be given: those in
+    the package repository and, where downloads are on, those of the index.
+
+    With downloads on, a release counts when it has a package for every one
+    of the platforms. With downloads off, one platform is enough: a company
+    keeps the packages of the machines it has, and a node of another
+    architecture is refused when its server is installed; validation warns.
+
+    Args:
+        platforms: The platform keys, such as :data:`LINUX_PLATFORMS`.
+        latest (bool): Only the newest release of each series; a series whose
+            newest release does not count is left out.
+
+    Returns:
+        The versions as ``major.minor.patch`` strings, sorted oldest first.
+
+    Raises:
+        DbaError: The repository or the index cannot be read.
+    """
+    settings = package_settings.read()
+    found = {version: set(there) for version, there in _repository_versions(settings).items()}
+    if settings.downloads:
+        for entry in load_index().get("serverVersions", []):
+            for version, packages in _series_versions(entry).items():
+                found.setdefault(version, set()).update(package.get("os") for package in packages)
+    if latest:
+        newest = {}
+        for version in sorted(found, key=_sort_key):
+            newest[version.rsplit(".", 1)[0]] = version
+        found = {version: found[version] for version in newest.values()}
+    enough = all if settings.downloads else any
+    return sorted((version for version, there in found.items()
+                   if enough(key in there or layout.ANY_PLATFORM in there for key in platforms)), key=_sort_key)
+
+
+def _repository_versions(settings) -> dict:
+    """The platforms of each server release in the repository. A build of our
+    own between releases (``-dev.``) is not among them."""
+    versions = package_settings.open_repository(settings).versions(layout.SERVER)
+    return {version: there for version, there in versions.items() if re.fullmatch(r"\d+\.\d+\.\d+", version)}
 
 
 def available_versions(series: str = None, platforms=None) -> list:
@@ -431,8 +472,11 @@ def available_versions(series: str = None, platforms=None) -> list:
             does not have.
     """
     platforms = tuple(platforms or (require_platform_key(),))
+    offline = not package_settings.read().downloads
     if series is None:
-        return published_versions(platforms, latest=True)
+        if offline:
+            return published_versions(platforms, latest=True)
+        return _index_versions(platforms, latest=True)
 
     major, minor, patch = parse_version(series)
     if patch is not None:
@@ -441,12 +485,20 @@ def available_versions(series: str = None, platforms=None) -> list:
             f"pass a series: '{major}.{minor}' or '{major}'."
         )
 
+    if offline:
+        prefix = _series_text(major, minor) + "."
+        found = [version for version in published_versions(platforms) if version.startswith(prefix)]
+        if not found:
+            raise DbaError(f"The package repository has no MariaDB {_series_text(major, minor)} for this machine, and "
+                           "downloads are turned off.")
+        return found
+
     entries = _matching_series(load_index(), major, minor)
     if not entries:
         raise DbaError(
             f"MariaDB {_series_text(major, minor)} is not among the "
             "downloadable versions. Available: "
-            f"{', '.join(published_versions(platforms, latest=True)) or 'none'}."
+            f"{', '.join(_index_versions(platforms, latest=True)) or 'none'}."
         )
 
     return sorted(
@@ -826,7 +878,7 @@ def _release_package(version: str, key: str, verb: str) -> tuple:
     if package is None:
         raise DbaError(
             f"MariaDB {version} is not published for {key}. Available for it: "
-            f"{', '.join(published_versions((key,), latest=True)) or 'none'}."
+            f"{', '.join(_index_versions((key,), latest=True)) or 'none'}."
         )
 
     return version, package
@@ -853,7 +905,15 @@ def install(version: str, log=_stderr_log) -> str:
             holds no server binary.
     """
     key = require_platform_key()
-    version, package = _release_package(version, key, "install")
+    kept, package = None, {}
+    if package_settings.read().downloads:
+        version, package = _release_package(version, key, "install")
+    else:
+        major, minor, patch = parse_version(version)
+        if patch is None:
+            raise DbaError(f"'{version}' is a series, not a version to install.")
+        version = f"{major}.{minor}.{patch}"
+        kept = fetch_package(version, key, log=log)
 
     root = server_root()
     target_dir = server_path(version)
@@ -867,9 +927,10 @@ def install(version: str, log=_stderr_log) -> str:
     shutil.rmtree(staging_dir, ignore_errors=True)
     shutil.rmtree(previous_dir, ignore_errors=True)
 
-    log(
-        f"downloading MariaDB {version} for {key} from {package.get('url')}"
-    )
+    if kept is None:
+        log(
+            f"downloading MariaDB {version} for {key} from {package.get('url')}"
+        )
 
     # Downloaded and unpacked inside the server root rather than in the system
     # temp directory: it is on the same filesystem as the target, so the
@@ -881,10 +942,11 @@ def install(version: str, log=_stderr_log) -> str:
     ) as work_dir:
         archive_path = os.path.join(work_dir, "server.tar.gz")
         try:
-            _download_package(
-                package.get("url"), archive_path, package.get("sha256sum")
-            )
-            extracted = _extract_package(archive_path, os.path.join(work_dir, "unpack"))
+            if kept is None:
+                _download_package(
+                    package.get("url"), archive_path, package.get("sha256sum")
+                )
+            extracted = _extract_package(kept or archive_path, os.path.join(work_dir, "unpack"))
             if find_server_binary(extracted) is None:
                 raise DbaError(
                     f"The MariaDB {version} package contains no server binary "
@@ -1015,19 +1077,59 @@ def newest_series(platforms=LINUX_PLATFORMS) -> Optional[str]:
     return ".".join(releases[-1].split(".")[:2]) if releases else None
 
 
-def file_sha256(path: str) -> str:
-    """The SHA-256 of a file, read in blocks."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as package_file:
-        for block in iter(lambda: package_file.read(1024 * 1024), b""):
-            digest.update(block)
+file_sha256 = repository_lib.file_sha256
 
-    return digest.hexdigest()
+
+def _full_version(version: str) -> str:
+    major, minor, patch = parse_version(version)
+    if patch is None:
+        raise DbaError(f"'{version}' is a series, not a version to fetch.")
+    return f"{major}.{minor}.{patch}"
+
+
+def _pinned(version: str, for_platform: str) -> Optional[dict]:
+    """The index's package of a release for a platform, or None."""
+    major, minor, _ = parse_version(version)
+    entries = _matching_series(load_index(), major, minor)
+    return _package_of(_series_versions(entries[0]).get(version, []), for_platform) if entries else None
+
+
+def _checked_unit(repository, settings, product: str, version: str, for_platform: str):
+    """The repository's unit of a version, refused without a checksum where
+    the settings ask for one; None where there is none."""
+    unit = repository.find(product, version, for_platform)
+    if unit is not None and settings.require_checksums and layout.NO_CHECKSUM in unit.findings:
+        raise DbaError(f"{unit.path} of the package repository {repository.location} has no checksum, and this "
+                       "machine's settings ask for one.")
+    return unit
+
+
+def _not_in_repository(what: str, for_platform: str, repository) -> DbaError:
+    return DbaError(f"{what} for {for_platform} is not in the package repository {repository.location}, and downloads "
+                    "are turned off. Add the package to the repository first.")
+
+
+def _kept_package(version: str, for_platform: str) -> tuple:
+    """A release's unit in the repository, its checksum, the index's package
+    and the repository. The unit is None where a download is to replace it:
+    the index publishes other content under its version."""
+    settings = package_settings.read()
+    repository = package_settings.open_repository(settings)
+    unit = _checked_unit(repository, settings, layout.SERVER, version, for_platform)
+    pinned = _pinned(version, for_platform) if settings.downloads else None
+    if unit is not None:
+        sha256 = repository.checksum(unit, unit.package)
+        if pinned is None or sha256 == (pinned.get("sha256sum") or "").lower():
+            return unit, sha256, pinned, repository
+    if not settings.downloads:
+        raise _not_in_repository(f"MariaDB {version}", for_platform, repository)
+    return None, None, pinned, repository
 
 
 def package_info(version: str, for_platform: str) -> dict:
-    """What the index says of one release's package for a platform, without
-    fetching it: ``version``, ``url`` and ``sha256``.
+    """What is known of one release's package for a platform, without
+    fetching it: ``version``, ``url`` (empty for one in the repository) and
+    ``sha256``.
 
     What an image built from the package is named by, before it is fetched.
 
@@ -1036,23 +1138,23 @@ def package_info(version: str, for_platform: str) -> dict:
         for_platform (str): The platform key, such as ``linux-x64``.
 
     Raises:
-        DbaError: ``version`` is not a full version, or no package of it is
-            published for the platform.
+        DbaError: ``version`` is not a full version, or there is no package
+            of it for the platform.
     """
+    version = _full_version(version)
+    unit, sha256, _, _ = _kept_package(version, for_platform)
+    if unit is not None:
+        return {"version": version, "url": "", "sha256": sha256}
     version, package = _release_package(version, for_platform, "fetch")
     return {"version": version, "url": package.get("url") or "", "sha256": (package.get("sha256sum") or "").lower()}
 
 
 def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:
-    """Fetches the package of one release for another machine, and keeps it.
+    """The package of one release for another machine, as a file here.
 
-    For servers that run elsewhere: the package is downloaded on this machine,
-    checked against the index's SHA-256 and kept as it is (not unpacked) under the server
-    root's ``packages/<platform key>/`` folder, to be copied to the nodes. A
-    package fetched before is checked again and reused; one that no longer
-    matches is fetched again. The download goes to a temporary file in the same
-    folder and is moved into place only once it matched, so a partial download
-    is never taken for a package.
+    Taken from the package repository, its checksum checked. Where it is not
+    there, or damaged, and downloads are on, it is downloaded, checked against
+    the index's SHA-256 and added to the repository first.
 
     Args:
         version (str): The full ``major.minor.patch`` version.
@@ -1063,41 +1165,36 @@ def fetch_package(version: str, for_platform: str, log=_stderr_log) -> str:
         The path of the package file.
 
     Raises:
-        DbaError: ``version`` is not a full version, no package of it is
-            published for the platform, or the download does not match its
-            checksum.
+        DbaError: ``version`` is not a full version, there is no package of
+            it for the platform, or it does not match its checksum.
     """
+    version = _full_version(version)
+    unit, _, pinned, repository = _kept_package(version, for_platform)
+    if unit is not None:
+        try:
+            return repository.file(unit, unit.package, log=log)
+        except DbaError as e:
+            if pinned is None:
+                raise
+            log(f"{e} Fetching it again.")
     version, package = _release_package(version, for_platform, "fetch")
     url = package.get("url") or ""
     name = os.path.basename(urllib.parse.urlparse(url).path) or f"mariadb-{version}.tar.gz"
-    return _fetch_kept(for_platform, name, url, (package.get("sha256sum") or "").lower(), f"MariaDB {version}", log)
+    return _fetch_into(repository, layout.SERVER, version, for_platform, name, url,
+                       (package.get("sha256sum") or "").lower(), f"MariaDB {version}", log)
 
 
-def _fetch_kept(for_platform: str, name: str, url: str, expected: str, what: str, log) -> str:
-    """A package kept under the server root's ``packages/<platform key>/``
-    folder: the kept file where it matches ``expected``, else downloaded to
-    a temporary file in the same folder and moved into place only once it
-    matched, so a partial download is never taken for a package. Its path."""
-    folder = os.path.join(server_root(), PACKAGES_DIR_NAME, for_platform)
-    target = os.path.join(folder, name)
-
-    if os.path.isfile(target):
-        if file_sha256(target) == expected:
-            return target
-        log(f"the kept {what} package for {for_platform} no longer matches its checksum; fetching it again")
-
-    os.makedirs(folder, exist_ok=True)
+def _fetch_into(repository, product: str, version: str, for_platform: str, name: str, url: str, expected: str,
+                what: str, log) -> str:
+    """Downloads a package, checks it and adds it to the repository; its
+    path on this machine. A download that does not match is never added."""
     log(f"downloading {what} for {for_platform} from {url}")
-    handle, partial = tempfile.mkstemp(dir=folder, prefix=WORK_PREFIX + "download-")
-    os.close(handle)
-    try:
-        _download_package(url, partial, expected)
-        os.replace(partial, target)
-    finally:
-        if os.path.exists(partial):
-            os.remove(partial)
-
-    return target
+    with tempfile.TemporaryDirectory(prefix="dba-package-") as folder:
+        path = os.path.join(folder, name)
+        _download_package(url, path, expected)
+        unit = repository.add(product, version, for_platform, [path], replace=True, checksums={name: expected},
+                              log=log)
+        return repository.file(unit, name, log=log)
 
 
 # --- The shell's own Linux package -------------------------------------------------
@@ -1107,14 +1204,16 @@ def _fetch_kept(for_platform: str, name: str, url: str, expected: str, what: str
 # packages of the index, beside them, under the same platform part of the name
 # (the release workflow names both). The index cannot pin a checksum of it, as
 # it ships inside that very package: the release's SHA256SUMS, read over HTTPS
-# from the same release, is what the package is checked against.
+# from the same release, is what the package is checked against. A newer shell
+# in the package repository is used instead.
 
 _RELEASE_URL = re.compile(r"/releases/download/v(\d+\.\d+\.\d+)/mariadb-\d+\.\d+\.\d+-(.+)-sandbox\.tar\.gz$")
 SHELL_CHECKSUMS_ASSET = "SHA256SUMS"
 
 
 class ShellPackage(NamedTuple):
-    """The shell's Linux package of the index's release for a platform."""
+    """The shell's Linux package for a platform: the index's release, or one
+    in the package repository, whose URLs are empty."""
 
     version: str
     name: str
@@ -1123,15 +1222,32 @@ class ShellPackage(NamedTuple):
 
 
 def shell_package(for_platform: str) -> ShellPackage:
-    """The shell's package of the release the index's server packages come
-    with, for a Linux platform key.
+    """The shell's newest package for a Linux platform: of the package
+    repository's, and where downloads are on, of the release the index's
+    server packages come with. The repository's own where both are the same.
 
     Raises:
-        DbaError: The index names no package of the platform to take the
-            release and the name from.
+        DbaError: There is none.
     """
+    settings = package_settings.read()
+    repository = package_settings.open_repository(settings)
+    kept = [version for version, there in repository.versions(layout.SHELL).items()
+            if not layout.is_dev(version) and there & {for_platform, layout.ANY_PLATFORM}]
+    newest = max(kept, key=layout.version_key, default=None)
+    published = _index_shell_package(for_platform) if settings.downloads else None
+    if newest is not None and (published is None
+                               or layout.version_key(newest) >= layout.version_key(published.version)):
+        return ShellPackage(newest, repository.find(layout.SHELL, newest, for_platform).package, "", "")
+    if published is not None:
+        return published
+    if not settings.downloads:
+        raise _not_in_repository("A MariaDB Shell", for_platform, repository)
+    raise DbaError(f"No MariaDB Shell release with a package for {for_platform} is known.")
+
+
+def _index_shell_package(for_platform: str) -> Optional[ShellPackage]:
     # newest first: a series published with an older release must not pick that release's shell
-    for release in reversed(published_versions((for_platform,), latest=True)):
+    for release in reversed(_index_versions((for_platform,), latest=True)):
         _, package = _release_package(release, for_platform, "fetch")
         match = _RELEASE_URL.search(package.get("url") or "")
         if match is not None:
@@ -1139,7 +1255,7 @@ def shell_package(for_platform: str) -> ShellPackage:
             base = package["url"][:match.start()] + f"/releases/download/v{version}/"
             name = f"mariadb-shell-{version}-{part}.tar.gz"
             return ShellPackage(version, name, base + name, base + SHELL_CHECKSUMS_ASSET)
-    raise DbaError(f"No MariaDB Shell release with a package for {for_platform} is known.")
+    return None
 
 
 def _published_sha256(checksums_url: str, name: str) -> str:
@@ -1154,22 +1270,36 @@ def _published_sha256(checksums_url: str, name: str) -> str:
 
 
 def fetch_shell_package(package: ShellPackage, for_platform: str, log=_stderr_log) -> str:
-    """Fetches the shell's Linux package of :func:`shell_package`, and keeps
-    it as :func:`fetch_package` keeps server packages. The index cannot pin
-    its checksum: the index ships inside that release of the shell. So the
-    release's own checksum file is read, over HTTPS, whenever the package is
-    needed - only where its image is to be built.
+    """The shell's Linux package of :func:`shell_package` as a file here,
+    taken from the package repository or downloaded into it as
+    :func:`fetch_package` does. The index cannot pin its checksum: the index
+    ships inside that release of the shell. So the release's own checksum
+    file is read, over HTTPS, where the package is downloaded.
 
     Returns:
         str: The path of its file.
 
     Raises:
-        DbaError: The checksums cannot be read, or the download does not
+        DbaError: The checksums cannot be read, or the package does not
             match them.
     """
+    settings = package_settings.read()
+    repository = package_settings.open_repository(settings)
+    what = f"MariaDB Shell {package.version}"
+    unit = _checked_unit(repository, settings, layout.SHELL, package.version, for_platform)
+    if unit is not None:
+        try:
+            return repository.file(unit, unit.package, log=log)
+        except DbaError as e:
+            if not settings.downloads or not package.url:
+                raise
+            log(f"{e} Fetching it again.")
+    if not settings.downloads or not package.url:
+        raise _not_in_repository(what, for_platform, repository)
     try:
         expected = _published_sha256(package.checksums_url, package.name)
     except OSError as e:
         raise DbaError(f"The checksums of MariaDB Shell {package.version} could not be read from "
                        f"{package.checksums_url}: {e}") from e
-    return _fetch_kept(for_platform, package.name, package.url, expected, f"MariaDB Shell {package.version}", log)
+    return _fetch_into(repository, layout.SHELL, package.version, for_platform, package.name, package.url, expected,
+                       what, log)

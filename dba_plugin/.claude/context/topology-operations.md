@@ -153,7 +153,8 @@ Paths are relative to `dba_core/` unless they say otherwise.
     (`server_packages.shell_package`: release and platform part taken
     from the index's server package URLs; `fetch_shell_package` checks it
     against that release's `SHA256SUMS`, read over HTTPS - the index can't
-    pin it, as the index ships inside that same shell package), unpacked to
+    pin it, as the index ships inside that same shell package; a newer or
+    equal one in the package repository is used instead), unpacked to
     `/opt/mariadb-shell`.
     A dump run from this machine could not count on reaching a container
     node's port (ports are published only for components that ask).
