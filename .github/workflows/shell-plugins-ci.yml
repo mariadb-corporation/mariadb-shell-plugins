@@ -12,6 +12,11 @@ on:
         type: boolean
         required: false
         default: false
+      hosted_runner:
+        description: 'Run on a hosted runner with the latest shell release, as for a fork pull request'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   # Whether to bypass the run, as [bypass-ci] does in mariadb-shell: in a
@@ -65,12 +70,13 @@ jobs:
       - name: Run ruff
         run: pipx run ruff==0.17.6 check --output-format=github
 
-  # Skipping this job skips the two that need it, so the VM is not started
-  # and Shell-Plugins-CI-Verification reports as skipped, as it does when no
-  # plugin changed.
+  # Skipping this job skips the two that need it, so the VM is not started;
+  # the verify job then passes, as it does when no plugin changed. A run on
+  # the hosted runner (a fork pull request, which cannot use the GCP
+  # secrets, or hosted_runner) does not need the VM either.
   ensure-runner:
       needs: bypass
-      if: ${{ needs.bypass.outputs.bypass != 'true' }}
+      if: ${{ needs.bypass.outputs.bypass != 'true' && !inputs.hosted_runner }}
       uses: ./.github/workflows/devtools-ci-start.yml
       secrets: inherit
 
@@ -78,8 +84,12 @@ jobs:
   # can be skipped as a whole, server and shell setup included, when none was.
   changes:
     name: Determine what changed
-    needs: ensure-runner
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'self-hosted' }}
+    needs: [ bypass, ensure-runner ]
+    # ensure-runner is skipped for a run on the hosted runner, which still
+    # needs this job; only a runner that failed to start stops it.
+    if: ${{ always() && needs.bypass.outputs.bypass != 'true'
+      && needs.ensure-runner.result != 'failure' && needs.ensure-runner.result != 'cancelled' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || inputs.hosted_runner) && 'ubuntu-latest' || 'self-hosted' }}
     outputs:
       rest_plugin: ${{ steps.changes.outputs.rest_plugin }}
       msm_plugin: ${{ steps.changes.outputs.msm_plugin }}
@@ -148,16 +158,21 @@ jobs:
           FORCE_ALL_TESTS: ${{ inputs.force_all_tests || 'false' }}
 
   build:
-    name: Shell-Plugins-CI-Verification
+    # Not the required check itself: a skipped job counts as passed for a
+    # required check, and this one is skipped when the runner did not start
+    # or "changes" failed, as well as when no plugin changed. The verify job
+    # at the end is the required check.
+    name: Build and Test
     needs: [ ensure-runner, changes ]
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'self-hosted' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || inputs.hosted_runner) && 'ubuntu-latest' || 'self-hosted' }}
     # Nothing to verify when no plugin was touched; the server and shell setup
     # below is pure cost then.
     if: >-
-      needs.changes.outputs.rest_plugin == 'true'
-      || needs.changes.outputs.msm_plugin == 'true'
-      || needs.changes.outputs.mcp_plugin == 'true'
-      || needs.changes.outputs.dba_plugin == 'true'
+      always() && needs.changes.result == 'success'
+      && (needs.changes.outputs.rest_plugin == 'true'
+        || needs.changes.outputs.msm_plugin == 'true'
+        || needs.changes.outputs.mcp_plugin == 'true'
+        || needs.changes.outputs.dba_plugin == 'true')
 
     env:
         MYSQL_PORT: 3312
@@ -166,6 +181,30 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # The self-hosted runner keeps a MariaDB server and the shell built from
+      # mariadb-shell's main in ~/.cache/ci. A hosted runner has neither, so it
+      # takes the newest mariadb-shell release (prereleases included): its
+      # Linux x86-64 shell package and the newest sandbox server package it
+      # carries, placed where the next two steps look. The release lags behind
+      # main, so a plugin change that needs an unreleased shell fails here.
+      - name: Download MariaDB Shell and a MariaDB Server (hosted runner)
+        if: runner.environment != 'self-hosted'
+        run: |
+          set -euo pipefail
+          repo=mariadb-corporation/mariadb-shell
+          tag=$(gh release list -R "$repo" --limit 1 --json tagName --jq '.[0].tagName')
+          echo "MariaDB Shell release: $tag"
+          mkdir -p ~/.cache/ci && cd ~/.cache/ci
+          gh release download "$tag" -R "$repo" \
+            -p 'mariadb-shell-*-linux-glibc*-x86-64bit.tar.gz' \
+            -p 'mariadb-*-linux-glibc*-x86-64bit-sandbox.tar.gz'
+          server=$(printf '%s\n' mariadb-*-x86-64bit-sandbox.tar.gz | sort -V | tail -n 1)
+          echo "MariaDB Server package: $server"
+          tar -xzf "$server"
+          rm -f mariadb-*-x86-64bit-sandbox.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Add MariaDB Server to PATH
         run: |
@@ -183,6 +222,23 @@ jobs:
           MARIADB_SHELL_VERSION=$($MARIADB_SHELL_BIN/mariadb-shell --version | sed 's/^.* \(Ver .*\)$/\1/')
           echo "MariaDB Shell Version: $MARIADB_SHELL_VERSION"
           echo "$MARIADB_SHELL_BIN" >> $GITHUB_PATH
+
+      # A release package bundles this repository's plugins (as released) in
+      # lib/mariadb-shell/plugins, and those would be loaded and imported in
+      # place of the checkout's. Drop every bundled plugin this repository
+      # has, so the tests run the code of this change; the shell's own
+      # plugins stay.
+      - name: Drop the plugins the release bundles (hosted runner)
+        if: runner.environment != 'self-hosted'
+        run: |
+          set -euo pipefail
+          for dir in "$GITHUB_WORKSPACE"/mariadb-shell-*/lib/mariadb-shell/plugins/*/; do
+            name=$(basename "$dir")
+            if [ -d "$GITHUB_WORKSPACE/$name" ]; then
+              echo "Dropping the bundled $name"
+              rm -rf "$dir"
+            fi
+          done
 
       - name: Run rest_plugin tests
         if: needs.changes.outputs.rest_plugin == 'true'
@@ -207,3 +263,48 @@ jobs:
         run: |
           cd dba_plugin/dba_core && msh --py -f run_tests.py
         shell: bash
+
+  # ==========================================================================
+  # THE REQUIRED CHECK
+  #
+  # Branch protection requires a check named Shell-Plugins-CI-Verification.
+  # GitHub counts a skipped job as passed for that, and the build above is
+  # skipped on purpose when no plugin changed, but also when the runner did
+  # not start or "changes" failed, so it cannot be the required check itself:
+  # such a run would let the pull request be merged untested. This job runs
+  # whatever happened before it, unless the run was cancelled, on a hosted
+  # runner. It passes for a [bypass-ci] run, when the build passed, and when
+  # "changes" succeeded and found no plugin changed; it fails otherwise.
+  # ==========================================================================
+  verify:
+    name: Shell-Plugins-CI-Verification
+    needs: [ bypass, ensure-runner, changes, build ]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check The Build Result
+        env:
+          BYPASS: ${{ needs.bypass.outputs.bypass }}
+          ENSURE_RUNNER: ${{ needs.ensure-runner.result }}
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.build.result }}
+          CHANGED: >-
+            ${{ needs.changes.outputs.rest_plugin }}
+            ${{ needs.changes.outputs.msm_plugin }}
+            ${{ needs.changes.outputs.mcp_plugin }}
+            ${{ needs.changes.outputs.dba_plugin }}
+        run: |
+          echo "bypass: $BYPASS, ensure-runner: $ENSURE_RUNNER, changes: $CHANGES, build: $BUILD"
+          echo "plugins changed (rest msm mcp dba): $CHANGED"
+          if [ "$BYPASS" = true ]; then
+            echo "[bypass-ci]: nothing to verify."
+          elif [ "$BUILD" = success ]; then
+            echo "The build passed."
+          elif [ "$BUILD" = skipped ] && [ "$CHANGES" = success ] \
+               && [[ " $CHANGED " != *true* ]]; then
+            echo "No plugin changed: nothing to verify."
+          else
+            echo "::error::The plugins were not verified (build: $BUILD; ensure-runner: $ENSURE_RUNNER, changes: $CHANGES). Re-run the failed jobs once the cause is fixed."
+            exit 1
+          fi
