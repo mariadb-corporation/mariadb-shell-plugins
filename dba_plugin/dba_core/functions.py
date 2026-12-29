@@ -26,6 +26,7 @@ from mysqlsh.plugin_manager import plugin_function
 
 from dba_plugin.dba_core.lib import deployments, operations, s3_targets
 from dba_plugin.dba_core.lib.objects import plain, shell_call, task_answer
+from dba_plugin.dba_core.lib.packages import service as packages
 
 
 @plugin_function("dba.list.vendors", shell=True, cli=True, web=True)
@@ -148,6 +149,75 @@ def delete_s3_target(name: str = None) -> bool:
         Whether one was stored.
     """
     return shell_call(lambda: s3_targets.delete_target(name))
+
+
+@plugin_function("dba.set.packageRepository", shell=True, cli=True, web=True)
+def set_package_repository(
+    location: str = None, downloads: bool = True, require_checksums: bool = False,
+) -> dict:
+    """Sets the package repository the topology manager installs from.
+
+    The setting is this machine's. A location is a folder, such as a mounted
+    share, or s3://TARGET/PREFIX with the name of an S3 target stored with
+    dba.set.s3Target. An empty folder or prefix becomes a repository.
+
+    Args:
+        location (str): The folder or S3 location. Omitted, a folder of your
+            own, which fills itself with what is downloaded.
+        downloads (bool): Whether a package the repository lacks may be
+            downloaded. With false, only what it holds can be deployed.
+        require_checksums (bool): Whether a package without a checksum file
+            is refused.
+
+    Returns:
+        The location, downloads and require_checksums.
+    """
+    return shell_call(lambda: packages.set_repository(location, downloads, require_checksums))
+
+
+@plugin_function("dba.get.packages", shell=True, cli=True, web=True)
+def get_packages(detail: str = None, product: str = None, version: str = None, platform: str = None) -> dict:
+    """Returns what the package repository holds.
+
+    Args:
+        detail (str): available, the default, or products: the products a
+            repository can hold.
+        product (str): Only this product, such as mariadb-server.
+        version (str): Only this version, or this series, such as 11.8.
+        platform (str): Only this platform, such as linux-x64.
+
+    Returns:
+        The repository's settings, its packages with their size and
+        findings, and findings on folders that do not belong there; or the
+        products.
+    """
+    return shell_call(lambda: packages.get_packages(detail, product, version, platform))
+
+
+@plugin_function("dba.change.packages", shell=True, cli=True, web=True)
+def change_packages(
+    action: str, product: str = None, version: str = None, platform: str = None, files: list = None,
+    options: dict = None,
+) -> dict:
+    """Starts a task adding packages to the package repository or checking it.
+
+    Args:
+        action (str): add, which adds files as one version of a product for
+            a platform, or verify, which checks packages against their
+            checksums.
+        product (str): The product, such as mariadb-server.
+        version (str): The full version; for verify also a series.
+        platform (str): The platform, such as linux-x64.
+        files (list): For add, the paths of the package files.
+        options (dict): For add, replace: true replaces other content under
+            the same version. For verify, write_checksums: true writes a
+            checksum file for each package that has none.
+
+    Returns:
+        The task's id and status; on the command line the task's result.
+    """
+    return task_answer(shell_call(lambda: packages.change_packages(
+        action, product, version, platform, plain(files), plain(options))), "dba.change.packages")
 
 
 @plugin_function("dba.list.vendor.objectSupport", shell=True, cli=True, web=True)

@@ -250,6 +250,27 @@ unless they say otherwise.
   - Open: UpCloud with firewall on and no rules is undocumented (we turn it
     off for an empty list); `labelled_deployment` raises where two
     deployments carry a target's labels.
+- **Package repository** (`lib/packages/`, design and decisions in
+  [package-repository.md](../../docs/package-repository.md)). Built: layout
+  and listing (`layout.py`; what is there follows from the paths, no
+  manifest), folder and S3 storage (`storage.py`, `s3.py`: own SigV4 over
+  `httpx2`, as the shell has no boto3), `add` and `verify` (`service.py`),
+  the machine's settings (`settings.py`, `packages.json` beside the
+  deployment records; damaged settings are an error, never the defaults).
+  Shell functions `dba.set.packageRepository`, `dba.get.packages`,
+  `dba.change.packages`; no MCP tools yet.
+  - With downloads on, a package whose checksum differs from the index's is
+    fetched again (a rebuilt release); with downloads off the repository
+    decides, and nothing contacts the internet.
+  - `-dev.<date>` versions are listed, never the newest, and cannot be
+    deployed yet (`parse_version` takes three numbers).
+  - The fixture `own_packages` keeps the tests off the user's repository
+    and settings; the live ones share `mariadb-packages-tests` beside it. `test_a_node_is_installed_from_a_package_repository`
+    (`--proxmox`) deploys with downloads off; the node still uses its Debian
+    mirror. S3 was checked live against versitygw.
+  - Next: `fetch`, `copy`, `remove`, `updates`, the MCP tools and `mcp setup`
+    options; then `node-tools` and `container-base` for sites without a
+    Debian mirror (both in the first version); then the GUI.
 - **Server packages** (`lib/server_packages.py`, contract section 11 item
   8). The published Linux packages (26.12.2: 11.8.10, 12.3.4, 13.2.1)
   already carry Galera, `wsrep_info`, the state transfer scripts and
@@ -258,9 +279,9 @@ unless they say otherwise.
   reach them through the thin `mcp_plugin/lib/sandbox_servers.py` (ToolError,
   `log_event`, refusal without the dba plugin). Functions take platform keys
   (`LINUX_PLATFORMS` for nodes: a release counts only with packages for both
-  architectures): `published_versions`, `newest_series`, `fetch_package`
-  (download, check, keep under `<server_root>/packages/<key>/`, re-checked on
-  reuse; no caller until the engine). The PATH and installed copies are the
+  architectures): `published_versions`, `newest_series`, `package_info`,
+  `fetch_package`, `shell_package`, all reading the package repository (next
+  point) and downloading into it. The PATH and installed copies are the
   sandbox's (`resolve`), never a node's.
   - `create` without `version` writes `newest_series()`; any version is then
     judged by validation alone (`_new_document` refuses on the set's
@@ -271,5 +292,10 @@ unless they say otherwise.
     so a series gone is a `not_published` error, an exact pin the index moved
     past only a warning: a deployment pinned to it must stay deployable.
   - The options list the releases under `package_sources.<source>.versions`.
+  - A repository that cannot be read is an error finding
+    (`package_repository`), so it stops a deploy before nodes exist;
+    `package_without_checksum` and `package_missing` (downloads off, one
+    architecture only) are warnings in the plan
+    (`deployments._package_findings`).
   - The REST Daemon installer stays in `mcp_plugin` until phase 6: it runs
     the daemon's install script on the user's machine, not what a node needs.

@@ -37,8 +37,9 @@ import time
 import pytest
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import deployments, operations, store as store_lib
+from dba_plugin.dba_core.lib import deployments, operations, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.packages import settings as package_settings
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fixtures import task_ended
 
@@ -201,6 +202,31 @@ def test_an_async_node_on_a_proxmox_container(proxmox, tmp_path):
         _delete(path, files, name)
         assert files.list_records() == []
         assert doc_lib.load(path)["deployments"]["lab"] == {"deployment_id": deployment_id}, "the id stays"
+    finally:
+        _sweep(proxmox, name)
+
+
+@pytest.mark.proxmox
+def test_a_node_is_installed_from_a_package_repository(proxmox, tmp_path, monkeypatch):
+    """With downloads off: this machine fetches nothing. The node still
+    takes its operating system packages from its Debian mirror."""
+    version = server_packages.newest_of_series("11.8", server_packages.published_versions(("linux-x64",)))
+    package = server_packages.fetch_package(version, "linux-x64")
+    share = tmp_path / "share"
+    share.mkdir()
+    package_settings.write(str(share), downloads=False)
+    package_settings.open_repository().add("mariadb-server", version, "linux-x64", [package])
+
+    def refuse(url, *args, **kwargs):
+        raise AssertionError(f"downloads {url}")
+    monkeypatch.setattr(server_packages.urllib.request, "urlopen", refuse)
+
+    name = f"dbatest-p{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 1)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        _delete(path, files, name)
     finally:
         _sweep(proxmox, name)
 

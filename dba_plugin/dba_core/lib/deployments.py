@@ -61,6 +61,7 @@ from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as 
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
+from dba_plugin.dba_core.lib.packages import layout, settings as package_settings
 from dba_plugin.dba_core.lib.policy import Caller
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -99,8 +100,52 @@ def published_server_versions(latest: bool = False):
 
 def _validate(document: dict) -> list:
     """The findings on a document, as the tools report them."""
-    return validation.validate(document, download_key=api_keys.download_key_registered(),
-                               published=published_server_versions())
+    published = published_server_versions()
+    findings = validation.validate(document, download_key=api_keys.download_key_registered(), published=published)
+    return findings + _package_findings(document, published)
+
+
+def _package_findings(document: dict, published) -> list:
+    """The findings on the package repository: that it cannot be read, and
+    for each set a server package without a checksum (an error where this
+    machine's settings ask for one) or, with downloads off, one that is there
+    for a single architecture. Found here rather than by the installation,
+    which runs once the nodes exist."""
+    def finding(code, path, message, severity=validation.WARNING):
+        return {"code": code, "path": path, "message": message, "severity": severity}
+
+    try:
+        settings = package_settings.read()
+        repository = package_settings.open_repository(settings)
+        repository.units()
+    except DbaError as e:
+        return [finding("package_repository", "", f"The package repository cannot be used: {e}", validation.ERROR)]
+    found = []
+    for name, spec in as_dict(as_dict(document.get("design")).get("sets")).items():
+        version = as_dict(spec).get("version")
+        try:
+            release = version if version in (published or ()) else server_packages.newest_of_series(
+                version, published or ())
+        except (DbaError, TypeError, AttributeError):
+            continue  # the version has its own finding
+        if not release:
+            continue
+        path = validation.pointer("design", "sets", name, "version")
+        units = {key: repository.find(layout.SERVER, release, key) for key in server_packages.LINUX_PLATFORMS}
+        bare = sorted({unit.path for unit in units.values() if unit and layout.NO_CHECKSUM in unit.findings})
+        if bare:
+            found.append(finding(
+                "package_without_checksum", path,
+                f"{quoted(bare)} in the package repository has no checksum, so a damaged copy would not be noticed. "
+                "Check the package, then write one with dba.change.packages, action `verify`, option "
+                "`write_checksums`.", validation.ERROR if settings.require_checksums else validation.WARNING))
+        missing = [key for key, unit in units.items() if unit is None]
+        if missing and not settings.downloads:
+            found.append(finding(
+                "package_missing", path,
+                f"The package repository has no MariaDB {release} for {quoted(missing)}, and downloads are turned off: "
+                "a node of that architecture cannot be installed."))
+    return found
 
 
 def _whole(value, name: str, least: int = 1, most: int | None = None) -> int:
@@ -810,6 +855,9 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
         "changes": ([change.as_dict() for change in plan.changes] + engine_changes) if plan is not None else [],
         "not_applied": [*plan.not_applied, *engine_not_applied] if plan is not None else [],
         "blocked": blocked,
+        "warnings": [{"what": "validation", "path": f["path"], "message": f["message"]}
+                     for f in findings if f["code"] in ("package_without_checksum", "package_missing")
+                     and f["severity"] == validation.WARNING],
     }
     return answer, plan
 
