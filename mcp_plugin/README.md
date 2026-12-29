@@ -636,17 +636,16 @@ its `task_id` at once; the client follows the task with the [task tools](#backgr
 
 | MCP tool | Wraps |
 | --- | --- |
-| `util.dump_instance` | `util.dump_instance` |
-| `util.dump_schemas` | `util.dump_schemas` |
-| `util.dump_tables` | `util.dump_tables` |
+| `util.dump` | `util.dump_instance`, `util.dump_schemas` or `util.dump_tables`, by its `scope`: `instance`, `schemas` or `tables` |
+| `util.copy` | `util.copy_instance`, `util.copy_schemas` or `util.copy_tables`, the same way |
 | `util.export_table` | `util.export_table` |
 | `util.load_dump` | `util.load_dump` |
 | `util.import_table` | `util.import_table` |
 | `util.inspect_dump` | reads the dump's metadata (no shell utility) |
-| `util.copy_instance` | `util.copy_instance` |
-| `util.copy_schemas` | `util.copy_schemas` |
-| `util.copy_tables` | `util.copy_tables` |
 
+- **The `scope` is required** and has no default, so that leaving it out never means the
+  whole server. `schemas` needs the argument `schemas`, `tables` needs `schema` and
+  `tables`; an argument the scope does not take is refused by name.
 - **A task runs in a MariaDB Shell process of its own**, `mariadb-shell --json=raw
   --uri=<uri> -- util <command> ...`, connected with the URI and password of the
   connection a client got from `db.connect` (for a copy, the target is a second
@@ -665,20 +664,20 @@ its `task_id` at once; the client follows the task with the [task tools](#backgr
   The tool description tells the agent to use it instead of `LOAD DATA` through
   `db.execute_sql`, `mariadb-import` or generated `INSERT`s, and `util.export_table`
   instead of `SELECT ... INTO OUTFILE`; the server instructions repeat the rule.
-  `util.load_dump` takes only dumps the `util.dump_*` tools made.
+  `util.load_dump` takes only dumps `util.dump` made.
 - **Options** are the utility's own, with their camelCase names, in `options`, such as
   `{"threads": 8, "users": false}`. `session`, `progressCallback` and `showProgress`
   are refused. A value the shell's command line cannot pass on unchanged is refused
   too: a string with `\,`, `\"`, `\'` or `\=` in it, or a name or path such as
   `2024`, `true` or `-x` where the command line takes it without a name. An
   option name must be letters, digits, `_` and `-`. `outputUrl`, in any spelling, is
-  refused for `util.dump_schemas` and `util.dump_tables`, which take it as `output_url`.
+  refused for `util.dump`, which takes it as `output_url`.
   A copy takes no option that is a connection attribute (`host`, `port`, `user`,
   `password`, `socket`, `ssl-*`,
   `ssh-*` and the others, in any spelling): the target is the connection named by
   `target_connection_id`, and the options cannot change it.
 - **A dump as a single file:** an `output_url` ending in `.mariadb.dump.zip` makes
-  the dump tools write the dump to a folder next to it (`<name>.mariadb.dump.tmp`),
+  `util.dump` write the dump to a folder next to it (`<name>.mariadb.dump.tmp`),
   then pack it into the zip, stored without compressing it again (the data files
   are zstd already), and remove the folder. `util.load_dump` takes such a zip as
   its `url`:
@@ -695,7 +694,7 @@ its `task_id` at once; the client follows the task with the [task tools](#backgr
     `loadData: false`).
   - **A failed load keeps the folder**, and loading the zip again resumes there.
     `resetProgress: true` starts over.
-  - The zip must be a local file, as a ZIP made by the dump tools or one with
+  - The zip must be a local file, as a ZIP made by `util.dump` or one with
     the dump's files at its top. `progressFile: ""` and `waitDumpTimeout` are
     refused for a zip.
 - **`util.inspect_dump`** tells what a dump holds without loading it, the same for a

@@ -37,15 +37,23 @@ import os
 from typing import Optional, Union
 
 from mcp_plugin.lib import db_functions, general, tasks, util_process, util_zip
-from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+from mcp_plugin.lib.tool_registrar import check_arguments, tool_error, tool_registrar
 
 # The options the tools set themselves, or that only a call in the shell's own
 # process could give.
 _RESERVED_OPTIONS = ("session", "progressCallback", "showProgress")
 
-# For the utilities whose outputUrl comes after a list (dump_schemas and
-# dump_tables): the shell's command line takes it by name there, and an option
-# of that name would replace output_url - with a path never checked.
+# What each scope of util.dump and util.copy needs, and what it takes besides:
+# the leading arguments of the shell's utility of that scope.
+_SCOPES = {
+    "instance": ((), ()),
+    "schemas": (("schemas",), ()),
+    "tables": (("schema", "tables"), ()),
+}
+
+# For util.dump: where the outputUrl comes after a list (dump_schemas and
+# dump_tables), the shell's command line takes it by name, and an option of
+# that name would replace output_url - with a path never checked.
 _OUTPUT_URL_PARAMETER = {
     "outputUrl": "it is the tool's output_url argument, and only that one is used."
 }
@@ -285,101 +293,59 @@ def register_util_tools(server, function_groups=()) -> None:
 
         return {"task_id": task.id, "status": task.status}
 
-    @tool(name="util.dump_instance", starts_tasks=True)
-    async def dump_instance(
+    def _scope_arguments(scope: str, schemas, schema, tables) -> tuple:
+        """The arguments the shell's utility of a scope starts with, and what
+        the task's title calls them."""
+        given = {"schemas": schemas, "schema": schema, "tables": tables}
+        check_arguments("scope", scope, _SCOPES, given)
+        named = {
+            "instance": lambda: "the instance",
+            "schemas": lambda: ", ".join(schemas),
+            "tables": lambda: f"tables of {schema}",
+        }
+        return [given[name] for name in _SCOPES[scope][0]], named[scope]()
+
+    @tool(name="util.dump", starts_tasks=True)
+    async def dump(
         ctx: Context,
         connection_id: str,
+        scope: str,
         output_url: str,
+        schemas: Optional[list] = None,
+        schema: Optional[str] = None,
+        tables: Optional[list] = None,
         options: Optional[dict] = None,
     ) -> dict:
-        """Starts a dump of the whole server, as a background task.
+        """Starts a dump of the whole server, of schemas or of tables, as a background task.
 
-        Runs MariaDB Shell's util.dump_instance; follow the task with
-        task.get.
+        Runs MariaDB Shell's util.dump_instance, util.dump_schemas or
+        util.dump_tables; follow the task with task.get.
 
         Args:
             connection_id: The UUID returned by db.connect, for the server to
                 dump.
+            scope: instance (the whole server with its accounts), schemas
+                (needs schemas) or tables (needs schema and tables).
             output_url: The directory to write the dump to, which must not
                 exist or be empty; or a file ending in .mariadb.dump.zip,
                 which must not exist, for the dump as a single ZIP file.
-            options: The options of util.dump_instance, with their camelCase
-                names, e.g. {"threads": 8, "users": false,
-                "excludeSchemas": ["test"]}.
+            schemas: schemas: the names of the schemas to dump.
+            schema: tables: the schema the tables are in.
+            tables: tables: the names of the tables and views to dump. Pass
+                an empty list with {"all": true} in options to dump all of
+                them.
+            options: The options of the shell's utility, with their camelCase
+                names, e.g. {"threads": 8, "ddlOnly": true}; for instance also
+                {"users": false, "excludeSchemas": ["test"]}, for tables
+                {"where": {"shop.orders": "id > 1000"}}.
 
         Returns:
             A dict with the task_id to follow and the task's status.
         """
+        args, named = _scope_arguments(scope, schemas, schema, tables)
         return await start(
-            ctx, "dump_instance", f"Dump the instance to {output_url}",
-            connection_id, "dump_instance", [output_url], options,
-            urls=[output_url], result={"output_url": output_url},
-            packaging=_dump_packaging(output_url, options),
-        )
-
-    @tool(name="util.dump_schemas", starts_tasks=True)
-    async def dump_schemas(
-        ctx: Context,
-        connection_id: str,
-        schemas: list,
-        output_url: str,
-        options: Optional[dict] = None,
-    ) -> dict:
-        """Starts a dump of database schemas, as a background task.
-
-        Runs MariaDB Shell's util.dump_schemas; follow the task with
-        task.get.
-
-        Args:
-            connection_id: The UUID returned by db.connect.
-            schemas: The names of the schemas to dump.
-            output_url: The directory to write the dump to, which must not
-                exist or be empty; or a file ending in .mariadb.dump.zip,
-                which must not exist, for the dump as a single ZIP file.
-            options: The options of util.dump_schemas, with their camelCase
-                names, e.g. {"threads": 8, "ddlOnly": true}.
-
-        Returns:
-            A dict with the task_id to follow and the task's status.
-        """
-        return await start(
-            ctx, "dump_schemas", f"Dump {', '.join(schemas)} to {output_url}",
-            connection_id, "dump_schemas", [schemas, output_url], options,
-            urls=[output_url], result={"output_url": output_url},
-            forbidden=_OUTPUT_URL_PARAMETER, packaging=_dump_packaging(output_url, options),
-        )
-
-    @tool(name="util.dump_tables", starts_tasks=True)
-    async def dump_tables(
-        ctx: Context,
-        connection_id: str,
-        schema: str,
-        tables: list,
-        output_url: str,
-        options: Optional[dict] = None,
-    ) -> dict:
-        """Starts a dump of tables and views of a schema, as a background task.
-
-        Runs MariaDB Shell's util.dump_tables; follow the task with
-        task.get.
-
-        Args:
-            connection_id: The UUID returned by db.connect.
-            schema: The schema the tables are in.
-            tables: The names of the tables and views to dump. Pass an empty
-                list with {"all": true} in options to dump all of them.
-            output_url: The directory to write the dump to, which must not
-                exist or be empty; or a file ending in .mariadb.dump.zip,
-                which must not exist, for the dump as a single ZIP file.
-            options: The options of util.dump_tables, with their camelCase
-                names, e.g. {"where": {"shop.orders": "id > 1000"}}.
-
-        Returns:
-            A dict with the task_id to follow and the task's status.
-        """
-        return await start(
-            ctx, "dump_tables", f"Dump tables of {schema} to {output_url}",
-            connection_id, "dump_tables", [schema, tables, output_url], options,
+            ctx, f"dump_{scope}", f"Dump {named} to {output_url}",
+            connection_id, f"dump_{scope}", [*args, output_url], options,
             urls=[output_url], result={"output_url": output_url},
             forbidden=_OUTPUT_URL_PARAMETER, packaging=_dump_packaging(output_url, options),
         )
@@ -428,7 +394,7 @@ def register_util_tools(server, function_groups=()) -> None:
 
         Runs MariaDB Shell's util.load_dump; follow the task with
         task.get. The server needs local_infile switched on. Only for
-        dumps the util.dump_* tools made: for CSV, TSV, JSON or other data
+        dumps util.dump made: for CSV, TSV, JSON or other data
         files use util.import_table.
 
         Args:
@@ -535,99 +501,45 @@ def register_util_tools(server, function_groups=()) -> None:
             urls=files, result={"urls": files},
         )
 
-    @tool(name="util.copy_instance", starts_tasks=True)
-    async def copy_instance(
+    @tool(name="util.copy", starts_tasks=True)
+    async def copy(
         ctx: Context,
         connection_id: str,
         target_connection_id: str,
+        scope: str,
+        schemas: Optional[list] = None,
+        schema: Optional[str] = None,
+        tables: Optional[list] = None,
         options: Optional[dict] = None,
     ) -> dict:
-        """Starts copying a whole server to another one, as a background task.
+        """Starts copying a whole server, schemas or tables to another server, as a background task.
 
-        Runs MariaDB Shell's util.copy_instance, which dumps from the source
-        and loads into the target at once, without files; follow the task
-        with task.get. The target needs local_infile switched on.
+        Runs MariaDB Shell's util.copy_instance, util.copy_schemas or
+        util.copy_tables, which dumps from the source and loads into the
+        target at once, without files; follow the task with task.get. The
+        target needs local_infile switched on.
 
         Args:
             connection_id: The UUID returned by db.connect, for the source.
             target_connection_id: The UUID returned by db.connect, for the
                 target. It must be another server.
-            options: The options of util.copy_instance, with their camelCase
-                names, e.g. {"users": false, "threads": 8}.
+            scope: instance (the whole server with its accounts), schemas
+                (needs schemas) or tables (needs schema and tables).
+            schemas: schemas: the names of the schemas to copy.
+            schema: tables: the schema the tables are in.
+            tables: tables: the names of the tables and views to copy.
+            options: The options of the shell's utility, with their camelCase
+                names, e.g. {"threads": 8, "ddlOnly": true}; for instance also
+                {"users": false}, for tables {"schema": "renamed"} to load
+                into another schema.
 
         Returns:
             A dict with the task_id to follow and the task's status.
         """
+        args, named = _scope_arguments(scope, schemas, schema, tables)
         return await start(
-            ctx, "copy_instance", "Copy the instance",
-            connection_id, "copy_instance", [], options,
-            target_connection_id=target_connection_id,
-            result={"target_connection_id": target_connection_id},
-        )
-
-    @tool(name="util.copy_schemas", starts_tasks=True)
-    async def copy_schemas(
-        ctx: Context,
-        connection_id: str,
-        schemas: list,
-        target_connection_id: str,
-        options: Optional[dict] = None,
-    ) -> dict:
-        """Starts copying schemas to another server, as a background task.
-
-        Runs MariaDB Shell's util.copy_schemas, which dumps from the source
-        and loads into the target at once, without files; follow the task
-        with task.get. The target needs local_infile switched on.
-
-        Args:
-            connection_id: The UUID returned by db.connect, for the source.
-            schemas: The names of the schemas to copy.
-            target_connection_id: The UUID returned by db.connect, for the
-                target. It must be another server.
-            options: The options of util.copy_schemas, with their camelCase
-                names, e.g. {"ddlOnly": true}.
-
-        Returns:
-            A dict with the task_id to follow and the task's status.
-        """
-        return await start(
-            ctx, "copy_schemas", f"Copy {', '.join(schemas)}",
-            connection_id, "copy_schemas", [schemas], options,
-            target_connection_id=target_connection_id,
-            result={"target_connection_id": target_connection_id},
-        )
-
-    @tool(name="util.copy_tables", starts_tasks=True)
-    async def copy_tables(
-        ctx: Context,
-        connection_id: str,
-        schema: str,
-        tables: list,
-        target_connection_id: str,
-        options: Optional[dict] = None,
-    ) -> dict:
-        """Starts copying tables of a schema to another server, as a background task.
-
-        Runs MariaDB Shell's util.copy_tables, which dumps from the source
-        and loads into the target at once, without files; follow the task
-        with task.get. The target needs local_infile switched on.
-
-        Args:
-            connection_id: The UUID returned by db.connect, for the source.
-            schema: The schema the tables are in.
-            tables: The names of the tables and views to copy.
-            target_connection_id: The UUID returned by db.connect, for the
-                target. It must be another server.
-            options: The options of util.copy_tables, with their camelCase
-                names, e.g. {"schema": "renamed"} to load into another
-                schema.
-
-        Returns:
-            A dict with the task_id to follow and the task's status.
-        """
-        return await start(
-            ctx, "copy_tables", f"Copy tables of {schema}",
-            connection_id, "copy_tables", [schema, tables], options,
+            ctx, f"copy_{scope}", f"Copy {named}",
+            connection_id, f"copy_{scope}", args, options,
             target_connection_id=target_connection_id,
             result={"target_connection_id": target_connection_id},
         )
