@@ -247,9 +247,8 @@ def test_the_read_only_hint_survives_the_renaming(tenant_config):
 _READS = {
     "db.list_connections", "db.list_schemas", "db.list_objects",
     "db.get_object_details", "db.get_schema_columns",
-    "dba.list_vendors", "dba.list_vendor_object_support", "dba.get_vendor_object_info",
-    "dba.get_vendor_object_settings_info", "dba.validate_vendor_object_settings",
-    "dba.list_vendor_objects", "dba.get_vendor_object_status", "dba.get_topology", "dba.get_deployment",
+    "dba.get_vendor_info",
+    "dba.get_topology", "dba.get_deployment",
     "rest.version", "rest.get_sdk_base_classes", "rest.get_sdk_options",
     "rest.get_folder_mrs_script_language", "rest.get_folder_mrs_script_definitions",
     "rest.get_file_mrs_script_definitions", "rest.get_sdk_service_classes",
@@ -280,9 +279,7 @@ _AGENT_TOOLS = {
     },
     "dba": {
         "get_topology", "edit_topology", "get_deployment", "run_action",
-        "list_vendors", "list_vendor_object_support", "get_vendor_object_info", "get_vendor_object_settings_info",
-        "validate_vendor_object_settings", "list_vendor_objects", "get_vendor_object_status",
-        "create_vendor_object", "delete_vendor_object",
+        "get_vendor_info", "change_vendor_object",
     },
     "msm": {
         "compare_schema", "create_project", "deploy_schema", "edit_schema", "edit_schema_diagram",
@@ -328,15 +325,16 @@ def test_an_agent_is_served_exactly_these_tools(tenant_config):
         served.setdefault(group, set()).add(name)
     assert served == {group: _AGENT_TOOLS.get(group) for group in served}
     assert {"db", "msm", "task"} <= set(served)
-    assert sum(map(len, _AGENT_TOOLS.values())) == 87
+    assert sum(map(len, _AGENT_TOOLS.values())) == 80
 
 
-def test_the_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):
+def test_an_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):
     _, tools = _tools(groups=["dba"])
     hints = {tool.name: tool.annotations for tool in tools}
     if "dba.run_action" not in hints:
         pytest.skip("the dba plugin is not installed")
-    assert hints["dba.run_action"].destructive_hint is True
+    for name in ("dba.run_action", "dba.change_vendor_object"):
+        assert hints[name].destructive_hint is True
 
 
 def test_every_group_publishes_its_reads_as_read_only(tenant_config):

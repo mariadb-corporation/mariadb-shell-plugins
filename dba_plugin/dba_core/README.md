@@ -21,8 +21,8 @@ same for every vendor:
 | [`vendor_container`](../vendor_container/README.md) | `container` | Containers |
 
 The functions are also offered as MCP tools by the [MCP plugin](../../mcp_plugin/README.md)'s
-`dba` group, named with `_` for the nested names (`dba.list.vendor.objects` is
-`dba.list_vendor_objects`).
+`dba` group. Clients limit how many tools may be active, so one tool there carries several
+functions, chosen with its `detail` or `action`.
 
 ## Feature sets and object types
 
@@ -44,17 +44,17 @@ whose VMs the vendor runs on different hosts) and `containers`.
 
 | Function | MCP tool | Description |
 | --- | --- | --- |
-| `dba.list.vendors([featureSet])` | `dba.list_vendors` | The vendors, all or those implementing a feature set, with the projects an API key is stored for. |
+| `dba.list.vendors([featureSet])` | `dba.get_vendor_info` (`vendors`) | The vendors, all or those implementing a feature set, with the projects an API key is stored for. |
 | `dba.set.apiKey(vendorName, key[, project, organization])` | `dba.set_api_key` (`--gui`) | Stores a vendor's REST API key in the shell's secret store. |
-| `dba.list.vendor.objectSupport([vendorName])` | `dba.list_vendor_object_support` | The standardized object types, or what a vendor supports. |
-| `dba.get.vendor.objectInfo(vendorName, objectType[, project])` | `dba.get_vendor_object_info` | What of a type can be created: sizes (architecture, cores, RAM, disk, included traffic, prices), locations, images, versions. |
-| `dba.get.vendor.objectSettingsInfo(vendorName, objectType[, project])` | `dba.get_vendor_object_settings_info` | The settings to create objects of a type with, described for a dialog, with the values the vendor offers to choose from. |
-| `dba.validate.vendor.objectSettings(vendorName, objectType, settings[, project, objectName])` | `dba.validate_vendor_object_settings` | Checks the settings to create an object with - or, with `objectName`, to change it with - against what the vendor offers too, without changing anything. |
-| `dba.list.vendor.objects(vendorName, objectType[, tags, project])` | `dba.list_vendor_objects` | The deployed objects of a type, filtered by tags and project. |
-| `dba.get.vendor.objectStatus(vendorName, objectType, objectName[, project])` | `dba.get_vendor_object_status` | The current status of one object. |
-| `dba.create.vendor.object(vendorName, objectType, settings[, project])` | `dba.create_vendor_object` (`--gui`) | Starts a task creating an object with the given settings. |
-| `dba.update.vendor.object(vendorName, objectType, objectName, settings[, project])` | `dba.update_vendor_object` (`--gui`) | Starts a task changing an object, by name or id, with only the settings that change. |
-| `dba.delete.vendor.object(vendorName, objectType, objectName[, project])` | `dba.delete_vendor_object` (`--gui`) | Starts a task deleting an object, by name or id. |
+| `dba.list.vendor.objectSupport([vendorName])` | `dba.get_vendor_info` (`object_types`) | The standardized object types, or what a vendor supports. |
+| `dba.get.vendor.objectInfo(vendorName, objectType[, project])` | `dba.get_vendor_info` (`offers`) | What of a type can be created: sizes (architecture, cores, RAM, disk, included traffic, prices), locations, images, versions. |
+| `dba.get.vendor.objectSettingsInfo(vendorName, objectType[, project])` | `dba.get_vendor_info` (`settings`) | The settings to create objects of a type with, described for a dialog, with the values the vendor offers to choose from. |
+| `dba.validate.vendor.objectSettings(vendorName, objectType, settings[, project, objectName])` | `dba.change_vendor_object` (`dry_run`) | Checks the settings to create an object with - or, with `objectName`, to change it with - against what the vendor offers too, without changing anything. |
+| `dba.list.vendor.objects(vendorName, objectType[, tags, project])` | `dba.get_vendor_info` (`objects`) | The deployed objects of a type, filtered by tags and project. |
+| `dba.get.vendor.objectStatus(vendorName, objectType, objectName[, project])` | `dba.get_vendor_info` (`status`) | The current status of one object. |
+| `dba.create.vendor.object(vendorName, objectType, settings[, project])` | `dba.change_vendor_object` (`create`) | Starts a task creating an object with the given settings. |
+| `dba.update.vendor.object(vendorName, objectType, objectName, settings[, project])` | `dba.change_vendor_object` (`update`, `--gui`) | Starts a task changing an object, by name or id, with only the settings that change. |
+| `dba.delete.vendor.object(vendorName, objectType, objectName[, project])` | `dba.change_vendor_object` (`delete`) | Starts a task deleting an object, by name or id. |
 
 Every vendor object has the same functions without the vendor name:
 `dba.vendor.<name>.featureSet()`, `objectSupport()`, `objectInfo()`,

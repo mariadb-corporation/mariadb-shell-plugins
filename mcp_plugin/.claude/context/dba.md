@@ -20,13 +20,15 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   imports the group package and raises `ImportError` without it (-> False).
   `run_tests.py` links the whole group folder into the config home's
   `plugins/`, so the real vendor plugins load next to the tests' stub vendor.
-- **Who gets what:** without `--gui` (an agent) the reading tools -
-  `dba.list_vendors`, `dba.list_vendor_object_support`,
-  `dba.get_vendor_object_info`, `dba.get_vendor_object_settings_info`,
-  `dba.validate_vendor_object_settings` (creates nothing), `dba.list_vendor_objects`,
-  `dba.get_vendor_object_status` - and `dba.create_vendor_object`,
-  `dba.delete_vendor_object`, with the `MCP:` keys. With `--gui` also
-  `dba.set_api_key` and `dba.update_vendor_object`, with the `GUI:` keys.
+- **Who gets what:** every client gets `dba.get_vendor_info(detail)` and
+  `dba.change_vendor_object(action, dry_run)`, an agent with the `MCP:` keys,
+  `--gui` with the `GUI:` keys. An agent's `update` is refused but for
+  `dry_run`, which validates. `_check_arguments` refuses what a detail or
+  action (`_INFO_DETAILS`, `_CHANGE_ACTIONS`) needs and lacks, or does not
+  take. List answers are wrapped (`{"vendors": [...]}`), so the tool always
+  answers an object (user decision 2026-12-29). With `--gui` also
+  `dba.set_api_key`. The names of 26.12.2 are gone without aliases: the
+  extension is released in parallel (user decision 2026-12-29). The shell functions (`dba.list.vendors` and so on) keep their names.
 - **Agents create and delete only objects that are pay-per-use at their
   smallest** (user decision 2026-12-11; nothing is truly free: MariaDB Cloud
   serverless bills compute past a monthly allowance and storage per GB-hour): every
@@ -39,16 +41,15 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   agent's). The setting `dbaAllowBilledObjects` in settings.json (stored only
   when true) is read at every call. The extension (`--gui`) is never limited.
   Since create/delete are task tools, an agent now gets the `task.*` tools
-  with the dba group. Names: `dba.<verb>_<rest>` (`dba.list.vendor.objects`
-  -> `dba.list_vendor_objects`).
+  with the dba group.
 - **A created MariaDB server becomes a connection** (plan agreed
-  2026-12-11): `dba.create_vendor_object` passes
+  2026-12-11): `dba.change_vendor_object`'s create passes
   `on_ready=store_connection(kind)` - the `GUI` kind with `--gui` (the user
   grants agents access in the extension), else `MCP` - which asks the vendor's
   `connection_address` and `connection_credentials`, stores
   `mariadb://<user>@<host>:<port>` with the password in the secret store,
   filed in `/<vendor display name>` with the object's name as caption, and adds
-  only `connection` (the URI) to the task result. `dba.delete_vendor_object`
+  only `connection` (the URI) to the task result. Its delete
   passes `on_deleted=drop_connections`, which drops every stored connection of
   any kind at that host and port (stored URIs normalized first, so one without
   the default port matches) once the object is gone - not when the delete

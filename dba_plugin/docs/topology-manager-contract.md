@@ -151,7 +151,7 @@ A target holds only what differs per place.
 
 | Key | Value | Vendors |
 |---|---|---|
-| `vendor` | A vendor name from `dba.list_vendors`: `container`, `hetzner`, `upcloud`, `proxmox`, `mariadb_cloud` | all |
+| `vendor` | A vendor name from `dba.get_vendor_info`: `container`, `hetzner`, `upcloud`, `proxmox`, `mariadb_cloud` | all |
 | `project` | The vendor project whose API key is used | cloud, `proxmox`, `mariadb_cloud` |
 | `location` | The vendor's location | cloud |
 | `network` | The private range, as a CIDR | cloud |
@@ -286,7 +286,7 @@ neither hard-codes it: the kinds with the actions each supports, the
 components with their settings fields and what they need, the package
 sources with their versions, whether a download key is registered (as
 `true` or `false`, never the key), and the vendors that can be a target.
-Settings fields have the shape `dba.get_vendor_object_settings_info`
+Settings fields have the shape `dba.get_vendor_info`'s `settings`
 reports, so the editor's existing form code renders them.
 
 ## 5. `dba.edit_topology`

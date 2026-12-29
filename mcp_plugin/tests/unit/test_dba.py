@@ -45,15 +45,6 @@ from mysqlsh import task_manager
 from mcp_plugin.lib import config, dba_functions, general, server, setup_cli, tasks
 import mcp_plugin.tests.unit.helpers as helpers
 
-READ_TOOLS = {
-    "dba.list_vendors",
-    "dba.list_vendor_object_support",
-    "dba.get_vendor_object_info",
-    "dba.get_vendor_object_settings_info",
-    "dba.validate_vendor_object_settings",
-    "dba.list_vendor_objects",
-    "dba.get_vendor_object_status",
-}
 # The topology tools serve every client; the policy decides what each may do.
 TOPOLOGY_TOOLS = {
     "dba.get_topology",
@@ -61,14 +52,8 @@ TOPOLOGY_TOOLS = {
     "dba.get_deployment",
     "dba.run_action",
 }
-AGENT_TOOLS = READ_TOOLS | TOPOLOGY_TOOLS | {
-    "dba.create_vendor_object",
-    "dba.delete_vendor_object",
-}
-GUI_TOOLS = AGENT_TOOLS | {
-    "dba.set_api_key",
-    "dba.update_vendor_object",
-}
+AGENT_TOOLS = TOPOLOGY_TOOLS | {"dba.get_vendor_info", "dba.change_vendor_object"}
+GUI_TOOLS = AGENT_TOOLS | {"dba.set_api_key"}
 
 
 # A request over stdio, where there is only ever the one client.
@@ -179,7 +164,7 @@ def _tools():
     return recorder.tools
 
 
-def test_an_agent_gets_the_tools_that_read_create_and_delete(stub_vendor):
+def test_an_agent_gets_one_tool_to_read_vendors_and_one_to_change_their_objects(stub_vendor):
     assert set(_tools()) == AGENT_TOOLS
 
 
@@ -198,15 +183,15 @@ def test_an_agent_uses_the_mcp_keys(stub_vendor):
     tools = _tools()
 
     with pytest.raises(ToolError, match="mcp setup --setDbaApiKey=stubcloud"):
-        tools["dba.list_vendor_objects"]("stubcloud", "vms")
+        tools["dba.get_vendor_info"]("objects", "stubcloud", "vms")
 
     api_keys.store_api_key("stubcloud", "mcp-key", context=api_keys.CONTEXT_MCP)
-    [listed] = tools["dba.list_vendor_objects"]("stubcloud", "vms", tags="env=prod")
+    [listed] = tools["dba.get_vendor_info"]("objects", "stubcloud", "vms", tags="env=prod")["objects"]
     assert listed["name"] == "db1"
     assert stub_vendor.opened_with == ["mcp-key"]
 
     # The real vendor plugins are listed too, wherever they are installed.
-    [entry] = [e for e in tools["dba.list_vendors"]() if e["name"] == "stubcloud"]
+    [entry] = [e for e in tools["dba.get_vendor_info"]()["vendors"] if e["name"] == "stubcloud"]
     assert entry["api_key_projects"] == ["default"]
 
 
@@ -214,19 +199,70 @@ def test_the_settings_are_described_and_validated_for_any_client(stub_vendor):
     api_keys.store_api_key("stubcloud", "mcp-key", context=api_keys.CONTEXT_MCP)
     tools = _tools()
 
-    info = tools["dba.get_vendor_object_settings_info"]("stubcloud", "vms")
+    info = tools["dba.get_vendor_info"]("settings", "stubcloud", "vms")
     assert info["object_type"] == "vms"
     assert info["settings"]["name"] == {**info["settings"]["name"], "position": 1, "required": True}
     assert [c["value"] for c in info["settings"]["firewalls"].get("choices", [])] == []
 
-    assert tools["dba.validate_vendor_object_settings"]("stubcloud", "vms", {"name": "db2"}) == {
+    assert tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}, dry_run=True) == {
         "valid": True, "errors": [], "warnings": [],
     }
-    result = tools["dba.validate_vendor_object_settings"]("stubcloud", "vms", {"user_data": 5, "colour": "red"})
+    result = tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"user_data": 5, "colour": "red"}, dry_run=True)
     assert [error["settings"] for error in result["errors"]] == [["colour"], ["name"]]
     with pytest.raises(ToolError, match="Unknown vendor 'nocloud'"):
-        tools["dba.validate_vendor_object_settings"]("nocloud", "vms", {})
+        tools["dba.change_vendor_object"](STDIO, "create", "nocloud", "vms", settings={}, dry_run=True)
     assert stub_vendor.opened_with == ["mcp-key"]
+
+
+@pytest.mark.parametrize("arguments, refusal", [
+    ({"detail": "prices"}, "`detail` is one of `vendors`, `object_types`, .*, not `prices`"),
+    ({"detail": "offers"}, "The detail `offers` needs `vendor_name`, `object_type`"),
+    ({"detail": "status", "vendor_name": "stubcloud", "object_type": "vms"}, "needs `object_name`"),
+    ({"vendor_name": "stubcloud"}, "The detail `vendors` does not take `vendor_name`"),
+    ({"detail": "offers", "vendor_name": "stubcloud", "object_type": "vms", "tags": "env"}, "does not take `tags`"),
+])
+def test_reading_vendors_refuses_what_a_detail_does_not_take(stub_vendor, arguments, refusal):
+    with pytest.raises(ToolError, match=refusal):
+        _tools()["dba.get_vendor_info"](**arguments)
+    assert stub_vendor.opened_with == []
+
+
+@pytest.mark.parametrize("arguments, refusal", [
+    ({"action": "resize"}, "`action` is one of `create`, `update`, `delete`, not `resize`"),
+    ({"action": "create"}, "The action `create` needs `settings`"),
+    ({"action": "create", "object_name": "db1", "settings": {}}, "does not take `object_name`"),
+    ({"action": "update", "settings": {}}, "needs `object_name`"),
+    ({"action": "delete"}, "needs `object_name`"),
+    ({"action": "delete", "object_name": "db1", "settings": {}}, "does not take `settings`"),
+    ({"action": "delete", "object_name": "db1", "dry_run": True}, "does not take `dry_run`"),
+])
+def test_changing_an_object_refuses_what_an_action_does_not_take(stub_vendor, gui_mode, arguments, refusal):
+    with pytest.raises(ToolError, match=refusal):
+        _tools()["dba.change_vendor_object"](STDIO, vendor_name="stubcloud", object_type="vms", **arguments)
+    assert stub_vendor.opened_with == [] and stub_vendor.gone == []
+
+
+def test_each_detail_answers_an_object(stub_vendor, gui_mode):
+    api_keys.store_api_key("stubcloud", "gui-key")
+    read, vm = _tools()["dba.get_vendor_info"], ("stubcloud", "vms")
+    assert "stubcloud" in [v["name"] for v in read("vendors", feature_set="CoreCompute")["vendors"]]
+    assert read("vendors", feature_set="ManagedService") == {
+        "vendors": operations.list_vendors("ManagedService", api_keys.CONTEXT_GUI)}
+    assert "vms" in [t["object_type"] for t in read("object_types")["object_types"]]
+    assert read("object_types", "stubcloud") == {"object_types": operations.object_support("stubcloud")}
+    assert read("settings", *vm)["object_type"] == "vms"
+    assert [o["name"] for o in read("objects", *vm)["objects"]] == ["db1"]
+    assert read("status", *vm, "db1") == operations.object_status(*vm, "db1")
+
+
+def test_an_agent_only_checks_the_settings_to_update_an_object_with(agent_keys):
+    config.set_dba_allow_billed_objects(True)  # not even then
+    change = functools.partial(_tools()["dba.change_vendor_object"], STDIO, "update", "stubcloud", "vms", "db1")
+    assert change({"labels": {"env": "dev"}}, dry_run=True)["valid"] is True
+    assert change({"name": "db9"}, dry_run=True)["valid"] is False
+    with pytest.raises(ToolError, match="An agent cannot change a vendor object. Check the settings with `dry_run`"):
+        change({"labels": {"env": "dev"}})
+    assert tasks.list_for(general.get_client_identity(STDIO), "dba") == []
 
 
 def test_the_extension_uses_its_own_keys(stub_vendor, gui_mode):
@@ -241,7 +277,7 @@ def test_the_extension_uses_its_own_keys(stub_vendor, gui_mode):
     }
     stub_vendor.opened_with.clear()  # the vendor storing the key made to check it
 
-    started = tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}, "staging")
+    started = tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}, project="staging")
     ended = _ended(started)
     assert ended["status"] == "completed"
     assert ended["result"]["name"] == "db2"
@@ -255,25 +291,25 @@ def test_a_refusal_is_a_tool_error(stub_vendor, gui_mode):
     tools = _tools()
 
     with pytest.raises(ToolError, match="Stub Cloud does not support volumes"):
-        tools["dba.list_vendor_objects"]("stubcloud", "volumes")
+        tools["dba.get_vendor_info"]("objects", "stubcloud", "volumes")
     with pytest.raises(ToolError, match="Unknown vendor 'nocloud'"):
-        tools["dba.get_vendor_object_status"]("nocloud", "vms", "db1")
+        tools["dba.get_vendor_info"]("status", "nocloud", "vms", "db1")
     with pytest.raises(ToolError, match="Missing settings for vms: name"):
-        tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {})
+        tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={})
 
     with pytest.raises(ToolError, match="Stub Cloud cannot change name of vms once created"):
-        tools["dba.update_vendor_object"](STDIO, "stubcloud", "vms", "db1", {"name": "db9"})
-    updated = _ended(tools["dba.update_vendor_object"](STDIO, "stubcloud", "vms", "db1", {"labels": {"env": "dev"}}))
+        tools["dba.change_vendor_object"](STDIO, "update", "stubcloud", "vms", "db1", {"name": "db9"})
+    updated = _ended(tools["dba.change_vendor_object"](STDIO, "update", "stubcloud", "vms", "db1", {"labels": {"env": "dev"}}))
     assert updated["kind"] == "update_object"
 
-    deleted = _ended(tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))
+    deleted = _ended(tools["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "db1"))
     assert deleted["result"]["deleted"]["id"] == "1"
     assert deleted["result"]["result"] == {"status": "deleting"}
 
 
 def test_a_task_belongs_to_the_client_that_started_it(stub_vendor, gui_mode):
     api_keys.store_api_key("stubcloud", "gui-key")
-    started = _tools()["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1")
+    started = _tools()["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "db1")
     _ended(started)
 
     other = general.ClientIdentity("10.0.0.2", "session-2")
@@ -310,7 +346,7 @@ def _stored(kind):
 def test_a_server_created_by_the_extension_is_stored_as_its_connection(stub_vendor, gui_mode, no_connections):
     api_keys.store_api_key("stubcloud", "gui-key")
     stub_vendor.address = ADDRESS
-    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    ended = _ended(_tools()["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}))
 
     assert ended["status"] == "completed"
     assert ended["result"]["connection"] == URI
@@ -339,7 +375,7 @@ def test_a_server_created_for_an_agent_is_stored_in_the_mcp_list(stub_vendor, no
 
 def test_no_connection_for_an_object_that_is_no_server(stub_vendor, gui_mode, no_connections):
     api_keys.store_api_key("stubcloud", "gui-key")
-    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    ended = _ended(_tools()["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}))
     assert ended["status"] == "completed" and "connection" not in ended["result"]
     assert _stored(config.CONNECTION_KIND_GUI) == {}
 
@@ -348,7 +384,7 @@ def test_a_connection_that_cannot_be_stored_only_warns(stub_vendor, gui_mode, no
     api_keys.store_api_key("stubcloud", "gui-key")
     stub_vendor.address = ADDRESS
     stub_vendor.credentials = vendor_lib.DbaError("HTTP 403 (error): forbidden")
-    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    ended = _ended(_tools()["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}))
 
     assert ended["status"] == "completed" and "connection" not in ended["result"]
     assert "HTTP 403 (error): forbidden" in json.dumps(ended, default=str)
@@ -364,7 +400,7 @@ def test_deleting_a_server_drops_its_connections(stub_vendor, gui_mode, no_conne
     config.store_connection("mariadb://admin@db2.stub.example:3307", "pw", config.CONNECTION_KIND_MCP)
     config.store_connection("mariadb://admin@other.example:3306", "pw", config.CONNECTION_KIND_MCP)
 
-    ended = _ended(_tools()["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))
+    ended = _ended(_tools()["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "db1"))
 
     assert ended["status"] == "completed"
     assert _stored(config.CONNECTION_KIND_GUI) == {}
@@ -382,7 +418,7 @@ def test_a_failed_delete_keeps_the_connections(stub_vendor, gui_mode, no_connect
         raise vendor_lib.DbaError("Stub Cloud refuses")
 
     monkeypatch.setattr(StubVendor, "_delete_vms", refuse)
-    ended = _ended(_tools()["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))
+    ended = _ended(_tools()["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "db1"))
 
     assert ended["status"] == "failed"
     assert list(_stored(config.CONNECTION_KIND_GUI)) == [URI]
@@ -403,12 +439,12 @@ def test_an_agent_creates_and_deletes_a_free_object(agent_keys, no_connections):
     agent_keys.address = ADDRESS
     tools = _tools()
 
-    created = _ended(tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "free-db"}))
+    created = _ended(tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "free-db"}))
     assert created["status"] == "completed"
     assert created["result"]["connection"] == URI
     assert list(_stored(config.CONNECTION_KIND_MCP)) == [URI]
 
-    deleted = _ended(tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "free-db"))
+    deleted = _ended(tools["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "free-db"))
     assert deleted["status"] == "completed"
     assert _stored(config.CONNECTION_KIND_MCP) == {}
 
@@ -417,9 +453,9 @@ def test_an_agent_is_refused_a_billed_object(agent_keys):
     tools = _tools()
 
     with pytest.raises(ToolError, match=r"Creating the vms 'db2' as given on Stub Cloud would create or delete objects the vendor bills.*--allowDbaBilledObjects=true"):
-        tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"})
+        tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"})
     with pytest.raises(ToolError, match=r"Deleting the vms 'db1' on Stub Cloud would create or delete objects the vendor bills.*--allowDbaBilledObjects=true"):
-        tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1")
+        tools["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "db1")
 
     assert agent_keys.deployed == [] and agent_keys.gone == []
     assert tasks.list_for(general.get_client_identity(STDIO), "dba") == []
@@ -429,16 +465,16 @@ def test_an_agent_may_create_and_delete_billed_objects_once_allowed(agent_keys):
     config.set_dba_allow_billed_objects(True)
     tools = _tools()
 
-    created = _ended(tools["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    created = _ended(tools["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}))
     assert created["status"] == "completed"
-    assert _ended(tools["dba.delete_vendor_object"](STDIO, "stubcloud", "vms", "db1"))["status"] == "completed"
+    assert _ended(tools["dba.change_vendor_object"](STDIO, "delete", "stubcloud", "vms", "db1"))["status"] == "completed"
     assert agent_keys.gone == ["1"]
 
 
 def test_the_extension_creates_billed_objects_without_the_switch(stub_vendor, gui_mode, saved_settings):
     api_keys.store_api_key("stubcloud", "gui-key")
     config.set_dba_allow_billed_objects(False)
-    ended = _ended(_tools()["dba.create_vendor_object"](STDIO, "stubcloud", "vms", {"name": "db2"}))
+    ended = _ended(_tools()["dba.change_vendor_object"](STDIO, "create", "stubcloud", "vms", settings={"name": "db2"}))
     assert ended["status"] == "completed", ended
 
 
@@ -504,7 +540,7 @@ def test_setup_stores_an_organization_with_the_key(stub_vendor, monkeypatch, cap
     assert "stubcloud, project default, organization org-1" in capsys.readouterr().out
 
     # the agent's vendor works in it
-    _tools()["dba.list_vendor_objects"]("stubcloud", "vms")
+    _tools()["dba.get_vendor_info"]("objects", "stubcloud", "vms")
     assert [v.organization for v in operations._shared.values()] == ["org-1"]
 
     setup_cli.apply({"delete_dba_api_key": "stubcloud"})
@@ -701,7 +737,7 @@ def test_the_extension_stores_an_endpoint_with_its_key(endpoint_stub, gui_mode):
                                          TEST_CA_PEM)
     assert stored["endpoint"] == "https://192.0.2.10:8006, trusted by its CA certificate"
     assert stored["checked"]["token"] == "t1"
-    listed = next(v for v in _tools()["dba.list_vendors"]() if v["name"] == "endpointstub")
+    listed = next(v for v in _tools()["dba.get_vendor_info"]()["vendors"] if v["name"] == "endpointstub")
     assert listed["api_key_endpoints"] == {"default": "https://192.0.2.10:8006"}
 
 

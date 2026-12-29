@@ -124,7 +124,7 @@ need the user's consent: `mariadb-shell -- mcp setup --allowDbaBilledObjects=tru
 
 No plugin function returns the default database credentials of a service,
 so that they cannot end up in an agent's transcript. The MCP server's
-`dba.create_vendor_object` reads them
+`dba.change_vendor_object` reads them
 (`GET /provisioning/v1/services/{service_id}/security/credentials`) once the
 service is ready, only to store a connection to it: the password goes
 straight into the shell's secret store, and the task's result names only the

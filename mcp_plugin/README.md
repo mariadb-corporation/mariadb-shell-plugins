@@ -126,7 +126,7 @@ nothing else. Run `mariadb-shell -- mcp setup --help` for the generated list.
 | `--dbaS3AccessKeyId=<id>` | The access key id of `--setDbaS3Target`. |
 | `--dbaApiKeyEnv=<VARNAME>` | Read the API key, or the S3 target's secret access key, from the *named* environment variable. |
 | `--dbaApiKeyStdin` | Read the API key, or the S3 target's secret access key, from the first line of stdin. |
-| `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.create_vendor_object` and `dba.delete_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
+| `--allowDbaBilledObjects=true\|false` | Whether agents may create and delete cloud objects with fixed or larger costs, such as a dedicated MariaDB Cloud service, with `dba.change_vendor_object`. Off by default: an agent creates and deletes only pay-per-use ones at their smallest, such as a MariaDB Cloud serverless service with the smallest storage size, which costs what it uses beyond the vendor's free allowance. A running server follows from its next call. |
 | `--extensionGroups=<list>` | The [extension groups](#tools-of-other-shell-plugins-extension-groups) a server serves when started without `--functionGroups`. Empty serves none. |
 | `--msmExtensions=<list>` | The [MSM extensions](#msm-extensions) agents may list and run (`msm.list_extensions`, `msm.run_extension`) on a server started without `--gui`. Empty allows none. |
 | `--nonInteractive` | Never prompt; a missing password is an error, not a question. |
@@ -917,8 +917,8 @@ column in it, so `sql.check` reports an error in a section where it is.
 
 ### Background tasks (`task`)
 
-The tools that start a background task - the `util` tools, `dba.create_vendor_object`,
-`dba.update_vendor_object` and `dba.delete_vendor_object`, `msm.online_alter_table`,
+The tools that start a background task - the `util` tools, `dba.run_action`,
+`dba.change_vendor_object`, `msm.online_alter_table`,
 `msm.import_live_schema`, and the task tools of
 [extension groups](#tools-of-other-shell-plugins-extension-groups) - return its
 `task_id` at once. Three tools follow the tasks, whichever group started them. They are
@@ -955,23 +955,20 @@ that only has the `dba` tools that read.
 
 | MCP tool | Purpose |
 | -------- | ------- |
-| `dba.list_vendors` | Lists the cloud vendors, optionally only those implementing a feature set (`ManagedService`, `CoreCompute`), with the projects an API key is stored for. |
-| `dba.list_vendor_object_support` | Lists the standardized object types (`managed_mariadb_services`, `vms`, `volumes`, `networking`, `firewalls`, `load_balancers`, `dns`, `object_storage`, `ssh_keys`) with the settings to create them with, or what one vendor supports. |
-| `dba.get_vendor_object_info` | What of an object type a vendor offers: VM sizes with architecture, cores, RAM, disk, included traffic and prices, locations, images, managed service versions and topologies. |
-| `dba.get_vendor_object_settings_info` | The settings to create objects of a type with at a vendor, described for a dialog: position, section, caption, type, required, range, whether it can be changed once deployed, and the values the vendor offers to choose from. |
-| `dba.validate_vendor_object_settings` | Checks the settings to create an object with - or, with `object_name`, to change it with - against what the vendor offers too, without changing anything. |
-| `dba.list_vendor_objects` | Lists the deployed objects of a type, filtered by tags and project. |
-| `dba.get_vendor_object_status` | The current status of one deployed object. |
+| `dba.get_topology`, `dba.edit_topology`, `dba.get_deployment` | Read and change a topology project file, and read a deployment of it: its status, plan, resources, history and logs. |
+| `dba.run_action` | Starts a task with an action on a deployment (`deploy`, `delete`, `restart`, `upgrade`, `backup` and others) or on the package repository. |
+| `dba.get_vendor_info` | Reads one `detail`: `vendors` (the default; with the projects an API key is stored for), `object_types`, `offers` (sizes with prices, locations, images, versions), `settings` (what to create objects of a type with), `objects` (those deployed, filtered by tags and project) or `status` (of one object). |
+| `dba.change_vendor_object` | Starts a task with an `action`: `create`, `update` (`--gui` only) or `delete`; it ends once the object is ready to use, or gone. With `dry_run`, `create` and `update` only check the settings against what the vendor offers. |
 | `dba.set_api_key` | `--gui` only. Stores a vendor's API key. |
-| `dba.create_vendor_object` | `--gui` only. Starts a task creating an object, such as a VM, with the given settings; it ends once the object is ready to use. |
-| `dba.update_vendor_object` | `--gui` only. Starts a task changing an object with only the settings that change, each one the settings info marks `is_updatable`; it ends once the object is ready again. |
-| `dba.delete_vendor_object` | `--gui` only. Starts a task deleting an object; it ends once the object is gone. |
 
 They wrap the [dba plugin](../dba_plugin/dba_core/README.md) and are registered **only where it is
 installed**; the vendors are its vendor plugins (Hetzner, UpCloud, MariaDB Cloud, Proxmox VE).
 
-An agent - a server started without `--gui` - gets the seven tools that **read**: it can
-neither store a key nor create or delete anything that costs money or holds data. It works
+An agent - a server started without `--gui` - can neither store a key nor update an
+object, only check the settings to update one with. It creates and deletes only pay-per-use
+objects at their smallest, unless the user ran
+`mcp setup --allowDbaBilledObjects=true`, and its delete of a deployment is always put to
+the user. It works
 with the API keys stored by `mcp setup` (`MCP:DBA_API_KEY:<vendor>:<project>` secrets),
 which the server instructions tell it to ask the user to store rather than ask for:
 

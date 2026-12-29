@@ -245,7 +245,7 @@ def server_instructions(
         rules.append(
             "- Never ask the user for a cloud vendor's API key, and never put "
             "one in a command, a file or a reply. A vendor that "
-            f"{name('dba', 'list_vendors')} reports with api_key_required and "
+            f"{name('dba', 'get_vendor_info')} reports with api_key_required and "
             "no api_key_projects has no key yet: ask the user to store one themselves with "
             "`mariadb-shell -- mcp setup --setDbaApiKey=<vendor> "
             "--dbaApiKeyStdin`. The same goes for the S3 credentials a "
@@ -265,10 +265,10 @@ def server_instructions(
             "and `--dbaPackageDownloads`; never run that yourself."
         )
         rules.append(
-            f"- {name('dba', 'create_vendor_object')} and "
-            f"{name('dba', 'delete_vendor_object')} work only on pay-per-use "
-            "objects at their smallest, with no fixed charge, such as a MariaDB "
-            "Cloud serverless service with the smallest storage size - it costs "
+            f"- {name('dba', 'change_vendor_object')} creates and deletes for "
+            "you only pay-per-use objects at their smallest, with no fixed "
+            "charge, such as a MariaDB Cloud serverless service with the "
+            "smallest storage size - it costs "
             "what it uses beyond the vendor's free allowance, so say so when you "
             "create one - unless the user allowed objects with fixed or larger "
             "costs with `mariadb-shell -- mcp setup --allowDbaBilledObjects=true`; "
@@ -277,7 +277,7 @@ def server_instructions(
         if serves_db:
             rules.append(
                 "- A MariaDB server created with "
-                f"{name('dba', 'create_vendor_object')} is stored as a connection: "
+                f"{name('dba', 'change_vendor_object')} is stored as a connection: "
                 "the finished task's result names it as connection, which "
                 f"{name('db', 'connect')} opens without asking for a password."
             )

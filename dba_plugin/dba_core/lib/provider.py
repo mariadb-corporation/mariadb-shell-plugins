@@ -363,7 +363,7 @@ def labelled_deployment(vendor, topology: str, target: str) -> Optional[str]:
     found = sorted({obj["labels"].get(LABEL_DEPLOYMENT) for _, objects in listing for obj in objects} - {None, ""})
     if len(found) > 1:
         raise DbaError(f"Objects of the deployments {quoted(found)} carry the labels of `{topology}/{target}` "
-                       f"at {vendor.display_name}. Delete those that are left over with dba.delete_vendor_object "
+                       f"at {vendor.display_name}. Delete those that are left over with dba.change_vendor_object "
                        "first.")
     return found[0] if found else None
 
@@ -389,7 +389,7 @@ def label_conflicts(vendor, label: str, topology: str, target: str) -> list:
             f"Objects of `{topology}/{target}` at {vendor.display_name} belong to another deployment, {by_name}, "
             f"not to this file's ({label}): one made from another copy of the file, or before the file held its "
             "id. Delete that deployment from the file that holds its id, or its objects with "
-            "dba.delete_vendor_object, first.")})
+            "dba.change_vendor_object, first.")})
     return blocked
 
 

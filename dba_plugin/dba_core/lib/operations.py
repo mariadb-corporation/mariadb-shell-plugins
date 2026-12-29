@@ -663,7 +663,7 @@ def create_object(
 
     def check(v):
         checked = v.check_create_settings(object_type, settings)
-        check_call(policy, caller, "dba.create_vendor_object", CLASS_PROVISION, "create",
+        check_call(policy, caller, "dba.change_vendor_object", CLASS_PROVISION, "create",
                    subject=f"Creating the {object_type} '{checked['name']}' as given on {v.display_name}",
                    billed=lambda: not v.is_free_to_create(object_type, checked))
 
@@ -728,7 +728,7 @@ def update_object(
     object_type = types.check_object_type(object_type)
     def check(v):
         v.check_update_settings(object_type, settings)
-        check_call(policy, caller, "dba.update_vendor_object", CLASS_CHANGE, "update",
+        check_call(policy, caller, "dba.change_vendor_object", CLASS_CHANGE, "update",
                    subject=f"Changing the {object_type} '{object_name}' on {v.display_name}")
 
     vendor = _open_for("update", vendor_name, object_type, project, context, check)
@@ -800,7 +800,7 @@ def delete_object(
             checked["found"] = v.find_object(object_type, object_name)
             return not v.is_free(object_type, checked["found"])
 
-        check_call(policy, caller, "dba.delete_vendor_object", CLASS_PROVISION, "delete",
+        check_call(policy, caller, "dba.change_vendor_object", CLASS_PROVISION, "delete",
                    subject=f"Deleting the {object_type} '{object_name}' on {v.display_name}", billed=billed)
 
     vendor = _open_for("delete", vendor_name, object_type, project, context, check)
