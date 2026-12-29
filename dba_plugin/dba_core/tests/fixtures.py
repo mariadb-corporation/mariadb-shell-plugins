@@ -165,7 +165,8 @@ def pytest_collection_modifyitems(config, items):
             continue
         skip = pytest.mark.skip(reason=reason)
         for item in items:
-            if marker in item.keywords:
+            # not item.keywords: it holds names and parameters too, e.g. a vendor's
+            if item.get_closest_marker(marker) is not None:
                 item.add_marker(skip)
 
 
