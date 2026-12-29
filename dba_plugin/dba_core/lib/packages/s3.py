@@ -190,6 +190,15 @@ class S3Storage:
         self._send("DELETE", self._url(self._prefix + path), f"Deleting {path}", missing_ok=True)
         self._changed()
 
+    def _delete_all(self, paths) -> None:
+        # the packages first: a checksum file without its package marks the unit as incomplete
+        for path in sorted(paths, key=lambda p: p.endswith(layout.CHECKSUM_SUFFIX)):
+            self._delete(path)
+
+    def remove_unit(self, path: str) -> None:
+        self._changed()
+        self._delete_all([p for p in self.files() if p.startswith(path + "/")])
+
     def put_unit(self, path: str, files: dict, checksums: dict, replace: bool = False) -> None:
         """As :meth:`.storage.FolderStorage.put_unit`; the unit is
         ``incomplete`` until its last package is uploaded."""
@@ -200,8 +209,7 @@ class S3Storage:
         for name, source in files.items():
             if os.path.getsize(source) > MAX_PUT:
                 raise DbaError(f"{name} is larger than the 5 GB one upload to S3 takes.")
-        for old in sorted(there, key=lambda p: p.endswith(layout.CHECKSUM_SUFFIX)):  # the packages first
-            self._delete(old)
+        self._delete_all(there)
         for name in files:
             self.put(f"{path}/{name}{layout.CHECKSUM_SUFFIX}", layout.checksum_text(checksums[name], name))
         for name, source in files.items():

@@ -243,41 +243,56 @@ would need a Debian system there. This commits us to two things:
 
 ## 8. Tools
 
-Two MCP tools, each with a shell function of the same meaning. Long actions
-are tasks and are followed with the `task.*` tools.
+No MCP tools of their own, to keep the number of tools low: two topology
+tools carry the packages. Changes are tasks, followed with the `task.*` tools.
 
-**`dba.get_packages`** (read-only)
+**`dba.get_topology`**, "what a topology is built from", answers two more
+values of `detail`:
 
 | `detail` | Answer |
 |---|---|
-| `available` | Products, versions and platforms in the repository, with size and findings. Filters: `product`, `version`, `platform` |
-| `updates` | Versions published but not in the repository. Needs downloads on |
-| `products` | The products the plugin knows, and whether each needs a download key |
+| `packages` | The repository's settings, the packages it holds with size and findings, and the products it can hold. With `topology_path` also `needs`: what its deployment takes and which platforms are missing |
+| `package_updates` | Newer releases published than the repository holds. Needs downloads on |
 
-**`dba.change_packages`**
+**`dba.change_deployment`** takes these actions. They have no target, need no
+deployment lock, and take their arguments in `options`; `detail: "options"`
+lists them under `package_actions`.
 
-| `action` | Does | Policy class |
+| `action` | Does | An agent's is asked |
 |---|---|---|
-| `fetch` | Downloads versions of a product for the named platforms. `11.8` means its newest release. States the download size first; an agent asks above a limit | change |
-| `add` | Adds files from a local folder: our own builds, or files received another way | change |
-| `copy` | Copies a selection to another folder, for the way into the closed network | change |
-| `verify` | Checks every checksum. Writes missing ones only when asked | read, or change when it writes |
-| `remove` | Deletes a version or platform. An agent is asked first, and a version that a known deployment runs is named in the question | destroy |
+| `fetch_packages` | Downloads a product for the named `platforms` (Linux on both architectures without them). `11.8` means its newest release | Above 2 GB |
+| `add_packages` | Adds files from a local folder: our own builds, or files received another way | With `replace` |
+| `copy_packages` | Copies a selection to another folder or a stored S3 target, for the way into the closed network | With `replace` |
+| `verify_packages` | Checks every checksum. Writes missing ones only with `write_checksums` | No |
+| `remove_packages` | Deletes a version or some of its platforms. Names the known deployments whose topology asks for it | Always |
 
-`fetch` and `copy` accept a topology file in place of products. They then take
-exactly the packages its deployment needs, which is the usual question: "what
-do I have to bring in to deploy this?"
+`fetch_packages` and `copy_packages` accept a topology file in place of a
+product. They then take exactly the packages its deployment needs, which is
+the usual question: "what do I have to bring in to deploy this?" Both take
+`dry_run`, which answers the files and sizes and changes nothing.
+
+An agent reads and writes files only in the folders the user allowed. It cannot
+set the repository or turn downloads on (section 6).
+
+`fetch_packages` covers MariaDB Server, Shell and REST Daemon, Prometheus and
+its two exporters, the OpenTelemetry Collector (its `contrib` distribution,
+which can read a MariaDB server) and Grafana. Their publishers list a SHA-256
+for each file; a file without one is not offered. GitHub answers 60 listings
+an hour without a login, and a listing is reused for ten minutes.
+
+For scripts, the shell functions `dba.get.packages` and `dba.change.packages`
+run the same code.
 
 Typical prompts: "Get the newest 11.8 for our Linux servers", "Which updates
 are we missing?", "Put everything `shop.topology.json` needs on this disk".
 
 **GUI.** A Packages view in the extension: a table of products and versions,
 a mark per platform, findings as warnings, and actions for fetch, add, copy,
-verify and remove. It calls the same two tools.
+verify and remove. It uses the same two tools.
 
-**Download keys** stay in the secret store, are used only by `fetch`, and are
-never written to the repository, a log or an answer. Some download URLs
-contain the key, so URLs of such products are not recorded either.
+**Download keys** stay in the secret store, are used only by `fetch_packages`,
+and are never written to the repository, a log or an answer. Some download
+URLs contain the key, so URLs of such products are not recorded either.
 
 ## 9. Changes in the code
 
@@ -288,15 +303,16 @@ contain the key, so URLs of such products are not recorded either.
 | `lib/vm_install.py`, `lib/access/ssh.py` | Install `node-tools` where present |
 | `lib/container/images.py` | Load `container-base` and install `node-tools` in the image build |
 | `lib/deployments.py` | Findings for a repository that cannot be read, a package without a checksum, and a version or platform it lacks when downloads are off |
-| `mcp_plugin` | The two tools, and the settings in `mcp setup` |
+| `lib/deployments.py` | `get_topology` and `change_deployment` pass the package details and actions on |
+| `mcp_plugin` | Path checks for them, and the settings in `mcp setup` |
 | `mariadb-shell` | Publish `node-tools`, `container-base` and `garbd` with a release |
 
 Proposed order, each step usable on its own:
 
 1. Layout, listing, `add`, `verify`, folder and S3 storage, and the engine
    reading from the repository. An offline VM deployment works, given a Debian mirror.
-2. `fetch`, `copy`, `remove`, `updates`, the MCP tools and the `mcp setup`
-   options. Until then the settings are made with `dba.set.packageRepository`.
+2. Fetching, copying, removing and updates, through the topology tools, and
+   the `mcp setup` options.
 3. `node-tools` and `container-base`: offline without a mirror. Steps 1 to 3
    are the first version.
 4. The GUI, and the phase 6 products as each becomes deployable.
@@ -315,12 +331,11 @@ Agreed 2026-12-29.
 | 3 | Who provides the Debian packages without a mirror? | We publish `node-tools` and `container-base`, in the first version (section 7) |
 | 4 | Is a mounted folder enough, or is HTTP or S3 needed as well? | A folder or an S3 bucket, both in the first version. A plain web server has no reliable folder listing, so it would need a manifest |
 | 5 | Do approved versions need a mark of their own? | No. A site that approves versions keeps two repositories and copies from one to the other |
-| 6 | May an agent change the repository without asking? | It may `fetch`, `add` and `copy`; a `fetch` above a size limit and every `remove` are asked. Only a person sets the path and allows downloads (sections 6 and 8) |
+| 6 | May an agent change the repository without asking? | It may fetch, add and copy; a fetch above 2 GB, a replacement and every removal are asked. Only a person sets the path and allows downloads (sections 6 and 8) |
 | 7 | How are our own builds named? | With a `-dev.<date>` version, never taken as the newest (section 3) |
 
 ## 11. Open points
 
-- The size limit above which an agent's `fetch` is asked.
 - Deploying a `-dev.<date>` server by its full version. It is listed, but a
   topology's `version` takes three numbers only.
 - Which part of the tool chain adds the `-dev.<date>` version: the build, or

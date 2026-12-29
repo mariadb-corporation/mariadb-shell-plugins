@@ -503,6 +503,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
     from mcp.server.mcpserver import Context
 
     from dba_plugin.dba_core.lib import api_keys, deployments
+    from dba_plugin.dba_core.lib.packages import service as package_service
 
     # the vendor API keys of the client's kind, as the vendor tools use them
     context = api_keys.CONTEXT_GUI if gui else api_keys.CONTEXT_MCP
@@ -530,7 +531,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
     async def get_topology(
         ctx: Context, topology_path: Optional[str] = None, detail: Optional[str] = None
     ) -> dict:
-        """Reads a topology project file - the design of a MariaDB deployment - or what a topology is built from.
+        """Reads a topology project file - the design of a MariaDB deployment - or what a topology is built from, the package repository included.
 
         A topology is a JSON file, <name>.topology.json: database sets (async
         replication or Galera), node groups with their components (mariadb,
@@ -539,12 +540,20 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         to. Change it with dba.edit_topology, never by writing the file.
 
         Args:
-            topology_path: The project file. Not needed for detail options.
-            detail: document (the default) or options. options lists the
+            topology_path: The project file. Not needed for detail options
+                and the packages.
+            detail: document (the default), options, packages or
+                package_updates. packages lists the software packages
+                (MariaDB Server, shell, monitoring and others) the package
+                repository holds and can hold, with findings; with
+                topology_path also needs: what its deployment takes and the
+                platforms missing. package_updates lists newer releases
+                published than it holds. options lists the
                 set kinds, components with their settings, package sources,
                 vendors with the settings a target takes, the actions of
-                dba.change_deployment and the edits of dba.edit_topology,
-                each saying whether this version offers it yet.
+                dba.change_deployment, its package_actions, and the edits of
+                dba.edit_topology, each saying whether this version offers
+                it yet.
 
         Returns:
             For document: path, hash (pass it as base_hash to change the
@@ -669,7 +678,7 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         options: Optional[dict] = None,
         confirm: Optional[str] = None,
     ) -> dict:
-        """Starts an action on a deployment, one of its database sets, a node or a component, as a background task.
+        """Starts an action on a deployment, one of its database sets, a node or a component - or on the package repository - as a background task.
 
         Actions: deploy (create, change and delete what the file asks for;
         remove_nodes names the nodes to remove where a count went down),
@@ -696,10 +705,20 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         status lists those a set offers. One operation runs per deployment
         at a time.
 
+        Package actions work on the package repository deployments install
+        from, take no target, and list their options under package_actions
+        of dba.get_topology's detail options: fetch_packages (downloads a
+        release, such as {"product": "mariadb-server", "version": "11.8"} for the
+        newest 11.8), add_packages (files of this machine), copy_packages (to
+        a folder or S3 target, the way into a closed network),
+        verify_packages and remove_packages. fetch_packages and copy_packages
+        take topology_path instead of a product for all its deployment needs,
+        and dry_run to see the size first.
+
         Args:
             action: The action.
             topology_path: The project file, with target. deploy and upgrade
-                need it.
+                need it; fetch_packages and copy_packages take it alone.
             target: The target whose deployment is meant.
             deployment_id: Or the deployment's id.
             set: The database set; may be left out while there is one.
@@ -712,8 +731,11 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
 
         Returns:
             The task_id and status of the task. Follow it with task.get; its
-            result is the deployment's status afterwards, with a summary.
+            result is the deployment's status afterwards, with a summary; of
+            a package action, what was done.
         """
+        for path in package_service.local_paths(action, options):
+            await general.require_allowed_path(ctx, path)
         return await _call(ctx, topology_path, lambda: deployments.change_deployment(
             action, topology_path, target, deployment_id, set_name=set, node=node, component=component,
             options=options, confirm=confirm, **_policy_args(gui, ctx), ask=_ask(ctx),

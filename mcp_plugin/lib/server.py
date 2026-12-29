@@ -255,6 +255,16 @@ def server_instructions(
             "--dbaS3AccessKeyId=<key id> --dbaApiKeyStdin`."
         )
         rules.append(
+            "- Deployments install MariaDB and its companions from a package "
+            f"repository: {name('dba', 'get_topology')} lists what it holds "
+            "(detail packages) and newer releases (package_updates), and "
+            f"{name('dba', 'change_deployment')} fetches, adds, copies, "
+            "verifies and removes packages (fetch_packages and so on). Where "
+            "it is and whether downloads are allowed is the user's to set, "
+            "with `mariadb-shell -- mcp setup --setDbaPackageRepository=<path>` "
+            "and `--dbaPackageDownloads`; never run that yourself."
+        )
+        rules.append(
             f"- {name('dba', 'create_vendor_object')} and "
             f"{name('dba', 'delete_vendor_object')} work only on pay-per-use "
             "objects at their smallest, with no fixed charge, such as a MariaDB "

@@ -247,6 +247,9 @@ use, and checked by that description. A file is stricter than a dialog:
 
 ## 4. `dba.get_topology`
 
+The details `packages` and `package_updates` read the package repository: see
+[package-repository.md](package-repository.md), section 8.
+
 Read-only.
 
 | Argument | Meaning |
@@ -530,6 +533,11 @@ the dump's `backup` (where it went, the schemas it held and its figures);
 a `restore` record the load's `restore`.
 
 ## 7. `dba.change_deployment`
+
+The actions `fetch_packages`, `add_packages`, `copy_packages`,
+`verify_packages` and `remove_packages` work on the package repository, not on a
+deployment, and none of the rules below applies to them: see
+[package-repository.md](package-repository.md), section 8.
 
 Starts a task and answers `{"task_id", "status"}`. The task is followed
 with `task.get` and stopped with `task.cancel`, like every other task. Its

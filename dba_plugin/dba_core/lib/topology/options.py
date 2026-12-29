@@ -24,6 +24,7 @@ sections 4 and 7.1), so that neither hard-codes it.
 # cSpell:ignore mysqlsh MariaDB
 
 from dba_plugin.dba_core.lib import settings_fields as sf
+from dba_plugin.dba_core.lib.packages import service
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import edits, needs
 from dba_plugin.dba_core.lib.topology.document import FORMAT
@@ -179,7 +180,8 @@ def options(download_key: bool = False, versions=None) -> dict:
         dict: ``format``; ``kinds`` and ``reserved_kinds``; ``components``,
         ``package_sources`` (each with the ``versions`` it offers) and
         ``tls_modes``; ``download_key``;
-        ``vendors`` (what a target on each takes); ``actions``; ``edits``
+        ``vendors`` (what a target on each takes); ``actions``;
+        ``package_actions`` (those on the package repository); ``edits``
         (each edit op with its members). ``available`` says what this
         version can deploy or do yet.
     """
@@ -219,5 +221,6 @@ def options(download_key: bool = False, versions=None) -> dict:
             for name, vendor in cat.VENDORS.items()
         },
         "actions": {name: _action(name, action) for name, action in ACTIONS.items()},
+        "package_actions": service.describe_actions(),
         "edits": edits.ops(),
     }

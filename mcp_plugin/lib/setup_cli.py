@@ -81,7 +81,13 @@ ACTION_OPTIONS = (
     "allow_dba_billed_objects",
     "set_dba_s3_target",
     "delete_dba_s3_target",
+    "set_dba_package_repository",
+    "dba_package_downloads",
+    "dba_package_require_checksums",
 )
+
+# The package repository's options: each changes its setting and keeps the others.
+_PACKAGE_OPTIONS = ("set_dba_package_repository", "dba_package_downloads", "dba_package_require_checksums")
 
 # Where the password for --add-connection may come from. Exactly one.
 PASSWORD_OPTIONS = ("password", "password_env", "password_stdin")
@@ -143,6 +149,7 @@ JSON_ACTION_OPTIONS = ("add_user", "rotate_api_key", "show_api_key")
 PRESENCE_OPTIONS = (
     "multi_tenant", "set_default_role", "lsp_path", "extension_groups", "msm_extensions",
     "allow_dba_billed_objects",
+    "set_dba_package_repository", "dba_package_downloads", "dba_package_require_checksums",
 )
 
 
@@ -444,7 +451,11 @@ def _check_dba_combination(options: dict) -> None:
     for name in ("dba_tls_ca_file", "dba_tls_fingerprint", "dba_address_range"):
         if options.get(name) and not options.get("dba_endpoint"):
             raise mysqlsh.Error(f"{_cli_name(name)} goes with {_cli_name('dba_endpoint')}.")
-    given = dba_actions + s3_actions + (["allow_dba_billed_objects"] if "allow_dba_billed_objects" in options else [])
+    for name in ("dba_package_downloads", "dba_package_require_checksums"):
+        if name in options:
+            _as_bool(options[name])
+    given = (dba_actions + s3_actions + [name for name in _PACKAGE_OPTIONS if name in options]
+             + (["allow_dba_billed_objects"] if "allow_dba_billed_objects" in options else []))
     if given and _multi_tenant_after(options):
         raise mysqlsh.Error(
             f"{', '.join(_cli_name(n) for n in given)}: cloud vendor options are not available "
@@ -976,6 +987,7 @@ def configuration(all_users: bool = False, mcp_user_id=None) -> dict:
         "dba_api_keys": setup_dba.list_api_keys(),
         "dba_s3_targets": setup_dba.list_s3_targets(),
         "dba_allow_billed_objects": setup_dba.allows_billed_objects(),
+        "dba_package_repository": setup_dba.package_repository(),
     }
     current["public_url"] = oauth_config.get_public_url()
     current["oauth_mode"] = oauth_config.get_mode()
@@ -1083,6 +1095,8 @@ def _show(options: dict) -> None:
             print(f"  {setup_dba.describe_s3_target(target)}")
         if not current["dba_s3_targets"]:
             print("  (none)")
+        print("Package repository (dba):")
+        print(f"  {setup_dba.describe_package_repository(current['dba_package_repository'])}")
         print(
             "Agents create and delete: "
             + ("any cloud objects" if current["dba_allow_billed_objects"]
@@ -1252,6 +1266,11 @@ def apply(options: dict) -> None:
                 options.get("dba_endpoint"),
             )
         )
+    if any(name in options for name in _PACKAGE_OPTIONS):
+        # after the S3 target, which the location may name
+        print(setup_dba.set_package_repository(
+            options.get("set_dba_package_repository"),
+            *(_as_bool(options[name]) if name in options else None for name in _PACKAGE_OPTIONS[1:])))
     if options.get("set_dba_api_key"):
         # the CA file before the key: a wrong path fails before the key is typed
         ca_certificate = (setup_dba.read_certificate_file(str(options["dba_tls_ca_file"]))

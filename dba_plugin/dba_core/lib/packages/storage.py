@@ -27,6 +27,7 @@ are. :class:`FolderStorage` and :class:`~.s3.S3Storage` offer the same:
 * ``download(path, target)`` - copies one to a local file.
 * ``put_unit(path, files, replace)`` - adds a unit's files.
 * ``put(path, data)`` - writes a small file.
+* ``remove_unit(path)`` - deletes a unit.
 """
 
 # cSpell:ignore MariaDB
@@ -157,6 +158,25 @@ class FolderStorage:
                 shutil.rmtree(work, ignore_errors=True)
         except OSError as e:
             raise DbaError(f"{path} cannot be added to the package repository {self.location}: {e}") from e
+
+    def remove_unit(self, path: str) -> None:
+        """Deletes a unit, taken out of place at once, and the folders of
+        its version and product where they are empty then."""
+        target = self._path(path)
+        try:
+            os.makedirs(self._path(INCOMING), exist_ok=True)
+            work = tempfile.mkdtemp(dir=self._path(INCOMING))
+            try:
+                os.rename(target, os.path.join(work, "old"))
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+        except OSError as e:
+            raise DbaError(f"{path} cannot be removed from the package repository {self.location}: {e}") from e
+        for folder in (os.path.dirname(target), os.path.dirname(os.path.dirname(target))):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                break  # it holds something else
 
     def _move_in(self, staged: str, target: str, old: str, path: str, replace: bool) -> None:
         if os.path.isdir(target):

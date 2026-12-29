@@ -92,6 +92,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `--setDbaApiKey` in one call; checked before the secret is read;
   `--deleteDbaS3Target=<name>`; `--show` lists them (never the secret).
   The store is dba_plugin's `lib/s3_targets.py`.
+- **The package repository** has no tools of its own: `dba.get_topology` and
+  `dba.change_deployment` carry it (dba_plugin's topology-nodes context). The
+  paths in a package action's `options` are authorized like topology paths
+  (`service.local_paths`). `mcp setup --setDbaPackageRepository`,
+  `--dbaPackageDownloads` and `--dbaPackageRequireChecksums` each change one
+  setting; a user's to set, never an agent's.
 - **`mcp setup`** (`lib/setup_dba.py`, `lib/setup_cli.py`):
   `--setDbaApiKey=<vendor>`, `--deleteDbaApiKey=<vendor>`, `--dbaProject`,
   `--dbaApiKeyEnv=<VAR>`, `--dbaApiKeyStdin`, `--dbaOrganization=<id>` (only

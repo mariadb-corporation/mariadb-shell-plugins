@@ -809,6 +809,56 @@ def test_a_topology_refusal_is_a_tool_error(stub_vendor, gui_mode, tmp_path):
 
 
 @pytest.fixture
+def package_settings(monkeypatch, tmp_path):
+    """The package repository's settings and default folder, the test's own."""
+    from dba_plugin.dba_core.lib.packages import settings
+
+    monkeypatch.setattr(settings, "_path", lambda: str(tmp_path / "packages.json"))
+    monkeypatch.setattr(settings, "default_folder", lambda: str(tmp_path / "own"))
+    return settings
+
+
+def test_an_agent_adds_and_copies_packages_in_allowed_paths_only(
+    stub_vendor, clean_config, package_settings, tmp_path, allowed_temp_dir
+):
+    tools = _tools()
+    name = "mariadb-11.8.10-linux.tar.gz"
+    options = {"product": "mariadb-server", "version": "11.8.10", "platform": "linux-x64"}
+    for folder in (str(tmp_path), allowed_temp_dir):
+        with open(f"{folder}/{name}", "wb") as f:
+            f.write(b"a server")
+    refused = "not in the MCP server's list of allowed paths|not allowed"
+    with pytest.raises(ToolError, match=refused):
+        _call(tools, "dba.change_deployment", action="add_packages",
+              options={**options, "files": [f"{allowed_temp_dir}/{name}", f"{tmp_path}/{name}"]})
+    task = _call(tools, "dba.change_deployment", action="add_packages",
+                 options={**options, "files": [f"{allowed_temp_dir}/{name}"]})
+    deadline = time.monotonic() + 20
+    while not (listed := _call(tools, "dba.get_topology", detail="packages"))["packages"]:
+        assert time.monotonic() < deadline, task
+        time.sleep(0.05)
+    assert listed["packages"][0]["version"] == "11.8.10"
+    with pytest.raises(ToolError, match=refused):
+        _call(tools, "dba.change_deployment", action="copy_packages", options={"to": str(tmp_path / "disk")})
+    assert not (tmp_path / "disk").exists()
+
+
+def test_setup_sets_the_package_repository_one_setting_at_a_time(stub_vendor, package_settings, tmp_path, capsys):
+    share = tmp_path / "share"
+    share.mkdir()
+    setup_cli.apply({"set_dba_package_repository": str(share), "dba_package_downloads": "false"})
+    assert f"Package repository: {share}, downloads off" in capsys.readouterr().out
+    setup_cli.apply({"dba_package_require_checksums": True})
+    setup_cli.apply({"dba_package_downloads": False})
+    assert setup_cli.configuration()["dba_package_repository"] == {
+        "location": str(share), "downloads": False, "require_checksums": True}
+    setup_cli.apply({"set_dba_package_repository": ""})
+    assert setup_cli.configuration()["dba_package_repository"]["location"] == str(tmp_path / "own")
+    with pytest.raises(mysqlsh.Error, match="Nothing was changed"):
+        setup_cli.apply({"set_dba_package_repository": str(tmp_path / "unmounted")})
+
+
+@pytest.fixture
 def deployed_shop(allowed_temp_dir):
     """A topology whose target test has a deployment record on this machine."""
     from dba_plugin.dba_core.lib import deployments, store

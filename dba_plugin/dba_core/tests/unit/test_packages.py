@@ -24,9 +24,9 @@ import io
 import json
 import os
 import pathlib
-import re
 import tarfile
 import threading
+import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,7 +34,7 @@ import pytest
 
 from dba_plugin.dba_core.lib import deployments, server_packages
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.packages import layout, s3, service, settings, storage
+from dba_plugin.dba_core.lib.packages import layout, publishers, s3, service, settings, storage
 from dba_plugin.dba_core.lib.packages.repository import Repository
 from dba_plugin.dba_core.lib.policy import PolicyRefusal
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -550,44 +550,343 @@ def test_a_sandbox_is_installed_from_the_repository_without_downloads(tmp_path, 
 # --- The functions -----------------------------------------------------------------
 
 
-def test_packages_are_added_listed_and_verified_through_the_functions(tmp_path):
+def _change(action, options=None, **kwargs):
+    ended = task_ended(service.change_packages(f"{action}_packages", options, **kwargs))
+    assert ended["status"] == "completed", ended.get("error")
+    return ended["result"]
+
+
+def _added(tmp_path, version="11.8.10", platform="linux-x64", **options) -> dict:
+    return {"product": SERVER, "version": version, "platform": platform, "files": [_file(tmp_path)], **options}
+
+
+def _digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def test_packages_are_added_listed_and_verified(tmp_path):
     share = _share(tmp_path)
-    added = task_ended(service.change_packages("add", SERVER, "11.8.10", "linux-x64", [_file(tmp_path)]))
-    assert added["status"] == "COMPLETED" or added["result"]["version"] == "11.8.10"
+    assert _change("add", _added(tmp_path))["version"] == "11.8.10"
     answer = service.get_packages(version="11.8")
     assert answer["repository"]["location"] == share and answer["findings"] == []
     assert [(p["product"], p["version"], p["platform"], p["findings"]) for p in answer["packages"]] == [
         (SERVER, "11.8.10", "linux-x64", [])]
-    assert service.get_packages(version="11.80")["packages"] == service.get_packages(version="1")["packages"][1:]
+    assert service.get_packages(version="11.80")["packages"] == service.get_packages(version="1")["packages"] == []
     _by_hand(share, f"{SERVER}/11.8.10/linux-x64/{NAME}", b"damaged!")
-    checked = task_ended(service.change_packages("verify", version="11.8"))["result"]
-    assert checked["damaged"] == [f"{SERVER}/11.8.10/linux-x64/{NAME}"]
-    assert {p["product"] for p in service.get_packages("products")["products"]} == set(layout.PRODUCTS)
+    checked = _change("verify", {"product": SERVER, "version": "11.8"})
+    assert checked["damaged"] == [f"{SERVER}/11.8.10/linux-x64/{NAME}"] and "damaged" in checked["summary"]
+    products = {p["product"]: p for p in service.get_packages("products")["products"]}
+    assert set(products) == set(layout.PRODUCTS)
+    assert products["prometheus"]["can_fetch"] and not products["maxscale"]["can_fetch"]
 
 
-def test_an_agent_adds_but_is_asked_before_it_replaces(tmp_path):
-    _share(tmp_path)
-    arguments = (SERVER, "11.8.10", "linux-x64", [_file(tmp_path)])
-    task_ended(service.change_packages("add", *arguments, caller=AN_AGENT))
+def _asker(answer: bool):
     asked = []
 
     def ask(message):
         asked.append(message)
-        return False
-
-    with pytest.raises(PolicyRefusal):
-        service.change_packages("add", *arguments, {"replace": True}, caller=AN_AGENT, ask=ask)
-    assert len(asked) == 1 and re.search(r"11\.8\.10", asked[0])
+        return answer
+    return ask, asked
 
 
-@pytest.mark.parametrize("arguments,message", [
-    (("remove",), "`action` is one of"), (("add", SERVER), "needs `product`"),
-    (("add", SERVER, "11.8.10", "linux-x64", "/a/file"), "needs `product`"),
-    (("add", SERVER, "11.8", "linux", ["/a"]), "not a platform"),
-    (("verify", None, None, None, ["/a"]), "takes no `files`"),
-    (("verify", None, None, None, None, {"replace": True}), "takes the option `write_checksums`"),
-    (("verify", "oracle"), "is not a product")])
-def test_bad_arguments_are_refused_before_a_task_starts(tmp_path, arguments, message):
+def test_an_agent_adds_but_is_asked_before_it_replaces(tmp_path):
     _share(tmp_path)
+    _change("add", _added(tmp_path), caller=AN_AGENT)
+    ask, asked = _asker(False)
+    with pytest.raises(PolicyRefusal):
+        service.change_packages("add_packages", _added(tmp_path, replace=True), caller=AN_AGENT, ask=ask)
+    assert len(asked) == 1 and "11.8.10" in asked[0]
+
+
+@pytest.mark.parametrize("action,options,message", [
+    ("explode", {}, "is no package action"), ("add", {"product": SERVER}, "needs the options"),
+    ("add", {"product": SERVER, "version": "11.8.10", "platform": "linux-x64", "files": "/a/file"}, "a list of texts"),
+    ("add", {"product": SERVER, "version": "11.8", "platform": "linux", "files": ["/a"]}, "not a platform"),
+    ("verify", {"files": ["/a"]}, "takes the options"), ("verify", {"write_checksums": "yes"}, "true or false"),
+    ("verify", {"product": "oracle"}, "is not a product"), ("verify", {"version": "11.8"}, "needs the `product`"),
+    ("verify", {"platforms": ["solaris"]}, "not a platform"), ("copy", {}, "needs the option `to`"),
+    ("fetch", {}, "needs the option `product`"), ("fetch", {"product": "maxscale"}, "needs a download key"),
+    ("fetch", {"product": "garbd"}, "no place it is published"),
+    ("remove", {"product": SERVER}, "needs the options"),
+    ("remove", {"product": SERVER, "version": "11.8"}, "Name the full version")])
+def test_bad_options_are_refused_before_a_task_starts(tmp_path, offline, action, options, message):
+    _share(tmp_path, downloads=True)
     with pytest.raises(DbaError, match=message):
-        service.change_packages(*arguments)
+        service.change_packages(f"{action}_packages", options)
+
+
+# --- Fetching ----------------------------------------------------------------------
+
+
+class Publisher:
+    """Answers urlopen with GitHub's and Grafana's listings and the packages."""
+
+    def __init__(self, monkeypatch):
+        self.answers, self.asked = {}, []
+        publishers._listings.clear()
+        monkeypatch.setattr(server_packages, "index_packages", lambda: [])
+        monkeypatch.setattr(server_packages.urllib.request, "urlopen", self.open)
+
+    def open(self, request, timeout=None):
+        url = request if isinstance(request, str) else request.full_url
+        self.asked.append(url)
+        if url not in self.answers:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        response = io.BytesIO(self.answers[url])
+        response.headers = {"Content-Length": str(len(self.answers[url]))}
+        response.status = 200
+        return response
+
+    def releases(self, repository, *releases, count=30):
+        """Each release: its version, its files' names and contents, and more of its members."""
+        listing = []
+        for version, files, more in releases:
+            assets = []
+            for name, content in files.items():
+                url = f"https://github.example/{version}/{name}"
+                self.answers[url] = content
+                assets.append({"name": name, "size": len(content), "digest": "sha256:" + _digest(content),
+                               "browser_download_url": url})
+            listing.append({"tag_name": f"v{version}", "draft": False, "prerelease": False, "assets": assets, **more})
+        self.answers[f"https://api.github.com/repos/{repository}/releases?per_page={count}"] = \
+            json.dumps(listing).encode()
+
+
+def _exporter(version, content=b"exporter"):
+    return (version, {f"node_exporter-{version}.linux-{arch}.tar.gz": content + arch.encode()
+                      for arch in ("amd64", "arm64", "armv7")}, {})
+
+
+@pytest.fixture
+def publisher(monkeypatch, tmp_path):
+    found = Publisher(monkeypatch)
+    _share(tmp_path, downloads=True)
+    found.releases("prometheus/node_exporter", (*_exporter("1.14.0")[:2], {"prerelease": True}), _exporter("1.13.1"),
+                   _exporter("1.12.0"))
+    yield found
+    publishers._listings.clear()
+
+
+def test_the_newest_release_is_fetched_checked_and_not_fetched_twice(publisher, tmp_path):
+    fetched = _change("fetch", {"product": "node-exporter"})
+    assert fetched["fetched"] == ["node-exporter/1.13.1/linux-arm64", "node-exporter/1.13.1/linux-x64"][::-1]
+    [unit, _] = settings.open_repository().units("node-exporter")
+    assert unit.findings == () and unit.package == "node_exporter-1.13.1.linux-arm64.tar.gz"
+    again = _change("fetch", {"product": "node-exporter", "version": "1.13"})
+    assert again["fetched"] == [] and len(again["present"]) == 2
+    assert _change("fetch", {"product": "node-exporter", "version": "1.12.0", "platforms": ["linux-x64"]})[
+        "fetched"] == ["node-exporter/1.12.0/linux-x64"]
+    with pytest.raises(DbaError, match="is not published for"):
+        service.change_packages("fetch_packages", {"product": "node-exporter", "version": "2.0"})
+    with pytest.raises(DbaError, match="not published for `win32-x64`"):
+        service.change_packages("fetch_packages", {"product": "node-exporter", "platforms": ["win32-x64", "linux-x64"]})
+
+
+def test_a_download_that_does_not_match_is_not_kept(publisher):
+    publisher.answers["https://github.example/1.13.1/node_exporter-1.13.1.linux-amd64.tar.gz"] = b"something else"
+    ended = task_ended(service.change_packages("fetch_packages", {"product": "node-exporter",
+                                                                  "platforms": ["linux-x64"]}))
+    assert ended["status"] != "completed"
+    assert settings.open_repository().units() == []
+
+
+def test_a_dry_run_changes_nothing(publisher, tmp_path):
+    plan = _change("fetch", {"product": "node-exporter", "dry_run": True})
+    assert plan["size"] == 2 * len(b"exporteramd64") and len(plan["fetch"]) == 2
+    assert settings.open_repository().units() == []
+    _change("fetch", {"product": "node-exporter"})
+    plan = _change("copy", {"to": str(tmp_path / "disk"), "dry_run": True})
+    assert len(plan["copy"]) == 2 and not (tmp_path / "disk").exists()
+
+
+def test_an_agent_is_asked_above_the_limit_only(publisher, monkeypatch):
+    ask, asked = _asker(False)
+    _change("fetch", {"product": "node-exporter", "platforms": ["linux-x64"]}, caller=AN_AGENT, ask=ask)
+    assert asked == []
+    monkeypatch.setattr(service, "FETCH_LIMIT", 5)
+    with pytest.raises(PolicyRefusal):
+        service.change_packages("fetch_packages", {"product": "node-exporter"}, caller=AN_AGENT, ask=ask)
+    assert len(asked) == 1 and "download of" in asked[0]
+    _change("fetch", {"product": "node-exporter"})  # a person is not
+
+
+def test_without_downloads_nothing_is_fetched_or_looked_up(tmp_path, offline):
+    _share(tmp_path)
+    for call in (lambda: service.change_packages("fetch_packages", {"product": "prometheus"}),
+                 lambda: service.get_packages("package_updates")):
+        with pytest.raises(DbaError, match="Downloads are turned off"):
+            call()
+
+
+def test_content_that_changed_at_the_publisher_is_left_and_named(publisher, tmp_path):
+    _by_hand(settings.read().location, "node-exporter/1.13.1/linux-x64/node_exporter-1.13.1.linux-amd64.tar.gz", b"old")
+    answer = _change("fetch", {"product": "node-exporter", "platforms": ["linux-x64"]})
+    assert answer["fetched"] == [] and answer["different"] == ["node-exporter/1.13.1/linux-x64"]
+
+
+def test_a_server_the_index_names_is_offered_as_the_index_has_it(publisher, monkeypatch):
+    names = [f"mariadb-11.8.{patch}-linux-glibc2.34-x86-64bit-sandbox.tar.gz" for patch in (10, 11)]
+    publisher.releases("mariadb-corporation/mariadb-shell", ("27.1.0", {name: b"rebuilt" for name in names},
+                                                              {"prerelease": True}))
+    monkeypatch.setattr(server_packages, "index_packages", lambda: [
+        ("11.8.10", {"os": "linux-x64", "url": f"https://example.com/a/{names[0]}", "sha256sum": "AB" * 32})])
+    found = {offer.version: offer for offer in publishers.offers(SERVER)}
+    assert found["11.8.10"].sha256 == "ab" * 32 and found["11.8.10"].name == names[0]
+    assert found["11.8.11"].sha256 == _digest(b"rebuilt")
+    assert publishers.offers("mariadb-shell") == [], "a server is no shell"
+
+
+def test_an_older_version_is_looked_up_by_its_tag(publisher):
+    version, files, more = _exporter("1.0.1")
+    publisher.releases("x/y", (version, files, more))
+    [release] = json.loads(publisher.answers["https://api.github.com/repos/x/y/releases?per_page=30"])
+    publisher.answers["https://api.github.com/repos/prometheus/node_exporter/releases/tags/v1.0.1"] = \
+        json.dumps(release).encode()
+    assert "1.0.1" in {offer.version for offer in publishers.offers("node-exporter", "1.0.1")}
+
+
+def test_grafana_has_a_listing_of_its_own(publisher):
+    base = "https://grafana.com/api/grafana/versions"
+    publisher.answers[base] = json.dumps({"items": [
+        {"version": "13.5.0-1", "channels": {"stable": False}}, {"version": "13.4.1", "channels": {"stable": True}},
+        {"version": "12.9.0", "channels": {"stable": True}}]}).encode()
+    for version in ("13.4.1", "12.9.0"):
+        url = f"https://dl.grafana.com/grafana_{version}_linux_amd64.tar.gz"
+        publisher.answers[url] = b"grafana"
+        publisher.answers[f"{base}/{version}/packages"] = json.dumps({"items": [
+            {"os": "linux", "arch": "amd64", "url": url, "sha256": _digest(b"grafana")},
+            {"os": "deb", "arch": "amd64", "url": url.replace("tar.gz", "deb"), "sha256": "00" * 32}]}).encode()
+    options = {"product": "grafana", "platforms": ["linux-x64"]}
+    assert _change("fetch", options)["size"] == 7
+    assert _change("fetch", {**options, "version": "12.9"})["fetched"] == ["grafana/12.9.0/linux-x64"]
+
+
+def test_updates_are_the_newer_releases_of_what_is_held(publisher, monkeypatch, tmp_path):
+    names = "mariadb-{}-linux-glibc2.34-x86-64bit-sandbox.tar.gz"
+    publisher.releases("mariadb-corporation/mariadb-shell", ("27.1.0", {
+        names.format(v): b"x" for v in ("10.11.20", "11.8.9", "11.8.11", "12.3.4")}, {}))
+    share = settings.read().location
+    for path in (f"{SERVER}/11.8.10/linux-x64/{NAME}", f"{SERVER}/11.8.12-dev.20261229/linux-x64/{NAME}",
+                 "node-exporter/1.13.1/linux-x64/node_exporter-1.13.1.tar.gz",
+                 "prometheus/3.0.0/linux-x64/prometheus-3.0.0.tar.gz"):
+        _by_hand(share, path)
+    answer = service.get_packages("package_updates")
+    assert answer["updates"] == [{"product": SERVER, "version": "11.8.11", "held": "11.8.10"},
+                                 {"product": SERVER, "version": "12.3.4", "held": None}]
+    [found] = answer["findings"]
+    assert found["path"] == "prometheus" and "HTTP 404" in found["message"]
+
+
+# --- Copying and removing -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("place", ["folder", "s3"])
+def test_a_copy_is_a_repository_of_its_own(tmp_path, monkeypatch, bucket, place):
+    _share(tmp_path)
+    for version in ("11.8.10", "12.3.4"):
+        _change("add", _added(tmp_path, version))
+    monkeypatch.setattr(settings.s3_targets, "read_target", lambda name, context: {**bucket.target, "name": name})
+    to = str(tmp_path / "disk") if place == "folder" else "s3://lab/disk"
+    copied = _change("copy", {"to": to, "product": SERVER, "version": "11.8"}, caller=AN_AGENT)
+    assert copied["copied"] == [f"{SERVER}/11.8.10/linux-x64"]
+    again = _change("copy", {"to": to})
+    assert again["copied"] == [f"{SERVER}/12.3.4/linux-x64"] and again["present"] == [f"{SERVER}/11.8.10/linux-x64"]
+
+    target = settings.open_target(to, "GUI")
+    assert {entry["state"] for entry in target.verify(target.units())} == {"ok"}
+    target.add(SERVER, "12.3.4", "linux-x64", [_file(tmp_path, b"other", folder="o")], replace=True)
+    assert _change("copy", {"to": to})["different"] == [f"{SERVER}/12.3.4/linux-x64"]
+    ask, asked = _asker(True)
+    assert _change("copy", {"to": to, "replace": True}, caller=AN_AGENT, ask=ask)["copied"] and len(asked) == 1
+
+
+def test_a_copy_goes_to_an_empty_or_new_folder_only(tmp_path):
+    share = _share(tmp_path)
+    _change("add", _added(tmp_path))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "letter.txt").write_text("x")
+    for to, message in ((str(tmp_path / "home"), "holds other files"), (share, "is the package repository itself"),
+                        (str(tmp_path / "unmounted" / "packages"), "check that it is mounted")):
+        with pytest.raises(DbaError, match=message):
+            service.change_packages("copy_packages", {"to": to})
+    assert sorted(os.listdir(tmp_path / "home")) == ["letter.txt"]
+
+
+def test_a_damaged_package_is_not_copied(tmp_path):
+    share = _share(tmp_path)
+    _change("add", _added(tmp_path))
+    _by_hand(share, f"{SERVER}/11.8.10/linux-x64/{NAME}", b"damaged!")
+    ended = task_ended(service.change_packages("copy_packages", {"to": str(tmp_path / "disk")}))
+    assert "It was not copied" in str(ended["error"])
+
+
+def test_a_topology_names_what_to_copy(tmp_path):
+    share = _share(tmp_path)
+    document = doc_lib.new_document("shop", "11.8", "async", 3)
+    for version in ("11.8.9", "11.8.10", "12.3.4"):
+        _change("add", _added(tmp_path, version))
+    assert service.get_packages(document=document)["needs"] == [
+        {"product": SERVER, "wanted": "11.8", "version": "11.8.10", "missing_platforms": ["linux-arm64"]},
+        {"product": "mariadb-shell", "wanted": None, "version": None,
+         "missing_platforms": ["linux-x64", "linux-arm64"]}]
+    options = {"to": str(tmp_path / "disk")}
+    with pytest.raises(DbaError, match="lacks `mariadb-shell`"):
+        service.change_packages("copy_packages", options, document)
+    _by_hand(share, "mariadb-shell/26.12.2/linux-x64/mariadb-shell-26.12.2.tar.gz")
+    assert _change("copy", options, document=document)["copied"] == [
+        f"{SERVER}/11.8.10/linux-x64", "mariadb-shell/26.12.2/linux-x64"]
+    with pytest.raises(DbaError, match="not both"):
+        service.change_packages("copy_packages", {**options, "product": SERVER}, document)
+
+
+@pytest.mark.parametrize("place", ["folder", "s3"])
+def test_removing_always_asks_an_agent_and_names_who_uses_it(tmp_path, monkeypatch, bucket, place):
+    from dba_plugin.dba_core.lib import store
+
+    if place == "s3":
+        monkeypatch.setattr(settings.s3_targets, "read_target", lambda name, context: {**bucket.target, "name": name})
+        settings.write("s3://lab", downloads=False)
+    else:
+        _share(tmp_path)
+    for platform in ("linux-x64", "linux-arm64"):
+        _change("add", _added(tmp_path, platform=platform))
+    path = str(tmp_path / "shop.topology.json")
+    doc_lib.save(path, doc_lib.new_document("shop", "11.8", "async", 3))
+    monkeypatch.setattr(store.FileStore, "list_records", lambda self: [
+        {"topology_path": path, "topology": "shop", "target": "lab"}, {"topology_path": "/gone.topology.json"}])
+    options = {"product": SERVER, "version": "11.8.10"}
+    ask, asked = _asker(False)
+    with pytest.raises(PolicyRefusal):
+        service.change_packages("remove_packages", options, caller=AN_AGENT, ask=ask)
+    assert "`shop/lab` may run" in asked[0] and len(settings.open_repository().units()) == 2
+    assert _change("remove", {**options, "platforms": ["linux-arm64"]})["used_by"] == ["shop/lab"]
+    _change("remove", options)
+    assert settings.open_repository().units() == []
+    if place == "folder":
+        assert os.listdir(tmp_path / "share") == [".mariadb-packages", ".incoming"] or \
+            sorted(os.listdir(tmp_path / "share")) == [".incoming", ".mariadb-packages"]
+
+
+# --- The topology tools ---------------------------------------------------------------
+
+
+def test_the_topology_tools_carry_the_packages(tmp_path):
+    _share(tmp_path)
+    listed = deployments.get_topology(detail="options")
+    assert set(listed["package_actions"]) == set(service.ACTIONS) and not set(service.ACTIONS) & set(listed["actions"])
+    ended = task_ended(deployments.change_deployment("add_packages", options=_added(tmp_path)))
+    assert ended["result"]["summary"].endswith(f"is in {tmp_path / 'share'}.")
+    assert len(deployments.get_topology(detail="packages")["packages"]) == 1
+    path = str(tmp_path / "shop.topology.json")
+    doc_lib.save(path, doc_lib.new_document("shop", "11.8", "async", 3))
+    assert deployments.get_topology(path, "packages")["needs"][0]["version"] == "11.8.10"
+    with pytest.raises(DbaError, match="not on a deployment"):
+        deployments.change_deployment("verify_packages", target="lab")
+    with pytest.raises(DbaError, match="takes no topology"):
+        deployments.change_deployment("verify_packages", path)
+
+
+def test_settings_change_one_by_one(tmp_path):
+    share = _share(tmp_path, downloads=False)
+    assert settings.change(require_checksums=True) == settings.Settings(share, False, True)
+    assert settings.change(location="") == settings.Settings(None, False, True)

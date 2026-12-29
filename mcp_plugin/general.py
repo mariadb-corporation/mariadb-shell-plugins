@@ -212,6 +212,16 @@ def setup(**options) -> None:
         dba_s3_bucket (str): The bucket of set_dba_s3_target, which must exist.
         dba_s3_region (str): The bucket's region. Defaults to us-east-1.
         dba_s3_access_key_id (str): The access key id of set_dba_s3_target.
+        set_dba_package_repository (str): Where the dba tools take the
+            packages they install from: a folder, such as a mounted share, or
+            s3://TARGET/PREFIX with a target stored with set_dba_s3_target.
+            Empty uses a folder of your own, which fills itself with what is
+            downloaded. The setting is this machine's. Needs the dba plugin.
+        dba_package_downloads (bool): Whether a package the repository lacks
+            may be downloaded, on by default. With false, only what it holds
+            can be deployed.
+        dba_package_require_checksums (bool): Whether a package without a
+            checksum file is refused, off by default.
         allow_dba_billed_objects (bool): Whether agents may create and
             delete cloud objects with fixed or larger costs, such as a
             dedicated MariaDB Cloud service, with the dba tools. Off by

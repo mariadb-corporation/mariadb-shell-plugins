@@ -176,48 +176,56 @@ def set_package_repository(
 
 
 @plugin_function("dba.get.packages", shell=True, cli=True, web=True)
-def get_packages(detail: str = None, product: str = None, version: str = None, platform: str = None) -> dict:
+def get_packages(
+    detail: str = None, product: str = None, version: str = None, platform: str = None, topology_path: str = None,
+) -> dict:
     """Returns what the package repository holds.
 
     Args:
-        detail (str): available, the default, or products: the products a
+        detail (str): packages, the default; package_updates, the newer
+            releases published of what it holds; or products, those a
             repository can hold.
         product (str): Only this product, such as mariadb-server.
         version (str): Only this version, or this series, such as 11.8.
         platform (str): Only this platform, such as linux-x64.
+        topology_path (str): A topology project file, to list what its
+            deployment needs too.
 
     Returns:
-        The repository's settings, its packages with their size and
-        findings, and findings on folders that do not belong there; or the
-        products.
+        The repository's settings and its packages with their size and
+        findings, the updates, or the products.
     """
-    return shell_call(lambda: packages.get_packages(detail, product, version, platform))
+    return shell_call(lambda: packages.get_packages(
+        detail, product, version, platform, deployments.topology_document(topology_path)))
 
 
 @plugin_function("dba.change.packages", shell=True, cli=True, web=True)
-def change_packages(
-    action: str, product: str = None, version: str = None, platform: str = None, files: list = None,
-    options: dict = None,
-) -> dict:
-    """Starts a task adding packages to the package repository or checking it.
+def change_packages(action: str, options: dict = None, topology_path: str = None) -> dict:
+    """Starts a task changing or checking the package repository.
 
     Args:
-        action (str): add, which adds files as one version of a product for
-            a platform, or verify, which checks packages against their
-            checksums.
-        product (str): The product, such as mariadb-server.
-        version (str): The full version; for verify also a series.
-        platform (str): The platform, such as linux-x64.
-        files (list): For add, the paths of the package files.
-        options (dict): For add, replace: true replaces other content under
-            the same version. For verify, write_checksums: true writes a
-            checksum file for each package that has none.
+        action (str): fetch, add, copy, verify or remove.
+        options (dict): The action's options.
+        topology_path (str): For fetch and copy, a topology project file
+            instead of a product: the packages its deployment needs.
+
+    The options are:
+        - product: the product, such as mariadb-server.
+        - version: the full version, or for fetch, copy and verify a series.
+        - platforms: a list of platforms; for add, platform names the one.
+        - files: for add, the list of the packages' paths.
+        - to: for copy, the folder or s3://TARGET/PREFIX to copy to.
+        - replace: for add and copy, true replaces other content under the
+          same version.
+        - write_checksums: for verify, true writes a checksum file for each
+          package that has none.
+        - dry_run: for fetch and copy, true only says what would be done.
 
     Returns:
         The task's id and status; on the command line the task's result.
     """
     return task_answer(shell_call(lambda: packages.change_packages(
-        action, product, version, platform, plain(files), plain(options))), "dba.change.packages")
+        f"{action}_packages", plain(options), deployments.topology_document(topology_path))), "dba.change.packages")
 
 
 @plugin_function("dba.list.vendor.objectSupport", shell=True, cli=True, web=True)

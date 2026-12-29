@@ -61,7 +61,7 @@ from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as 
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
-from dba_plugin.dba_core.lib.packages import layout, settings as package_settings
+from dba_plugin.dba_core.lib.packages import layout, service as package_service, settings as package_settings
 from dba_plugin.dba_core.lib.policy import Caller
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -70,7 +70,7 @@ from dba_plugin.dba_core.lib.topology import options as options_lib
 from dba_plugin.dba_core.lib.topology import status as status_lib
 from dba_plugin.dba_core.lib.topology import validation
 
-DETAILS_TOPOLOGY = ("document", "options")
+DETAILS_TOPOLOGY = ("document", "options", "packages", "package_updates")
 DETAILS_DEPLOYMENT = ("status", "plan", "resources", "history", "logs")
 EDIT_ACTIONS = ("create", "edit", "set")
 DEFAULT_NODES = 3
@@ -137,8 +137,7 @@ def _package_findings(document: dict, published) -> list:
             found.append(finding(
                 "package_without_checksum", path,
                 f"{quoted(bare)} in the package repository has no checksum, so a damaged copy would not be noticed. "
-                "Check the package, then write one with dba.change.packages, action `verify`, option "
-                "`write_checksums`.", validation.ERROR if settings.require_checksums else validation.WARNING))
+                "Check the package, then write one with the action `verify_packages`, option `write_checksums`.", validation.ERROR if settings.require_checksums else validation.WARNING))
         missing = [key for key, unit in units.items() if unit is None]
         if missing and not settings.downloads:
             found.append(finding(
@@ -211,8 +210,10 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
     """``dba.get_topology``: a project file with its validation, or the options.
 
     Args:
-        topology_path (str): The project file; not needed for ``options``.
-        detail (str): ``document`` (the default) or ``options``.
+        topology_path (str): The project file; not needed for ``options``
+            and the packages.
+        detail (str): ``document`` (the default), ``options``, ``packages``
+            or ``package_updates`` (:mod:`.packages.service`).
         caller (Caller): Who asks.
         policy (Policy): The policy; the default one if None.
         store (Store): The store; this machine's if None.
@@ -223,6 +224,9 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
     detail = detail or "document"
     if detail not in DETAILS_TOPOLOGY:
         raise DbaError(f"`detail` is one of {quoted(DETAILS_TOPOLOGY)}.")
+    if detail in (package_service.DETAIL_PACKAGES, package_service.DETAIL_UPDATES):
+        return package_service.get_packages(detail, document=topology_document(topology_path), caller=caller,
+                                            policy=policy)
     policy_lib.check_call(policy, caller, "dba.get_topology", policy_lib.CLASS_READ)
     if detail == "options":
         return options_lib.options(api_keys.download_key_registered(),
@@ -231,6 +235,11 @@ def get_topology(topology_path=None, detail=None, *, caller=None, policy=None, s
         raise DbaError("Name the topology file with `topology_path`, or ask for `detail: \"options\"`.")
     path = doc_lib.resolve_path(topology_path)
     return _topology_answer(path, doc_lib.load(path), _records(store or store_lib.FileStore(), path))
+
+
+def topology_document(topology_path) -> dict | None:
+    """The document of a project file; None without one."""
+    return None if topology_path is None else doc_lib.load(doc_lib.resolve_path(topology_path))
 
 
 def _require_base(current: dict, base_hash) -> None:
@@ -1762,7 +1771,9 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     is asked.
 
     Args:
-        action (str): One of the actions of options.ACTIONS.
+        action (str): One of the actions of options.ACTIONS, or of the
+            package repository's (:data:`.packages.service.ACTIONS`), which
+            takes ``options`` and at most ``topology_path``.
         topology_path (str): The project file, with ``target``.
         target (str): The target whose deployment is meant.
         deployment_id (str): Or the deployment's id; not for deploy and upgrade.
@@ -1785,8 +1796,16 @@ def change_deployment(action: str, topology_path=None, target=None, deployment_i
     Raises:
         DbaError: Refused, or not offered.
     """
+    if action in package_service.ACTIONS:
+        if any(value is not None for value in (target, deployment_id, set_name, node, component, confirm)):
+            raise DbaError(f"`{action}` works on the package repository, not on a deployment: it takes `options`"
+                           + (" and `topology_path` only." if package_service.ACTIONS[action]["topology"]
+                              else " only."))
+        return package_service.change_packages(action, options, topology_document(topology_path), caller=caller,
+                                               policy=policy, owner=owner, ask=ask, context=context)
     if action not in options_lib.ACTIONS:
-        raise DbaError(f"`{action}` is no action. Use one of {quoted(options_lib.ACTIONS)}.")
+        raise DbaError(f"`{action}` is no action. Use one of "
+                       f"{quoted([*options_lib.ACTIONS, *package_service.ACTIONS])}.")
     spec = options_lib.ACTIONS[action]
     row = needs.need(action)
     options = options or {}

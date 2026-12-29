@@ -33,7 +33,7 @@ from typing import NamedTuple, Optional
 
 from dba_plugin.dba_core.lib import api_keys, s3_targets
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.packages import s3, storage
+from dba_plugin.dba_core.lib.packages import layout, s3, storage
 from dba_plugin.dba_core.lib.packages.repository import Repository
 
 SETTINGS_FILE = "packages.json"
@@ -119,6 +119,44 @@ def write(location=None, downloads=True, require_checksums=False, context=api_ke
     store.write_atomically(_path(), json.dumps(settings._asdict(), indent=2, sort_keys=True) + "\n")
     _opened.clear()
     return settings
+
+
+def change(location=None, downloads=None, require_checksums=None, context=api_keys.CONTEXT_GUI) -> Settings:
+    """Changes what is given of the settings and keeps the rest; an empty
+    location is the user's own folder.
+
+    Raises:
+        DbaError: As :func:`write`, or the settings there are cannot be read.
+    """
+    current = read()
+    return write(current.location if location is None else location,
+                 current.downloads if downloads is None else downloads,
+                 current.require_checksums if require_checksums is None else require_checksums,
+                 current.context if location is None else context)
+
+
+def open_target(location: str, context: str) -> Repository:
+    """A repository to copy packages to, created where the place is empty.
+
+    Raises:
+        DbaError: It is no place for one: a folder with other content, one
+            whose parent does not exist, or an S3 target that is not stored.
+    """
+    if not _S3.match(location):
+        location = os.path.abspath(os.path.expanduser(location))
+        if not os.path.isdir(os.path.dirname(location)):
+            raise DbaError(f"There is no folder {os.path.dirname(location)}. If it is on a disk or a share, check "
+                           "that it is mounted.")
+        try:
+            content = [name for name in os.listdir(location) if name != ".DS_Store"] if os.path.isdir(location) else []
+        except OSError as e:
+            raise DbaError(f"{location} cannot be read: {e}") from e
+        if content and layout.MARKER not in content:
+            raise DbaError(f"{location} holds other files and is no package repository. Name a new folder in it, such "
+                           f"as {os.path.join(location, FOLDER_NAME)}.")
+    place = _open_storage(Settings(location, context=context))
+    place.create()
+    return Repository(place)
 
 
 def _open_storage(settings: Settings):
