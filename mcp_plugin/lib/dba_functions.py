@@ -19,16 +19,16 @@ Thin wrappers around ``dba_plugin.dba_core.lib.operations``, registered only whe
 dba plugin is installed. What a client gets depends on who it is:
 
 * With ``--gui`` (the MariaDB VS Code extension) every tool, working with the
-  GUI API keys: storing a key, creating, updating and deleting included.
-* Otherwise (an agent) the tools that read - vendors, object types,
-  offerings, the settings to create objects with and their validation,
-  deployed objects and their status - and creating and deleting, with the
+  GUI API keys: storing a key, creating, updating and deleting included; and,
+  for one release, the vendor tools' former names.
+* Otherwise (an agent) ``dba.get_vendor_info``, which reads, and
+  ``dba.change_vendor_object``, which creates and deletes, with the
   MCP API keys that ``mcp setup --setDbaApiKey`` stores. An agent creates and
   deletes only objects that are pay-per-use at their smallest
   (``Vendor.is_free_to_create``, ``Vendor.is_free``), such as a MariaDB Cloud
   serverless service, unless the user allowed ones with fixed or larger costs
-  with ``mcp setup --allowDbaBilledObjects=true``. It can neither store a key nor change an
-  object.
+  with ``mcp setup --allowDbaBilledObjects=true``. It can neither store a key
+  nor change an object, only check the settings to change one with.
 
 Creating, updating and deleting start a background task of the client and
 return its id; ``task.get`` follows it (see
@@ -115,6 +115,51 @@ def drop_connections(vendor, object_type: str, obj: dict) -> None:
                 db_functions._drop_connections_on(uri, kind)
 
 
+# What each detail of dba.get_vendor_info needs, and what it takes besides.
+_INFO_DETAILS = {
+    "vendors": ((), ("feature_set",)),
+    "object_types": ((), ("vendor_name",)),
+    "offers": (("vendor_name", "object_type"), ("project",)),
+    "settings": (("vendor_name", "object_type"), ("project",)),
+    "objects": (("vendor_name", "object_type"), ("project", "tags")),
+    "status": (("vendor_name", "object_type", "object_name"), ("project",)),
+}
+# The same for each action of dba.change_vendor_object, of what not every action takes.
+_CHANGE_ACTIONS = {
+    "create": (("settings",), ("dry_run",)),
+    "update": (("object_name", "settings"), ("dry_run",)),
+    "delete": (("object_name",), ()),
+}
+
+
+def _check_arguments(parameter: str, value: str, choices: dict, arguments: dict) -> None:
+    """Refuses a call whose arguments are not those of the choice made: an
+    unknown choice, one it needs left out, or one it does not take.
+
+    Args:
+        parameter (str): The parameter the choice is made with.
+        value (str): The choice.
+        choices (dict): Per choice what it needs, and what it takes besides.
+        arguments (dict): The arguments, None for one not given.
+
+    Raises:
+        ToolError: Naming the arguments that are wrong.
+    """
+    def named(names):
+        return ", ".join(f"`{name}`" for name in names)
+
+    if value not in choices:
+        raise tool_error(f"`{parameter}` is one of {named(choices)}, not `{value}`.")
+    needed, optional = choices[value]
+    given = [name for name, argument in arguments.items() if argument is not None]
+    missing = [name for name in needed if name not in given]
+    if missing:
+        raise tool_error(f"The {parameter} `{value}` needs {named(missing)}.")
+    unknown = [name for name in given if name not in (*needed, *optional)]
+    if unknown:
+        raise tool_error(f"The {parameter} `{value}` does not take {named(unknown)}.")
+
+
 def register_dba_tools(server, function_groups=()) -> None:
     """Registers the dba tools on the given server, if the dba plugin is there.
 
@@ -146,7 +191,151 @@ def register_dba_tools(server, function_groups=()) -> None:
         except DbaError as e:
             raise tool_error(str(e)) from e
 
-    @tool(name="dba.list_vendors", read_only=True)
+    from mcp.server.mcpserver import Context
+
+    @tool(name="dba.get_vendor_info", read_only=True)
+    def get_vendor_info(
+        detail: str = "vendors",
+        vendor_name: Optional[str] = None,
+        object_type: Optional[str] = None,
+        object_name: Optional[str] = None,
+        project: Optional[str] = None,
+        feature_set: Optional[str] = None,
+        tags: Union[dict, list, str, None] = None,
+    ) -> dict:
+        """Reads what MariaDB can be deployed on: the vendors, what each offers to create, and the objects deployed there.
+
+        Args:
+            detail: What to read. vendors (the default) and object_types
+                need nothing else; offers, settings and objects need
+                vendor_name and object_type; status needs object_name too.
+                vendors: the cloud vendors and the user's own container
+                engine, each with name, feature_sets, object_types,
+                api_key_projects (projects an API key is stored for) and
+                api_key_required (one that needs a key and has none cannot
+                be used yet).
+                object_types: the standardized object types, such as vms or
+                volumes, with their settings and the vendors supporting
+                them; with vendor_name what that vendor supports and the
+                operations on each.
+                offers: what of a type can be created: for vms sizes with
+                prices, locations and images; for managed_mariadb_services
+                sizes, versions, topologies and locations.
+                settings: every setting to create a type with, in groups:
+                type, required, default, range, is_updatable, and the values
+                to choose from, with the rules saying which go together.
+                objects: the deployed objects of a type, each with id, name,
+                status, location, labels and properties.
+                status: the current status of one deployed object.
+            vendor_name: A vendor's name, as detail vendors lists it.
+            object_type: The standardized object type, such as vms.
+            object_name: status: the object's name or id.
+            project: offers, settings, objects, status: the project whose
+                API key to use; the default one if omitted.
+            feature_set: vendors: only those implementing ManagedService
+                (managed MariaDB services), CoreCompute (VMs and
+                infrastructure) or Containers.
+            tags: objects: only those with these tags: {"key": "value"},
+                ["key=value", "key"] or "key=value,key". A key alone matches
+                any value.
+
+        Returns:
+            For vendors, object_types and objects an object holding the list
+            under that name; else the answer itself.
+        """
+        _check_arguments("detail", detail, _INFO_DETAILS, {
+            "vendor_name": vendor_name, "object_type": object_type, "object_name": object_name,
+            "project": project, "feature_set": feature_set, "tags": tags})
+        read = {
+            "vendors": lambda: {"vendors": operations.list_vendors(feature_set, context)},
+            "object_types": lambda: {"object_types": operations.object_support(vendor_name)},
+            "offers": lambda: operations.object_info(vendor_name, object_type, project, context),
+            "settings": lambda: operations.settings_info(vendor_name, object_type, project, context),
+            "objects": lambda: {
+                "objects": operations.list_objects(vendor_name, object_type, tags, project, context)},
+            "status": lambda: operations.object_status(vendor_name, object_type, object_name, project, context),
+        }
+        return _run(read[detail])
+
+    @tool(name="dba.change_vendor_object", starts_tasks=True, destructive=True)
+    def change_vendor_object(
+        ctx: Context,
+        action: str,
+        vendor_name: str,
+        object_type: str,
+        object_name: Optional[str] = None,
+        settings: Optional[dict] = None,
+        project: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> dict:
+        """Starts creating or deleting an object, such as a VM, at a vendor, as a background task - or checks the settings of one.
+
+        An agent may create and delete only pay-per-use objects at their
+        smallest, with no fixed charge, such as a MariaDB Cloud serverless
+        service with the smallest storage size (it costs what it uses beyond
+        the vendor's free allowance), unless the user allowed objects with
+        fixed or larger costs. An agent cannot update an object: it checks
+        the settings with dry_run, and the user applies them in the MariaDB
+        extension.
+
+        Args:
+            action: create (needs settings), update (needs object_name and
+                settings) or delete (needs object_name).
+            vendor_name: The vendor.
+            object_type: The standardized object type.
+            object_name: update and delete: the object's name or id.
+            settings: create: the object's settings, as
+                dba.get_vendor_info lists them with detail settings; always
+                name, and optionally labels and vendor_settings (merged into
+                the vendor's own request as is). update: only those to
+                change, each marked is_updatable; labels replace the
+                object's labels.
+            project: The project it is in, or to create it in.
+            dry_run: create and update: only check the settings, also
+                whether the sizes, locations, images and versions named are
+                offered together and the objects named are deployed. Nothing
+                is changed and no task started.
+
+        Returns:
+            With dry_run valid, errors and warnings: each problem a message
+            and the keys of the settings it is about. Else the task_id and
+            status of the task. Follow it with task.get: it ends once the
+            object is ready to use, or gone, with the object as its result.
+            For a MariaDB server created, such as a MariaDB Cloud service,
+            the result's connection is the URI of the connection stored for
+            it, which db.connect opens; its password is never shown.
+            Deleting the server drops the connections stored for it;
+            deleting a VM keeps the volumes attached to it. Cancelling the
+            task stops the waiting, not the vendor.
+        """
+        _check_arguments("action", action, _CHANGE_ACTIONS, {
+            "object_name": object_name, "settings": settings, "dry_run": dry_run or None})
+        if dry_run:
+            return _run(lambda: operations.validate_settings(
+                vendor_name, object_type, settings, project, context, object_name))
+        if action == "update" and not gui:
+            raise tool_error("An agent cannot change a vendor object. Check the settings with `dry_run`; the user "
+                             "applies them in the MariaDB extension.")
+        owner = tasks.owner(general.get_client_identity(ctx))
+        policy = _policy_args(gui, ctx)
+        start = {
+            "create": lambda: operations.create_object(
+                vendor_name, object_type, settings, project, context, owner,
+                on_ready=functools.partial(store_connection, connection_kind), **policy),
+            "update": lambda: operations.update_object(
+                vendor_name, object_type, object_name, settings, project, context, owner, **policy),
+            "delete": lambda: operations.delete_object(
+                vendor_name, object_type, object_name, project, context, owner,
+                on_deleted=drop_connections, **policy),
+        }
+        return _run(start[action])
+
+    _register_topology_tools(tool, gui, _run)
+
+    # The names published in 26.12.2, kept for the extension alone until it
+    # has moved to the two tools above. Nothing is to be added to them.
+
+    @tool(name="dba.list_vendors", gui_only=True, read_only=True)
     def list_vendors(feature_set: Optional[str] = None) -> list:
         """Lists the cloud vendors MariaDB can be deployed on.
 
@@ -164,7 +353,7 @@ def register_dba_tools(server, function_groups=()) -> None:
         """
         return _run(lambda: operations.list_vendors(feature_set, context))
 
-    @tool(name="dba.list_vendor_object_support", read_only=True)
+    @tool(name="dba.list_vendor_object_support", gui_only=True, read_only=True)
     def list_vendor_object_support(vendor_name: Optional[str] = None) -> list:
         """Lists the standardized object types, such as vms or volumes.
 
@@ -178,7 +367,7 @@ def register_dba_tools(server, function_groups=()) -> None:
         """
         return _run(lambda: operations.object_support(vendor_name))
 
-    @tool(name="dba.get_vendor_object_info", read_only=True)
+    @tool(name="dba.get_vendor_object_info", gui_only=True, read_only=True)
     def get_vendor_object_info(
         vendor_name: str, object_type: str, project: Optional[str] = None
     ) -> dict:
@@ -197,7 +386,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.object_info(vendor_name, object_type, project, context)
         )
 
-    @tool(name="dba.get_vendor_object_settings_info", read_only=True)
+    @tool(name="dba.get_vendor_object_settings_info", gui_only=True, read_only=True)
     def get_vendor_object_settings_info(
         vendor_name: str, object_type: str, project: Optional[str] = None
     ) -> dict:
@@ -224,7 +413,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.settings_info(vendor_name, object_type, project, context)
         )
 
-    @tool(name="dba.validate_vendor_object_settings", read_only=True)
+    @tool(name="dba.validate_vendor_object_settings", gui_only=True, read_only=True)
     def validate_vendor_object_settings(
         vendor_name: str,
         object_type: str,
@@ -258,7 +447,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    @tool(name="dba.list_vendor_objects", read_only=True)
+    @tool(name="dba.list_vendor_objects", gui_only=True, read_only=True)
     def list_vendor_objects(
         vendor_name: str,
         object_type: str,
@@ -283,7 +472,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             lambda: operations.list_objects(vendor_name, object_type, tags, project, context)
         )
 
-    @tool(name="dba.get_vendor_object_status", read_only=True)
+    @tool(name="dba.get_vendor_object_status", gui_only=True, read_only=True)
     def get_vendor_object_status(
         vendor_name: str, object_type: str, object_name: str, project: Optional[str] = None
     ) -> dict:
@@ -301,9 +490,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    from mcp.server.mcpserver import Context
-
-    @tool(name="dba.create_vendor_object", starts_tasks=True)
+    @tool(name="dba.create_vendor_object", gui_only=True, starts_tasks=True)
     def create_vendor_object(
         ctx: Context,
         vendor_name: str,
@@ -346,7 +533,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    @tool(name="dba.delete_vendor_object", starts_tasks=True)
+    @tool(name="dba.delete_vendor_object", gui_only=True, starts_tasks=True)
     def delete_vendor_object(
         ctx: Context,
         vendor_name: str,
@@ -383,13 +570,8 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    _register_topology_tools(tool, gui, _run)
-
-    # the extension alone stores keys and changes objects
-    if not gui:
-        return
-
-    @tool(name="dba.set_api_key")
+    # the extension alone stores keys
+    @tool(name="dba.set_api_key", gui_only=True)
     def set_api_key(
         vendor_name: str,
         key: str,
@@ -440,7 +622,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             )
         )
 
-    @tool(name="dba.update_vendor_object", starts_tasks=True)
+    @tool(name="dba.update_vendor_object", gui_only=True, starts_tasks=True)
     def update_vendor_object(
         ctx: Context,
         vendor_name: str,

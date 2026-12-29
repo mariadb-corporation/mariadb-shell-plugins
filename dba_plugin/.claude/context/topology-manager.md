@@ -68,7 +68,7 @@ files, commits or PRs.
   `dba.run_action`; `action_options(name)` adds
   `COMMON_OPTIONS` (`break_lock`), not for `delete` (`breaks_lock: False`).
   `options()` is `dba.get_topology`'s `detail: "options"`; fields have the
-  `dba.get_vendor_object_settings_info` shape (key, position, defaults);
+  `dba.get_vendor_info` `settings` shape (key, position, defaults);
   each action has `class`, `available` (offered for a set of some kind
   somewhere) and `available_scopes`.
 - **What each action and detail needs** (`lib/topology/needs.py`): one

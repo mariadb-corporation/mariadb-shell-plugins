@@ -650,7 +650,7 @@ def test_a_policy_refusal_starts_no_task(stub):
     class Refusing(DefaultPolicy):
         def check(self, request):
             assert (request.tool, request.action, request.action_class) == (
-                "dba.update_vendor_object", "update", "change")
+                "dba.change_vendor_object", "update", "change")
             return Decision(REFUSE, "Not on Sundays.")
 
     with pytest.raises(PolicyRefusal, match="Not on Sundays"):

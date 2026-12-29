@@ -50,8 +50,7 @@ session machinery the db tools sit on is in
     tool's `readOnlyHint` / `destructiveHint`, so a client may run a read without asking
     (the SDK's attributes are `read_only_hint` and so on; the constructor takes the wire
     names). Pass these, never `annotations=`. Every built-in group marks its reads (tools
-    that change nothing on the machine, the server or a cloud:
-    `dba.validate_vendor_object_settings` too; not `migrator.plan`, which writes its
+    that change nothing on the machine, the server or a cloud; not `migrator.plan`, which writes its
     artifacts, nor `db.test_connection`, whose failed logins count toward the server's
     `max_connect_errors` / `max_password_errors`); `_READS` in `tests/unit/test_tool_names.py` lists them and
     `test_every_group_publishes_its_reads_as_read_only` checks, with `--gui` and without,

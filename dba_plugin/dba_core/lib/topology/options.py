@@ -167,7 +167,7 @@ def offered_actions(kind=None, vendor=None, capabilities=None, file=None) -> lis
 
 
 def _fields(fields: dict) -> dict:
-    """Fields as dba.get_vendor_object_settings_info reports them: by key,
+    """Fields as dba.get_vendor_info's settings reports them: by key,
     each with its key, position and the defaults filled in."""
     return {key: {"key": key, "position": position, **sf.DEFAULTS, "group": "general", **details}
             for position, (key, details) in enumerate(fields.items(), 1)}
