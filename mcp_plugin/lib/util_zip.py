@@ -711,12 +711,12 @@ class DumpArchive:
         if _ROOT_METADATA not in self.entries:
             raise _not_a_dump(
                 f"the {where} holds no {_ROOT_METADATA}, so it is no dump made "
-                "by the util.dump_* tools."
+                "by util.dump."
             )
         if require_complete and _DONE_METADATA not in self.entries:
             raise _not_a_dump(
                 f"the {where} holds no {_DONE_METADATA}, so it is no complete dump "
-                "made by the util.dump_* tools."
+                "made by util.dump."
             )
 
         self.root = root = self._json(files, _ROOT_METADATA)

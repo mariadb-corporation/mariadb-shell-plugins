@@ -80,13 +80,17 @@ whole server down.
     format, local or object storage), its dialects and the mapping
     options, and says to use it instead of `LOAD DATA` through
     `db.execute_sql`, `mariadb-import` or generated INSERTs; `load_dump`
-    says it takes only `util.dump_*` dumps; `export_table` says to use it
+    says it takes only `util.dump` dumps; `export_table` says to use it
     instead of `SELECT ... INTO OUTFILE`. The server rule in
     `server.server_instructions` repeats that (an agent was loading CSV
     files through mariadb-dump and clients before). The nine start tools
     no longer say that `session`, `progressCallback` and `showProgress`
     are refused: the refusal's error says it, and the sentence cost nine
     times its tokens (the token trim of 2026-10-21, see server.md).
+- **`util.dump` and `util.copy` take a required `scope`** (instance, schemas, tables; 2026-12-29),
+  in place of six tools and without aliases. The task kinds (`dump_schemas`, ...), titles and
+  results are those of before: the extension's `TaskKind` lists them. No destructive hint: both
+  add, unless an option such as `dropExistingObjects` says otherwise.
 - `db_functions.connection_credentials()` makes the check every session open
   makes (the URI is still configured). It refuses login (grant) connections:
   a process of its own would outlive the grant and skip the default role.

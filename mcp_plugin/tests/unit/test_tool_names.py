@@ -298,8 +298,7 @@ _AGENT_TOOLS = {
     "sql": {"check", "format", "outline"},
     "task": {"cancel", "get", "list"},
     "util": {
-        "copy_instance", "copy_schemas", "copy_tables", "dump_instance", "dump_schemas", "dump_tables",
-        "export_table", "import_table", "inspect_dump", "load_dump",
+        "copy", "dump", "export_table", "import_table", "inspect_dump", "load_dump",
     },
 }
 
@@ -319,7 +318,7 @@ def test_an_agent_is_served_exactly_these_tools(tenant_config):
         served.setdefault(group, set()).add(name)
     assert served == {group: _AGENT_TOOLS.get(group) for group in served}
     assert {"db", "msm", "task"} <= set(served)
-    assert sum(map(len, _AGENT_TOOLS.values())) == 68
+    assert sum(map(len, _AGENT_TOOLS.values())) == 64
 
 
 def test_an_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):

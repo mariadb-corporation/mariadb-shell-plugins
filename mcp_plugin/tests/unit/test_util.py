@@ -28,6 +28,7 @@ the refusals.
 import asyncio
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -35,13 +36,14 @@ import tempfile
 import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
 import helpers
 from mysqlsh import task_manager
 
-from mcp_plugin.lib import general, tasks, util_functions, util_process
+from mcp_plugin.lib import db_functions, general, tasks, util_functions, util_process
 
 CLIENT = general.ClientIdentity(None, None)
 OTHER = general.ClientIdentity("10.0.0.2", "session-2")
@@ -426,13 +428,11 @@ def test_without_a_shell_the_call_fails_before_any_task(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     server = _ToolServer()
     util_functions.register_util_tools(server, [general.FUNCTION_GROUP_DB])
-    dump_instance = next(
-        func for name, func in server.tools.items() if name.endswith("dump_instance")
-    )
+    dump = next(func for name, func in server.tools.items() if name.endswith(".dump"))
 
     # no context is needed: the shell is looked for before anything else
     with pytest.raises(Exception, match="Put mariadb-shell on the PATH"):
-        asyncio.run(dump_instance(None, connection_id="c1", output_url="/d"))
+        asyncio.run(dump(None, "c1", "instance", "/d"))
     assert task_manager._tasks == {}
 
 
@@ -666,9 +666,7 @@ def test_what_is_a_crash_on_windows(monkeypatch, returncode, crashed):
 # --- the tools, end to end ----------------------------------------------------
 
 TOOLS = {
-    "util.dump_instance", "util.dump_schemas", "util.dump_tables",
-    "util.export_table", "util.load_dump", "util.import_table",
-    "util.copy_instance", "util.copy_schemas", "util.copy_tables",
+    "util.dump", "util.copy", "util.export_table", "util.load_dump", "util.inspect_dump", "util.import_table",
 }
 TASK_TOOLS = {"task.get", "task.list", "task.cancel"}
 
@@ -680,6 +678,69 @@ def test_util_tools_need_the_db_group():
     assert TOOLS | TASK_TOOLS <= set(helpers.list_tool_names(["util", "db"]))
     # the task tools come with a group that starts tasks, not on their own
     assert not TASK_TOOLS & set(helpers.list_tool_names(["db"]))
+
+
+def _started_utilities(monkeypatch, tool, **arguments):
+    """Runs util.dump or util.copy in-process up to the task's start.
+
+    Returns:
+        list: (kind, title, function, args) of the task that would start.
+    """
+    started = []
+    monkeypatch.setattr(util_process, "shell_executable", lambda: "mariadb-shell")
+    monkeypatch.setattr(general, "is_gui_mode", lambda: True)
+    monkeypatch.setattr(db_functions, "connection_credentials", lambda *_: ("mariadb://u@h", "pw"))
+    monkeypatch.setattr(db_functions, "connection_data", lambda *_: {"host": "h2", "user": "u", "password": "pw"})
+    monkeypatch.setattr(util_functions.util_process, "build_command",
+                        lambda function, args, options, target, forbidden: started.append((function, args)))
+    monkeypatch.setattr(util_functions.tasks, "create", lambda type_, kind, title, *_: started.append(
+        (kind, title)) or SimpleNamespace(id="t1", status="running"))
+    monkeypatch.setattr(util_functions.tasks, "start", lambda task, work: None)
+    recorder = helpers.ToolRecorder()
+    util_functions.register_util_tools(recorder, ["db", "util"])
+    answer = asyncio.run(recorder.tools[tool](None, connection_id="c1", **arguments))
+    assert answer == {"task_id": "t1", "status": "running"}
+    [(function, args), (kind, title)] = started
+    return kind, title, function, args
+
+
+@pytest.mark.parametrize("arguments, named, args", [
+    ({"scope": "instance"}, "the instance", []),
+    ({"scope": "schemas", "schemas": ["a", "b"]}, "a, b", [["a", "b"]]),
+    ({"scope": "tables", "schema": "s", "tables": ["t"]}, "tables of s", ["s", ["t"]]),
+    # an empty list is given: with the option `all`, it dumps every table
+    ({"scope": "tables", "schema": "s", "tables": []}, "tables of s", ["s", []]),
+])
+def test_a_scope_runs_the_shell_s_utility_for_it(monkeypatch, arguments, named, args):
+    utility = arguments["scope"]
+    assert _started_utilities(monkeypatch, "util.dump", output_url="/d", **arguments) == (
+        f"dump_{utility}", f"Dump {named} to /d", f"dump_{utility}", [*args, "/d"])
+    assert _started_utilities(monkeypatch, "util.copy", target_connection_id="c2", **arguments) == (
+        f"copy_{utility}", f"Copy {named}", f"copy_{utility}", args)
+
+
+@pytest.mark.parametrize("arguments, message", [
+    ({"scope": "server"}, "`scope` is one of `instance`, `schemas`, `tables`, not `server`"),
+    ({"scope": "instance", "schemas": []}, "`instance` does not take `schemas`"),
+    ({"scope": "schemas"}, "`schemas` needs `schemas`"),
+    ({"scope": "schemas", "schemas": ["a"], "tables": ["t"]}, "`schemas` does not take `tables`"),
+    ({"scope": "tables", "tables": ["t"]}, "`tables` needs `schema`"),
+])
+def test_a_scope_refuses_what_it_does_not_take(arguments, message):
+    recorder = helpers.ToolRecorder()
+    util_functions.register_util_tools(recorder, ["db", "util"])
+    with pytest.raises(Exception, match=re.escape(message)):
+        asyncio.run(recorder.tools["util.dump"](None, connection_id="c1", output_url="/d", **arguments))
+    with pytest.raises(Exception, match=re.escape(message)):
+        asyncio.run(recorder.tools["util.copy"](
+            None, connection_id="c1", target_connection_id="c2", **arguments))
+
+
+def test_the_scope_has_to_be_named():
+    """Left out, it must not mean the whole server."""
+    tools = helpers.list_tools(["db", "util"])
+    for name in ("util.dump", "util.copy"):
+        assert "scope" in tools[name].input_schema["required"]
 
 
 def _wait_for_file_text(path: str, text: str, timeout: float = 30) -> bool:
@@ -755,8 +816,8 @@ def test_stdio_dump_load_export_import(allowed_temp_dir, sandbox):
 
                 # a dump of the schema
                 dump_dir = os.path.join(allowed_temp_dir, "dump")
-                started = payload(await call("util.dump_schemas", {
-                    "connection_id": connection_id, "schemas": ["mcp_util"],
+                started = payload(await call("util.dump", {
+                    "scope": "schemas", "connection_id": connection_id, "schemas": ["mcp_util"],
                     "output_url": dump_dir, "options": {"threads": 2},
                 }))
                 assert started["status"] == "running"
@@ -817,8 +878,8 @@ def test_stdio_dump_load_export_import(allowed_temp_dir, sandbox):
                 assert 20000 in (rows[0] if isinstance(rows[0], list) else list(rows[0].values()))
 
                 # a slow dump, cancelled
-                started = payload(await call("util.dump_schemas", {
-                    "connection_id": connection_id, "schemas": ["mcp_util"],
+                started = payload(await call("util.dump", {
+                    "scope": "schemas", "connection_id": connection_id, "schemas": ["mcp_util"],
                     "output_url": os.path.join(allowed_temp_dir, "cancelled"),
                     "options": {"threads": 1, "maxRate": "50k"},
                 }))
@@ -841,8 +902,8 @@ def test_stdio_dump_load_export_import(allowed_temp_dir, sandbox):
                 assert "Interrupted by user" in state["error"]
 
                 # a copy onto the same server fails as a task, with the reason
-                started = payload(await call("util.copy_schemas", {
-                    "connection_id": connection_id, "schemas": ["mcp_util"],
+                started = payload(await call("util.copy", {
+                    "scope": "schemas", "connection_id": connection_id, "schemas": ["mcp_util"],
                     "target_connection_id": connection_id,
                 }))
                 state, _, _ = await follow(started["task_id"])
@@ -861,30 +922,31 @@ def test_stdio_dump_load_export_import(allowed_temp_dir, sandbox):
                 assert all("messages" not in task for task in listed)
 
                 # refusals
-                result = await call("util.copy_instance", {
-                    "connection_id": connection_id, "target_connection_id": connection_id,
+                result = await call("util.copy", {
+                    "scope": "instance", "connection_id": connection_id, "target_connection_id": connection_id,
                     "options": {"host": "203.0.113.10", "port": 3306},
                 })
                 assert result.is_error
                 assert "names a connection attribute" in str(helpers.tool_payload(result))
-                result = await call("util.dump_schemas", {
-                    "connection_id": connection_id, "schemas": ["mcp_util"],
+                result = await call("util.dump", {
+                    "scope": "schemas", "connection_id": connection_id, "schemas": ["mcp_util"],
                     "output_url": dump_dir, "options": {"session": 1},
                 })
                 assert result.is_error and "set by the tool" in str(helpers.tool_payload(result))
                 # an outputUrl option would replace output_url, which alone was checked
-                for name, arguments in (
-                    ("util.dump_schemas", {"schemas": ["mcp_util"]}),
-                    ("util.dump_tables", {"schema": "mcp_util", "tables": ["t"]}),
+                for arguments in (
+                    {"scope": "instance"},
+                    {"scope": "schemas", "schemas": ["mcp_util"]},
+                    {"scope": "tables", "schema": "mcp_util", "tables": ["t"]},
                 ):
-                    result = await call(name, {
+                    result = await call("util.dump", {
                         "connection_id": connection_id, **arguments,
                         "output_url": os.path.join(allowed_temp_dir, "redirected"),
                         "options": {"output_url": "/tmp/elsewhere"},
                     })
                     assert result.is_error and "output_url argument" in str(helpers.tool_payload(result))
-                result = await call("util.dump_schemas", {
-                    "connection_id": "no-such-connection", "schemas": ["mcp_util"],
+                result = await call("util.dump", {
+                    "scope": "schemas", "connection_id": "no-such-connection", "schemas": ["mcp_util"],
                     "output_url": os.path.join(allowed_temp_dir, "x"),
                 })
                 assert result.is_error
@@ -944,8 +1006,8 @@ def test_stdio_dump_and_load_a_zip(allowed_temp_dir, sandbox):
 
                 # a dump to a zip, in many chunks
                 zip_path = os.path.join(allowed_temp_dir, f"shop{util_zip.ZIP_SUFFIX}")
-                started = payload(await call("util.dump_schemas", {
-                    "connection_id": connection_id, "schemas": ["mcp_zip"],
+                started = payload(await call("util.dump", {
+                    "scope": "schemas", "connection_id": connection_id, "schemas": ["mcp_zip"],
                     "output_url": zip_path, "options": {"threads": 2, "bytesPerChunk": "128k"},
                 }))
                 state, _ = await follow(started["task_id"])
@@ -1013,8 +1075,8 @@ def test_stdio_dump_and_load_a_zip(allowed_temp_dir, sandbox):
 
                 # a dry run dumps nothing, and writes no zip
                 dry = os.path.join(allowed_temp_dir, f"dry{util_zip.ZIP_SUFFIX}")
-                started = payload(await call("util.dump_schemas", {
-                    "connection_id": connection_id, "schemas": ["mcp_zip"],
+                started = payload(await call("util.dump", {
+                    "scope": "schemas", "connection_id": connection_id, "schemas": ["mcp_zip"],
                     "output_url": dry, "options": {"dryRun": True},
                 }))
                 state, _ = await follow(started["task_id"])
@@ -1024,7 +1086,8 @@ def test_stdio_dump_and_load_a_zip(allowed_temp_dir, sandbox):
 
                 # refusals, before any task
                 for name, arguments, message in (
-                    ("util.dump_schemas", {"schemas": ["mcp_zip"], "output_url": zip_path}, "already exists"),
+                    ("util.dump", {"scope": "schemas", "schemas": ["mcp_zip"], "output_url": zip_path},
+                     "already exists"),
                     ("util.load_dump", {"url": zip_path, "options": {"progressFile": ""}}, "cannot be empty"),
                     ("util.load_dump", {"url": zip_path, "options": {"waitDumpTimeout": 5}}, "set by the tool"),
                     ("util.load_dump", {"url": "https://example.com/x" + util_zip.ZIP_SUFFIX}, "file on this machine"),
