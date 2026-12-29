@@ -54,7 +54,7 @@ import urllib.parse
 from typing import Optional, Union
 
 from mcp_plugin.lib import config, general, tasks
-from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+from mcp_plugin.lib.tool_registrar import check_arguments, tool_error, tool_registrar
 
 
 # What an agent refused a billed object is told: the user's switch, not the agent's.
@@ -129,34 +129,6 @@ _CHANGE_ACTIONS = {
     "update": (("object_name", "settings"), ("dry_run",)),
     "delete": (("object_name",), ()),
 }
-
-
-def _check_arguments(parameter: str, value: str, choices: dict, arguments: dict) -> None:
-    """Refuses a call whose arguments are not those of the choice made: an
-    unknown choice, one it needs left out, or one it does not take.
-
-    Args:
-        parameter (str): The parameter the choice is made with.
-        value (str): The choice.
-        choices (dict): Per choice what it needs, and what it takes besides.
-        arguments (dict): The arguments, None for one not given.
-
-    Raises:
-        ToolError: Naming the arguments that are wrong.
-    """
-    def named(names):
-        return ", ".join(f"`{name}`" for name in names)
-
-    if value not in choices:
-        raise tool_error(f"`{parameter}` is one of {named(choices)}, not `{value}`.")
-    needed, optional = choices[value]
-    given = [name for name, argument in arguments.items() if argument is not None]
-    missing = [name for name in needed if name not in given]
-    if missing:
-        raise tool_error(f"The {parameter} `{value}` needs {named(missing)}.")
-    unknown = [name for name in given if name not in (*needed, *optional)]
-    if unknown:
-        raise tool_error(f"The {parameter} `{value}` does not take {named(unknown)}.")
 
 
 def register_dba_tools(server, function_groups=()) -> None:
@@ -242,7 +214,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             For vendors, object_types and objects an object holding the list
             under that name; else the answer itself.
         """
-        _check_arguments("detail", detail, _INFO_DETAILS, {
+        check_arguments("detail", detail, _INFO_DETAILS, {
             "vendor_name": vendor_name, "object_type": object_type, "object_name": object_name,
             "project": project, "feature_set": feature_set, "tags": tags})
         read = {
@@ -307,7 +279,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             deleting a VM keeps the volumes attached to it. Cancelling the
             task stops the waiting, not the vendor.
         """
-        _check_arguments("action", action, _CHANGE_ACTIONS, {
+        check_arguments("action", action, _CHANGE_ACTIONS, {
             "object_name": object_name, "settings": settings, "dry_run": dry_run or None})
         if dry_run:
             return _run(lambda: operations.validate_settings(

@@ -1,14 +1,14 @@
 # Sandbox servers
 
-`sandbox.deploy` asked for a server VERSION: where a server is looked for,
+`sandbox.run_action`'s `deploy` asked for a server VERSION: where a server is looked for,
 the pinned index it is downloaded from, and how it is checked and unpacked.
 
 Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 
 ## Architecture / key decisions
 
-- **`sandbox.deploy` can be asked for a server VERSION** (`server_version`), and
-  `sandbox.list_available_versions` says what is on offer. All of it lives in the dba
+- **`sandbox.run_action`'s `deploy` can be asked for a server VERSION** (`server_version`), and
+  `sandbox.get_info`'s detail `available_versions` says what is on offer. All of it lives in the dba
   plugin's `dba_plugin/dba_core/lib/server_packages.py`, which the topology manager reads
   too (see `dba_plugin/.claude/context/topology-manager.md`); `lib/sandbox_servers.py` is
   the sandbox tools' thin side of it (DbaError -> ToolError with the same message, log
@@ -59,9 +59,16 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
     for a non-PATH server, the `mariadbd_path` for `sandbox.start` AND the fact that
     shutdown needs `sandbox.kill` (see Gotchas: the shell's `stop` takes no `mariadbdPath`).
 
-- **`sandbox.list_instances` lists the DEFAULT sandbox path only** — by the user's
-  decision, so it takes no `sandbox_dir` and is sync with no `ctx` (nothing to
-  authorize). Returns `[{port, version, status}]` sorted by port. The shell has no
+- **Two tools since 2026-12-29** (clients limit how many may be active): `sandbox.get_info`
+  (`detail`) and `sandbox.run_action` (`action`: deploy, start, stop, kill, delete) replace the
+  nine of 26.12.2, without aliases. `tool_registrar.check_arguments` refuses by name what a detail
+  or action does not take, testing for None: `allow_root_from=""` and `ssl=False` are values.
+  Every action answers `{message, restd}`. The vendor is only in the detail `instance`, as it
+  costs another server start and the extension refreshes one row with `instances` and `port`.
+
+- **`sandbox.get_info`'s detail `instances` lists the default sandbox path**, or the
+  `sandbox_dir` given, which is authorized (without one nothing is asked). Returns
+  `{"instances": [{port, version, status}]}` sorted by port. The shell has no
   listing, so the plugin reads its layout: an instance is `<sandboxDir>/<port>/my.cnf`
   (the shell's own test in `sandbox.version`), which skips the non-numeric boilerplate
   directory. The path is `shell.options["sandboxDir"]` — the shell's
@@ -77,7 +84,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   in-process in `tests/unit/test_sandbox.py` against stand-in `sandbox`/`shell`
   globals, and verified by hand against two real instances (one running, one stopped).
 
-- **`sandbox.deploy` GENERATES the root password when none is passed** (user
+- **`sandbox.run_action`'s `deploy` GENERATES the root password when none is passed** (user
   decision, 2026-12-02). Until then `password` was "Required" and the agent was
   told to make up a random one, which put it in the tool call, the transcript and
   the client's logs; a session took that as "sandbox.deploy needs a password".
@@ -91,7 +98,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   `test_deploy_description_recommends_no_password`, the instruction markers in
   `test_server_instructions.py`.
 
-- **`sandbox.deploy` takes `mcp_access` in `--gui` mode ONLY** (default
+- **`sandbox.run_action`'s `deploy` takes `mcp_access` in `--gui` mode ONLY** (default
   True = the shared `mcp` list, as before; False = the extension's own `gui`
   list, still in `/Sandboxes`). Without `--gui` it is not ADVERTISED:
   `tool_registrar.register_with_gui_argument` (shared with the msm tools'
@@ -100,7 +107,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   carries it) and its `{gui_argument_doc}` line from the docstring, and the
   function keeps the parameter at its default - an agent's sandbox must be
   one the agent can open. `test_deploy_offers_mcp_access_only_with_gui`
-  checks both advertised schemas over stdio. `sandbox.delete` now removes
+  checks both advertised schemas over stdio. `delete` now removes
   the sandbox's connection from BOTH lists. Verified live: deploy with
   `mcp_access=False` lands in `gui` / `/Sandboxes`, delete removes it.
 

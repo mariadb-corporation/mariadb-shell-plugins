@@ -27,6 +27,7 @@ only with ``--e2e`` (``run_tests.py --e2e``).
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
 import asyncio
+import functools
 import builtins
 import os
 from types import SimpleNamespace
@@ -94,20 +95,16 @@ def test_without_the_dba_plugin_a_version_is_refused_with_the_reason(monkeypatch
 # --------------------------------------------------------------------------
 
 
-def test_the_listing_tool_is_advertised():
-    """sandbox.list_available_versions is served with the sandbox group."""
-    assert "sandbox.list_available_versions" in helpers.list_tool_names(["sandbox"])
-
-
 def test_the_listing_tool_answers_with_the_shipped_versions():
     """Over the protocol, the tool lists what the shipped index publishes."""
     result = helpers.call_tool(
         function_groups=["sandbox"],
-        tool_name="sandbox.list_available_versions",
+        tool_name="sandbox.get_info",
+        arguments={"detail": "available_versions"},
     )
 
     assert result.is_error is False
-    versions = helpers.tool_payload(result)
+    versions = helpers.tool_payload(result)["available_versions"]
     assert versions == sandbox_servers.available_versions()
     assert versions, "the shipped index publishes nothing for this platform"
 
@@ -122,16 +119,12 @@ def test_the_listing_tool_lists_one_series(levels):
 
     result = helpers.call_tool(
         function_groups=["sandbox"],
-        tool_name="sandbox.list_available_versions",
-        arguments={"series": series},
+        tool_name="sandbox.get_info",
+        arguments={"detail": "available_versions", "series": series},
     )
 
     assert result.is_error is False
-    # A list is sent as one content block per element, and tool_payload gives a
-    # lone block back as a scalar - so a series with a single patch release
-    # arrives as the string, not as a one-element list.
-    payload = helpers.tool_payload(result)
-    listed = payload if isinstance(payload, list) else [payload]
+    listed = helpers.tool_payload(result)["available_versions"]
     assert listed == sandbox_servers.available_versions(series)
 
 
@@ -143,8 +136,8 @@ def test_the_listing_tool_reports_a_bad_series():
     """
     result = helpers.call_tool(
         function_groups=["sandbox"],
-        tool_name="sandbox.list_available_versions",
-        arguments={"series": "not-a-version"},
+        tool_name="sandbox.get_info",
+        arguments={"detail": "available_versions", "series": "not-a-version"},
     )
 
     assert result.is_error is True
@@ -152,7 +145,7 @@ def test_the_listing_tool_reports_a_bad_series():
 
 
 def _deploy_tool(monkeypatch, resolved):
-    """Registers the sandbox tools against stand-ins and returns sandbox.deploy.
+    """Registers the sandbox tools against stand-ins and returns its deploy.
 
     Driven in-process rather than over stdio because what is being checked is
     the message a successful deploy answers with, and paying for a real server
@@ -193,14 +186,14 @@ def _deploy_tool(monkeypatch, resolved):
 
     recorder = helpers.ToolRecorder()
     sandbox_functions.register_sandbox_tools(recorder)
-    return recorder.tools["sandbox.deploy"], deployed
+    return functools.partial(recorder.tools["sandbox.run_action"], None, "deploy"), deployed
 
 
 def test_deploy_without_a_version_says_nothing_about_one(monkeypatch):
     """The message is unchanged when no version was asked for."""
     deploy, deployed = _deploy_tool(monkeypatch, None)
 
-    message = asyncio.run(deploy(None, 3399))
+    message = asyncio.run(deploy(3399))["message"]
 
     assert message == "Sandbox instance deployed and started on port 3399."
     assert deployed[0][1].get("mariadbdPath") is None
@@ -217,12 +210,12 @@ def test_deploy_on_the_path_server_names_the_version_it_got(monkeypatch):
         server_packages.ResolvedServer("12.3.2", None, sandbox_servers.SOURCE_PATH),
     )
 
-    message = asyncio.run(deploy(None, 3399, server_version="12.3"))
+    message = asyncio.run(deploy(3399, server_version="12.3"))["message"]
 
     assert "MariaDB 12.3.2" in message
     assert "found on the PATH" in message
     # No binary was named, so nothing has to be named to start it again either.
-    assert "sandbox.start" not in message
+    assert "start it again" not in message
     assert "mariadbdPath" not in deployed[0][1]
 
 
@@ -238,7 +231,7 @@ def test_deploy_on_a_downloaded_server_says_how_to_start_it_again(
 ):
     """A server that is not the PATH's is passed through, and named for later.
 
-    ``sandbox.start`` takes no ``server_version``, so an instance built on a
+    The action ``start`` takes no ``server_version``, so an instance built on a
     downloaded server would come back up on the PATH's server unless the client
     is told what to pass. That makes the path part of the answer, not a detail.
     """
@@ -247,7 +240,7 @@ def test_deploy_on_a_downloaded_server_says_how_to_start_it_again(
         monkeypatch, server_packages.ResolvedServer("11.8.9", binary, source)
     )
 
-    message = asyncio.run(deploy(None, 3399, server_version="11.8.9"))
+    message = asyncio.run(deploy(3399, server_version="11.8.9"))["message"]
 
     assert f"MariaDB 11.8.9 ({description})" in message
     assert f"mariadbd_path='{binary}'" in message
@@ -258,8 +251,9 @@ def test_deploy_refuses_a_version_and_a_path_together(allowed_temp_dir):
     """The two arguments that both name the server cannot both be given."""
     result = helpers.call_tool(
         function_groups=["sandbox"],
-        tool_name="sandbox.deploy",
+        tool_name="sandbox.run_action",
         arguments={
+            "action": "deploy",
             "port": helpers.find_free_port(),
             "sandbox_dir": allowed_temp_dir,
             "server_version": "11.8",
@@ -277,8 +271,9 @@ def test_deploy_reports_an_unknown_version_without_deploying(allowed_temp_dir):
 
     result = helpers.call_tool(
         function_groups=["sandbox"],
-        tool_name="sandbox.deploy",
+        tool_name="sandbox.run_action",
         arguments={
+            "action": "deploy",
             "port": port,
             "sandbox_dir": allowed_temp_dir,
             "server_version": "99.9.9",

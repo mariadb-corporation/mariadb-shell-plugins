@@ -55,7 +55,7 @@ SESSION_IDLE_TIMEOUT = 1800
 #
 # It is what bounds three things that are otherwise unbounded: how long a UUID
 # is worth guessing, how long a connection removed with mcp.setup (or by
-# sandbox.delete) can still be used, and how long the process keeps the record
+# a sandbox's delete) can still be used, and how long the process keeps the record
 # of a connection nobody ever closed. Twelve hours covers a working day's worth
 # of interaction without a client ever noticing the limit, and still means that
 # revoking a connection takes effect on its own rather than only when an operator

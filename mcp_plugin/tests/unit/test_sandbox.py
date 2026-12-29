@@ -33,6 +33,7 @@ PATH.
 
 import asyncio
 import os
+import re
 import socket
 from types import SimpleNamespace
 
@@ -64,9 +65,9 @@ def test_sandbox_deploy(sandbox):
     # TLS is disabled so the deploy does not depend on a working openssl for
     # certificate generation; a sandbox is for local testing only.
     deploy_result = _sandbox_call(
-        "sandbox.deploy",
+        "sandbox.run_action",
         {
-            "port": sandbox.port,
+            "action": "deploy", "port": sandbox.port,
             "sandbox_dir": sandbox.sandbox_dir,
             "password": sandbox.password,
             "ssl": False,
@@ -94,21 +95,15 @@ def test_sandbox_deploy(sandbox):
     )
 
     # The deployed instance reports a vendor and a version.
-    vendor = helpers.tool_payload(
+    instance = helpers.tool_payload(
         _sandbox_call(
-            "sandbox.vendor",
-            {"port": sandbox.port, "sandbox_dir": sandbox.sandbox_dir},
+            "sandbox.get_info",
+            {"detail": "instance", "port": sandbox.port, "sandbox_dir": sandbox.sandbox_dir},
         )
-    )
-    assert vendor in ("MariaDB", "MySQL")
-
-    server_version = helpers.tool_payload(
-        _sandbox_call(
-            "sandbox.version",
-            {"port": sandbox.port, "sandbox_dir": sandbox.sandbox_dir},
-        )
-    )
-    assert isinstance(server_version, str) and server_version != ""
+    )["instance"]
+    assert instance["vendor"] in ("MariaDB", "MySQL")
+    assert isinstance(instance["version"], str) and instance["version"] != ""
+    assert (instance["port"], instance["status"]) == (sandbox.port, "running")
 
 
 def test_sandbox_shutdown(sandbox):
@@ -117,9 +112,9 @@ def test_sandbox_shutdown(sandbox):
         pytest.skip("sandbox was not deployed")
 
     stop_result = _sandbox_call(
-        "sandbox.stop",
+        "sandbox.run_action",
         {
-            "port": sandbox.port,
+            "action": "stop", "port": sandbox.port,
             "sandbox_dir": sandbox.sandbox_dir,
             "password": sandbox.password,
         },
@@ -127,8 +122,8 @@ def test_sandbox_shutdown(sandbox):
     assert stop_result.is_error is False
 
     delete_result = _sandbox_call(
-        "sandbox.delete",
-        {"port": sandbox.port, "sandbox_dir": sandbox.sandbox_dir},
+        "sandbox.run_action",
+        {"action": "delete", "port": sandbox.port, "sandbox_dir": sandbox.sandbox_dir},
     )
     assert delete_result.is_error is False
 
@@ -149,7 +144,7 @@ def test_sandbox_dir_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_pat
     os.makedirs(disallowed_dir, exist_ok=True)
 
     result = _sandbox_call(
-        "sandbox.vendor",
+        "sandbox.get_info",
         {"port": helpers.find_free_port(), "sandbox_dir": disallowed_dir},
     )
 
@@ -159,20 +154,21 @@ def test_sandbox_dir_outside_allowed_paths_is_rejected(allowed_temp_dir, tmp_pat
     assert isinstance(payload, str) and "not allowed" in payload
 
 
-@pytest.mark.parametrize("tool_name, argument", [
-    ("sandbox.deploy", "mariadbd_path"), ("sandbox.deploy", "openssl_path"),
-    ("sandbox.start", "mariadbd_path"), ("sandbox.vendor", "mariadbd_path"),
-    ("sandbox.version", "mariadbd_path"),
+@pytest.mark.parametrize("tool_name, choice, argument", [
+    ("sandbox.run_action", {"action": "deploy"}, "mariadbd_path"),
+    ("sandbox.run_action", {"action": "deploy"}, "openssl_path"),
+    ("sandbox.run_action", {"action": "start"}, "mariadbd_path"),
+    ("sandbox.get_info", {"detail": "instance"}, "mariadbd_path"),
 ])
 def test_an_executable_outside_allowed_paths_is_rejected(
-    allowed_temp_dir, tmp_path, tool_name, argument
+    allowed_temp_dir, tmp_path, tool_name, choice, argument
 ):
     """An executable outside the allowed paths is refused before anything runs."""
     disallowed = tmp_path / "not_allowed" / "binary"
     disallowed.parent.mkdir()
     disallowed.write_text("")
 
-    arguments = {"port": helpers.find_free_port(), argument: str(disallowed)}
+    arguments = {**choice, "port": helpers.find_free_port(), argument: str(disallowed)}
     if argument == "openssl_path":
         arguments["ssl"] = True  # openssl is only run for certificates
     result = _sandbox_call(tool_name, arguments)
@@ -183,7 +179,7 @@ def test_an_executable_outside_allowed_paths_is_rejected(
 
 
 def _list_instances_tool(monkeypatch, sandbox_dir, versions=None):
-    """Registers the sandbox tools against stand-ins; returns list_instances.
+    """Registers the sandbox tools against stand-ins; returns the instances' reader.
 
     Driven in-process: what is checked is how the default sandbox path is
     read, and a real deploy per case would cost minutes to lay out a few
@@ -196,7 +192,7 @@ def _list_instances_tool(monkeypatch, sandbox_dir, versions=None):
             in it reports None.
 
     Returns:
-        A ``(list_instances, asked)`` pair: the tool function, and the list
+        A ``(list_instances, asked)`` pair: a call of the tool, and the list
         every call to sandbox.version is recorded in as ``(port, options)``.
     """
     import mysqlsh.globals
@@ -220,7 +216,8 @@ def _list_instances_tool(monkeypatch, sandbox_dir, versions=None):
 
     recorder = helpers.ToolRecorder()
     sandbox_functions.register_sandbox_tools(recorder)
-    return recorder.tools["sandbox.list_instances"], asked
+    get_info = recorder.tools["sandbox.get_info"]
+    return lambda **arguments: asyncio.run(get_info(None, **arguments))["instances"], asked
 
 
 def _make_instance(base_dir, port):
@@ -229,11 +226,6 @@ def _make_instance(base_dir, port):
     os.makedirs(instance_dir)
     with open(os.path.join(instance_dir, "my.cnf"), "w", encoding="utf-8") as f:
         f.write("[mysqld]\n")
-
-
-def test_list_instances_is_served_with_the_sandbox_group():
-    """sandbox.list_instances is advertised when the sandbox group is served."""
-    assert "sandbox.list_instances" in helpers.list_tool_names(["sandbox"])
 
 
 def test_list_instances_without_a_sandbox_path_is_empty(monkeypatch, tmp_path):
@@ -444,11 +436,11 @@ def _registered(
 
 
 def test_deploy_offers_mcp_access_only_with_gui():
-    """--gui advertises mcp_access on sandbox.deploy; without it, nothing does."""
-    gui = helpers.list_tools(["sandbox"], gui=True)["sandbox.deploy"]
-    plain = helpers.list_tools(["sandbox"])["sandbox.deploy"]
+    """--gui advertises mcp_access on sandbox.run_action; without it, nothing does."""
+    gui = helpers.list_tools(["sandbox"], gui=True)["sandbox.run_action"]
+    plain = helpers.list_tools(["sandbox"])["sandbox.run_action"]
 
-    assert gui.input_schema["properties"]["mcp_access"]["default"] is True
+    assert gui.input_schema["properties"]["mcp_access"]["type"] == "boolean"
     assert "mcp_access" in gui.description
     assert "mcp_access" not in plain.input_schema["properties"]
     assert "mcp_access" not in plain.description
@@ -463,8 +455,8 @@ def test_deploy_stores_the_connection_in_the_list_asked_for(monkeypatch):
     calls, stored = [], []
     tools = _registered(monkeypatch, True, calls, stored)
 
-    asyncio.run(tools["sandbox.deploy"](None, 3399, password="pw"))
-    asyncio.run(tools["sandbox.deploy"](None, 3398, password="pw", mcp_access=False))
+    asyncio.run(tools["sandbox.run_action"](None, "deploy", 3399, password="pw"))
+    asyncio.run(tools["sandbox.run_action"](None, "deploy", 3398, password="pw", mcp_access=False))
 
     assert [(uri, kind) for uri, kind, _, _ in stored] == [
         ("mariadb://root@127.0.0.1:3399", config.CONNECTION_KIND_MCP),
@@ -480,7 +472,7 @@ def test_deploy_without_gui_stores_in_the_shared_list(monkeypatch):
     calls, stored = [], []
     tools = _registered(monkeypatch, False, calls, stored)
 
-    asyncio.run(tools["sandbox.deploy"](None, 3399, password="pw"))
+    asyncio.run(tools["sandbox.run_action"](None, "deploy", 3399, password="pw"))
 
     assert stored[0][1] == config.CONNECTION_KIND_MCP
 
@@ -495,7 +487,7 @@ def test_deploy_stores_the_password_it_sets(monkeypatch, given, expected):
     calls, stored = [], []
     tools = _registered(monkeypatch, False, calls, stored)
 
-    asyncio.run(tools["sandbox.deploy"](None, 3399, **given))
+    asyncio.run(tools["sandbox.run_action"](None, "deploy", 3399, **given))
 
     assert {k: v for k, v in calls[0][2].items() if k == "password"} == given
     assert [password for _, _, _, password in stored] == [expected]
@@ -506,8 +498,8 @@ def test_deploy_without_a_password_generates_and_stores_one(monkeypatch):
     calls, stored = [], []
     tools = _registered(monkeypatch, False, calls, stored)
 
-    message = asyncio.run(tools["sandbox.deploy"](None, 3399))
-    asyncio.run(tools["sandbox.deploy"](None, 3398))
+    answer = asyncio.run(tools["sandbox.run_action"](None, "deploy", 3399))
+    asyncio.run(tools["sandbox.run_action"](None, "deploy", 3398))
 
     given = [options["password"] for _, _, options in calls]
     assert [password for _, _, _, password in stored] == given
@@ -517,16 +509,16 @@ def test_deploy_without_a_password_generates_and_stores_one(monkeypatch):
     # Generated afresh for each instance.
     assert given[0] != given[1]
     # The agent never sees it.
-    assert given[0] not in message
+    assert given[0] not in str(answer)
 
 
 def test_deploy_description_recommends_no_password():
     """The agent is told to leave the password out, not to make one up."""
     description = " ".join(
-        helpers.list_tools(["sandbox"])["sandbox.deploy"].description.split()
+        helpers.list_tools(["sandbox"])["sandbox.run_action"].description.split()
     )
 
-    assert "password: Leave this out" in description
+    assert "password: deploy, stop. Leave this out" in description
     assert "only when the user explicitly asks" in description
     assert "freshly generated" not in description
     assert "Required" not in description
@@ -543,10 +535,10 @@ def test_stop_uses_the_password_deploy_stored(monkeypatch):
         [],
         stored_under={config.CONNECTION_KIND_MCP: "mariadb://root@127.0.0.1:3399"},
         stored_password="from-the-store",
-    )["sandbox.stop"]
+    )["sandbox.run_action"]
 
-    asyncio.run(stop(None, 3399))
-    asyncio.run(stop(None, 3399, password="given"))
+    asyncio.run(stop(None, "stop", 3399))
+    asyncio.run(stop(None, "stop", 3399, password="given"))
 
     assert [options["password"] for _, _, options in calls] == [
         "from-the-store",
@@ -565,9 +557,9 @@ def test_stop_off_windows_does_not_read_the_store(monkeypatch):
         [],
         stored_under={config.CONNECTION_KIND_MCP: "mariadb://root@127.0.0.1:3399"},
         stored_password="from-the-store",
-    )["sandbox.stop"]
+    )["sandbox.run_action"]
 
-    asyncio.run(stop(None, 3399))
+    asyncio.run(stop(None, "stop", 3399))
 
     assert "password" not in calls[0][2]
 
@@ -576,9 +568,9 @@ def test_stop_without_a_stored_password_passes_none(monkeypatch):
     """A sandbox deployed by hand has no connection; the shell does without."""
     monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
-    stop = _registered(monkeypatch, False, calls, [])["sandbox.stop"]
+    stop = _registered(monkeypatch, False, calls, [])["sandbox.run_action"]
 
-    asyncio.run(stop(None, 3399))
+    asyncio.run(stop(None, "stop", 3399))
 
     assert "password" not in calls[0][2]
 
@@ -594,9 +586,9 @@ def test_stop_with_a_secret_gone_from_the_store_passes_none(monkeypatch):
         [],
         stored_under={config.CONNECTION_KIND_MCP: "mariadb://root@127.0.0.1:3399"},
         stored_password=RuntimeError("Could not find secret"),
-    )["sandbox.stop"]
+    )["sandbox.run_action"]
 
-    asyncio.run(stop(None, 3399))
+    asyncio.run(stop(None, "stop", 3399))
 
     assert "password" not in calls[0][2]
 
@@ -607,14 +599,14 @@ def test_stop_with_a_failing_lookup_passes_none(monkeypatch):
 
     monkeypatch.setattr(sandbox_functions, "os", helpers.OsNamed("nt"))
     calls = []
-    stop = _registered(monkeypatch, False, calls, [])["sandbox.stop"]
+    stop = _registered(monkeypatch, False, calls, [])["sandbox.run_action"]
 
     def ambiguous(uri, kinds=None, mcp_user_id=None):
         raise mysqlsh.Error(f"'{uri}' names more than one configured connection")
 
     monkeypatch.setattr(sandbox_functions.config, "find_connection", ambiguous)
 
-    asyncio.run(stop(None, 3399))
+    asyncio.run(stop(None, "stop", 3399))
 
     assert [name for name, _, _ in calls] == ["stop"]
     assert "password" not in calls[0][2]
@@ -632,6 +624,56 @@ def test_delete_removes_the_connection_from_either_list(monkeypatch):
         stored_under={config.CONNECTION_KIND_GUI: "mariadb://root@127.0.0.1:3399"},
     )
 
-    asyncio.run(tools["sandbox.delete"](None, 3399))
+    asyncio.run(tools["sandbox.run_action"](None, "delete", 3399))
 
     assert deleted == [("mariadb://root@127.0.0.1:3399", config.CONNECTION_KIND_GUI)]
+
+
+@pytest.mark.parametrize("arguments, message", [
+    ({"action": "restart"}, "`action` is one of `deploy`, `start`, `stop`, `kill`, `delete`, not `restart`"),
+    ({"action": "kill", "timeout": 5}, "`kill` does not take `timeout`"),
+    ({"action": "delete", "password": "pw"}, "`delete` does not take `password`"),
+    # Not left out: false and "" are values
+    ({"action": "start", "ssl": False, "allow_root_from": ""}, "`start` does not take `allow_root_from`, `ssl`"),
+])
+def test_an_action_refuses_what_it_does_not_take(monkeypatch, arguments, message):
+    calls = []
+    run_action = _registered(monkeypatch, True, calls, [])["sandbox.run_action"]
+
+    with pytest.raises(Exception, match=re.escape(message)):
+        asyncio.run(run_action(None, port=3399, **arguments))
+    assert calls == []
+
+
+def test_deploy_passes_an_empty_allow_root_from_on(monkeypatch):
+    """An empty pattern asks for no remote root account."""
+    calls = []
+    tools = _registered(monkeypatch, True, calls, [])
+
+    answer = asyncio.run(tools["sandbox.run_action"](None, "deploy", 3399, allow_root_from="", ssl=False))
+
+    assert (calls[0][2]["allowRootFrom"], calls[0][2]["ssl"]) == ("", False)
+    assert answer == {"message": "Sandbox instance deployed and started on port 3399.", "restd": []}
+
+
+@pytest.mark.parametrize("arguments, message", [
+    ({"detail": "vendor"}, "`detail` is one of `instances`, `instance`, `available_versions`, not `vendor`"),
+    ({"detail": "instance"}, "`instance` needs `port`"),
+    ({"mariadbd_path": "/x"}, "`instances` does not take `mariadbd_path`"),
+    ({"detail": "available_versions", "port": 3399}, "`available_versions` does not take `port`"),
+])
+def test_a_detail_refuses_what_it_does_not_take(monkeypatch, tmp_path, arguments, message):
+    read, asked = _list_instances_tool(monkeypatch, str(tmp_path))
+
+    with pytest.raises(Exception, match=re.escape(message)):
+        read(**arguments)
+    assert asked == []
+
+
+def test_an_instance_that_is_not_there_is_null(allowed_temp_dir):
+    result = _sandbox_call(
+        "sandbox.get_info",
+        {"detail": "instance", "port": helpers.find_free_port(), "sandbox_dir": allowed_temp_dir},
+    )
+    assert result.is_error is False
+    assert helpers.tool_payload(result) == {"instance": None}

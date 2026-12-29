@@ -254,8 +254,7 @@ _READS = {
     "rest.get_file_mrs_script_definitions", "rest.get_sdk_service_classes",
     "rest.get_runtime_management_code",
     "restd.get_restd_status", "restd.get_certificate_status",
-    "sandbox.list_available_versions", "sandbox.list_instances", "sandbox.vendor",
-    "sandbox.version",
+    "sandbox.get_info",
     "sql.check", "sql.outline", "sql.format",
     "task.get", "task.list",
     "util.inspect_dump",
@@ -298,9 +297,7 @@ _AGENT_TOOLS = {
         "configure_restd", "delete_restd_config", "get_certificate_status", "get_restd_status", "start_restd",
         "stop_restd", "trust_certificate",
     },
-    "sandbox": {
-        "delete", "deploy", "kill", "list_available_versions", "list_instances", "start", "stop", "vendor", "version",
-    },
+    "sandbox": {"get_info", "run_action"},
     "sql": {"check", "format", "outline"},
     "task": {"cancel", "get", "list"},
     "util": {
@@ -325,12 +322,13 @@ def test_an_agent_is_served_exactly_these_tools(tenant_config):
         served.setdefault(group, set()).add(name)
     assert served == {group: _AGENT_TOOLS.get(group) for group in served}
     assert {"db", "msm", "task"} <= set(served)
-    assert sum(map(len, _AGENT_TOOLS.values())) == 80
+    assert sum(map(len, _AGENT_TOOLS.values())) == 73
 
 
 def test_an_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):
-    _, tools = _tools(groups=["dba"])
+    _, tools = _tools(groups=["dba", "sandbox"])
     hints = {tool.name: tool.annotations for tool in tools}
+    assert hints["sandbox.run_action"].destructive_hint is True
     if "dba.run_action" not in hints:
         pytest.skip("the dba plugin is not installed")
     for name in ("dba.run_action", "dba.change_vendor_object"):

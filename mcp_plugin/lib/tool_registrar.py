@@ -92,6 +92,34 @@ def tool_error(message: str) -> Exception:
     return ToolError(message)
 
 
+def check_arguments(parameter: str, value: str, choices: dict, arguments: dict) -> None:
+    """Refuses a call whose arguments are not those of the choice made: an
+    unknown choice, one it needs left out, or one it does not take.
+
+    Args:
+        parameter (str): The parameter the choice is made with.
+        value (str): The choice.
+        choices (dict): Per choice what it needs, and what it takes besides.
+        arguments (dict): The arguments, None for one not given.
+
+    Raises:
+        ToolError: Naming the arguments that are wrong.
+    """
+    def named(names):
+        return ", ".join(f"`{name}`" for name in names)
+
+    if value not in choices:
+        raise tool_error(f"`{parameter}` is one of {named(choices)}, not `{value}`.")
+    needed, optional = choices[value]
+    given = [name for name, argument in arguments.items() if argument is not None]
+    missing = [name for name in needed if name not in given]
+    if missing:
+        raise tool_error(f"The {parameter} `{value}` needs {named(missing)}.")
+    unknown = [name for name in given if name not in (*needed, *optional)]
+    if unknown:
+        raise tool_error(f"The {parameter} `{value}` does not take {named(unknown)}.")
+
+
 # --- Published tool names ----------------------------------------------------
 #
 # The tools are registered as ``<group>.<name>``. A server whose
@@ -441,7 +469,7 @@ def tool_registrar(server):
 GUI_ARGUMENT_DOC = "{gui_argument_doc}\n"
 
 
-def register_with_gui_argument(tool, name, function, argument, doc) -> None:
+def register_with_gui_argument(tool, name, function, argument, doc, **hints) -> None:
     """Registers a tool with an argument only a ``--gui`` server offers.
 
     Some choices are the user's alone, made in the MariaDB VS Code extension,
@@ -460,6 +488,7 @@ def register_with_gui_argument(tool, name, function, argument, doc) -> None:
         argument (str): The parameter only a --gui server offers.
         doc (str): Its lines in the Args section, indented as the
             docstring's other arguments are.
+        **hints: What else the registrar takes, such as destructive.
 
     Returns:
         None
@@ -483,4 +512,4 @@ def register_with_gui_argument(tool, name, function, argument, doc) -> None:
         )
     function.__doc__ = inspect.cleandoc(function.__doc__)
 
-    tool(name=name)(function)
+    tool(name=name, **hints)(function)

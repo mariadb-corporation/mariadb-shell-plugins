@@ -598,8 +598,8 @@ def _register_configure_restd(tool, Context, anyio, sandbox_base_dir) -> None:
         `mariadb-restd --setup` (an account of its own on the server, a
         keyring, a TLS certificate and its configuration) and starts the
         daemon, which keeps running after the MCP server ends. A sandbox's
-        deployment is in the sandbox's folder and follows sandbox.start,
-        sandbox.stop and sandbox.delete; any other is in
+        deployment is in the sandbox's folder and follows the sandbox's
+        start, stop and delete; any other is in
         ~/.mariadb-restd/<host>_<port>.
 
         Args:

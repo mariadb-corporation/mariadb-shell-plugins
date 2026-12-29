@@ -10,10 +10,10 @@ and the `task.*` tools that follow background tasks, over stdio or streamable-ht
 Other shell plugins can add groups of their own, extension groups (see
 [`context/extensions.md`](context/extensions.md)).
 `mcp.setup` additionally installs the MySQL-to-MariaDB migration tooling (AIPL-21), and
-`sandbox.deploy` can be asked for a MariaDB server VERSION, downloading it if the machine
-has none (see [`context/sandbox.md`](context/sandbox.md)). `sandbox.list_instances` lists
+`sandbox.run_action`'s `deploy` can be asked for a MariaDB server VERSION, downloading it if the machine
+has none (see [`context/sandbox.md`](context/sandbox.md)). `sandbox.get_info` lists
 the sandboxes in the default sandbox path (all, or one by `port`), and a `--gui`
-server's `sandbox.deploy` takes `mcp_access` - both for the VS Code extension's
+server's `sandbox.run_action`'s `deploy` takes `mcp_access` - both for the VS Code extension's
 Sandboxes view. GPLv2, "MariaDB plc". Top-level plugin folder in mariadb-shell-plugins
 (sibling to `msm_plugin`, `rest_plugin`, `dba_plugin`, etc.).
 
@@ -66,7 +66,7 @@ this table with it.
 | [`context/restd.md`](context/restd.md) | The `restd` group: MariaDB REST Daemon deployments, how `mariadb-restd --setup` and the daemon are driven, the install, and the hooks that make a sandbox's daemon follow it; the TLS proxy mode for shared servers (PR #73). |
 | [`context/sql.md`](context/sql.md) | The `sql` group: `sql.check`, `sql.outline`, `sql.format` over the `mariadb-lsp` binary, offered only where it is found; SOURCE includes checked before the binary reads them; positions made 1-based. |
 | [`context/extensions.md`](context/extensions.md) | Extension groups: MCP tools other shell plugins offer with `@plugin_function(mcp={...})` (the shell's registry), how they are published and called (`session` -> `connection_id`, `task`, `paths`, `**options`), switched on (`--functionGroups`, `extensionGroups`, `mcp setup`), and the test traps; also the MSM extension tools `msm.list_extensions`/`msm.run_extension` and their `msmExtensions` allow list (`mcp setup --msmExtensions`). |
-| [`context/sandbox.md`](context/sandbox.md) | `sandbox.deploy` on a requested server version: the search order, the pinned index, checksums and extraction. |
+| [`context/sandbox.md`](context/sandbox.md) | `sandbox.run_action`'s `deploy` on a requested server version: the search order, the pinned index, checksums and extraction. |
 | [`context/testing.md`](context/testing.md) | The suite's contents, how to run it, what the coverage number means, and the fixture and harness traps. |
 | [`context/siblings.md`](context/siblings.md) | `msm_plugin` and `rest_plugin`: what was changed there, how to run their suites, and their own failures. |
 | [`context/working-practices.md`](context/working-practices.md) | Keeping this context current, what auto mode may not do, and the Windows VM / codex quirks that look like plugin bugs. |

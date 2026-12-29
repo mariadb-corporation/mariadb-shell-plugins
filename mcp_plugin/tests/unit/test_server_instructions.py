@@ -69,8 +69,8 @@ def test_the_instructions_mention_only_the_groups_served():
         [general.FUNCTION_GROUP_DB, general.FUNCTION_GROUP_SANDBOX]
     )
 
-    assert "sandbox.deploy" not in db_only
-    assert "sandbox.deploy" in with_sandbox
+    assert "sandbox.run_action" not in db_only
+    assert "sandbox.run_action" in with_sandbox
     assert "util." not in with_sandbox
     assert "util.*" in server.server_instructions(
         [general.FUNCTION_GROUP_DB, general.FUNCTION_GROUP_UTIL]
@@ -86,7 +86,7 @@ def test_the_instructions_use_the_published_tool_names():
     )
 
     assert "db_execute_sql_script" in instructions
-    assert "sandbox_deploy" in instructions
+    assert "sandbox_run_action" in instructions
     assert "db.connect" not in instructions
 
 
@@ -111,7 +111,7 @@ def test_a_sandbox_without_db_promises_no_connection():
         [general.FUNCTION_GROUP_DB, general.FUNCTION_GROUP_SANDBOX]
     )
 
-    assert "sandbox.deploy" in sandbox_only
+    assert "sandbox.run_action" in sandbox_only
     assert "never need it" not in sandbox_only
     assert "db." not in sandbox_only
     assert "db.connect opens like any other" in with_db
