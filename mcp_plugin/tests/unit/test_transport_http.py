@@ -279,3 +279,49 @@ def test_streamable_http_rejects_a_foreign_host_header(stored_connections):
                 assert allowed.status_code == 200, allowed.text
 
     asyncio.run(_run())
+
+
+def test_streamable_http_prints_no_secrets(tmp_path):
+    """Nothing the server prints hands out a secret.
+
+    uvicorn's access log would print each request's path with its query
+    string, such as an OAuth authorization request's ``client_id`` and
+    ``state``, and the MCP SDK logs each session's ID, which is what a client
+    sends in its ``Mcp-Session-Id`` header, when the session is created and
+    when it ends. ``lib.server._serve_streamable_http`` drops the query
+    strings and silences those messages; the startup lines and the access log
+    itself still print, which also shows that the output was captured at all.
+    """
+    pytest.importorskip("mcp")
+    import urllib.error
+    import urllib.request
+
+    output = tmp_path / "server-output.txt"
+
+    def _get(url):
+        try:
+            urllib.request.urlopen(url, timeout=10).close()
+        except urllib.error.HTTPError:
+            pass  # Without OAuth there is no /authorize; it is logged anyway.
+
+    async def _run():
+        async with helpers.http_server(["db"], output=output) as url:
+            base = url.rsplit("/", 1)[0]
+            await asyncio.to_thread(
+                _get, f"{base}/authorize?client_id=SECRET-CLIENT-ID&state=SECRET-STATE"
+            )
+
+            async with helpers.http_client_session(url) as call:
+                result = await call("db.list_connections")
+                assert result.is_error is False, helpers.tool_payload(result)
+
+    asyncio.run(_run())
+
+    printed = output.read_text(encoding="utf-8", errors="replace")
+    assert "Uvicorn running on" in printed, printed
+    assert "SECRET-CLIENT-ID" not in printed, printed
+    assert "SECRET-STATE" not in printed, printed
+    # The access log stays, with the peer address and status the docs point to.
+    assert '"GET /authorize HTTP/1.1" 404' in printed, printed
+    assert "session ID" not in printed, printed
+    assert "Terminating session" not in printed, printed

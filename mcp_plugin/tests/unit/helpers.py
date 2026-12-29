@@ -363,7 +363,9 @@ def _wait_for_port(host, port, timeout):
 
 
 @asynccontextmanager
-async def http_server(function_groups, timeout=None, bind_host=None, extra_args=()):
+async def http_server(
+    function_groups, timeout=None, bind_host=None, extra_args=(), output=None
+):
     """Runs the MCP server over streamable-http and yields its endpoint URL.
 
     A ``mariadb-shell`` subprocess is launched with
@@ -381,6 +383,8 @@ async def http_server(function_groups, timeout=None, bind_host=None, extra_args=
             DNS-rebinding test needs.
         extra_args: More ``start-server`` options, such as
             ``--trusted-proxies=127.0.0.1``.
+        output: A file path to write the server's standard output and error
+            to, for tests that check what it prints. Discarded by default.
 
     Yields:
         The MCP endpoint URL of the running server.
@@ -392,6 +396,8 @@ async def http_server(function_groups, timeout=None, bind_host=None, extra_args=
     coverage_rc = env.get("MCP_COVERAGE_RC")
     if coverage_rc:
         env["COVERAGE_PROCESS_START"] = coverage_rc
+
+    output_file = open(output, "wb") if output else None  # noqa: SIM115
 
     proc = subprocess.Popen(
         [
@@ -407,8 +413,8 @@ async def http_server(function_groups, timeout=None, bind_host=None, extra_args=
             *extra_args,
         ],
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=output_file or subprocess.DEVNULL,
+        stderr=subprocess.STDOUT if output_file else subprocess.DEVNULL,
     )
 
     try:
@@ -426,6 +432,8 @@ async def http_server(function_groups, timeout=None, bind_host=None, extra_args=
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+        if output_file:
+            output_file.close()
 
 
 def mcp_http_client(headers=None):

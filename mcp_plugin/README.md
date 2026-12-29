@@ -1411,7 +1411,10 @@ substitute for the authentication described above.
     The server generates it when a client initializes, so it is a secret only that
     client has been told, and it keeps clients apart even when their addresses are
     identical - as they are behind one NAT or reverse proxy, and as they are for
-    every process on the machine when the server is bound to loopback.
+    every process on the machine when the server is bound to loopback. The
+    server never prints it: the SDK's messages that name it are silenced, and
+    the HTTP access log shows each request's path without its query string, so
+    no OAuth `client_id`, `state` or token passed in a URL reaches the console.
   - The **IP address** comes from the peer address of the connection the request
     arrived on, never from a header (which a client can forge) - unless the peer
     is a proxy named with `--trusted-proxies` (see

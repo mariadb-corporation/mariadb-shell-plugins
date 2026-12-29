@@ -73,6 +73,7 @@ SDK checks before any tool runs (see :mod:`mcp_plugin.lib.auth`).
 # cSpell:ignore mysqlsh MariaDB mcpserver streamable fdopen dup2 uvicorn starlette
 
 import ipaddress
+import logging
 import os
 import sys
 
@@ -834,6 +835,59 @@ def _warn_if_gui_mode_over_http(gui: bool, host: str, port: int) -> None:
     )
 
 
+# The MCP SDK's loggers whose INFO messages print an MCP session ID ("Created
+# new transport with session ID: ...", "Terminating session: ..."), which
+# is what a client sends in its Mcp-Session-Id header.
+_SECRET_BEARING_LOGGERS = (
+    "mcp.server.streamable_http",
+    "mcp.server.streamable_http_manager",
+)
+
+
+class _AccessLogWithoutQueryStrings(logging.Filter):
+    """Drops the query string from the request path of uvicorn's access log.
+
+    uvicorn logs each request as ``'%s - "%s %s HTTP/%s" %d'``, with the path
+    and its query string as one argument, so an OAuth authorization request's
+    ``client_id`` and ``state``, or a token passed in a URL, would be printed.
+    The paths themselves hold no secrets, and the rest of the line - the peer
+    address and the status, which the documentation points to for setting up
+    trusted proxies and for refused requests - is kept.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                arg.split("?", 1)[0]
+                if isinstance(arg, str) and arg.startswith("/")
+                else arg
+                for arg in record.args
+            )
+        return True
+
+
+def _silence_secret_bearing_logs() -> None:
+    """Keeps secrets out of what the HTTP server prints.
+
+    The SDK logs at INFO to the console by default, and the messages of
+    :data:`_SECRET_BEARING_LOGGERS` name each session's ID; their warnings and
+    errors still print. uvicorn's access log keeps its lines without their
+    query strings (:class:`_AccessLogWithoutQueryStrings`). Call it after
+    creating the ``uvicorn.Config``, which configures uvicorn's loggers.
+
+    Returns:
+        None
+    """
+    for name in _SECRET_BEARING_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(
+        isinstance(f, _AccessLogWithoutQueryStrings) for f in access_logger.filters
+    ):
+        access_logger.addFilter(_AccessLogWithoutQueryStrings())
+
+
 def _serve_streamable_http(
     mcp_server,
     host: str,
@@ -865,6 +919,10 @@ def _serve_streamable_http(
     Do not swap this for the ``FORWARDED_ALLOW_IPS`` environment variable: what
     an empty trust list means is uvicorn-version-dependent, whereas
     ``proxy_headers=False`` keeps the middleware from being installed at all.
+
+    Nothing the server prints may hand out a secret, so uvicorn's access log
+    shows paths without their query strings and the SDK's session messages are
+    silenced (see :func:`_silence_secret_bearing_logs`).
 
     Behind a reverse proxy the header is the only place the client's address
     is to be found, so for the proxies named with ``--trustedProxies``, and for
@@ -919,6 +977,7 @@ def _serve_streamable_http(
         ssl_certfile=ssl_certfile,
         ssl_keyfile=ssl_keyfile,
     )
+    _silence_secret_bearing_logs()
 
     anyio.run(uvicorn.Server(config).serve)
 
