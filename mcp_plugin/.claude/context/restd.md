@@ -38,8 +38,8 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
   (`db_functions.connection_credentials`). It is tested by opening a session of
   its own with it, then the privileges `--setup` needs are checked from
   `SHOW GRANTS` (`restd_functions._missing_privileges`).
-- **Two tools since 2026-12-29** (clients limit how many may be active), in place of the seven of
-  26.12.2 and without aliases. `run_action` always answers `{message, deployment, certificate}`,
+- **Two tools**, `restd.get_status` and `restd.run_action` (clients limit how many may be active).
+  `run_action` always answers `{message, deployment, certificate}`,
   null where the action is not about one; `configure` adds `installed`, `setup_output` and, where
   they apply, `install_output` and `install_warning`. The certificate is a detail of its own, as
   it asks the system's trust store. The extension shows `delete`'s message as it is.
@@ -317,4 +317,3 @@ user chose TLS termination in nginx over a shared certificate path.
 ## Next steps
 
 - The extension side (plan steps 2-5, see code_ext's context).
-- mariadb-shell docs-ref: the tool group lists (separate PR).

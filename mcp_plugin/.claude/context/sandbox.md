@@ -56,12 +56,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   - `server_version` and `mariadbd_path` are REFUSED together: both name the server to run.
   - The deploy's message names the source (`found on the PATH` / `already downloaded` /
     `downloaded now`) — two seconds and two minutes deserve different explanations — and,
-    for a non-PATH server, the `mariadbd_path` for `sandbox.start` AND the fact that
-    shutdown needs `sandbox.kill` (see Gotchas: the shell's `stop` takes no `mariadbdPath`).
+    for a non-PATH server, the `mariadbd_path` that the action `start` needs (the shell's `stop` takes none, see Gotchas).
 
-- **Two tools since 2026-12-29** (clients limit how many may be active): `sandbox.get_info`
-  (`detail`) and `sandbox.run_action` (`action`: deploy, start, stop, kill, delete) replace the
-  nine of 26.12.2, without aliases. `tool_registrar.check_arguments` refuses by name what a detail
+- **Two tools** (clients limit how many may be active): `sandbox.get_info`
+  (`detail`) and `sandbox.run_action` (`action`: deploy, start, stop, kill, delete). `tool_registrar.check_arguments` refuses by name what a detail
   or action does not take, testing for None: `allow_root_from=""` and `ssl=False` are values.
   Every action answers `{message, restd}`. The vendor is only in the detail `instance`, as it
   costs another server start and the extension refreshes one row with `instances` and `port`.
@@ -87,7 +85,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - **`sandbox.run_action`'s `deploy` GENERATES the root password when none is passed** (user
   decision, 2026-12-02). Until then `password` was "Required" and the agent was
   told to make up a random one, which put it in the tool call, the transcript and
-  the client's logs; a session took that as "sandbox.deploy needs a password".
+  the client's logs; a session took that as "a deploy needs a password".
   Now `password=None` -> `_generate_password()` (24 letters+digits from
   `secrets`, URI- and option-file-safe), passed to the shell and stored with the
   connection, never returned. The description and the server instructions tell
@@ -150,24 +148,16 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   against shell 26.9.1: `deploy`/`start`/`vendor`/`version` take one, `stop`/`kill`/
   `delete` do not (`stop` takes sandboxDir+password+timeout, `kill` and `delete` take
   sandboxDir alone). Its error message says "Use the 'mariadbdPath' option" anyway, which
-  is a shell-side bug. Consequence: a sandbox deployed on a DOWNLOADED server cannot be
-  stopped gracefully on a machine with no server on the PATH; `sandbox.kill` is the way,
-  and the deploy message now says so. **The MCP wrappers are already faithful** — each
-  offers exactly the options the shell accepts, so do not "fix" this by adding a
-  `mariadbd_path` to `sandbox.stop`; the shell will reject it at Argument #2.
-  **SUPERSEDED IN PART as of shell 26.9.2**, which this plugin now declares
-  (`lib/general.py VERSION`): `sandbox.stop` no longer depends on a server being
-  on the PATH, so the "cannot be stopped gracefully" consequence is gone. The
-  comment at `lib/sandbox_functions.py:213` records it, and the deploy message
-  now only explains what `sandbox.start` needs. The option surface itself is
-  unchanged — `stop` still takes no `mariadbdPath`, so the last two sentences
-  above still hold.
+  is a shell-side bug. The shell's `stop` does not depend on a server being on the PATH, so a
+  sandbox on a DOWNLOADED server stops gracefully, and the deploy message only explains
+  what `start` needs. `sandbox.run_action` refuses `mariadbd_path` for the actions that
+  do not take it; do not pass it on for `stop`, the shell rejects it at Argument #2.
 
 - **Sandbox port required** — never None/omit ("Argument #1 is expected to be an integer").
 
 ## Next steps
 
-1. **DECIDE: should `sandbox.deploy` / `sandbox.delete` survive an unusable secret store?**
+1. **DECIDE: should `sandbox.run_action`'s `deploy` and `delete` survive an unusable secret store?**
    Found on Windows, NOT fixed, because it is pre-existing code outside the feature and
    changing it is the user's call. Both do their real work and THEN raise — `deploy` on
    `config.store_connection`, `delete` on `config.resolve_connection_uri` (it was

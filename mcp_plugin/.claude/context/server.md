@@ -66,7 +66,7 @@ session machinery the db tools sit on is in
     `dump_rest_sdk`, `rename_schema`, the online-ALTER
     settings/defaults, `set_project_settings`, `online_alter_table`); an agent gets the
     others, `edit_schema` among them since agents edit diagrams and columns too, and
-    `import_workbench_model`, so an agent can migrate a Workbench model (`AGENT_TOOLS` in `tests/unit/test_msm.py`). Only msm uses the flag so far; db (`is_gui_mode()` branch) and extension
+    `import_schema`, so an agent can migrate a Workbench model (`AGENT_TOOLS` in `tests/unit/test_msm.py`). `rest` uses the flag too; db (`is_gui_mode()` branch) and extension
     groups (`mcp["gui"]`) gate their own way, a candidate to move onto it. The
     in-process msm tests register every tool through `helpers.msm_tools()`, which
     patches `serves_gui_only_tools`.
@@ -133,14 +133,14 @@ session machinery the db tools sit on is in
   stderr so tool/shell/C output can't corrupt JSON-RPC. Uses low-level
   `mcp_server._lowlevel_server.run(...)`.
 
-- **Few agent tools, by decision (2026-12-29).** VS Code and other clients limit how many tools
+- **Few agent tools, by decision.** VS Code and other clients limit how many tools
   may be active across all servers, so merged tools take an `action`, `detail`, `scope` or `kind`:
-  `dba`, `sandbox`, `restd`, `util`, `rest` and `msm` went from 73 to 31, all groups from 88 to 46. `test_tool_names._AGENT_TOOLS`
+  an agent is served 46 with all groups, 31 of them `dba`, `sandbox`, `restd`, `util`, `rest` and `msm`. `test_tool_names._AGENT_TOOLS`
   pins the exact list: think of an action or a detail of an existing tool before adding one.
   - `tool_registrar.check_arguments` refuses by name what a choice needs or does not take. It
     tests for None: `false`, `""` and `[]` are given values.
   - A merged tool carries the strictest hint of its actions, and answers one shape for all.
-  - No former names are kept, not even with `--gui`: the extension is released in parallel.
+  - A renamed or merged tool keeps no alias, not even with `--gui`: the extension is released in parallel.
   - `rest`: `dump_service` and `load_service` take a `kind` (script, project); the readers, the
     version and `dump_audit_log` are `gui_only`, as no agent skill uses them.
   - `msm`: `get_project` (`detail`), `run_release_action` (`action`), `import_schema` (`source`,
@@ -273,7 +273,7 @@ session machinery the db tools sit on is in
   when the model searches for the tool (lexical, regex or BM25, over names,
   descriptions and argument names), so the listing's per-request cost falls in full
   on clients that load everything upfront: Cursor, VS Code Copilot, Arcade/OpenAI,
-  local models. The one exposure of the null trim: a model that used to send null for `sandbox.deploy`'s
+  local models. The one exposure of the null trim: a model that used to send null for `sandbox.run_action`'s
   `password` and reaches for `""` instead would deploy a root without a password;
   the description forbids the empty string in plain words. `tool_group()` reads the
   group from either form (scopes, `auth.filtered_tools`). Arcade and OpenAI refuse dots;
@@ -323,8 +323,8 @@ session machinery the db tools sit on is in
 
 - **An argument that names a file the shell runs goes through
   `general.require_allowed_executable`** (None or empty skipped: the tool finds its own;
-  any other path checked like `require_allowed_path`): `mariadbd_path` of sandbox.deploy,
-  start, vendor and version, `openssl_path` of deploy (with `ssl` only, when it is run), `restd_path` of restd.run_action; the docstrings say it must lie within the allowed paths. A path the
+  any other path checked like `require_allowed_path`): `mariadbd_path` of `sandbox.run_action`
+  (deploy, start) and `sandbox.get_info`, `openssl_path` of deploy (with `ssl` only, when it is run), `restd_path` of restd.run_action; the docstrings say it must lie within the allowed paths. A path the
   tool resolves itself (deploy's `server_version`) is not checked. Known limit:
   `mariadbd_options` passes `[mysqld]` options as given, so `plugin_dir`, `plugin_load`
   or `init_file` can still point the server at files outside the allowed paths.

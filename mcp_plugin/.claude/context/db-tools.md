@@ -202,7 +202,7 @@ their SQL in [introspection.md](introspection.md).
 - **SQL exec**: `db.execute_sql` = single statement (+ optional `?` params, one result
   dict). `db.execute_sql_script` = multi-statement via `mysqlsh.mysql.split_script()`,
   returns a LIST; accepts `sql_script` XOR `file_path` (file must be an allowed path).
-  `sandbox.deploy` port REQUIRED int on all 7; `ssl=False` default.
+  `sandbox.run_action`: `port` is a REQUIRED int for every action; `ssl` is off by default.
 
 - **Warnings come back with their texts, and the count is read at the right moment**
   (2026-09-22, for `code_ext`, which shows one row per warning under the statement that

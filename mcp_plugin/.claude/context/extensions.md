@@ -90,7 +90,15 @@ the tasks in [util.md](util.md) and [dba.md](dba.md).
 - **MSM extensions** (`msm=` on `@plugin_function`, msm_plugin's
   `context/extensions.md`) are not extension groups. They are served by two
   tools in `lib/msm_functions.py`: `msm.list_extensions` (read-only) and
-  `msm.run_extension` (both through `_in_project`, `lsp_path=_lsp_path()`).
+  `msm.run_extension` (both through `_in_project`, `lsp_path=_lsp_path()`;
+  outside a project `list_extensions` calls msm's `lib.extensions` with the
+  project None, so it answers without last runs).
+  **`run_extension` checks every option declared `input: "directory"`** like
+  any other path: resolved as msm resolves it (`extensions.directory_path`,
+  a relative one in the project folder), then `general.require_allowed_path`.
+  Unchecked, an allowed extension could write outside the allowed paths or
+  into a project kept from LLMs. A new parameter kind that names a file or
+  folder needs the same check.
   They follow the same rule (user decision 2026-12-17): installing a plugin
   gives agents nothing. The `--gui` server lists and runs every extension. A
   server without `--gui` serves only the ids in the `msmExtensions` setting

@@ -146,7 +146,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - tests/unit/helpers.py -> `call_tool` (has `elicitation_callback`), `mcp_session`,
   `list_tool_names` (what the server ADVERTISES, used for the group gate), `list_tools`
   (the same, with each tool's `input_schema` and `description`, by name - how the
-  GUI-only `mcp_access` of `sandbox.deploy` is checked), `tool_payload`,
+  GUI-only `mcp_access` of `sandbox.run_action` is checked), `tool_payload`,
   `find_free_port`, `server_binary_available`, `shell_binary`, plus the streamable-http
   helpers: **`http_server` (subprocess + URL) and `http_client_session(url, headers=)` are
   now separate**, so one server can be driven by several clients and a client can send
@@ -279,7 +279,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - **Run the suite from the mcp_plugin dir, with the `bin` directory of a MariaDB server on
   PATH.** From the repo root it dies at once on `can't open file '.../run_tests.py'`. Without
   a `mariadbd` on PATH every sandbox test skips with "No MariaDB/MySQL server binary
-  available" (Homebrew no longer provides one). The server a `sandbox.deploy` downloaded
+  available" (Homebrew no longer provides one). The server a sandbox deploy downloaded
   works (see [sandbox.md](sandbox.md) for where it goes).
 
 - **A shell with the BUILT-IN `mrs` module** (2026-10-08): it registers the `MRS` SQL
