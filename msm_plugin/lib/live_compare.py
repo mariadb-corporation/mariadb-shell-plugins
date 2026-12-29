@@ -306,7 +306,8 @@ def _reference_catalog(project, dependency: references.Dependency,
         raise ValueError(
             f"The stored reference of `{dependency.schema}` has no file yet "
             f"(`{references.reference_file_member(dependency.schema)}`): store its tables "
-            "from the server with msm.import_schema_reference first."
+            "from the server first, with msm.import_schema_reference (an MCP client: "
+            "msm.import_schema with the source reference)."
         )
     catalog = diagrams.catalog_document(
         {"schema": dependency.schema,
@@ -682,8 +683,9 @@ def compare_schema(
     if stored_reference and not result["equal"]:
         warnings.append(
             f"The stored reference of `{dependency.schema}` differs from the server: "
-            "msm.import_schema_reference stores the server's objects again (it replaces the "
-            "file, and changes made to it in the project are gone)."
+            "msm.import_schema_reference (an MCP client: msm.import_schema with the source "
+            "reference) stores the server's objects again (it replaces the file, and changes "
+            "made to it in the project are gone)."
         )
     result["warnings"] = warnings + live_warnings
     return result

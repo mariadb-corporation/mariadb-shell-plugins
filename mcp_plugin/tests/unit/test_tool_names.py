@@ -105,12 +105,12 @@ def test_an_explicit_null_is_still_accepted(tenant_config):
     signature, never with the published schema.
     """
     mcp_server, tools = _tools(".")
-    [info] = [tool for tool in tools if tool.name == "msm.get_project_information"]
+    [info] = [tool for tool in tools if tool.name == "msm.get_project"]
     assert info.input_schema["properties"]["schema_project_path"] == {"type": "string"}
 
     def outcome(arguments):
         try:
-            return asyncio.run(mcp_server.call_tool("msm.get_project_information", arguments))
+            return asyncio.run(mcp_server.call_tool("msm.get_project", arguments))
         except Exception as error:  # whatever the working directory makes of it
             return type(error), str(error)
 
@@ -239,7 +239,7 @@ def test_the_read_only_hint_survives_the_renaming(tenant_config):
     _, tools = _tools("_")
     names = {tool.name for tool in tools}
     renamed = {name.replace(".", "_", 1) for name in _READS}
-    assert {"db_list_schemas", "msm_list_projects"} <= _read_only(tools)
+    assert {"db_list_schemas", "msm_get_project"} <= _read_only(tools)
     assert _read_only(tools) == renamed & names
 
 
@@ -258,8 +258,7 @@ _READS = {
     "sql.check", "sql.outline", "sql.format",
     "task.get", "task.list",
     "util.inspect_dump",
-    "msm.list_projects", "msm.get_project_information", "msm.get_schema_diagrams",
-    "msm.get_section_sql_content", "msm.list_live_schema_objects",
+    "msm.get_project", "msm.get_schema_diagrams",
     "msm.compare_schema",
     "msm.get_schema_diagram_image", "msm.get_object_templates",
     "msm.get_object_script", "msm.get_object_script_templates",
@@ -282,9 +281,7 @@ _AGENT_TOOLS = {
     },
     "msm": {
         "compare_schema", "create_project", "deploy_schema", "edit_schema", "edit_schema_diagram",
-        "generate_deployment_script", "get_project_information", "get_schema_diagrams", "get_section_sql_content",
-        "import_live_schema", "import_schema_reference", "import_workbench_model", "list_live_schema_objects",
-        "list_projects", "prepare_release", "set_development_version", "set_schema_statements",
+        "get_project", "get_schema_diagrams", "import_schema", "run_release_action", "set_schema_statements",
         "set_section_sql_content",
     },
     "rest": {"dump_sdk_service_files", "dump_service", "load_content_set", "load_service"},
@@ -313,7 +310,7 @@ def test_an_agent_is_served_exactly_these_tools(tenant_config):
         served.setdefault(group, set()).add(name)
     assert served == {group: _AGENT_TOOLS.get(group) for group in served}
     assert {"db", "msm", "task"} <= set(served)
-    assert sum(map(len, _AGENT_TOOLS.values())) == 53
+    assert sum(map(len, _AGENT_TOOLS.values())) == 46
 
 
 def test_an_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):

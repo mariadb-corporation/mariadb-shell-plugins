@@ -178,21 +178,15 @@ def test_stdio_deploy_schema_requires_the_db_group():
     assert "msm.deploy_schema" not in msm_only
     # The tools registered around it are unaffected by the gate.
     assert "msm.create_project" in msm_only
-    assert "msm.generate_deployment_script" in msm_only
-
-    # msm.import_live_schema too, and with it the task tools that follow it
-    assert "msm.import_live_schema" not in msm_only and "task.get" not in msm_only
-    assert "msm.list_live_schema_objects" not in msm_only
+    # Without its source live no task is started, so there are no task tools
+    assert "msm.import_schema" in msm_only and "task.get" not in msm_only
 
     with_db = helpers.list_tool_names(["msm", "db"])
     assert "msm.deploy_schema" in with_db
     # A server without --gui: no gui_only tool (AGENT_TOOLS below)
     assert "msm.online_alter_table" not in with_db and "task.get" in with_db
-    assert "msm.import_live_schema" in with_db and "msm.list_live_schema_objects" in with_db
     assert "msm.compare_schema" in with_db and "msm.compare_schema" not in msm_only
-    assert "msm.import_schema_reference" in with_db
-    assert "msm.import_schema_reference" not in msm_only
-    assert "msm.generate_deployment_script" in with_db
+    assert "msm.import_schema" in with_db
     assert "db.connect" in with_db
 
 
@@ -234,10 +228,10 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             # nothing released or deployed yet.
             info = payload(
                 await call(
-                    "msm.get_project_information",
+                    "msm.get_project",
                     {"schema_project_path": project_path},
                 )
-            )
+            )["project"]
             assert info["currentDevelopmentVersion"] == "0.0.1"
             assert info["lastReleasedVersion"] is None
             assert info["releasedVersions"] == [] and info["deploymentScriptVersions"] == []
@@ -247,21 +241,21 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             # it back so the release below is created as 0.0.1.
             payload(
                 await call(
-                    "msm.set_development_version",
-                    {"schema_project_path": project_path, "version": "0.0.2"},
+                    "msm.run_release_action",
+                    {"action": "set_version", "schema_project_path": project_path, "version": "0.0.2"},
                 )
             )
             info = payload(
                 await call(
-                    "msm.get_project_information",
+                    "msm.get_project",
                     {"schema_project_path": project_path},
                 )
-            )
+            )["project"]
             assert info["currentDevelopmentVersion"] == "0.0.2"
             payload(
                 await call(
-                    "msm.set_development_version",
-                    {"schema_project_path": project_path, "version": "0.0.1"},
+                    "msm.run_release_action",
+                    {"action": "set_version", "schema_project_path": project_path, "version": "0.0.1"},
                 )
             )
 
@@ -283,55 +277,55 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
             )
             section_sql = payload(
                 await call(
-                    "msm.get_section_sql_content",
-                    {"file_path": dev_file, "section_id": "140"},
+                    "msm.get_project",
+                    {"detail": "section", "file_path": dev_file, "section_id": "140"},
                 )
-            )
+            )["section"]
             assert section_sql == SECTION_140_SQL.strip()
 
             # Prepare the first release (0.0.1 -> next 0.0.2). The first release
             # produces exactly the versions/<schema>_0.0.1.sql file.
             generated = payload(
                 await call(
-                    "msm.prepare_release",
+                    "msm.run_release_action",
                     {
+                        "action": "prepare",
                         "schema_project_path": project_path,
                         "version": "0.0.1",
                         "next_version": "0.0.2",
                     },
                 )
             )
-            assert isinstance(generated, list) and len(generated) == 1
+            assert generated["version"] == "0.0.1" and len(generated["files"]) == 1
 
             # The release now shows up as the last released version, still
             # without its deployment script.
             info = payload(
                 await call(
-                    "msm.get_project_information",
+                    "msm.get_project",
                     {"schema_project_path": project_path},
                 )
-            )
+            )["project"]
             assert info["lastReleasedVersion"] == "0.0.1"
             assert info["releasedVersions"] == ["0.0.1"]
             assert info["missingDeploymentScripts"] == ["0.0.1"]
 
             # Generate the deployment script for the release; it must be created
             # as a real file and then be listed among the deployment versions.
-            deployment_script = payload(
+            (deployment_script,) = payload(
                 await call(
-                    "msm.generate_deployment_script",
-                    {"schema_project_path": project_path, "version": "0.0.1"},
+                    "msm.run_release_action",
+                    {"action": "generate_script", "schema_project_path": project_path,
+                     "version": "0.0.1"},
                 )
-            )
-            assert isinstance(deployment_script, str) and os.path.isfile(
-                deployment_script
-            )
+            )["files"]
+            assert os.path.isfile(deployment_script)
             info = payload(
                 await call(
-                    "msm.get_project_information",
+                    "msm.get_project",
                     {"schema_project_path": project_path},
                 )
-            )
+            )["project"]
             assert info["deploymentScriptVersions"] == ["0.0.1"]
             assert info["missingDeploymentScripts"] == []
 
@@ -382,8 +376,9 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                 # The deployed schema, read back into a project of its own
                 listed = payload(
                     await call(
-                        "msm.list_live_schema_objects",
-                        {"connection_id": connection_id, "schema": SCHEMA_NAME},
+                        "msm.import_schema",
+                        {"source": "live", "dry_run": True,
+                         "connection_id": connection_id, "schema": SCHEMA_NAME},
                     )
                 )
                 assert [t["name"] for t in listed["tables"]] == ["mcp_pytest_table"]
@@ -475,8 +470,9 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                     )
                 # Refused before a task starts, as msm.create_project refuses
                 refused = await call(
-                    "msm.import_live_schema",
+                    "msm.import_schema",
                     {
+                        "source": "live",
                         "connection_id": connection_id,
                         "schema": SCHEMA_NAME,
                         "target_path": allowed_temp_dir,
@@ -486,8 +482,9 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                 assert "already exists" in str(helpers.tool_payload(refused))
                 started = payload(
                     await call(
-                        "msm.import_live_schema",
+                        "msm.import_schema",
                         {
+                            "source": "live",
                             "connection_id": connection_id,
                             "schema": SCHEMA_NAME,
                             "target_path": os.path.join(allowed_temp_dir, "imported"),
@@ -512,10 +509,9 @@ def test_stdio_msm_project_lifecycle(allowed_temp_dir, sandbox):
                 imported = state["result"]
                 assert imported["tables"] == 1 and imported["schema_version"] == "0.0.1"
                 assert os.path.isdir(imported["project_path"])
-                projects = payload(await call("msm.list_projects", {}))
-                # A single-entry list comes back as the bare entry
-                if isinstance(projects, dict):
-                    projects = [projects]
+                projects = payload(
+                    await call("msm.get_project", {"detail": "projects"})
+                )["projects"]
                 assert {"project_path": imported["project_path"], "folder": "/Imported"} in [
                     {"project_path": p["project_path"], "folder": p["folder"]} for p in projects
                 ]
@@ -627,6 +623,16 @@ def _call(tools, name, *args, **kwargs):
     return asyncio.run(tools[name](None, *args, **kwargs))
 
 
+def _listed(tools):
+    """The project list, through msm.get_project."""
+    return _call(tools, "msm.get_project", "projects")["projects"]
+
+
+def _project(tools, path):
+    """A project's settings and versions, through msm.get_project."""
+    return _call(tools, "msm.get_project", schema_project_path=path)["project"]
+
+
 def _make_project(root, name):
     """Makes a folder that passes for a schema project and returns its path."""
     import json
@@ -647,7 +653,7 @@ def test_the_project_colors_are_the_connection_colors(project_lists):
 def test_the_project_list_is_managed_through_the_tools(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     shop = _make_project(allowed_temp_dir, "shop")
-    assert _call(tools, "msm.list_projects") == []
+    assert _listed(tools) == []
 
     added = _call(tools, "msm.add_project", shop, folder="Shop", color="green")
     assert added == {
@@ -659,7 +665,7 @@ def test_the_project_list_is_managed_through_the_tools(project_lists, allowed_te
         "schema_name": "shop",
         "exists": True,
     }
-    assert _call(tools, "msm.list_projects") == [
+    assert _listed(tools) == [
         {**added, "development_version": None, "last_released_version": None}
     ]
 
@@ -671,7 +677,7 @@ def test_the_project_list_is_managed_through_the_tools(project_lists, allowed_te
     assert moved["color"] == "green"
 
     assert _call(tools, "msm.remove_project", schema_project_path=shop) == shop
-    assert _call(tools, "msm.list_projects") == []
+    assert _listed(tools) == []
     assert os.path.isdir(shop)
 
 
@@ -686,7 +692,7 @@ def test_a_created_project_is_listed(project_lists, allowed_temp_dir):
         copyright_holder=COPYRIGHT_HOLDER,
     )
 
-    [listed] = _call(tools, "msm.list_projects")
+    [listed] = _listed(tools)
     assert listed["project_path"] == created
     assert listed["folder"] == "/"
     assert listed["schema_name"] == SCHEMA_NAME
@@ -705,7 +711,7 @@ def test_a_project_is_created_into_its_place_in_the_list(project_lists, allowed_
 
     _call(tools, "msm.create_project", SCHEMA_NAME, allowed_temp_dir,
           copyright_holder=COPYRIGHT_HOLDER, folder="Shop", caption="Shop", color="blue")
-    [listed] = _call(tools, "msm.list_projects")
+    [listed] = _listed(tools)
     assert (listed["folder"], listed["caption"], listed["color"]) == ("/Shop", "Shop", "blue")
 
 
@@ -720,7 +726,7 @@ def test_adding_a_project_needs_an_allowed_path(project_lists, clean_config, tmp
     with pytest.raises(ToolError, match="not allowed"):
         _call(tools, "msm.add_project", shop)
 
-    assert _call(tools, "msm.list_projects") == []
+    assert _listed(tools) == []
 
 
 def test_a_missing_project_is_listed_as_such(project_lists, allowed_temp_dir):
@@ -729,7 +735,7 @@ def test_a_missing_project_is_listed_as_such(project_lists, allowed_temp_dir):
     _call(tools, "msm.add_project", shop)
     os.remove(os.path.join(shop, "msm.project.json"))
 
-    [listed] = _call(tools, "msm.list_projects")
+    [listed] = _listed(tools)
 
     assert listed["exists"] is False
     assert listed["schema_name"] is None
@@ -748,7 +754,7 @@ def test_a_bad_detail_is_refused_before_anything_is_written(project_lists, allow
     with pytest.raises(ToolError, match="not in the project list"):
         _call(tools, "msm.update_project", shop, folder="/Shop")
 
-    assert _call(tools, "msm.list_projects") == []
+    assert _listed(tools) == []
 
 
 # --- MCP access to a project ----------------------------------------------------
@@ -763,12 +769,10 @@ def _parameters(tools, name):
 # The msm tools a server without --gui serves: what an agent needs to develop,
 # release and deploy a schema project with SQL.
 AGENT_TOOLS = {
-    "msm.create_project", "msm.list_projects", "msm.get_project_information",
-    "msm.set_development_version", "msm.get_section_sql_content",
-    "msm.set_section_sql_content", "msm.set_schema_statements", "msm.edit_schema",
-    "msm.prepare_release", "msm.generate_deployment_script", "msm.deploy_schema",
-    "msm.list_live_schema_objects", "msm.import_live_schema", "msm.compare_schema",
-    "msm.import_schema_reference", "msm.get_schema_diagrams", "msm.edit_schema_diagram", "msm.import_workbench_model",
+    "msm.create_project", "msm.get_project", "msm.set_section_sql_content",
+    "msm.set_schema_statements", "msm.edit_schema", "msm.run_release_action",
+    "msm.deploy_schema", "msm.compare_schema", "msm.import_schema",
+    "msm.get_schema_diagrams", "msm.edit_schema_diagram",
 }
 
 
@@ -794,6 +798,8 @@ def test_only_a_gui_server_offers_mcp_access(project_lists, gui_mode):
 
     gui_tools = helpers.msm_tools()
     assert "mcp_access" in _parameters(gui_tools, "msm.create_project")
+    assert "mcp_access" in _parameters(gui_tools, "msm.import_schema")
+    assert "mcp_access:" in gui_tools["msm.import_schema"].__doc__
     assert "mcp_access" in _parameters(gui_tools, "msm.add_project")
     assert "mcp_access" in _parameters(gui_tools, "msm.update_project")
     assert "mcp_access:" in gui_tools["msm.add_project"].__doc__
@@ -801,6 +807,8 @@ def test_only_a_gui_server_offers_mcp_access(project_lists, gui_mode):
     general.set_gui_mode(False)
     tools = helpers.msm_tools()
     assert "mcp_access" not in _parameters(tools, "msm.create_project")
+    assert "mcp_access" not in _parameters(tools, "msm.import_schema")
+    assert "mcp_access:" not in tools["msm.import_schema"].__doc__
     assert "mcp_access" not in _parameters(tools, "msm.add_project")
     assert "mcp_access" not in _parameters(tools, "msm.update_project")
     assert "mcp_access" not in tools["msm.add_project"].__doc__
@@ -825,7 +833,7 @@ def test_a_gui_server_adds_projects_without_mcp_access(project_lists, gui_mode, 
         str(tmp_path),
         copyright_holder=COPYRIGHT_HOLDER,
     )
-    listed = {project["project_path"]: project for project in _call(tools, "msm.list_projects")}
+    listed = {project["project_path"]: project for project in _listed(tools)}
     assert listed[created]["mcp_access"] is False
     assert len(listed) == 3, "a --gui server lists every project"
 
@@ -842,8 +850,8 @@ def test_an_agent_adds_projects_with_mcp_access(project_lists, allowed_temp_dir)
         allowed_temp_dir,
         copyright_holder=COPYRIGHT_HOLDER,
     )
-    assert all(project["mcp_access"] for project in _call(tools, "msm.list_projects"))
-    assert created in [project["project_path"] for project in _call(tools, "msm.list_projects")]
+    assert all(project["mcp_access"] for project in _listed(tools))
+    assert created in [project["project_path"] for project in _listed(tools)]
 
 
 def test_an_agent_cannot_reach_a_project_kept_from_it(project_lists, allowed_temp_dir):
@@ -857,13 +865,16 @@ def test_an_agent_cannot_reach_a_project_kept_from_it(project_lists, allowed_tem
     project_lists.add_project(shop, mcp_access=False)
     project_lists.add_project(notes)
 
-    assert [project["project_path"] for project in _call(tools, "msm.list_projects")] == [notes]
+    assert [project["project_path"] for project in _listed(tools)] == [notes]
 
     refused = [
-        ("msm.get_project_information", (), {"schema_project_path": shop}),
-        ("msm.generate_deployment_script", ("0.0.1",), {"schema_project_path": shop}),
-        ("msm.prepare_release", ("0.0.1",), {"schema_project_path": shop}),
-        ("msm.get_section_sql_content", (os.path.join(shop, "x.sql"), "100"), {}),
+        ("msm.get_project", (), {"schema_project_path": shop}),
+        ("msm.get_project", ("section",),
+         {"file_path": os.path.join(shop, "x.sql"), "section_id": "100"}),
+        ("msm.run_release_action", ("set_version", "0.0.1"), {"schema_project_path": shop}),
+        ("msm.run_release_action", ("generate_script", "0.0.1"), {"schema_project_path": shop}),
+        ("msm.run_release_action", ("prepare", "0.0.1"),
+         {"schema_project_path": shop, "next_version": "0.0.2"}),
         ("msm.add_project", (shop,), {"caption": "mine now"}),
         ("msm.update_project", (shop,), {"folder": "/Taken"}),
         ("msm.remove_project", (shop,), {}),
@@ -906,10 +917,10 @@ def test_the_working_directory_counts_for_a_project_left_out(
     monkeypatch.chdir(shop)
 
     with pytest.raises(ToolError, match="keeps to the MariaDB VS Code extension"):
-        _call(tools, "msm.get_project_information")
+        _call(tools, "msm.get_project")
     # "" reaches the working directory on disk just as None does.
     with pytest.raises(ToolError, match="keeps to the MariaDB VS Code extension"):
-        _call(tools, "msm.get_project_information", schema_project_path="")
+        _call(tools, "msm.get_project", schema_project_path="")
 
 
 def test_an_agent_cannot_recreate_a_missing_project_kept_from_it(
@@ -1002,6 +1013,105 @@ def test_a_gui_server_reaches_every_project(project_lists, gui_mode, tmp_path):
     assert _call(tools, "msm.remove_project", shop) == shop
 
 
+# --- the merged tools: what each choice takes --------------------------------------
+
+_ON_SERVER = {"connection_id": "c", "schema": "sakila"}
+
+
+@pytest.mark.parametrize("name, arguments, message", [
+    ("msm.get_project", {"detail": "versions"}, "`detail` is one of `project`, `projects`, `section`"),
+    ("msm.get_project", {"detail": "projects", "schema_project_path": "/x"},
+     "`projects` does not take `schema_project_path`"),
+    ("msm.get_project", {"detail": "section", "file_path": "/x"}, "`section` needs `section_id`"),
+    ("msm.get_project", {"file_path": "/x"}, "`project` does not take `file_path`"),
+    ("msm.run_release_action", {"action": "release", "version": "1.0.0"},
+     "`action` is one of `set_version`, `prepare`, `generate_script`"),
+    ("msm.run_release_action", {"action": "prepare", "version": "1.0.0"},
+     "`prepare` needs `next_version`"),
+    ("msm.run_release_action", {"action": "set_version", "version": "1.0.0", "next_version": "1.1.0"},
+     "`set_version` does not take `next_version`"),
+    ("msm.run_release_action", {"action": "generate_script", "version": "1.0.0",
+                                "allow_to_stay_on_same_version": True},
+     "`generate_script` does not take `allow_to_stay_on_same_version`"),
+    ("msm.import_schema", {"source": "dump"}, "`source` is one of `live`, `reference`, `workbench`"),
+    ("msm.import_schema", {"source": "dump", "dry_run": True},
+     "`source` is one of `live`, `reference`, `workbench`"),
+    ("msm.import_schema", {"source": "live", **_ON_SERVER}, "`live` needs `target_path`"),
+    ("msm.import_schema", {"source": "live"}, "`live` needs `connection_id`, `schema`, `target_path`"),
+    ("msm.import_schema", {"source": "live", **_ON_SERVER, "target_path": "/x", "model_path": "/y"},
+     "`live` does not take `model_path`"),
+    ("msm.import_schema", {"source": "live", "dry_run": True, **_ON_SERVER, "target_path": "/x"},
+     "dry_run of the source `live` does not take `target_path`"),
+    ("msm.import_schema", {"source": "reference", **_ON_SERVER, "target_path": "/x"},
+     "`reference` does not take `target_path`"),
+    ("msm.import_schema", {"source": "reference", **_ON_SERVER, "mcp_access": True},
+     "`reference` does not take `mcp_access`"),
+    ("msm.import_schema", {"source": "workbench", "target_path": "/x"}, "`workbench` needs `model_path`"),
+    ("msm.import_schema", {"source": "workbench", "model_path": "/y", "target_path": "/x",
+                           "folder": "/Shop"}, "`workbench` does not take `folder`"),
+    ("msm.import_schema", {"source": "workbench", "dry_run": True}, "`workbench` has no dry_run"),
+    # helpers.msm_tools serves msm without the db group
+    ("msm.import_schema", {"source": "live", "dry_run": True, **_ON_SERVER},
+     "does not serve the db function group"),
+    ("msm.import_schema", {"source": "reference", **_ON_SERVER}, "does not serve the db function group"),
+])
+def test_a_choice_refuses_what_it_does_not_take(project_lists, name, arguments, message):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match=message):
+        _call(helpers.msm_tools(), name, **arguments)
+
+
+def _served_with_db():
+    """The msm tools as a server that serves the db group too registers them."""
+    from mcp_plugin.lib import msm_functions
+
+    recorder = helpers.ToolRecorder()
+    msm_functions.register_msm_tools(recorder, function_groups=["msm", "db"])
+    return recorder.tools
+
+
+@pytest.mark.parametrize("source", ["live", "workbench"])
+def test_an_import_needs_allowed_paths(project_lists, clean_config, tmp_path, source):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    arguments = _ON_SERVER if source == "live" else {"model_path": str(tmp_path / "shop.mwb")}
+    with pytest.raises(ToolError, match="not allowed"):
+        _call(_served_with_db(), "msm.import_schema", source, target_path=str(tmp_path), **arguments)
+    assert os.listdir(tmp_path) == ["msm_plugin_data"], "only the list's folder"
+
+
+def test_an_import_does_not_reach_a_project_kept_from_it(project_lists, allowed_temp_dir):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    shop = _make_project(allowed_temp_dir, "sakila")
+    project_lists.add_project(shop, mcp_access=False)
+    for arguments in (
+        {"source": "live", "target_path": allowed_temp_dir, "overwrite_existing": True},
+        {"source": "reference", "schema_project_path": shop},
+    ):
+        with pytest.raises(ToolError, match="keeps to the MariaDB VS Code extension"):
+            _call(_served_with_db(), "msm.import_schema", **_ON_SERVER, **arguments)
+    assert os.path.isfile(os.path.join(shop, "msm.project.json"))
+
+
+def test_a_release_action_names_the_files_it_wrote(project_lists, allowed_temp_dir, monkeypatch):
+    tools = helpers.msm_tools()
+    path = _call(tools, "msm.create_project", "shop", allowed_temp_dir)
+    script = _project(tools, path)["schemaDevelopmentFilePath"]
+
+    assert _call(tools, "msm.run_release_action", "set_version", "0.2.0",
+                 schema_project_path=path) == {"version": "0.2.0", "files": [script]}
+    assert _project(tools, path)["currentDevelopmentVersion"] == "0.2.0"
+    # msm's working directory, for a project left out
+    from msm_plugin.lib import core
+
+    monkeypatch.setattr(core, "get_working_dir", lambda: path)
+    answer = _call(tools, "msm.run_release_action", "set_version", "0.3.0")
+    assert os.path.samefile(answer["files"][0], script)
+    assert _project(tools, path)["currentDevelopmentVersion"] == "0.3.0"
+
+
 # --- renaming the schema ---------------------------------------------------------
 
 
@@ -1034,7 +1144,7 @@ def test_a_released_project_is_not_renamed_through_the_tool(project_lists, allow
     with open(os.path.join(path, "releases", "versions", "shop_1.0.0.sql"), "w", encoding="utf-8") as f:
         f.write("-- released\n")
 
-    [listed] = _call(tools, "msm.list_projects")
+    [listed] = _listed(tools)
     assert listed["last_released_version"] == "1.0.0"
     answer = _call(tools, "msm.rename_schema", None, True, path)
     assert (answer["allowed"], answer["reason"]) == (False, "released")
@@ -1060,7 +1170,7 @@ def test_a_schema_is_renamed_through_the_tool(project_lists, allowed_temp_dir, m
     assert done["project_path"] == new_path
     assert done["migration"] == []
     assert not os.path.exists(path)
-    [listed] = _call(tools, "msm.list_projects")
+    [listed] = _listed(tools)
     assert (listed["project_path"], listed["schema_name"]) == (new_path, "store")
 
 
@@ -1098,14 +1208,14 @@ def test_project_information_reports_msms_lsp_edit_ops(project_lists, allowed_te
     monkeypatch.setattr(config, "get_lsp_path", lambda: "/opt/lsp/mariadb-lsp")
     monkeypatch.setattr(msm_lsp, "find_lsp", lambda lsp_path: asked.append(lsp_path) or lsp_path)
     monkeypatch.setattr(msm_lsp, "edit_ops_answer", lambda binary: answer)
-    reported = _call(tools, "msm.get_project_information", path)["lspEditOps"]
+    reported = _project(tools, path)["lspEditOps"]
     assert reported == answer and reported["fold_migration"] is True
     assert asked == ["/opt/lsp/mariadb-lsp"]
     # No binary, or one without `edit --ops`
     monkeypatch.setattr(msm_lsp, "edit_ops_answer", lambda binary: None)
-    assert _call(tools, "msm.get_project_information", path)["lspEditOps"] is None
+    assert _project(tools, path)["lspEditOps"] is None
     monkeypatch.setattr(msm_lsp, "find_lsp", lambda lsp_path: None)
-    assert _call(tools, "msm.get_project_information", path)["lspEditOps"] is None
+    assert _project(tools, path)["lspEditOps"] is None
 
 
 def _diagram(name="Main"):
@@ -1149,7 +1259,7 @@ def test_an_object_script_needs_no_project_or_connection():
 def test_project_settings_are_changed_through_the_tool(project_lists, allowed_temp_dir):
     tools = helpers.msm_tools()
     path = _diagram_project(tools, allowed_temp_dir)
-    year = _call(tools, "msm.get_project_information", path)["copyrights"][0]["yearOfCreation"]
+    year = _project(tools, path)["copyrights"][0]["yearOfCreation"]
     custom = "/*\n${copyright_notices}\n * Internal use only.\n */\n"
 
     written = _call(tools, "msm.set_project_settings", {
@@ -1160,7 +1270,7 @@ def test_project_settings_are_changed_through_the_tool(project_lists, allowed_te
         "onlineAlter": {"tables": {"customer": {"lockWait": 2}}},
     }, path)
     assert os.path.join(path, "msm.project.json") in written
-    info = _call(tools, "msm.get_project_information", path)
+    info = _project(tools, path)
     assert [c["holder"] for c in info["copyrights"]] == ["Example Ltd.", "Partner Inc."]
     assert (info["license"], info["customLicense"]) == ("CUSTOM", custom)
     assert info["onlineAlter"] == {"tables": {"customer": {"lockWait": 2}}}
@@ -1180,7 +1290,7 @@ def test_project_settings_preview_a_removed_reference(project_lists, allowed_tem
                     preview=True)
     assert [entry["schema"] for entry in preview["removed_schemas"]] == ["sakila"]
     # Nothing written
-    info = _call(tools, "msm.get_project_information", path)
+    info = _project(tools, path)
     assert info["schemaDependencies"] == ["sakila"]
 
     written = _call(tools, "msm.set_project_settings", {"schemaDependencies": None}, path)
@@ -1598,11 +1708,11 @@ def test_a_workbench_model_is_imported_through_the_tools(project_lists, allowed_
         archive.writestr("document.mwb.xml", _MWB_XML)
     tools = helpers.msm_tools()
 
-    result = _call(tools, "msm.import_workbench_model", model, allowed_temp_dir,
-                   copyright_holder="Example Ltd.")
+    result = _call(tools, "msm.import_schema", "workbench", model_path=model,
+                   target_path=allowed_temp_dir, copyright_holder="Example Ltd.")
     assert result["schema"] == "wbshop"
     assert result["tables"] == 1
-    assert [project["project_path"] for project in _call(tools, "msm.list_projects")] == [
+    assert [project["project_path"] for project in _listed(tools)] == [
         result["project_path"]
     ]
     listed = _call(tools, "msm.get_schema_diagrams", result["project_path"])

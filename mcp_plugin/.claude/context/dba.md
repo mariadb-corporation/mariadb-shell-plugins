@@ -144,7 +144,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). The util tasks are in
   `tool_registrar.starts_tasks(server)` says so afterwards (util's tools,
   dba's create and delete - an agent's too - and update (`--gui` only),
   `msm.online_alter_table`,
-  `msm.import_live_schema`, extension task tools) - not a group of their own.
+  `msm.import_schema`, extension task tools) - not a group of their own.
   `TASK_FUNCTION_GROUPS` / `general.serves_tasks` are gone (2026-11-12).
   There are no `util.*` task
   tools and no aliases for them: the user's call, as the VS Code extension
