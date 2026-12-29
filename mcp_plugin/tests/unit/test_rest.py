@@ -25,6 +25,7 @@ so that test_rest_sql.py still finds a server without any.
 import asyncio
 import json
 import os
+import re
 
 import pytest
 
@@ -46,28 +47,53 @@ class Hello {
 }
 """
 
-_SESSION_TOOLS = {
-    "rest.get_sdk_service_classes",
-    "rest.dump_sdk_service_files",
-    "rest.get_runtime_management_code",
-    "rest.dump_service",
-    "rest.load_service",
-    "rest.dump_service_project",
-    "rest.load_service_project",
-    "rest.load_content_set",
-    "rest.dump_audit_log",
+# What an agent is served, and what only the extension is (gui_only), which
+# is with the db group or without.
+_AGENT_TOOLS = {
+    "rest.dump_service", "rest.load_service", "rest.load_content_set", "rest.dump_sdk_service_files",
 }
+_GUI_SESSION_TOOLS = {
+    "rest.get_sdk_service_classes", "rest.get_runtime_management_code", "rest.dump_audit_log",
+}
+_GUI_FILE_TOOLS = {
+    "rest.version", "rest.get_sdk_base_classes", "rest.get_sdk_options",
+    "rest.get_folder_mrs_script_language", "rest.get_folder_mrs_script_definitions",
+    "rest.get_file_mrs_script_definitions",
+}
+
+
+def _served(groups, gui=False):
+    return {name for name in helpers.list_tools(groups, gui=gui) if name.startswith("rest.")}
+
+
+def test_the_readers_are_the_extension_s_only():
+    assert _served(["rest", "db"]) == _AGENT_TOOLS
+    assert _served(["rest", "db"], gui=True) == _AGENT_TOOLS | _GUI_SESSION_TOOLS | _GUI_FILE_TOOLS
 
 
 def test_the_session_tools_need_the_db_group():
     """Without db.connect there is no session, so they are left out."""
-    alone = set(helpers.list_tool_names(["rest"]))
-    assert "rest.version" in alone
-    assert "rest.get_folder_mrs_script_definitions" in alone
-    assert not alone & _SESSION_TOOLS
+    assert _served(["rest"], gui=True) == _GUI_FILE_TOOLS
+    assert _served(["rest"]) == set()
 
-    with_db = set(helpers.list_tool_names(["rest", "db"]))
-    assert _SESSION_TOOLS <= with_db
+
+@pytest.mark.parametrize("tool, arguments, message", [
+    ("dump", {"kind": "zip"}, "`kind` is one of `script`, `project`, not `zip`"),
+    ("dump", {"file_path": "/x"}, "`script` needs `service_path`"),
+    ("dump", {"service_path": "/s", "file_path": "/x", "zip": False}, "`script` does not take `zip`"),
+    ("dump", {"kind": "project", "project_path": "/x"}, "`project` needs `services`, `settings`"),
+    ("dump", {"kind": "project", "project_path": "/x", "services": [], "settings": {}, "endpoints": ""},
+     "`project` does not take `endpoints`"),
+    ("load", {}, "`script` needs `file_path`"),
+    ("load", {"kind": "project", "project_path": "/x", "as_path": "/y"}, "`project` does not take `as_path`"),
+])
+def test_a_kind_refuses_what_it_does_not_take(tool, arguments, message):
+    from mcp_plugin.lib import rest_functions
+
+    recorder = helpers.ToolRecorder()
+    rest_functions.register_rest_tools(recorder, ["db", "rest"])
+    with pytest.raises(Exception, match=re.escape(message)):
+        asyncio.run(recorder.tools[f"rest.{tool}_service"](None, "c1", **arguments))
 
 
 def test_mrs_is_a_default_group():
@@ -79,11 +105,11 @@ def test_mrs_is_a_default_group():
 
 
 def test_version_and_sdk_base_classes():
-    version = helpers.tool_payload(helpers.call_tool(["rest"], "rest.version"))
+    version = helpers.tool_payload(helpers.call_tool(["rest"], "rest.version", gui=True))
     assert isinstance(version, str) and version.count(".") == 2
 
     source = helpers.tool_payload(
-        helpers.call_tool(["rest"], "rest.get_sdk_base_classes", {"sdk_language": "TypeScript"})
+        helpers.call_tool(["rest"], "rest.get_sdk_base_classes", {"sdk_language": "TypeScript"}, gui=True)
     )
     assert "class MrsBaseService" in source
 
@@ -94,14 +120,16 @@ def test_mrs_scripts_are_found_in_a_folder(allowed_temp_dir):
 
     language = helpers.tool_payload(
         helpers.call_tool(
-            ["rest"], "rest.get_folder_mrs_script_language", {"path": allowed_temp_dir}
+            ["rest"], "rest.get_folder_mrs_script_language", {"path": allowed_temp_dir},
+            gui=True,
         )
     )
     assert language == "TypeScript"
 
     definitions = helpers.tool_payload(
         helpers.call_tool(
-            ["rest"], "rest.get_folder_mrs_script_definitions", {"path": allowed_temp_dir}
+            ["rest"], "rest.get_folder_mrs_script_definitions", {"path": allowed_temp_dir},
+            gui=True,
         )
     )
     (module,) = definitions["script_modules"]
@@ -115,6 +143,7 @@ def test_mrs_scripts_are_found_in_a_folder(allowed_temp_dir):
             ["rest"],
             "rest.get_file_mrs_script_definitions",
             {"path": os.path.join(allowed_temp_dir, "src", "hello.mts")},
+            gui=True,
         )
     )
     # A list of one comes back as that one item.
@@ -123,26 +152,43 @@ def test_mrs_scripts_are_found_in_a_folder(allowed_temp_dir):
     assert [module["class_name"] for module in one_file] == ["Hello"]
 
 
-def test_a_path_that_is_not_allowed_is_refused(clean_config, tmp_path):
-    """The client did not advertise elicitation, so nobody could trust it."""
-    result = helpers.call_tool(
-        ["rest"], "rest.get_folder_mrs_script_language", {"path": str(tmp_path)}
-    )
+def test_a_path_that_is_not_allowed_is_refused(allowed_temp_dir, tmp_path):
+    """The client did not advertise elicitation, so nobody could trust it.
+    Checked before the connection, which is not there either."""
+    outside, inside = str(tmp_path / "x"), os.path.join(allowed_temp_dir, "x")
+    project = {"kind": "project", "services": [], "settings": {}}
 
-    assert result.is_error is True
-    assert "not allowed" in result.content[0].text
+    async def run():
+        async with helpers.mcp_session(["db", "rest"]) as call:
+            for tool, arguments in (
+                ("dump", {"service_path": "/s", "file_path": outside}),
+                ("dump", {**project, "project_path": outside}),
+                ("dump", {**project, "project_path": inside, "settings": {"icon_path": outside}}),
+                ("dump", {**project, "project_path": inside, "schemas": [{"name": "s", "file_path": outside}]}),
+                ("load", {"file_path": outside}),
+                ("load", {"kind": "project", "project_path": outside}),
+            ):
+                result = await call(f"rest.{tool}_service", {"connection_id": "none", **arguments})
+                assert result.is_error is True, arguments
+                assert "not allowed" in result.content[0].text, arguments
+
+    asyncio.run(run())
 
 
 def test_sdk_options_of_a_folder_without_any(allowed_temp_dir):
     options = helpers.tool_payload(
-        helpers.call_tool(["rest"], "rest.get_sdk_options", {"directory": allowed_temp_dir})
+        helpers.call_tool(["rest"], "rest.get_sdk_options", {"directory": allowed_temp_dir}, gui=True)
     )
     assert options in ({}, None)
 
 
 async def _service_flow(uri, directory):
-    async with helpers.mcp_session(["db", "rest"], timeout=180) as call:
+    async with (
+        helpers.mcp_session(["db", "rest"], timeout=180) as call,
+        helpers.mcp_session(["db", "rest"], timeout=180, gui=True) as gui_call,
+    ):
         connection_id = helpers.tool_payload(await call("db.connect", {"uri": uri}))
+        gui_connection_id = helpers.tool_payload(await gui_call("db.connect", {"uri": uri}))
 
         async def sql(statement):
             result = await call(
@@ -153,6 +199,12 @@ async def _service_flow(uri, directory):
 
         async def rest(tool, **arguments):
             result = await call(tool, {"connection_id": connection_id, **arguments})
+            assert result.is_error is False, result.content[0].text
+            return helpers.tool_payload(result)
+
+        async def extension(tool, **arguments):
+            """A tool only the extension's server has."""
+            result = await gui_call(tool, {"connection_id": gui_connection_id, **arguments})
             assert result.is_error is False, result.content[0].text
             return helpers.tool_payload(result)
 
@@ -176,7 +228,8 @@ async def _service_flow(uri, directory):
 
             # A service dumped to a file and loaded again under another path.
             script = os.path.join(directory, "service.sql")
-            await rest("rest.dump_service", service_path="/mcpTest", file_path=script)
+            written = await rest("rest.dump_service", service_path="/mcpTest", file_path=script)
+            assert written == {"message": f"Wrote the REST service /mcpTest to {script}.", "path": script}
             with open(script, encoding="utf-8") as f:
                 assert "CREATE OR REPLACE REST SERVICE /mcpTest" in f.read()
             await rest("rest.load_service", file_path=script, as_path="/mcpCopy")
@@ -185,8 +238,9 @@ async def _service_flow(uri, directory):
             # The copy written as a project, dropped, and loaded again.
             project = os.path.join(directory, "project")
             await rest(
-                "rest.dump_service_project",
-                destination=project,
+                "rest.dump_service",
+                kind="project",
+                project_path=project,
                 services=[{
                     "name": "/mcpCopy",
                     "include_database_endpoints": True,
@@ -197,7 +251,8 @@ async def _service_flow(uri, directory):
             )
             assert os.path.isfile(os.path.join(project, "mrs.package.json"))
             await sql("DROP REST SERVICE /mcpCopy")
-            await rest("rest.load_service_project", source=project)
+            loaded = await rest("rest.load_service", kind="project", project_path=project)
+            assert loaded["path"] == project
             assert await service_paths() == ["/mcpCopy", "/mcpTest"]
 
             # The client SDK of the service, as text and as files.
@@ -205,7 +260,7 @@ async def _service_flow(uri, directory):
                 await sql("SHOW CREATE REST SERVICE /mcpTest FORMAT=JSON")
             )
             service = json.loads(next(iter(row.values())))
-            classes = await rest(
+            classes = await extension(
                 "rest.get_sdk_service_classes",
                 service_id=service["id"],
                 service_url="https://localhost:8443/mcpTest",
@@ -225,7 +280,7 @@ async def _service_flow(uri, directory):
             ) is True
             assert os.listdir(sdk_dir)
             stored = helpers.tool_payload(
-                await call("rest.get_sdk_options", {"directory": sdk_dir})
+                await gui_call("rest.get_sdk_options", {"directory": sdk_dir})
             )
             assert stored["serviceUrl"] == "https://localhost:8443/mcpTest"
 
@@ -246,11 +301,11 @@ async def _service_flow(uri, directory):
 
             # The audit log records all of it.
             log = os.path.join(directory, "audit.log")
-            await rest("rest.dump_audit_log", file_path=log, starting_from_today=False)
+            await extension("rest.dump_audit_log", file_path=log, starting_from_today=False)
             with open(log, encoding="utf-8") as f:
                 assert f.read().strip()
 
-            assert "mrs" in (await rest("rest.get_runtime_management_code")).lower()
+            assert "mrs" in (await extension("rest.get_runtime_management_code")).lower()
         finally:
             await call(
                 "db.execute_sql",
@@ -269,6 +324,7 @@ async def _service_flow(uri, directory):
                      "sql": f"DROP ROLE IF EXISTS mcpt_mariadb_rest_service_{role}"},
                 )
             await call("db.close", {"connection_id": connection_id})
+            await gui_call("db.close", {"connection_id": gui_connection_id})
 
 
 def test_mrs_tools_work_on_a_rest_service(sandbox, allowed_temp_dir):

@@ -138,13 +138,13 @@ def _stdio_server_params(function_groups, gui=False):
 
 
 async def _acall_tool(
-    function_groups, tool_name, arguments, timeout, elicitation_callback
+    function_groups, tool_name, arguments, timeout, elicitation_callback, gui=False
 ):
     """Opens a stdio MCP session, calls one tool and returns the result."""
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
-    params = _stdio_server_params(function_groups)
+    params = _stdio_server_params(function_groups, gui)
 
     async def _run():
         async with stdio_client(params) as (read, write):
@@ -161,7 +161,7 @@ async def _acall_tool(
 
 
 def call_tool(
-    function_groups, tool_name, arguments=None, timeout=None, elicitation_callback=None
+    function_groups, tool_name, arguments=None, timeout=None, elicitation_callback=None, gui=False
 ):
     """Calls an MCP tool over stdio and returns the CallToolResult.
 
@@ -174,6 +174,7 @@ def call_tool(
         elicitation_callback: Optional async ``(context, params)`` callback used
             to answer elicitation/create requests from the server. When omitted
             the client does not advertise the elicitation capability.
+        gui (bool): Whether to start the server with --gui.
 
     Returns:
         The CallToolResult returned by the MCP client.
@@ -185,6 +186,7 @@ def call_tool(
             arguments or {},
             timeout if timeout is not None else _MCP_TIMEOUT,
             elicitation_callback,
+            gui,
         )
     )
 
