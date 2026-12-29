@@ -780,17 +780,31 @@ def _tools(function_groups=("db", "restd")):
 
 
 def test_setting_up_needs_the_db_group():
-    """Starting, stopping, listing and deleting do not."""
-    always = {
-        "restd.get_restd_status",
-        "restd.start_restd",
-        "restd.stop_restd",
-        "restd.delete_restd_config",
-        "restd.trust_certificate",
-        "restd.get_certificate_status",
-    }
-    assert set(_tools(["restd"])) == always
-    assert set(_tools()) == always | {"restd.configure_restd"}
+    """The other actions do not."""
+    tools = _tools(["restd"])
+    assert set(tools) == {"restd.get_status", "restd.run_action"} == set(_tools())
+    with pytest.raises(Exception, match="function group db"):
+        asyncio.run(tools["restd.run_action"](None, "configure", connection_id="c1"))
+
+
+@pytest.mark.parametrize("arguments, message", [
+    ({"action": "restart"},
+     "`action` is one of `configure`, `start`, `stop`, `delete`, `trust_certificate`, not `restart`"),
+    ({"action": "configure"}, "`configure` needs `connection_id`"),
+    ({"action": "start"}, "`start` needs `directory`"),
+    ({"action": "stop", "directory": "/x", "restd_path": "/y"}, "`stop` does not take `restd_path`"),
+    # false is a value, not left out
+    ({"action": "stop", "directory": "/x", "drop_accounts": False}, "`stop` does not take `drop_accounts`"),
+    ({"action": "trust_certificate", "directory": "/x"}, "`trust_certificate` does not take `directory`"),
+])
+def test_an_action_refuses_what_it_does_not_take(arguments, message):
+    with pytest.raises(Exception, match=re.escape(message)):
+        asyncio.run(_tools()["restd.run_action"](None, **arguments))
+
+
+def test_an_unknown_detail_is_refused():
+    with pytest.raises(Exception, match="`detail` is one of `deployments`, `certificate`, not `ports`"):
+        _tools()["restd.get_status"]("ports")
 
 
 def test_rest_is_a_default_group_but_not_a_multi_tenant_one():
@@ -801,8 +815,7 @@ def test_rest_is_a_default_group_but_not_a_multi_tenant_one():
 
 def test_the_tools_are_served():
     names = set(helpers.list_tool_names(["db", "restd"]))
-    assert "restd.configure_restd" in names
-    assert "restd.get_restd_status" in names
+    assert {"restd.run_action", "restd.get_status"} <= names
 
 
 class _Session:
@@ -833,7 +846,7 @@ _ROOT_GRANTS = ["GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` WITH GRANT OP
 
 @pytest.fixture
 def configure(fake_restd, home, tmp_path, monkeypatch, gui_mode):
-    """restd.configure_restd against a fake connection and mariadb-restd.
+    """The action configure against a fake connection and mariadb-restd.
 
     Yields a function taking the tool's arguments and the server's metadata
     schemas and grants, returning (result, statements, passwords).
@@ -861,8 +874,12 @@ def configure(fake_restd, home, tmp_path, monkeypatch, gui_mode):
 
         monkeypatch.setattr(restd_functions, "_open_session", open_session)
         arguments.setdefault("sandbox_dir", str(tmp_path / "sandboxes"))
-        result = asyncio.run(_tools()["restd.configure_restd"](None, "c1", **arguments))
-        started.append(result["directory"])
+        answer = asyncio.run(_tools()["restd.run_action"](None, "configure", connection_id="c1", **arguments))
+        started.append(answer["deployment"]["directory"])
+        assert answer["certificate"] is None
+        assert answer["message"] == f"Set up a REST Daemon that serves {answer['deployment']['url']}."
+        # Flat, for the tests to read either
+        result = {**answer["deployment"], **{key: answer[key] for key in answer if key != "deployment"}}
         return result, statements, passwords
 
     yield run
@@ -1189,14 +1206,26 @@ def test_a_deployment_is_deleted_with_its_account(fake_restd, home, tmp_path, mo
 
     # Not without a connection to drop the account with.
     with pytest.raises(Exception, match="connection_id"):
-        asyncio.run(tools["restd.delete_restd_config"](None, directory))
+        asyncio.run(tools["restd.run_action"](None, "delete", directory))
     assert os.path.isdir(directory)
 
-    asyncio.run(tools["restd.delete_restd_config"](None, directory, connection_id="c1"))
+    answer = asyncio.run(tools["restd.run_action"](None, "delete", directory, connection_id="c1"))
+    assert answer == {
+        "message": f"Deleted the REST Daemon deployment '{directory}'.", "deployment": None, "certificate": None}
 
     assert not os.path.exists(directory)
     assert "DROP USER IF EXISTS 'mariadb_restd_abc123'@'%'" in statements
     assert any(s.startswith("DELETE FROM `mariadb_rest_service`.rest_daemon") for s in statements)
+
+
+def test_only_the_folder_is_deleted_without_a_connection(fake_restd, home, gui_mode):
+    """drop_accounts false: the server is gone, so nothing is asked of it."""
+    executable, _ = fake_restd
+    directory = restd.connection_deployment_dir("127.0.0.1", 3311)
+    _set_up(executable, directory)
+
+    asyncio.run(_tools()["restd.run_action"](None, "delete", directory, drop_accounts=False))
+    assert not os.path.exists(directory)
 
 
 def test_the_status_lists_running_and_stopped_daemons(fake_restd, home, tmp_path, monkeypatch, gui_mode):
@@ -1209,7 +1238,7 @@ def test_the_status_lists_running_and_stopped_daemons(fake_restd, home, tmp_path
     try:
         report = {
             entry["directory"]: entry
-            for entry in _tools()["restd.get_restd_status"]()
+            for entry in _tools()["restd.get_status"]()["deployments"]
         }
     finally:
         restd.stop(running)
@@ -1719,7 +1748,7 @@ def _sandbox_port() -> int:
 def test_a_sandbox_really_gets_a_rest_daemon():
     """With the real mariadb-restd: set up, served, and following the sandbox.
 
-    Needs a mariadb-restd where restd.configure_restd looks for one, and a
+    Needs a mariadb-restd where restd.run_action looks for one, and a
     MariaDB server of 11.7 or later on the PATH for the sandbox.
     """
     if restd.find_restd() is None:
@@ -1755,11 +1784,11 @@ def test_a_sandbox_really_gets_a_rest_daemon():
                 )
                 connection_id = helpers.tool_payload(connected)
                 configured = await call(
-                    "restd.configure_restd",
-                    {"connection_id": connection_id, "sandbox_port": port},
+                    "restd.run_action",
+                    {"action": "configure", "connection_id": connection_id, "sandbox_port": port},
                 )
                 assert not configured.is_error, helpers.tool_payload(configured)
-                daemon = helpers.tool_payload(configured)
+                daemon = helpers.tool_payload(configured)["deployment"]
                 # The first free one from 8443 up, as for any server.
                 assert daemon["port"] >= restd.DEFAULT_PORT
                 assert daemon["status"] == "running"
@@ -1777,9 +1806,7 @@ def test_a_sandbox_really_gets_a_rest_daemon():
                 assert "Its REST Daemon serves" in helpers.tool_payload(started)["message"]
                 assert served(daemon["url"])
 
-                listed = helpers.tool_payload(await call("restd.get_restd_status"))
-                # One deployment comes back as the one object, not a list.
-                listed = [listed] if isinstance(listed, dict) else listed
+                listed = helpers.tool_payload(await call("restd.get_status"))["deployments"]
                 assert [d["status"] for d in listed if d["sandbox_port"] == port] == [
                     "running"
                 ]
@@ -1838,18 +1865,18 @@ def test_a_server_reached_through_its_socket_gets_the_daemon_of_its_port():
                     await call("db.connect", {"uri": socket_uri}))
 
                 configured = await call(
-                    "restd.configure_restd", {"connection_id": connection_id}
+                    "restd.run_action", {"action": "configure", "connection_id": connection_id}
                 )
                 assert not configured.is_error, helpers.tool_payload(configured)
-                daemon = helpers.tool_payload(configured)
+                daemon = helpers.tool_payload(configured)["deployment"]
                 assert daemon["directory"] == directory
                 assert (daemon["host"], daemon["server_port"], daemon["socket"]) == (
                     "localhost", port, socket_path
                 )
                 assert daemon["status"] == "running"
 
-                deleted = await call("restd.delete_restd_config", {
-                    "directory": directory, "connection_id": connection_id})
+                deleted = await call("restd.run_action", {
+                    "action": "delete", "directory": directory, "connection_id": connection_id})
                 assert not deleted.is_error, helpers.tool_payload(deleted)
                 await call("db.close", {"connection_id": connection_id})
             finally:
@@ -1880,9 +1907,9 @@ def test_a_listed_deployment_needs_no_allowed_path(fake_restd, home, monkeypatch
     monkeypatch.setattr(restd_functions.general, "require_allowed_path", require)
     tools = _tools()
 
-    assert asyncio.run(tools["restd.stop_restd"](None, listed))["status"] == "stopped"
+    assert asyncio.run(tools["restd.run_action"](None, "stop", listed))["deployment"]["status"] == "stopped"
     with pytest.raises(Exception, match="not allowed"):
-        asyncio.run(tools["restd.stop_restd"](None, elsewhere))
+        asyncio.run(tools["restd.run_action"](None, "stop", elsewhere))
     assert asked == [elsewhere]
 
 
@@ -1944,8 +1971,8 @@ def test_a_deployment_can_be_named_from_the_home_folder(fake_restd, home, monkey
     tools = _tools()
 
     try:
-        assert asyncio.run(tools["restd.start_restd"](None, tilde))["status"] == "running"
-        assert asyncio.run(tools["restd.stop_restd"](None, tilde))["status"] == "stopped"
+        assert asyncio.run(tools["restd.run_action"](None, "start", tilde))["deployment"]["status"] == "running"
+        assert asyncio.run(tools["restd.run_action"](None, "stop", tilde))["deployment"]["status"] == "stopped"
     finally:
         restd.stop(listed)
 
@@ -2077,16 +2104,19 @@ def test_the_trust_tool_asks_an_agent_first(home, monkeypatch, gui_mode):
     tools = _tools()
 
     # In the extension, the box the user ticked is the consent.
-    assert asyncio.run(tools["restd.trust_certificate"](None))["changed"] is True
+    assert asyncio.run(tools["restd.run_action"](None, "trust_certificate"))["certificate"]["changed"] is True
     # An agent with no client to ask is refused.
     monkeypatch.setattr(general, "is_gui_mode", lambda: False)
     with pytest.raises(Exception, match="did not confirm"):
-        asyncio.run(tools["restd.trust_certificate"](None))
+        asyncio.run(tools["restd.run_action"](None, "trust_certificate"))
     assert calls == [1]
 
 
 def test_the_certificate_status_makes_nothing(home, monkeypatch):
-    status = _tools()["restd.get_certificate_status"]
+    get_status = _tools()["restd.get_status"]
+
+    def status():
+        return get_status("certificate")["certificate"]
 
     assert status()["exists"] is False
     assert status()["trusted"] is False
@@ -2105,10 +2135,10 @@ def test_behind_a_proxy_there_is_no_certificate_to_trust(home, monkeypatch, gui_
     monkeypatch.setattr(restd_certs, "trust", lambda: pytest.fail("trusted a CA"))
     tools = _tools()
 
-    assert tools["restd.get_certificate_status"]() == {
+    assert tools["restd.get_status"]("certificate")["certificate"] == {
         "exists": False, "trusted": True, "ca_path": None, "proxied": True
     }
-    assert asyncio.run(tools["restd.trust_certificate"](None)) == {
+    assert asyncio.run(tools["restd.run_action"](None, "trust_certificate"))["certificate"] == {
         "trusted": True, "changed": False, "ca_path": None
     }
     assert not os.path.exists(restd_certs.certs_dir())

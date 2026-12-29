@@ -253,7 +253,7 @@ _READS = {
     "rest.get_folder_mrs_script_language", "rest.get_folder_mrs_script_definitions",
     "rest.get_file_mrs_script_definitions", "rest.get_sdk_service_classes",
     "rest.get_runtime_management_code",
-    "restd.get_restd_status", "restd.get_certificate_status",
+    "restd.get_status",
     "sandbox.get_info",
     "sql.check", "sql.outline", "sql.format",
     "task.get", "task.list",
@@ -293,10 +293,7 @@ _AGENT_TOOLS = {
         "get_runtime_management_code", "get_sdk_base_classes", "get_sdk_options", "get_sdk_service_classes",
         "load_content_set", "load_service", "load_service_project", "version",
     },
-    "restd": {
-        "configure_restd", "delete_restd_config", "get_certificate_status", "get_restd_status", "start_restd",
-        "stop_restd", "trust_certificate",
-    },
+    "restd": {"get_status", "run_action"},
     "sandbox": {"get_info", "run_action"},
     "sql": {"check", "format", "outline"},
     "task": {"cancel", "get", "list"},
@@ -322,13 +319,14 @@ def test_an_agent_is_served_exactly_these_tools(tenant_config):
         served.setdefault(group, set()).add(name)
     assert served == {group: _AGENT_TOOLS.get(group) for group in served}
     assert {"db", "msm", "task"} <= set(served)
-    assert sum(map(len, _AGENT_TOOLS.values())) == 73
+    assert sum(map(len, _AGENT_TOOLS.values())) == 68
 
 
 def test_an_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):
-    _, tools = _tools(groups=["dba", "sandbox"])
+    _, tools = _tools(groups=["dba", "restd", "sandbox"])
     hints = {tool.name: tool.annotations for tool in tools}
-    assert hints["sandbox.run_action"].destructive_hint is True
+    for name in ("restd.run_action", "sandbox.run_action"):
+        assert hints[name].destructive_hint is True
     if "dba.run_action" not in hints:
         pytest.skip("the dba plugin is not installed")
     for name in ("dba.run_action", "dba.change_vendor_object"):

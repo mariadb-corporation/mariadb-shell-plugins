@@ -1,7 +1,7 @@
 # The restd group: MariaDB REST Daemon deployments
 
-`restd.configure_restd`, `restd.start_restd`, `restd.stop_restd`,
-`restd.delete_restd_config`, `restd.get_restd_status`, and the hooks that make a
+`restd.run_action` (configure, start, stop, delete, trust_certificate), `restd.get_status`
+(deployments, certificate), and the hooks that make a
 sandbox's daemon follow the sandbox. Built on `wip/restd_support` (2026-10-14)
 for the VS Code extension's "Configure MariaDB REST Service" sandbox option.
 
@@ -38,19 +38,24 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
   (`db_functions.connection_credentials`). It is tested by opening a session of
   its own with it, then the privileges `--setup` needs are checked from
   `SHOW GRANTS` (`restd_functions._missing_privileges`).
+- **Two tools since 2026-12-29** (clients limit how many may be active), in place of the seven of
+  26.12.2 and without aliases. `run_action` always answers `{message, deployment, certificate}`,
+  null where the action is not about one; `configure` adds `installed`, `setup_output` and, where
+  they apply, `install_output` and `install_warning`. The certificate is a detail of its own, as
+  it asks the system's trust store. The extension shows `delete`'s message as it is.
 - **Install.** `restd.find_restd` follows the extension's shell locator
   (`src/shell/locator.ts`) step for step: the PATH, then the folders under
   `~/.local/share/mariadb-restd` that name a version, newest first (Windows
   `%LOCALAPPDATA%\Programs\mariadb-restd`, an empty `LOCALAPPDATA` taken as
   set, as the extension does), the shell's install layout. No `~/.local/bin`:
   the shell's locator does not look there. With `minimum_version`
-  (configure_restd's `restd_version`, else the default below) a folder named
+  (the action configure's `restd_version`, else the default below) a folder named
   older is skipped unrun, and each other is probed with `--version`, stdout and
   stderr, read as the extension reads the shell's (`Ver x.y.z` first, else
   any x.y.z; a non-zero exit is "could not be run"). Unlike the extension's
   parser, no `x.y`: a mariadb-restd version is always year.month.patch;
   one older, or silent, is passed over. Its `log` gets the locator's lines
-  (what was looked at, why it was not used), which configure_restd adds to its
+  (what was looked at, why it was not used), which configure adds to its
   not-found errors. If none:
   `restd_install.install` runs the rest-daemon repo's `install.sh` /
   `install.ps1` (`MARIADB_RESTD_TAG`, `_PREFIX`, `_BINDIR`, as the shell's),
@@ -96,14 +101,14 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
   redraws and bars dropped - the pipe is read as bytes and decoded by
   `_decode`, since text mode's universal newlines would turn each `\r` into
   a newline first), `The installer exited with code N after X.Xs.`.
-  `install()` returns it, and configure_restd answers it as `install_output`
+  `install()` returns it, and configure answers it as `install_output`
   (before, the return value was dropped and a successful install left no
   record). A failure: `<name> could not be installed: <reason> (the installer
   exited with code N).` + the log, the reason from `summarize_failure` =
   `summarizeInstallerFailure`. The "install it and put it on the PATH, or
   pass restd_path" advice is `restd_functions._install`'s, on the agent path
   only: the extension's user passes no restd_path. `install_output` is the
-  whole of configure_restd's log: the search (what `find_restd` looked at
+  whole of configure's log: the search (what `find_restd` looked at
   and passed over), the turn, the installer, the search afterwards.
   Both paths are `restd_functions._install(tag, minimum, strict, lines)`.
   Agent path (no `restd_version`, `strict=False`) = the ai-plugins launchers'
@@ -155,7 +160,7 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
 
 - **Paths.** start/stop/delete take a deployment `directory`. One the
   server lists (`restd.deployment_dirs`: the default sandbox path's and
-  the deployments root's) needs no allowed path - configure_restd made it
+  the deployments root's) needs no allowed path - configure made it
   without asking, so an agent would otherwise be asked to trust a folder
   the user never chose. Any other folder goes through
   `require_allowed_path` (found by the mariadb-shell docs-ref review,
@@ -186,7 +191,7 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
 - `lib/restd.py`: folders, finding the executable, ports, `setup`, `start`,
   `stop`, `status`, `delete_directory`, `deployment_dirs`.
 - `lib/restd_install.py`: the install script download and run.
-- `lib/restd_functions.py`: the tools; `configure_restd` registers only with
+- `lib/restd_functions.py`: the tools; the action `configure` is refused without
   `db`. `_parse_uri` / `_open_session` are the test seams.
 - `lib/sandbox_functions.py`: `_restd_dirs` (one per metadata schema, from
   `restd.sandbox_deployment_dirs`) and the hooks, which follow every one.
@@ -199,7 +204,7 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
 
 - **One certificate for every daemon** (the user's design): `lib/restd_certs.py`
   makes a local CA and a `localhost` server certificate, which the first
-  `configure_restd` creates in `<deployments root>/web-certs`.
+  `configure` creates in `<deployments root>/web-certs`.
   - The server certificate names `localhost`, `127.0.0.1` and `::1`.
   - Both are valid for 824 days, under macOS's 825-day limit, and are made
     anew 30 days before they end.
@@ -210,7 +215,7 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
   `MySQL_Router_Auto_Generated_CA_Certificate` in every deployment. Its
   server certificate has no subject alternative names, which browsers
   require for `localhost`.
-- **Registering it:** `restd.trust_certificate` does what the MySQL Shell
+- **Registering it:** The action `trust_certificate` does what the MySQL Shell
   for VS Code's welcome wizard did.
   - macOS: `security add-trusted-cert -r trustRoot -k <login keychain>`,
     with the system's authorization dialog.
@@ -222,7 +227,7 @@ The user's decisions (2026-10-14), and why the code looks the way it does:
     success. A dialog may wait 600 s.
   - An agent is asked first, through elicitation; in `--gui` mode the user's
     ticked box is the consent.
-- **`restd.get_certificate_status`** makes nothing. The dialogs ask it so
+- **`restd.get_status`'s detail `certificate`** makes nothing. The dialogs ask it so
   that they offer the box only while the CA is not trusted.
 - **Trust is checked with the system itself:**
   - macOS: `security verify-cert -c server.crt -p ssl -s localhost`. A
@@ -294,7 +299,7 @@ user chose TLS termination in nginx over a shared certificate path.
   value, got nothing"). Only the real binary showed it; the secret is now hex
   and attached with `=`.
 - **`helpers.tool_payload` turns a one-element list into the element.** A test
-  reading `restd.get_restd_status` has to wrap a dict back into a list.
+  reading `restd.get_status` had to wrap a dict back into a list.
 - **A daemon this server started is its child**: once it exits it is a zombie
   that still answers `kill(pid, 0)`. `restd._is_alive` reaps it with
   `waitpid(WNOHANG)` first.
