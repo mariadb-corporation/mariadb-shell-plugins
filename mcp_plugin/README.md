@@ -493,6 +493,18 @@ client's files, which REST SQL cannot:
 
 | MCP tool | Wraps (`rest_plugin`) |
 | --- | --- |
+| `rest.dump_service` | By its `kind`: `script` (the default) writes one service's REST SQL script (`rest.dump.service`), `project` an MRS project of services and database schemas, a folder or a zip file (`rest.dump.serviceProject`) |
+| `rest.load_service` | The same two, loaded: `rest.load.service`, `rest.load.serviceProject` |
+| `rest.load_content_set` | `rest.load.contentSet` |
+| `rest.dump_sdk_service_files` | `rest.dump.sdkServiceFiles` |
+
+An argument that the `kind` does not take is refused by name. Dump and load answer a
+`message` and the `path`.
+
+Only a `--gui` server serves these, for the views and commands of the VS Code extension:
+
+| MCP tool | Wraps (`rest_plugin`) |
+| --- | --- |
 | `rest.version` | `rest.version` |
 | `rest.get_sdk_base_classes` | `rest.get.sdkBaseClasses` |
 | `rest.get_sdk_options` | `rest.get.sdkOptions` |
@@ -500,16 +512,10 @@ client's files, which REST SQL cannot:
 | `rest.get_folder_mrs_script_definitions` | `rest.get.folderMrsScriptDefinitions` |
 | `rest.get_file_mrs_script_definitions` | `rest.get.fileMrsScriptDefinitions` |
 | `rest.get_sdk_service_classes` | `rest.get.sdkServiceClasses` |
-| `rest.dump_sdk_service_files` | `rest.dump.sdkServiceFiles` |
 | `rest.get_runtime_management_code` | `rest.get.runtimeManagementCode` |
-| `rest.dump_service` | `rest.dump.service` |
-| `rest.load_service` | `rest.load.service` |
-| `rest.dump_service_project` | `rest.dump.serviceProject` |
-| `rest.load_service_project` | `rest.load.serviceProject` |
-| `rest.load_content_set` | `rest.load.contentSet` |
 | `rest.dump_audit_log` | `rest.dump.auditLog` |
 
-The tools from `rest.get_sdk_service_classes` on work on a REST service through a
+The four agent tools and the last three of these work on a REST service through a
 connection opened with `db.connect`, so they are only registered when the `db` group
 is served as well. Every file and directory they take is checked against the allowed
 paths. A multi-tenant server does not serve the `rest` group.

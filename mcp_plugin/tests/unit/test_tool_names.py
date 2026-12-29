@@ -287,12 +287,7 @@ _AGENT_TOOLS = {
         "list_projects", "prepare_release", "set_development_version", "set_schema_statements",
         "set_section_sql_content",
     },
-    "rest": {
-        "dump_audit_log", "dump_sdk_service_files", "dump_service", "dump_service_project",
-        "get_file_mrs_script_definitions", "get_folder_mrs_script_definitions", "get_folder_mrs_script_language",
-        "get_runtime_management_code", "get_sdk_base_classes", "get_sdk_options", "get_sdk_service_classes",
-        "load_content_set", "load_service", "load_service_project", "version",
-    },
+    "rest": {"dump_sdk_service_files", "dump_service", "load_content_set", "load_service"},
     "restd": {"get_status", "run_action"},
     "sandbox": {"get_info", "run_action"},
     "sql": {"check", "format", "outline"},
@@ -318,7 +313,7 @@ def test_an_agent_is_served_exactly_these_tools(tenant_config):
         served.setdefault(group, set()).add(name)
     assert served == {group: _AGENT_TOOLS.get(group) for group in served}
     assert {"db", "msm", "task"} <= set(served)
-    assert sum(map(len, _AGENT_TOOLS.values())) == 64
+    assert sum(map(len, _AGENT_TOOLS.values())) == 53
 
 
 def test_an_action_tool_carries_the_hint_of_its_strictest_action(tenant_config):

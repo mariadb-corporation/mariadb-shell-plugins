@@ -29,6 +29,10 @@ plugin functions return their results instead of printing them. Path
 arguments are authorized through
 :func:`mcp_plugin.lib.general.require_allowed_path`, which may ask the user -
 via MCP elicitation - to trust a path that is not yet allowed.
+
+An agent is served the tools that write and load files. The readers of MRS
+scripts and SDK sources, the version and the audit log export serve the
+MariaDB VS Code extension's views and commands, so they are ``gui_only``.
 """
 
 # cSpell:ignore mysqlsh MariaDB mcpserver
@@ -36,15 +40,28 @@ via MCP elicitation - to trust a path that is not yet allowed.
 from typing import Optional
 
 from mcp_plugin.lib import db_functions, general
-from mcp_plugin.lib.tool_registrar import tool_error, tool_registrar
+from mcp_plugin.lib.tool_registrar import check_arguments, tool_error, tool_registrar
+
+# What each kind of rest.dump_service needs, and what it takes besides: a REST
+# SQL script of one service, or an MRS project of services and schemas.
+_DUMP_KINDS = {
+    "script": (("service_path", "file_path"), ("endpoints",)),
+    "project": (("project_path", "services", "settings"), ("schemas", "zip")),
+}
+# The same for rest.load_service.
+_LOAD_KINDS = {
+    "script": (("file_path",), ("as_path",)),
+    "project": (("project_path",), ()),
+}
 
 
 def register_rest_tools(server, function_groups=()) -> None:
     """Registers the MariaDB REST Service tools on the given server.
 
-    The tools that only read files are always registered. The ones that work
-    on a REST service need a database connection opened with db.connect, so
-    they are only registered when the db function group is served as well.
+    The ones that work on a REST service need a database connection opened
+    with db.connect, so they are only registered when the db function group
+    is served as well. The others only a --gui server serves, so an agent's
+    server without the db group has no rest tool.
 
     Args:
         server: The MCPServer instance to register the tools on.
@@ -83,7 +100,7 @@ def register_rest_tools(server, function_groups=()) -> None:
 
         return await anyio.to_thread.run_sync(_run)
 
-    @tool(name="rest.version", read_only=True)
+    @tool(name="rest.version", gui_only=True, read_only=True)
     def version() -> str:
         """Returns the version of the MariaDB REST Service plugin.
 
@@ -92,7 +109,7 @@ def register_rest_tools(server, function_groups=()) -> None:
         """
         return rest_general.version()
 
-    @tool(name="rest.get_sdk_base_classes", read_only=True)
+    @tool(name="rest.get_sdk_base_classes", gui_only=True, read_only=True)
     def get_sdk_base_classes(
         sdk_language: str = "TypeScript",
         prepare_for_runtime: bool = False,
@@ -111,7 +128,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             sdk_language=sdk_language, prepare_for_runtime=prepare_for_runtime
         )
 
-    @tool(name="rest.get_sdk_options", read_only=True)
+    @tool(name="rest.get_sdk_options", gui_only=True, read_only=True)
     async def get_sdk_options(ctx: Context, directory: str) -> Optional[dict]:
         """Reads the SDK options stored with an exported client SDK.
 
@@ -124,7 +141,7 @@ def register_rest_tools(server, function_groups=()) -> None:
         await general.require_allowed_path(ctx, directory)
         return rest_services.get_stored_sdk_options(directory)
 
-    @tool(name="rest.get_folder_mrs_script_language", read_only=True)
+    @tool(name="rest.get_folder_mrs_script_language", gui_only=True, read_only=True)
     async def get_folder_mrs_script_language(
         ctx: Context,
         path: str,
@@ -144,7 +161,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             path, **_kwargs(ignore_list=ignore_list)
         )
 
-    @tool(name="rest.get_folder_mrs_script_definitions", read_only=True)
+    @tool(name="rest.get_folder_mrs_script_definitions", gui_only=True, read_only=True)
     async def get_folder_mrs_script_definitions(
         ctx: Context,
         path: str,
@@ -170,7 +187,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             )
         )
 
-    @tool(name="rest.get_file_mrs_script_definitions", read_only=True)
+    @tool(name="rest.get_file_mrs_script_definitions", gui_only=True, read_only=True)
     async def get_file_mrs_script_definitions(
         ctx: Context,
         path: str,
@@ -196,7 +213,7 @@ def register_rest_tools(server, function_groups=()) -> None:
     if general.FUNCTION_GROUP_DB not in function_groups:
         return
 
-    @tool(name="rest.get_sdk_service_classes", read_only=True)
+    @tool(name="rest.get_sdk_service_classes", gui_only=True, read_only=True)
     async def get_sdk_service_classes(
         ctx: Context,
         connection_id: str,
@@ -259,7 +276,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             ),
         )
 
-    @tool(name="rest.get_runtime_management_code", read_only=True)
+    @tool(name="rest.get_runtime_management_code", gui_only=True, read_only=True)
     async def get_runtime_management_code(ctx: Context, connection_id: str) -> str:
         """Returns the TypeScript code that manages REST services at runtime.
 
@@ -279,136 +296,123 @@ def register_rest_tools(server, function_groups=()) -> None:
     async def dump_service(
         ctx: Context,
         connection_id: str,
-        service_path: str,
-        file_path: str,
+        kind: str = "script",
+        service_path: Optional[str] = None,
+        file_path: Optional[str] = None,
         endpoints: Optional[str] = None,
+        project_path: Optional[str] = None,
+        services: Optional[list] = None,
+        settings: Optional[dict] = None,
+        schemas: Optional[list] = None,
+        zip: Optional[bool] = None,
         overwrite: bool = False,
-    ) -> None:
-        """Writes the REST SQL script that recreates a REST service to a file.
+    ) -> dict:
+        """Writes a REST service to a REST SQL script, or REST services with their database schemas to an MRS project.
 
         Args:
             connection_id: The UUID returned by db.connect.
-            service_path: The request path of the REST service.
-            file_path: The file to write.
-            endpoints: The endpoints to include: DATABASE (the default),
-                DATABASE AND STATIC, DATABASE AND STATIC AND DYNAMIC or ALL.
-                An empty string writes only the CREATE REST SERVICE statement.
-            overwrite: Overwrite the file if it exists.
+            kind: script (the default): the REST SQL script that recreates one
+                service; needs service_path and file_path. project: a folder
+                or zip file that rest.load_service sets up on another server;
+                needs project_path, services and settings.
+            service_path: script: the request path of the REST service.
+            file_path: script: the file to write.
+            endpoints: script: the endpoints to include: DATABASE (the
+                default), DATABASE AND STATIC, DATABASE AND STATIC AND DYNAMIC
+                or ALL. An empty string writes only the CREATE REST SERVICE
+                statement.
+            project_path: project: the directory to create the project in, or
+                with zip the zip file to write.
+            services: project: the services to include, each a dict with name
+                (the request path) and the include_database_endpoints,
+                include_static_endpoints and include_dynamic_endpoints flags.
+            settings: project: its details: name, icon_path, description,
+                publisher, version.
+            schemas: project: the database schemas to include, each a dict
+                with name and file_path (a schema script to copy).
+            zip: project: write a zip file instead of a directory.
+            overwrite: Overwrite what is there already.
 
         Returns:
-            None
+            'message', saying what was written, and 'path', where.
         """
-        await general.require_allowed_path(ctx, file_path)
-        return await _on_session(
+        check_arguments("kind", kind, _DUMP_KINDS, {
+            "service_path": service_path, "file_path": file_path, "endpoints": endpoints,
+            "project_path": project_path, "services": services, "settings": settings, "schemas": schemas,
+            "zip": zip})
+        if kind == "script":
+            await general.require_allowed_path(ctx, file_path)
+            await _on_session(
+                ctx,
+                connection_id,
+                lambda session: rest_services.dump_service(
+                    service_path,
+                    file_path,
+                    session=session,
+                    overwrite=overwrite,
+                    **_kwargs(endpoints=endpoints),
+                ),
+            )
+            return {"message": f"Wrote the REST service {service_path} to {file_path}.", "path": file_path}
+
+        await general.require_allowed_path(ctx, project_path)
+        await general.require_allowed_path(ctx, settings.get("icon_path"))
+        for schema in schemas or []:
+            await general.require_allowed_path(ctx, schema.get("file_path"))
+        await _on_session(
             ctx,
             connection_id,
-            lambda session: rest_services.dump_service(
-                service_path,
-                file_path,
+            lambda session: rest_services.dump_service_as_project(
                 session=session,
+                destination=project_path,
+                services=services,
+                schemas=schemas or [],
+                settings=settings,
                 overwrite=overwrite,
-                **_kwargs(endpoints=endpoints),
+                zip=bool(zip),
             ),
         )
+        return {"message": f"Wrote the REST service project to {project_path}.", "path": project_path}
 
     @tool(name="rest.load_service")
     async def load_service(
         ctx: Context,
         connection_id: str,
-        file_path: str,
+        kind: str = "script",
+        file_path: Optional[str] = None,
         as_path: Optional[str] = None,
-    ) -> None:
-        """Runs a REST SQL script written by rest.dump_service.
+        project_path: Optional[str] = None,
+    ) -> dict:
+        """Loads what rest.dump_service wrote: a REST service's script, or a project with its database schemas.
 
         Args:
             connection_id: The UUID returned by db.connect.
-            file_path: The REST SQL script.
-            as_path: Create the REST service under this request path instead
-                of the one in the script.
+            kind: script (the default; needs file_path) or project (needs
+                project_path).
+            file_path: script: the REST SQL script.
+            as_path: script: create the REST service under this request path
+                instead of the one in the script.
+            project_path: project: its directory or zip file. Its database
+                schemas are loaded too, then its REST services, which must not
+                exist yet.
 
         Returns:
-            None
+            'message', saying what was loaded, and 'path', from where.
         """
-        await general.require_allowed_path(ctx, file_path)
-        return await _on_session(
-            ctx,
-            connection_id,
-            lambda session: rest_services.load_service(
-                file_path, session=session, **_kwargs(as_path=as_path)
-            ),
-        )
+        check_arguments("kind", kind, _LOAD_KINDS, {
+            "file_path": file_path, "as_path": as_path, "project_path": project_path})
+        path = file_path if kind == "script" else project_path
+        await general.require_allowed_path(ctx, path)
 
-    @tool(name="rest.dump_service_project")
-    async def dump_service_project(
-        ctx: Context,
-        connection_id: str,
-        destination: str,
-        services: list,
-        settings: dict,
-        schemas: Optional[list] = None,
-        overwrite: bool = False,
-        zip: bool = False,
-    ) -> None:
-        """Writes REST services and their database schemas as an MRS project.
+        def load(session):
+            if kind == "script":
+                rest_services.load_service(path, session=session, **_kwargs(as_path=as_path))
+            else:
+                rest_services.load_service_project(session=session, source=path)
 
-        Args:
-            connection_id: The UUID returned by db.connect.
-            destination: The directory to create the project in.
-            services: The services to include, each a dict with name
-                (the request path) and the include_database_endpoints,
-                include_static_endpoints and include_dynamic_endpoints flags.
-            settings: The project details: name, icon_path, description,
-                publisher, version.
-            schemas: The database schemas to include, each a dict with name
-                and file_path (a schema script to copy).
-            overwrite: Overwrite the destination if it exists.
-            zip: Zip the project directory.
-
-        Returns:
-            None
-        """
-        await general.require_allowed_path(ctx, destination)
-        await general.require_allowed_path(ctx, (settings or {}).get("icon_path"))
-        for schema in schemas or []:
-            await general.require_allowed_path(ctx, schema.get("file_path"))
-
-        return await _on_session(
-            ctx,
-            connection_id,
-            lambda session: rest_services.dump_service_as_project(
-                session=session,
-                destination=destination,
-                services=services,
-                schemas=schemas or [],
-                settings=settings,
-                overwrite=overwrite,
-                zip=zip,
-            ),
-        )
-
-    @tool(name="rest.load_service_project")
-    async def load_service_project(
-        ctx: Context,
-        connection_id: str,
-        source: str,
-    ) -> None:
-        """Loads an MRS project written by rest.dump_service_project.
-
-        Args:
-            connection_id: The UUID returned by db.connect.
-            source: The project directory or zip file.
-
-        Returns:
-            None
-        """
-        await general.require_allowed_path(ctx, source)
-        return await _on_session(
-            ctx,
-            connection_id,
-            lambda session: rest_services.load_service_project(
-                session=session, source=source
-            ),
-        )
+        await _on_session(ctx, connection_id, load)
+        what = "REST service" if kind == "script" else "REST service project"
+        return {"message": f"Loaded the {what} in {path}.", "path": path}
 
     @tool(name="rest.load_content_set")
     async def load_content_set(
@@ -486,7 +490,7 @@ def register_rest_tools(server, function_groups=()) -> None:
             ),
         )
 
-    @tool(name="rest.dump_audit_log")
+    @tool(name="rest.dump_audit_log", gui_only=True)
     async def dump_audit_log(
         ctx: Context,
         connection_id: str,
