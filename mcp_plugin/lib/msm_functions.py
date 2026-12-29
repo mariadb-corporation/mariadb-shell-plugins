@@ -1048,9 +1048,17 @@ def register_msm_tools(server, function_groups=()) -> None:
                 "the user allows one with `mcp setup --msmExtensions`."
             )
         from msm_plugin import extension_functions
+        from msm_plugin.lib import extensions as msm_extensions
 
+        path = await _authorize_project(ctx, schema_project_path)
+        # A folder an option names is read or written like any other path
+        for parameter in msm_extensions.get_extension(extension).parameters:
+            directory = (options or {}).get(parameter["name"])
+            if parameter["input"] == "directory" and directory is not None:
+                await general.require_allowed_path(
+                    ctx, msm_extensions.directory_path(path, directory))
         return await _in_project(
-            ctx, schema_project_path, extension_functions.run_extension, extension,
+            ctx, path, extension_functions.run_extension, extension,
             **_kwargs(objects=objects, object=object, options=options, diagram=diagram,
                       lsp_path=_lsp_path()),
         )

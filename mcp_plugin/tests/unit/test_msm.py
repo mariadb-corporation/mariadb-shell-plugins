@@ -1867,6 +1867,51 @@ def test_agents_get_only_the_msm_extensions_the_user_allows(
         _call(tools, "msm.run_extension", "greeter.wave", schema_project_path=project)
 
 
+def test_a_directory_an_extension_is_given_has_to_be_allowed(
+        monkeypatch, gui_mode, saved_settings, project_lists, allowed_temp_dir, tmp_path):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mysqlsh.plugin_manager import registrar
+    from mcp_plugin.lib import general
+    from msm_plugin.lib import extensions
+
+    written = []
+
+    def export(schema_project_path, directory):
+        """Exports the project.
+
+        Args:
+            schema_project_path (str): The project.
+            directory (str): The folder to write into.
+        """
+        written.append(directory)
+
+    entry = registrar.PluginRegistrar.FunctionData(
+        export, fully_qualified_name="exporter.export", shell=False)
+    entry.msm = {"caption": "Export", "parameters": {"directory": {"input": "directory"}}}
+    monkeypatch.setattr(extensions, "_registry", lambda: [entry])
+    general.set_gui_mode(False)
+    config.set_msm_extensions(["exporter.export"])
+    tools = _registered_tools()
+    project = _make_project(allowed_temp_dir, "shop")
+    kept = _make_project(allowed_temp_dir, "kept")
+    project_lists.add_project(kept, mcp_access=False)
+
+    def run(directory):
+        _call(tools, "msm.run_extension", "exporter.export", schema_project_path=project,
+              options={"directory": directory})
+
+    outside = str(tmp_path / "outside")
+    for directory in (outside, os.path.relpath(outside, project)):
+        with pytest.raises(ToolError, match="not allowed"):
+            run(directory)
+    with pytest.raises(ToolError, match="keeps to the MariaDB VS Code extension"):
+        run(kept)
+    assert written == []
+    # A relative one is the project folder's
+    run("docs")
+    assert written == [os.path.join(project, "docs")]
+
+
 def test_extensions_are_listed_outside_a_project_too(
         msm_extensions, gui_mode, saved_settings, allowed_temp_dir, monkeypatch, msm_working_dir):
     """Without their last runs, and not with those of the project in msm's
