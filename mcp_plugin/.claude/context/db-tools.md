@@ -317,7 +317,7 @@ their SQL in [introspection.md](introspection.md).
 
 - lib/msm_functions.py, lib/sandbox_functions.py -> async tools w/ `ctx: Context`;
   msm_functions also holds the db-group-gated `msm.deploy_schema`, `msm.online_alter_table`
-  and the live schema import (`msm.list_live_schema_objects`, `msm.import_live_schema` as a
+  and the live schema import (`msm.import_schema` with the source `live`, its `dry_run` and, as a
   task; see msm_plugin's PROJECT_CONTEXT "Live schema import") and comparison
   (`msm.compare_schema`, sync, read-only; its project-only comparisons need no connection, but it is
   registered with the db group as its default sides do; "Live schema comparison" there).

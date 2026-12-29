@@ -1044,6 +1044,11 @@ def _make_project(root, name):
     return folder
 
 
+def _projects(tools, context):
+    """The caller's project list, through msm.get_project."""
+    return asyncio.run(tools["msm.get_project"](context, "projects"))["projects"]
+
+
 def test_each_user_has_a_project_list_of_their_own(multi_tenant, project_lists, tmp_path):
     ada, bob = _add("ada"), _add("bob")
     tenants.set_allowed_paths(ada, [str(tmp_path)])
@@ -1053,10 +1058,10 @@ def test_each_user_has_a_project_list_of_their_own(multi_tenant, project_lists, 
 
     added = asyncio.run(tools["msm.add_project"](_context(ada), schema_project_path=shop, folder="/Mine"))
     assert added["folder"] == "/Mine"
-    assert asyncio.run(tools["msm.list_projects"](_context(ada))) == [
+    assert _projects(tools, _context(ada)) == [
         {**added, "development_version": None, "last_released_version": None}
     ]
-    assert asyncio.run(tools["msm.list_projects"](_context(bob))) == []
+    assert _projects(tools, _context(bob)) == []
     with pytest.raises(ToolError, match="not in the project list"):
         asyncio.run(tools["msm.remove_project"](_context(bob), shop))
 
@@ -1076,7 +1081,7 @@ def test_a_user_lists_projects_from_their_allowed_paths_only(multi_tenant, proje
     with pytest.raises(ToolError, match="Ask the administrator"):
         asyncio.run(tools["msm.add_project"](_context(ada), elsewhere))
 
-    assert asyncio.run(tools["msm.list_projects"](_context(ada))) == []
+    assert _projects(tools, _context(ada)) == []
 
 
 def test_a_project_a_user_creates_goes_to_their_own_list(multi_tenant, project_lists,
@@ -1089,7 +1094,7 @@ def test_a_project_a_user_creates_goes_to_their_own_list(multi_tenant, project_l
         tools["msm.create_project"](_context(ada), "tenant_schema", str(tmp_path), "Ada")
     )
 
-    [listed] = asyncio.run(tools["msm.list_projects"](_context(ada)))
+    [listed] = _projects(tools, _context(ada))
     assert listed["project_path"] == created
     assert project_lists.list_projects() == []
 
@@ -1099,9 +1104,9 @@ def test_the_msm_tools_need_the_msm_scope(multi_tenant, project_lists):
     tools = helpers.msm_tools()
 
     with pytest.raises(ToolError, match="mcp:msm"):
-        asyncio.run(tools["msm.list_projects"](_context(ada, scopes=["mcp:db"])))
+        _projects(tools, _context(ada, scopes=["mcp:db"]))
     with pytest.raises(ToolError, match="not authenticated"):
-        asyncio.run(tools["msm.list_projects"](_context(None)))
+        _projects(tools, _context(None))
 
 
 def test_removing_a_user_removes_their_project_list(multi_tenant, project_lists, tmp_path):

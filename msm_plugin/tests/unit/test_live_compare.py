@@ -1260,7 +1260,7 @@ def test_a_stored_reference_is_compared_on_what_it_holds(deployed, tmp_path):
         result = compare_reference(session, path)
         assert differences(result["diff"]) == [("tables", "child", "columns", "extra", "added")]
         (warning,) = result["warnings"]
-        assert "msm.import_schema_reference stores the server's objects again" in warning
+        assert "msm.import_schema_reference (an MCP client: msm.import_schema with the source" in warning
         # objects narrows what the reference holds; a kind it never holds is none
         result = compare_reference(session, path, objects={"tables": ["parent", "t"],
                                                            "procedures": ["p"]})

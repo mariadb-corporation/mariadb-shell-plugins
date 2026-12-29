@@ -135,7 +135,7 @@ session machinery the db tools sit on is in
 
 - **Few agent tools, by decision (2026-12-29).** VS Code and other clients limit how many tools
   may be active across all servers, so merged tools take an `action`, `detail`, `scope` or `kind`:
-  `dba`, `sandbox`, `restd`, `util` and `rest` went from 55 to 20. `test_tool_names._AGENT_TOOLS`
+  `dba`, `sandbox`, `restd`, `util`, `rest` and `msm` went from 73 to 31, all groups from 88 to 46. `test_tool_names._AGENT_TOOLS`
   pins the exact list: think of an action or a detail of an existing tool before adding one.
   - `tool_registrar.check_arguments` refuses by name what a choice needs or does not take. It
     tests for None: `false`, `""` and `[]` are given values.
@@ -143,6 +143,9 @@ session machinery the db tools sit on is in
   - No former names are kept, not even with `--gui`: the extension is released in parallel.
   - `rest`: `dump_service` and `load_service` take a `kind` (script, project); the readers, the
     version and `dump_audit_log` are `gui_only`, as no agent skill uses them.
+  - `msm`: `get_project` (`detail`), `run_release_action` (`action`), `import_schema` (`source`,
+    `dry_run`). `import_schema` is served without the `db` group for its source `workbench`, and
+    refuses the other two there; only with `db` does it bring the task tools (`starts_tasks`).
 - **Function groups** (`function_groups`): `db`, `msm`, `rest`, `sandbox`, `migrator`, `util`, `restd` (the REST Daemon, see [restd.md](restd.md)), `sql` (registered only where `mariadb-lsp` is found, see [sql.md](sql.md)); `_FUNCTION_GROUP_REGISTRARS`. **Renamed 2026-10-19**: the REST Service group was `mrs` (tools `mrs.*`, `lib/mrs_functions.py`) and the REST Daemon group was `rest` (tools `rest.*`); now `rest` and `restd`, with no aliases, before the daemon group's first release. `rest` (`lib/rest_functions.py`, 2026-10-09) wraps the 15 file-based rest_plugin functions (SDK, service and project dump/load, content set upload, MRS script analysis, audit log); REST SQL itself goes through `db.execute_sql`. Its session tools need the `db` group, like `msm.deploy_schema`.
   Accepted as a LIST or as a comma-separated STRING (split+stripped in `server.py`);
   omitting it loads them all (`DEFAULT_FUNCTION_GROUPS = SUPPORTED_FUNCTION_GROUPS`).
@@ -150,7 +153,7 @@ session machinery the db tools sit on is in
 - **Cross-group dependency mechanism**: `build_mcp_server` passes the full enabled-group
   list to EVERY registrar, so `register_db_tools`/`register_msm_tools`/
   `register_sandbox_tools` all take `(server, function_groups=())`. db and sandbox ignore
-  it. msm uses it to register `msm.deploy_schema`, `msm.online_alter_table`, `msm.list_live_schema_objects`, `msm.compare_schema` and `msm.import_live_schema` ONLY when `db` is also served — those tools
+  it. msm uses it to register `msm.deploy_schema`, `msm.online_alter_table` and `msm.compare_schema` ONLY when `db` is also served — those tools
   need a `connection_id` from `db.connect`, so with msm alone it is left UNADVERTISED
   rather than exposed as something that cannot succeed. It is therefore registered LAST in
   the registrar, inside an `if` (see Gotchas — an early `return` there silently drops the

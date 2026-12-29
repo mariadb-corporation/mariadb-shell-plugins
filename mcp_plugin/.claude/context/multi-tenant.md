@@ -83,7 +83,7 @@ authorization spec, Keycloak, the bundled Python and the SDK's auth hooks - are 
    served at first, limited to the caller's `allowedPaths`, REMOVED on
    2026-10-09 (user: its tools work on schema project folders, which live on
    the developer's machine), and BROUGHT BACK on 2026-11-04 (user) with the
-   per-user project list (`msm.list_projects` and the three tools that change
+   per-user project list (`msm.get_project` for its detail `projects`, and the three tools that change
    it; the list files are msm_plugin's `projects/<mcp_user_id>.json`, see
    [siblings.md](siblings.md)): every msm tool checks its paths against the
    caller's own `allowedPaths`, refusing rather than eliciting, and

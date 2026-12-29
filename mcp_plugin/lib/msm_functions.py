@@ -25,8 +25,8 @@ Path arguments are authorized through
 :func:`mcp_plugin.lib.general.require_allowed_path`, which may ask the user - via
 MCP elicitation - to trust a path that is not yet allowed.
 
-The project list tools (``msm.list_projects`` and the three that change the
-list) go to :mod:`msm_plugin.lib.projects` directly rather than through the
+The project list tools (``msm.get_project`` for its detail projects, and the
+three that change the list) go to :mod:`msm_plugin.lib.projects` directly rather than through the
 shell-facing wrappers: in multi-tenant mode every user has a list of their
 own, selected by the ``owner`` those functions take, and the shell functions -
 which serve the shell user's one list - have no business taking it. The owner
@@ -35,7 +35,7 @@ is the calling user's ``mcp_user_id`` there and None otherwise.
 Every entry of the list says whether LLMs may work on the project
 (``mcp_access``). Only the ``--gui`` server - the VS Code extension's - sets it
 and sees the projects that say no; a server without ``--gui`` leaves them out
-of msm.list_projects and refuses every path in them (see
+of msm.get_project's list and refuses every path in them (see
 :func:`mcp_plugin.lib.general.require_project_access`), so an agent can neither
 read such a project nor grant itself access. A project the extension adds
 starts without access, one an agent adds with it.
@@ -46,7 +46,12 @@ starts without access, one an agent adds with it.
 from typing import Literal, NotRequired, Optional, TypedDict, Union
 
 from mcp_plugin.lib import db_functions, general, tasks
-from mcp_plugin.lib.tool_registrar import register_with_gui_argument, tool_error, tool_registrar
+from mcp_plugin.lib.tool_registrar import (
+    check_arguments,
+    register_with_gui_argument,
+    tool_error,
+    tool_registrar,
+)
 
 class DeploymentVerification(TypedDict):
     """What msm.deploy_schema's verification found (msm_plugin's
@@ -99,8 +104,14 @@ _NEW_PROJECT_MCP_ACCESS = (
 )
 _GUI_ARGUMENTS = {
     "msm.create_project": _NEW_PROJECT_MCP_ACCESS,
-    "msm.import_workbench_model": _NEW_PROJECT_MCP_ACCESS,
-    "msm.import_live_schema": _NEW_PROJECT_MCP_ACCESS,
+    "msm.import_schema": (
+        "mcp_access",
+        """            mcp_access: live, workbench: whether LLMs may work on the new
+                project through an MCP server started without --gui. Defaults
+                to False: the project stays the extension's until the user
+                says otherwise.
+""",
+    ),
     "msm.add_project": (
         "mcp_access",
         """            mcp_access: Whether LLMs may work on the project through an MCP
@@ -115,6 +126,37 @@ _GUI_ARGUMENTS = {
                 setting.
 """,
     ),
+}
+
+# What each detail of msm.get_project needs, and what it takes besides.
+_PROJECT_DETAILS = {
+    "project": ((), ("schema_project_path",)),
+    "projects": ((), ()),
+    "section": (("file_path", "section_id"), ()),
+}
+# The same for each action of msm.run_release_action, of what not every action takes.
+_RELEASE_ACTIONS = {
+    "set_version": ((), ()),
+    "prepare": (("next_version",), ("allow_to_stay_on_same_version", "overwrite_existing")),
+    "generate_script": ((), ("overwrite_existing",)),
+}
+# The same for each source of msm.import_schema, and for the two a dry_run
+# lists the objects of.
+_NEW_PROJECT_ARGUMENTS = (
+    "copyright_holder", "license", "overwrite_existing", "enforce_target_path", "copyrights",
+    "year_of_creation", "mcp_access",
+)
+_IMPORT_SOURCES = {
+    "live": (
+        ("connection_id", "schema", "target_path"),
+        ("objects", "folder", "caption", "color", *_NEW_PROJECT_ARGUMENTS),
+    ),
+    "reference": (("connection_id", "schema"), ("objects", "schema_project_path")),
+    "workbench": (("model_path", "target_path"), ("schema", *_NEW_PROJECT_ARGUMENTS)),
+}
+_IMPORT_LISTINGS = {
+    "live": (("connection_id", "schema"), ()),
+    "reference": (("connection_id", "schema"), ()),
 }
 
 
@@ -136,10 +178,10 @@ def register_msm_tools(server, function_groups=()) -> None:
     REST SDK dump) are registered gui_only (see
     tool_registrar.serves_gui_only_tools). Those
     that need a database connection opened with db.connect
-    (msm.deploy_schema, msm.online_alter_table, msm.list_live_schema_objects,
-    msm.compare_schema, msm.import_live_schema, msm.import_schema_reference) are only registered when the db function group
-    is served as well - they would have no way to obtain a connection
-    otherwise.
+    (msm.deploy_schema, msm.online_alter_table, msm.compare_schema) are only
+    registered when the db function group is served as well - they would have
+    no way to obtain a connection otherwise. msm.import_schema refuses its
+    sources live and reference there.
 
     Args:
         server: The MCPServer instance to register the tools on.
@@ -159,6 +201,7 @@ def register_msm_tools(server, function_groups=()) -> None:
     from msm_plugin.lib import projects as msm_projects
 
     tool = tool_registrar(server)
+    db_served = general.FUNCTION_GROUP_DB in function_groups
 
     def _kwargs(**pairs) -> dict:
         """Builds a kwargs dict, dropping keys whose value is None."""
@@ -274,7 +317,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 
         Returns:
             The path of the created project folder. The project is added to
-            the project list (see msm.list_projects).
+            the project list (see msm.get_project).
         """
         await general.require_allowed_path(ctx, target_path)
         _require_new_project_access(ctx, target_path, schema_name)
@@ -302,30 +345,80 @@ def register_msm_tools(server, function_groups=()) -> None:
 
     _register_with_gui_argument(tool, "msm.create_project", create_project)
 
-    @tool(name="msm.list_projects", read_only=True)
-    async def list_projects(ctx: Context) -> list:
-        """Lists the schema projects in the project list.
+    @tool(name="msm.get_project", read_only=True)
+    async def get_project(
+        ctx: Context,
+        detail: str = "project",
+        schema_project_path: Optional[str] = None,
+        file_path: Optional[str] = None,
+        section_id: Optional[str] = None,
+    ) -> dict:
+        """Reads a schema project's settings and versions, the project list, or one section of a project's SQL file.
 
-        The project list holds the schema projects the user works with, so a
-        client can show them without searching the disk. Each is filed in a
-        folder of the list and may carry a caption and a color. A project
-        enters the list when msm.create_project or an import creates it, or
-        when the MariaDB VS Code extension adds it.
+        Args:
+            detail: What to read.
+                project (the default): the project's settings of
+                msm.project.json (schemaName, copyrights, license, ...), and
+                its versions as "major.minor.patch":
+                currentDevelopmentVersion; lastReleasedVersion (null before
+                the first release); releasedVersions and
+                deploymentScriptVersions, oldest first; what keeps
+                msm.deploy_schema from running: missingDeploymentScripts, the
+                released versions without a deployment script (generate each
+                with the action generate_script of msm.run_release_action),
+                and unreleasedDeploymentScripts, deployment scripts of no
+                release; schemaDevelopmentFilePath, the development script;
+                and lspEditOps, what msm's mariadb-lsp answers to `edit --ops`
+                (its edit ops, and column_moves where modify_column takes
+                after or first), null without one.
+                projects: the projects the user works with, so there is no
+                need to search the disk, sorted by path. A project enters the
+                list when msm.create_project or msm.import_schema makes it,
+                or when the MariaDB VS Code extension adds it. Each with its
+                project_path, the folder of the list it is filed in ("/" for
+                the top level, "/Shop/Production" for a nested one), the
+                caption and color to show it with ("" for none), mcp_access
+                (whether LLMs may work on it through a server without --gui;
+                such a server lists only those that may), the schema_name its
+                settings file states (null where that cannot be read), exists
+                (false for one whose folder was moved or deleted, which stays
+                listed), development_version and last_released_version (null
+                where there is none or it cannot be read).
+                section: the SQL of an MSM section of a file, null where the
+                file has no such section.
+            schema_project_path: project: the path to the schema project.
+                Defaults to the current working directory.
+            file_path: section: the path of the SQL file.
+            section_id: section: the id of the section, such as "140".
 
         Returns:
-            One entry per project, sorted by path: its "project_path", the
-            "folder" of the list it is filed in ("/" for the top level, for
-            example "/Shop/Production" for a nested folder), the "caption"
-            and "color" to show it with (each "" for none), whether LLMs may
-            work on it through a server without --gui ("mcp_access"; such a
-            server lists only those that may), the "schema_name"
-            its settings file states (null where that cannot be read) and
-            whether the folder still "exists" as a project - one that was
-            moved or deleted stays listed, so it can be shown as missing and
-            removed - its "development_version" and its
-            "last_released_version" (each null where there is none or it cannot
-            be read).
+            An object holding the answer under the detail's name: project an
+            object, projects a list, section a string.
         """
+        check_arguments("detail", detail, _PROJECT_DETAILS, {
+            "schema_project_path": schema_project_path, "file_path": file_path,
+            "section_id": section_id})
+        if detail == "projects":
+            return {detail: _listed_projects(ctx)}
+        if detail == "section":
+            await general.require_allowed_path(ctx, file_path)
+            return {detail: msm.get_sql_content_from_section(
+                file_path=file_path, section_id=section_id)}
+
+        await _authorize_project(ctx, schema_project_path)
+        info = msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
+        if info is not None:
+
+            def edit_ops():
+                binary = msm_lsp.find_lsp(_lsp_path())
+                return msm_lsp.edit_ops_answer(binary) if binary else None
+
+            # The binary msm.edit_schema runs, asked once (lsp._answer keeps the answer)
+            info["lspEditOps"] = await anyio.to_thread.run_sync(edit_ops)
+        return {detail: info}
+
+    def _listed_projects(ctx) -> list:
+        """The projects of the caller's list, with their development versions."""
         listed = msm_projects.list_projects(
             general.get_client_identity(ctx).user, mcp_access_only=not general.is_gui_mode()
         )
@@ -372,7 +465,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 {gui_argument_doc}
 
         Returns:
-            The project as msm.list_projects reports it.
+            The project as msm.get_project lists it.
         """
         await general.require_allowed_path(ctx, schema_project_path)
         gui = general.is_gui_mode()
@@ -399,7 +492,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         """Changes how a listed schema project is filed and shown.
 
         Args:
-            schema_project_path: The project, as msm.list_projects reports it
+            schema_project_path: The project, as msm.get_project lists it
                 (its project_path). It does not have to exist on disk any
                 more.
             folder: The folder of the list to move it to, such as
@@ -412,7 +505,7 @@ def register_msm_tools(server, function_groups=()) -> None:
 {gui_argument_doc}
 
         Returns:
-            The project as msm.list_projects reports it.
+            The project as msm.get_project lists it.
         """
         general.require_project_access(ctx, schema_project_path)
         return msm_projects.update_project(
@@ -433,7 +526,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         Only the list changes: the project folder on disk is left as it is.
 
         Args:
-            schema_project_path: The project, as msm.list_projects reports it
+            schema_project_path: The project, as msm.get_project lists it
                 (its project_path).
 
         Returns:
@@ -442,107 +535,76 @@ def register_msm_tools(server, function_groups=()) -> None:
         general.require_project_access(ctx, schema_project_path)
         return msm_projects.remove_project(schema_project_path, owner=general.get_client_identity(ctx).user)
 
-    @tool(name="msm.get_project_information", read_only=True)
-    async def get_project_information(
+    @tool(name="msm.run_release_action")
+    async def run_release_action(
         ctx: Context,
-        schema_project_path: Optional[str] = None,
-    ) -> Optional[dict]:
-        """Returns a schema project's settings and versions.
-
-        Args:
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            The settings of msm.project.json (schemaName, copyrights,
-            license, ...), and the versions as "major.minor.patch":
-            currentDevelopmentVersion; lastReleasedVersion (null before the
-            first release); releasedVersions and deploymentScriptVersions,
-            oldest first; what keeps msm.deploy_schema from running:
-            missingDeploymentScripts, the released versions without a
-            deployment script (generate each with
-            msm.generate_deployment_script), and unreleasedDeploymentScripts,
-            deployment scripts of no release; schemaDevelopmentFilePath,
-            the development script; and lspEditOps, what msm's mariadb-lsp
-            answers to `edit --ops` (its edit ops, and column_moves where
-            modify_column takes after or first), null without one.
-        """
-        await _authorize_project(ctx, schema_project_path)
-        info = msm.get_project_information(**_kwargs(schema_project_path=schema_project_path))
-        if info is not None:
-
-            def edit_ops():
-                binary = msm_lsp.find_lsp(_lsp_path())
-                return msm_lsp.edit_ops_answer(binary) if binary else None
-
-            # The binary msm.edit_schema runs, asked once (lsp._answer keeps the answer)
-            info["lspEditOps"] = await anyio.to_thread.run_sync(edit_ops)
-        return info
-
-    @tool(name="msm.set_development_version")
-    async def set_development_version(
-        ctx: Context,
+        action: str,
         version: str,
         schema_project_path: Optional[str] = None,
-    ) -> None:
-        """Sets the development version of a schema project.
-
-        Args:
-            version: The new development version (major.minor.patch).
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-
-        Returns:
-            None
-        """
-        # In a later year it moves the copyright years along, which reads
-        # the project's includes for the snapshot's hash
-        return await _in_project(
-            ctx, schema_project_path, msm.set_development_version, **_kwargs(version=version)
-        )
-
-    @tool(name="msm.prepare_release")
-    async def prepare_release(
-        ctx: Context,
-        version: str,
         next_version: Optional[str] = None,
-        schema_project_path: Optional[str] = None,
-        allow_to_stay_on_same_version: bool = False,
-        overwrite_existing: bool = False,
-    ) -> Optional[list]:
-        """Prepares a new database schema release.
+        allow_to_stay_on_same_version: Optional[bool] = None,
+        overwrite_existing: Optional[bool] = None,
+    ) -> dict:
+        """Sets a schema project's development version, prepares a release, or generates its deployment script.
 
         Args:
-            version: The version to create for the release (major.minor.patch).
-            next_version: The next development version.
+            action: What to do.
+                set_version: sets the development version to version.
+                prepare: makes the development script the release version, with
+                an update script from the release before it, and goes on at
+                next_version. It first makes the schema snapshot of the
+                diagrams again from the development script, and fails where it
+                cannot. The update script's Section 280 gets a DROP ... IF
+                EXISTS of every REST service, schema and object, and a REMOVE
+                AUTH APP ... IF EXISTS of every auth app link, the previous
+                release's Section 180 created and this one's no longer does.
+                generate_script: generates the deployment script of the
+                release version, which msm.deploy_schema runs. The update
+                scripts' REST removals (Section 280) run before the version's
+                Section 180; a drop of what the version defines again is
+                commented out, so the endpoint keeps its id.
+            version: The version the action is about (major.minor.patch).
             schema_project_path: The path to the schema project. Defaults to
                 the current working directory.
-            allow_to_stay_on_same_version: Allow staying on the same version
-                for further development work.
-            overwrite_existing: Overwrite existing files.
-
-        A release first makes the schema snapshot of the diagrams again
-        from the development script, and fails where it cannot. The update
-        script's Section 280 gets a DROP ... IF EXISTS of every REST
-        service, schema and object, and a REMOVE AUTH APP ... IF EXISTS of
-        every auth app link, the previous release's Section 180 created and
-        this one's no longer does.
+            next_version: prepare: the next development version, needed.
+            allow_to_stay_on_same_version: prepare: allow a next_version that
+                is not higher than version. Defaults to false.
+            overwrite_existing: prepare, generate_script: overwrite existing
+                files. Defaults to false.
 
         Returns:
-            The list of generated files.
+            version, and files, the paths of the files the action wrote: for
+            set_version the development script, for prepare the release's
+            files, for generate_script the deployment script.
         """
-        return await _in_project(
-            ctx,
-            schema_project_path,
-            msm.prepare_release,
-            **_kwargs(
+        check_arguments("action", action, _RELEASE_ACTIONS, {
+            "next_version": next_version,
+            "allow_to_stay_on_same_version": allow_to_stay_on_same_version,
+            "overwrite_existing": overwrite_existing})
+        # In a later year each moves the copyright years along, which reads
+        # the project's includes for the snapshot's hash
+        if action == "set_version":
+            await _in_project(ctx, schema_project_path, msm.set_development_version, version=version)
+            files = [msm_management.get_schema_development_file_path(
+                msm.lib.core.get_working_dir() if schema_project_path is None
+                else schema_project_path)]
+        elif action == "prepare":
+            files = await _in_project(
+                ctx, schema_project_path, msm.prepare_release,
                 version=version,
                 next_version=next_version,
-                allow_to_stay_on_same_version=allow_to_stay_on_same_version,
-                overwrite_existing=overwrite_existing,
+                allow_to_stay_on_same_version=bool(allow_to_stay_on_same_version),
+                overwrite_existing=bool(overwrite_existing),
                 lsp_path=_lsp_path(),
-            ),
-        )
+            )
+        else:
+            files = [await _in_project(
+                ctx, schema_project_path, msm.generate_deployment_script,
+                version=version,
+                overwrite_existing=bool(overwrite_existing),
+                lsp_path=_lsp_path(),
+            )]
+        return {"version": version, "files": files}
 
     @tool(name="msm.get_schema_diagrams", read_only=True)
     async def get_schema_diagrams(
@@ -639,7 +701,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         binary from the development script and the files its SOURCE
         directives include; a statement it cannot read fails the call.
         Diagrams lose the figures and connections of objects the schema no
-        longer has. msm.prepare_release does this too.
+        longer has. Preparing a release does this too.
 
         Args:
             schema_project_path: The path to the schema project. Defaults to
@@ -732,7 +794,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         objects with SQL, use msm.set_schema_statements.
 
         With schema, a schema the project refers to as a stored reference
-        (schemaDependencies; msm.import_schema_reference), the edits change
+        (schemaDependencies; msm.import_schema), the edits change
         its tables, sequences and views in development/references/<schema>.sql
         instead and keep nothing for an update script; a table or column
         the project's own foreign keys point at is not renamed or dropped.
@@ -1089,7 +1151,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         columns are checked against that schema's objects. A key into a
         schema the project does not refer to is refused (add it to
         schemaDependencies first, or import it with
-        msm.import_schema_reference). A stored reference keeps foreign keys
+        msm.import_schema). A stored reference keeps foreign keys
         between its own tables only.
 
         Anything else (ALTER, RENAME, SELECT, DELIMITER lines) is refused,
@@ -1330,80 +1392,6 @@ def register_msm_tools(server, function_groups=()) -> None:
             lsp_path=_lsp_path(),
         )
 
-    async def import_workbench_model(
-        ctx: Context,
-        model_path: str,
-        target_path: str,
-        schema: Optional[str] = None,
-        copyright_holder: Optional[str] = None,
-        license: Optional[str] = None,
-        overwrite_existing: bool = False,
-        enforce_target_path: bool = False,
-        copyrights: Optional[list] = None,
-        year_of_creation: Union[str, int, None] = None,
-        mcp_access: bool = False,
-    ) -> dict:
-        """Creates a database schema project from a MySQL Workbench model (.mwb).
-
-        The development script gets the CREATE statements of a schema of the
-        model: tables, foreign keys and the model's rows as INSERTs (MSM
-        Section 140), views, routines, triggers and events (Section 150),
-        roles and their GRANTs (Section 170), in breakout files under
-        development/sections/ where a section is large. User-defined types are
-        replaced by their SQL definition. The schema snapshot is then made
-        from that SQL, and the model's EER diagrams are added. Scripts
-        attached to the model are listed, not imported.
-
-        Args:
-            model_path: The .mwb file.
-            target_path: The path the project folder should be created in.
-            schema: The schema of the model to import; needed when the model
-                has several.
-            copyright_holder: The name of the copyright holder.
-            license: The license to use for the project.
-            overwrite_existing: Overwrite the project folder if it exists.
-            enforce_target_path: Create the target_path if it does not exist.
-            copyrights: The copyright notices of the project, instead of
-                copyright_holder (see msm.create_project).
-            year_of_creation: The year of creation of the copyright (see
-                msm.create_project).
-{gui_argument_doc}
-
-        Returns:
-            project_path, schema, the numbers of tables, views, routines,
-            triggers, events, roles and inserted_rows, diagrams (names),
-            scripts_not_imported, warnings and the files written. The project
-            is added to the project list (see msm.list_projects).
-        """
-        from msm_plugin.lib import modeling as msm_lib_modeling
-        from msm_plugin.lib import workbench as msm_workbench
-
-        await general.require_allowed_path(ctx, model_path)
-        await general.require_allowed_path(ctx, target_path)
-        # Read once, here: the schema's name decides the project folder.
-        model = await anyio.to_thread.run_sync(msm_workbench.read_model, model_path)
-        _require_new_project_access(ctx, target_path, model.schema(schema)["name"])
-        owner = general.get_client_identity(ctx).user
-        result = await _with_checked_includes(
-            owner,
-            msm_lib_modeling.create_project_from_workbench_model,
-            model_path,
-            target_path,
-            copyright_holder=copyright_holder,
-            license=license,
-            schema=schema,
-            overwrite_existing=overwrite_existing,
-            enforce_target_path=enforce_target_path,
-            copyrights=copyrights,
-            lsp_path=_lsp_path(),
-            model=model,
-            year_of_creation=year_of_creation,
-        )
-        await _add_new_project(result["project_path"], owner, mcp_access)
-        return result
-
-    _register_with_gui_argument(tool, "msm.import_workbench_model", import_workbench_model)
-
     @tool(name="msm.rename_schema", gui_only=True)
     async def rename_schema(
         ctx: Context,
@@ -1520,7 +1508,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         Only the keys given change; null removes an optional one (customLicense, onlineAlter,
         substitutions, maxInlineSectionSize, schemaDependencies, checkReferences, checkDrift), so it takes
         msm's default again. Each value replaces the stored one as a whole:
-        read the settings with msm.get_project_information, change them, send
+        read the settings with msm.get_project, change them, send
         the keys back. Everything is checked first; nothing is written when
         anything is refused. Changed copyright years, holders or a changed
         license are brought into the notices and license blocks of the
@@ -1588,22 +1576,6 @@ def register_msm_tools(server, function_groups=()) -> None:
             **_kwargs(lsp_path=_lsp_path(), preview=preview or None),
         )
 
-    @tool(name="msm.get_section_sql_content", read_only=True)
-    async def get_section_sql_content(
-        ctx: Context, file_path: str, section_id: str
-    ) -> Optional[str]:
-        """Returns the SQL content of an MSM section of a file.
-
-        Args:
-            file_path: The path of the SQL file.
-            section_id: The id of the section.
-
-        Returns:
-            The SQL content as a string.
-        """
-        await general.require_allowed_path(ctx, file_path)
-        return msm.get_sql_content_from_section(file_path=file_path, section_id=section_id)
-
     @tool(name="msm.set_section_sql_content")
     async def set_section_sql_content(
         ctx: Context, file_path: str, section_id: str, sql_content: str
@@ -1635,44 +1607,314 @@ def register_msm_tools(server, function_groups=()) -> None:
             sql_content=sql_content,
         )
 
-    @tool(name="msm.generate_deployment_script")
-    async def generate_deployment_script(
+    async def _list_schema_objects(ctx, connection_id, schema) -> dict:
+        """The objects of a schema on a server an import can take."""
+        from msm_plugin.lib import live_schema as msm_live_schema
+
+        client = general.get_client_identity(ctx)
+
+        def _list():
+            with db_functions.use_session(connection_id, client) as session:
+                try:
+                    return msm_live_schema.list_schema_objects(session, schema, _lsp_path())
+                except ValueError as error:
+                    raise tool_error(str(error)) from error
+
+        return await anyio.to_thread.run_sync(_list)
+
+    async def _import_live_schema(
+        ctx, connection_id, schema, target_path, objects, details, mcp_access, options
+    ) -> dict:
+        """Makes a project from a schema on a server, as a task. details is
+        its folder, caption and color in the project list, options what every
+        new project takes."""
+        from msm_plugin.lib import modeling as msm_lib_modeling
+        from msm_plugin.lib import source
+
+        await general.require_allowed_path(ctx, target_path)
+        _require_new_project_access(ctx, target_path, schema)
+        msm_projects.normalize_details(*details)
+        client = general.get_client_identity(ctx)
+        owner = client.user
+        lsp_path = _lsp_path()
+        # Resolved before the task starts, so that a wrong connection
+        # fails the call itself, as do the checks below.
+        open_session = await anyio.to_thread.run_sync(
+            db_functions.session_opener, connection_id, client
+        )
+
+        options = dict(options, objects=objects, lsp_path=lsp_path)
+
+        def prepare():
+            session = open_session()
+            try:
+                return msm_lib_modeling.prepare_live_import(
+                    session, schema, target_path, **options
+                )
+            except ValueError as error:
+                raise tool_error(str(error)) from error
+            finally:
+                session.close()
+
+        # What refuses the import refuses this call, before the task starts
+        prepared = await anyio.to_thread.run_sync(prepare)
+        task = tasks.create(
+            TASK_TYPE_MSM, "import_live_schema",
+            f"Create an MSM project from the schema `{schema}`", client,
+            MAX_RUNNING_MSM_TASKS,
+            {"connection_id": connection_id, "schema": schema, "target_path": target_path},
+        )
+
+        def work(task):
+            session = open_session()
+            try:
+                with source.checked_includes(
+                    lambda path: db_functions.allowed_include(path, owner)
+                ):
+                    result = msm_lib_modeling.create_project_from_live_schema(
+                        session, schema, target_path, task=task, prepared=prepared,
+                        **options,
+                    )
+            finally:
+                session.close()
+            msm_projects.add_project(
+                result["project_path"], *details, owner=owner,
+                mcp_access=mcp_access if general.is_gui_mode() else True,
+            )
+            return result
+
+        tasks.start(task, work)
+        return {"task_id": task.id, "status": task.status}
+
+    async def _import_schema_reference(
+        ctx, connection_id, schema, objects, schema_project_path
+    ) -> dict:
+        """Stores another schema's objects in a project as a reference."""
+        client = general.get_client_identity(ctx)
+        lsp_path = _lsp_path()
+
+        def _import(path):
+            with db_functions.use_session(connection_id, client) as session:
+                try:
+                    return msm_modeling.import_schema_reference(
+                        schema, session=session, schema_project_path=path,
+                        **_kwargs(objects=objects, lsp_path=lsp_path),
+                    )
+                except ValueError as error:
+                    raise tool_error(str(error)) from error
+
+        await _authorize_project(ctx, schema_project_path)
+        return await _with_checked_includes(
+            client.user, _import, schema_project_path or os.getcwd()
+        )
+
+    async def _import_workbench_model(
+        ctx, model_path, target_path, schema, mcp_access, options
+    ) -> dict:
+        """Makes a project from a MySQL Workbench model; options is what every
+        new project takes."""
+        from msm_plugin.lib import modeling as msm_lib_modeling
+        from msm_plugin.lib import workbench as msm_workbench
+
+        await general.require_allowed_path(ctx, model_path)
+        await general.require_allowed_path(ctx, target_path)
+        # Read once, here: the schema's name decides the project folder.
+        model = await anyio.to_thread.run_sync(msm_workbench.read_model, model_path)
+        _require_new_project_access(ctx, target_path, model.schema(schema)["name"])
+        owner = general.get_client_identity(ctx).user
+        result = await _with_checked_includes(
+            owner,
+            msm_lib_modeling.create_project_from_workbench_model,
+            model_path,
+            target_path,
+            schema=schema,
+            lsp_path=_lsp_path(),
+            model=model,
+            **options,
+        )
+        await _add_new_project(result["project_path"], owner, mcp_access)
+        return result
+
+    async def import_schema(
         ctx: Context,
-        version: str,
+        source: str,
+        schema: Optional[str] = None,
+        connection_id: Optional[str] = None,
+        model_path: Optional[str] = None,
+        target_path: Optional[str] = None,
         schema_project_path: Optional[str] = None,
-        overwrite_existing: bool = False,
-    ) -> Optional[str]:
-        """Generates the deployment script for a release.
+        objects: Optional[dict[str, list[str]]] = None,
+        dry_run: bool = False,
+        copyright_holder: Optional[str] = None,
+        license: Optional[str] = None,
+        overwrite_existing: Optional[bool] = None,
+        enforce_target_path: Optional[bool] = None,
+        copyrights: Optional[list] = None,
+        year_of_creation: Union[str, int, None] = None,
+        folder: Optional[str] = None,
+        caption: Optional[str] = None,
+        color: Optional[str] = None,
+        mcp_access: Optional[bool] = None,
+    ) -> dict:
+        """Creates a schema project from a schema on a server or a MySQL Workbench model, or stores another schema in a project as a reference.
 
         Args:
-            version: The version to create the deployment script for.
-            schema_project_path: The path to the schema project. Defaults to
-                the current working directory.
-            overwrite_existing: Overwrite existing files.
-
-        The update scripts' REST removals (Section 280) run before the
-        version's Section 180; a drop of what the version defines again is
-        commented out, so the endpoint keeps its id.
+            source: What to import.
+                live: creates a project from a schema on a server, the reverse
+                of a deployment. The development script gets the CREATE
+                statements the server gives for the schema's objects: tables
+                and sequences (MSM Section 140), views, routines, triggers and
+                events (Section 150, written to be run again), in breakout
+                files under development/sections/ where a section is large.
+                DEFINER clauses, the schema's own name in qualified names and
+                the tables' AUTO_INCREMENT counters are left out, so the
+                project deploys anywhere under any name. The schema snapshot
+                is then made from that SQL. Data, users, roles and grants are
+                not imported, nor msm's own objects.
+                reference: stores the tables, sequences and views of another
+                schema on a server in an existing project whose tables refer
+                to it (a foreign key REFERENCES sakila.film): their CREATE
+                statements in development/references/<schema>.sql, read for
+                the diagrams and the foreign keys, never released or deployed.
+                Left out is what live leaves out, and foreign keys to tables
+                the reference does not hold. The whole file is written again,
+                so a second call refreshes it. The schema is added to the
+                project's schemaDependencies where it is not there yet.
+                Afterwards change the stored objects with
+                msm.set_schema_statements (qualified with the schema) or
+                msm.edit_schema (with schema).
+                workbench: creates a project from a MySQL Workbench model
+                (.mwb): tables, foreign keys and the model's rows as INSERTs
+                (Section 140), views, routines, triggers and events (Section
+                150), roles and their GRANTs (Section 170). User-defined types
+                are replaced by their SQL definition. The schema snapshot is
+                made from that SQL, and the model's EER diagrams are added.
+                Scripts attached to the model are listed, not imported.
+            schema: live, reference: the schema on the server, needed; a live
+                project gets its name, a reference is not the project's own
+                schema, nor one it links to another project. workbench: the
+                schema of the model, needed when it has several.
+            connection_id: live, reference: the UUID returned by db.connect,
+                needed.
+            model_path: workbench: the .mwb file, needed.
+            target_path: live, workbench: the path the project folder should
+                be created in, needed.
+            schema_project_path: reference: the path to the schema project.
+                Defaults to the current working directory.
+            objects: The names of the objects to import by kind, as dry_run
+                lists them; a kind left out imports none of it. live: {tables,
+                views, procedures, functions, triggers, events, sequences},
+                by default all objects. Without a triggers list, the selected
+                tables bring their triggers; a listed trigger needs its table.
+                A foreign key to a table of the schema that is not imported is
+                left out, with a warning. reference: {tables, sequences,
+                views}, by default the objects the reference holds already,
+                and for a new one every table and sequence.
+            dry_run: live, reference: imports nothing and lists the schema's
+                objects instead. Takes connection_id and schema only.
+            copyright_holder: live, workbench: the name of the copyright
+                holder.
+            license: live, workbench: the license to use for the project.
+            overwrite_existing: live, workbench: overwrite the project folder
+                if it exists. Defaults to false.
+            enforce_target_path: live, workbench: create the target_path if it
+                does not exist. Defaults to false.
+            copyrights: live, workbench: the copyright notices of the project,
+                instead of copyright_holder (see msm.create_project).
+            year_of_creation: live, workbench: the year of creation of the
+                copyright (see msm.create_project).
+            folder: live: the folder of the project list to file it in, such
+                as "/Shop". Defaults to the top level.
+            caption: live: the caption to show it with in the project list.
+            color: live: the color to show it in (red, orange, yellow, green,
+                blue or purple).
+{gui_argument_doc}
 
         Returns:
-            The file name of the deployment script.
+            live: {task_id, status}: the import runs as a task of type msm and
+            kind import_live_schema, followed with task.get, stopped with
+            task.cancel (a cancelled import leaves no project behind). Its
+            stages: "Reading the objects" (a step per object), "Writing the
+            project", "Making the schema snapshot". Its result: project_path,
+            schema, the numbers of tables, sequences, views, routines,
+            triggers and events, schema_version (the version msm deployed of
+            the schema, or null), warnings on what was left out, and the files
+            written. What refuses the import (the target path, an existing
+            project folder, the license, the copyrights, the selection, a
+            missing mariadb-lsp) refuses this call, before the task starts.
+            reference: {schema, file, dependency_added, tables, sequences,
+            views (the numbers stored), files (written), warnings?}.
+            workbench: project_path, schema, the numbers of tables, views,
+            routines, triggers, events, roles and inserted_rows, diagrams
+            (names), scripts_not_imported, warnings and the files written.
+            A new project is added to the project list (see msm.get_project).
+            dry_run: {schema, tables: [{name, comment, triggers: [names]}],
+            views: [{name, comment, reads}], procedures: [{name}], functions:
+            [{name}], triggers: [{name, table}], events: [{name}], sequences:
+            [{name}], project_folder_name: the folder a project of the schema
+            gets (<schema>.msm.project), schema_version: the version msm
+            deployed of the schema ("x.y.z") or null, left_out: msm's own
+            objects (views and routines named msm_*), which are never
+            imported}. Each list is sorted by name. A view's reads: [{kind,
+            name}] of the listed tables, views, sequences and functions it
+            reads, [] for none; null where its definition cannot be read or
+            parsed, and for every view without a mariadb-lsp whose parser
+            tells what views read. An import warns about a view that reads an
+            object it does not import, from these same reads.
         """
-        # In a later year it moves the copyright years along, which reads
-        # the project's includes for the snapshot's hash
-        return await _in_project(
-            ctx,
-            schema_project_path,
-            msm.generate_deployment_script,
-            **_kwargs(
-                version=version, overwrite_existing=overwrite_existing, lsp_path=_lsp_path()
-            ),
+        if dry_run and source == "workbench":
+            raise tool_error("The source `workbench` has no dry_run: only live and reference do.")
+        listing = dry_run and source in _IMPORT_LISTINGS
+        check_arguments(
+            "dry_run of the source" if listing else "source", source,
+            _IMPORT_LISTINGS if listing else _IMPORT_SOURCES,
+            {
+                "connection_id": connection_id, "schema": schema, "model_path": model_path,
+                "target_path": target_path, "schema_project_path": schema_project_path,
+                "objects": objects, "copyright_holder": copyright_holder, "license": license,
+                "overwrite_existing": overwrite_existing,
+                "enforce_target_path": enforce_target_path, "copyrights": copyrights,
+                "year_of_creation": year_of_creation, "folder": folder, "caption": caption,
+                "color": color, "mcp_access": mcp_access,
+            },
         )
+        if source != "workbench" and not db_served:
+            raise tool_error(
+                f"The source `{source}` needs a connection, and this server does not serve "
+                "the db function group that opens one."
+            )
+        if dry_run:
+            return await _list_schema_objects(ctx, connection_id, schema)
+        if source == "reference":
+            return await _import_schema_reference(
+                ctx, connection_id, schema, objects, schema_project_path
+            )
+
+        options = dict(
+            copyright_holder=copyright_holder,
+            license=license,
+            overwrite_existing=bool(overwrite_existing),
+            enforce_target_path=bool(enforce_target_path),
+            copyrights=copyrights,
+            year_of_creation=year_of_creation,
+        )
+        if source == "workbench":
+            return await _import_workbench_model(
+                ctx, model_path, target_path, schema, bool(mcp_access), options
+            )
+        return await _import_live_schema(
+            ctx, connection_id, schema, target_path, objects, (folder, caption, color),
+            bool(mcp_access), options,
+        )
+
+    # The source live starts a task: the task tools come with it
+    _register_with_gui_argument(tool, "msm.import_schema", import_schema, starts_tasks=db_served)
 
     # Registered last, and only together with the db group: deploying needs a
     # connection opened with db.connect, so without that group the tool could
     # never obtain one and is left unadvertised rather than exposed as something
     # that cannot succeed.
-    if general.FUNCTION_GROUP_DB in function_groups:
+    if db_served:
 
         @tool(name="msm.deploy_schema")
         async def deploy_schema(
@@ -1690,7 +1932,7 @@ def register_msm_tools(server, function_groups=()) -> None:
             """Deploys a version of a database schema onto an open connection.
 
             Runs the deployment script of the given version, which has to have
-            been generated with msm.generate_deployment_script first. If the
+            been generated with msm.run_release_action first. If the
             schema already exists it is updated to the requested version.
 
             Args:
@@ -1876,104 +2118,6 @@ def register_msm_tools(server, function_groups=()) -> None:
             tasks.start(task, work)
             return {"task_id": task.id, "status": task.status}
 
-        @tool(name="msm.list_live_schema_objects", read_only=True)
-        async def list_live_schema_objects(ctx: Context, connection_id: str, schema: str) -> dict:
-            """Lists the objects of a schema on a server that msm.import_live_schema can import.
-
-            Args:
-                connection_id: The UUID returned by db.connect.
-                schema: The schema on the server.
-
-            Returns:
-                {schema, tables: [{name, comment, triggers: [names]}], views:
-                [{name, comment, reads}], procedures: [{name}], functions: [{name}],
-                triggers: [{name, table}], events: [{name}], sequences:
-                [{name}], project_folder_name: the folder a project of the
-                schema gets (<schema>.msm.project), schema_version: the
-                version msm deployed of the schema ("x.y.z") or null,
-                left_out: msm's own objects (views and routines named msm_*:
-                msm_schema_version, msm_metadata, helpers), which are
-                never imported; empty for a schema msm does not manage unless
-                it names objects so}. Each list is sorted by name. A view's
-                reads: [{kind, name}] of the listed tables, views, sequences
-                and functions it reads (itself, other schemas and msm's own
-                objects left out), sorted by kind then name, [] for none; null
-                where its definition cannot be read or parsed, and for every
-                view without a mariadb-lsp whose parser tells what views read
-                (CTE names and aliases are no reads). msm.import_live_schema
-                warns about a view that reads an object it does not import,
-                from these same reads.
-            """
-            from msm_plugin.lib import live_schema as msm_live_schema
-
-            client = general.get_client_identity(ctx)
-
-            def _list():
-                with db_functions.use_session(connection_id, client) as session:
-                    try:
-                        return msm_live_schema.list_schema_objects(session, schema, _lsp_path())
-                    except ValueError as error:
-                        raise tool_error(str(error)) from error
-
-            return await anyio.to_thread.run_sync(_list)
-
-        @tool(name="msm.import_schema_reference")
-        async def import_schema_reference(
-            ctx: Context,
-            connection_id: str,
-            schema: str,
-            objects: Optional[dict[str, list[str]]] = None,
-            schema_project_path: Optional[str] = None,
-        ) -> dict:
-            """Stores the tables, sequences and views of another schema on a server in a schema project.
-
-            A project whose tables refer to another schema (a foreign key
-            REFERENCES sakila.film) keeps that schema's objects as a stored
-            reference: their CREATE statements in
-            development/references/<schema>.sql, read for the diagrams and
-            the foreign keys, never released or deployed. This writes that
-            file from the schema on the server: DEFINER clauses, the
-            schema's own name and AUTO_INCREMENT counters are left out, and
-            so are foreign keys to tables the reference does not hold. The
-            whole file is written again, so a second call refreshes it. The
-            schema is added to the project's schemaDependencies where it is
-            not there yet. Afterwards change the stored objects with
-            msm.set_schema_statements (qualified with the schema) or
-            msm.edit_schema (with schema).
-
-            Args:
-                connection_id: The UUID returned by db.connect.
-                schema: The schema on the server; not the project's own,
-                    nor one it links to another project.
-                objects: {tables, sequences, views: [names]} to store; a
-                    kind left out stores none of it. Defaults to the
-                    objects the reference holds already, and for a new one
-                    to every table and sequence.
-                schema_project_path: The path to the schema project.
-                    Defaults to the current working directory.
-
-            Returns:
-                {schema, file, dependency_added, tables, sequences, views
-                (the numbers stored), files (written), warnings?}.
-            """
-            client = general.get_client_identity(ctx)
-            lsp_path = _lsp_path()
-
-            def _import(path):
-                with db_functions.use_session(connection_id, client) as session:
-                    try:
-                        return msm_modeling.import_schema_reference(
-                            schema, session=session, schema_project_path=path,
-                            **_kwargs(objects=objects, lsp_path=lsp_path),
-                        )
-                    except ValueError as error:
-                        raise tool_error(str(error)) from error
-
-            await _authorize_project(ctx, schema_project_path)
-            return await _with_checked_includes(
-                client.user, _import, schema_project_path or os.getcwd()
-            )
-
         @tool(name="msm.compare_schema", read_only=True)
         async def compare_schema(
             ctx: Context,
@@ -2044,7 +2188,7 @@ def register_msm_tools(server, function_groups=()) -> None:
                     needed, substitutions refused. A stored reference is
                     compared on the objects it holds only (tables, views,
                     sequences; the server's foreign keys between those
-                    tables only, as msm.import_schema_reference stores
+                    tables only, as msm.import_schema stores
                     them): a warning says to import it again where it
                     differs. A linked project is compared with all its
                     objects.
@@ -2133,148 +2277,3 @@ def register_msm_tools(server, function_groups=()) -> None:
             return await _with_checked_includes(
                 client.user, _compare, schema_project_path or os.getcwd()
             )
-
-        async def import_live_schema(
-            ctx: Context,
-            connection_id: str,
-            schema: str,
-            target_path: str,
-            objects: Optional[dict] = None,
-            copyright_holder: Optional[str] = None,
-            license: Optional[str] = None,
-            overwrite_existing: bool = False,
-            enforce_target_path: bool = False,
-            copyrights: Optional[list] = None,
-            year_of_creation: Union[str, int, None] = None,
-            folder: Optional[str] = None,
-            caption: Optional[str] = None,
-            color: Optional[str] = None,
-            mcp_access: bool = False,
-        ) -> dict:
-            """Creates a database schema project from a schema on a server.
-
-            The reverse of a deployment. The development script gets the
-            CREATE statements the server gives for the schema's objects, or
-            for the selected ones: tables and sequences (MSM Section 140),
-            views, routines, triggers and events (Section 150, written to be
-            run again), in breakout files under development/sections/ where a
-            section is large. DEFINER clauses, the schema's own name in
-            qualified names and the tables' AUTO_INCREMENT counters are left
-            out, so the project deploys anywhere under any name. The schema
-            snapshot is then made from that SQL. Data, users, roles and
-            grants are not imported, nor msm's own objects.
-
-            Args:
-                connection_id: The UUID returned by db.connect.
-                schema: The schema on the server; the project gets its name.
-                target_path: The path the project folder should be created in.
-                objects: The objects to import: {tables, views, procedures,
-                    functions, triggers, events, sequences: [names]}, as
-                    msm.list_live_schema_objects lists them. A kind left out
-                    imports none of it. Left out, all objects are imported.
-                    Without a triggers list, the selected tables bring their
-                    triggers; a listed trigger needs its table. A foreign key
-                    to a table of the schema that is not imported is left
-                    out, with a warning.
-                copyright_holder: The name of the copyright holder.
-                license: The license to use for the project.
-                overwrite_existing: Overwrite the project folder if it exists.
-                enforce_target_path: Create the target_path if it does not exist.
-                copyrights: The copyright notices of the project, instead of
-                    copyright_holder (see msm.create_project).
-                year_of_creation: The year of creation of the copyright (see
-                    msm.create_project).
-                folder: The folder of the project list to file it in, such as
-                    "/Shop". Defaults to the top level.
-                caption: The caption to show it with in the project list.
-                color: The color to show it in (red, orange, yellow, green,
-                    blue or purple).
-{gui_argument_doc}
-
-            Returns:
-                {task_id, status}: the import runs as a task of type msm and
-                kind import_live_schema, followed with task.get, stopped with
-                task.cancel (a cancelled import leaves no project behind).
-                Its stages: "Reading the objects" (a step per object),
-                "Writing the project", "Making the schema snapshot". Its
-                result: project_path, schema, the numbers of tables,
-                sequences, views, routines, triggers and events,
-                schema_version (the version msm deployed of the schema, or
-                null), warnings on what was left out, and the files written.
-                The project is added to the project list (see
-                msm.list_projects). What refuses the import (the target path,
-                an existing project folder, the license, the copyrights, the
-                selection, a missing mariadb-lsp) refuses this call, before
-                the task starts, with msm.create_project's words.
-            """
-            from msm_plugin.lib import modeling as msm_lib_modeling
-            from msm_plugin.lib import source
-
-            await general.require_allowed_path(ctx, target_path)
-            _require_new_project_access(ctx, target_path, schema)
-            msm_projects.normalize_details(folder, caption, color)
-            client = general.get_client_identity(ctx)
-            owner = client.user
-            lsp_path = _lsp_path()
-            # Resolved before the task starts, so that a wrong connection
-            # fails the call itself, as do the checks below.
-            open_session = await anyio.to_thread.run_sync(
-                db_functions.session_opener, connection_id, client
-            )
-
-            options = dict(
-                objects=objects,
-                copyright_holder=copyright_holder,
-                license=license,
-                overwrite_existing=overwrite_existing,
-                enforce_target_path=enforce_target_path,
-                copyrights=copyrights,
-                lsp_path=lsp_path,
-                year_of_creation=year_of_creation,
-            )
-
-            def prepare():
-                session = open_session()
-                try:
-                    return msm_lib_modeling.prepare_live_import(
-                        session, schema, target_path, **options
-                    )
-                except ValueError as error:
-                    raise tool_error(str(error)) from error
-                finally:
-                    session.close()
-
-            # What refuses the import refuses this call, before the task starts
-            prepared = await anyio.to_thread.run_sync(prepare)
-            task = tasks.create(
-                TASK_TYPE_MSM, "import_live_schema",
-                f"Create an MSM project from the schema `{schema}`", client,
-                MAX_RUNNING_MSM_TASKS,
-                {"connection_id": connection_id, "schema": schema, "target_path": target_path},
-            )
-
-            def work(task):
-                session = open_session()
-                try:
-                    with source.checked_includes(
-                        lambda path: db_functions.allowed_include(path, owner)
-                    ):
-                        result = msm_lib_modeling.create_project_from_live_schema(
-                            session, schema, target_path, task=task, prepared=prepared,
-                            **options,
-                        )
-                finally:
-                    session.close()
-                msm_projects.add_project(
-                    result["project_path"], folder, caption, color, owner=owner,
-                    mcp_access=mcp_access if general.is_gui_mode() else True,
-                )
-                return result
-
-            tasks.start(task, work)
-            return {"task_id": task.id, "status": task.status}
-
-        # It starts a task: the task tools come with it
-        _register_with_gui_argument(
-            tool, "msm.import_live_schema", import_live_schema, starts_tasks=True
-        )

@@ -17,7 +17,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   config.CONNECTION_COLORS`). mcp imports `lib.projects` DIRECTLY (like
   `lib.source`) because the owner has no place in the shell-facing wrappers;
   the owner is the client identity's user (`general.get_client_identity(ctx).user`). Tools:
-  `msm.list_projects` (`project_path`, `folder`, `caption`, `color`, `schema_name`,
+  `msm.get_project` for its detail `projects` (`project_path`, `folder`, `caption`, `color`, `schema_name`,
   `exists`, `last_released_version` from `projects.list_projects` itself, plus `development_version` read by the tool, null where unreadable), `msm.add_project` (through `require_allowed_path`), `msm.update_project`
   (`folder`/`caption`/`color`/`mcp_access` as `msm.add_project`, left out keeps, `""` clears; the project is `schema_project_path` in all three),
   `msm.remove_project` (list only, disk untouched); `msm.create_project` (with `folder`/`caption`/`color`,
@@ -55,7 +55,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   the action and what it takes; set takes the name from the document; every answer a
   dict with `files`; create and layout pass
   `lsp_path`: they make the snapshot again when the script changed; `tables`, `views`,
-  `routines`, `events`, `sequences` name what to show, tables only by default), and `msm.import_workbench_model` (authorized like
+  `routines`, `events`, `sequences` name what to show, tables only by default), and `msm.import_schema` with the source `workbench` (authorized like
   `msm.create_project`: the .mwb and target_path through `require_allowed_path`, the
   project folder - its name from the model's schema, so the model is read first in a
   worker thread - through `require_project_access`; registered with the `mcp_access` GUI
@@ -63,7 +63,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   client as owner; new-project steps shared with `msm.create_project` through
   `_require_new_project_access`, `_add_new_project` and `_with_checked_includes`).
   The diagram tools name the diagram with `diagram`, never `name`; the section reader is
-  `msm.get_section_sql_content`, beside `msm.set_section_sql_content`.
+  `msm.get_project` for its detail `section`, beside `msm.set_section_sql_content`.
   `msm.get_schema_diagrams` returns diagrams through `diagrams.elide_images` (an
   ImageFigure's data URL replaced by `image_size`, so no base64 reaches the LLM), and
   `msm.edit_schema_diagram`'s `set` keeps the stored picture of a figure sent without one (by id, in
@@ -71,7 +71,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   wraps `msm_plugin.management.split_sections` (imported as `msm`) with `lsp_path`: it
   moves Sections 140/150/170 into breakout files by object kind (routines before views)
   and writes those files, so it goes through `_in_project` too. They and
-  `msm.prepare_release` go through `_in_project(ctx, path, function, ...)`: `_authorize_project`, then the
+  `msm.run_release_action` go through `_in_project(ctx, path, function, ...)`: `_authorize_project`, then the
   msm call in a worker thread inside `msm_plugin.lib.source.checked_includes(...)`
   with `db_functions.allowed_include` for the client's user, so EVERY file a SOURCE
   directive names is checked where msm reads (`source.read_include`) or writes it -
@@ -80,11 +80,12 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   without it msm searches itself (shell folder, PATH, ~/.local/bin), so no `--version`
   probe on the event loop. Tests: the "schema diagrams" block of `test_msm.py`.
 - **The msm tool set** (the user's rules: never merge a read with a write, as clients
-  approve per tool; merge only where one call does what several could not; one tool name
+  approve per tool - since 2026-12-29 with one exception, the `dry_run` of `msm.import_schema`, to stay
+  under the clients' tool limits; merge only where one call does what several could not; one tool name
   for agents and `--gui`, no aliases; the shell functions stay apart). Every read carries
   `readOnlyHint` (`read_only=True` on `tool_registrar`'s decorator; listed in `_READS` of
   `tests/unit/test_tool_names.py`, see server.md); a new read gets it too.
-- **Project information:** `msm.get_project_information` returns the settings and every
+- **Project information:** `msm.get_project` returns for its detail `project` the settings and every
   version (`releasedVersions`, `deploymentScriptVersions`, `missingDeploymentScripts`,
   `unreleasedDeploymentScripts`, ...; msm's `lib.management.get_project_info`). There are no separate version tools.
 - **Schema statement tool:** `msm.set_schema_statements(statements, base_hash?, expect?,
@@ -286,7 +287,7 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 
 10. Project list review leftovers on the mcp side (the msm_plugin side is in its
     PROJECT_CONTEXT Next steps): `msm.update_project` / `msm.remove_project` skip the
-    allowed paths (they touch only the list; intended?), and `msm.list_projects`
+    allowed paths (they touch only the list; intended?), and `msm.get_project`'s list
     reads every project's files on the event loop, like the other msm tools.
 
 9. (Optional) `gui/extension/package.json:1192` still labels the plugin "MySQL Schema

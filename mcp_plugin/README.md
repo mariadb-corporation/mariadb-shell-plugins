@@ -323,10 +323,8 @@ keep its diagrams (the others are registered `gui_only`): `create_project`,
 `list_projects`, `get_project_information`, `set_development_version`,
 `get_section_sql_content`, `set_section_sql_content`,
 `set_schema_statements`, `edit_schema`, the diagram tools `get_schema_diagrams` and
-`edit_schema_diagram`, `import_workbench_model`,
-`prepare_release`, `generate_deployment_script`, and, with the `db` group,
-`deploy_schema`, `list_live_schema_objects`, `compare_schema`,
-`import_live_schema` and `import_schema_reference`. The
+`edit_schema_diagram`, `run_release_action`, `import_schema`, and, with the `db` group,
+`deploy_schema` and `compare_schema`. The
 others serve the MariaDB VS Code extension's views (project list, diagram
 pictures, settings, templates, online ALTER TABLE) and are
 served with `--gui` only: every tool counts against an MCP client's limit
@@ -346,13 +344,11 @@ the schema snapshot again first where the script was edited by hand.
 | MCP tool | Wraps (`msm_plugin/management.py`) |
 | --- | --- |
 | `msm.create_project` | `create_new_project_folder` |
-| `msm.get_project_information` | `get_project_information` |
-| `msm.set_development_version` | `set_development_version` |
-| `msm.prepare_release` | `prepare_release` |
-| `msm.get_section_sql_content` | `get_sql_content_from_section` |
+| `msm.get_project` | by `detail`: `get_project_information` (`project`), `list_projects` (`projects`), `get_sql_content_from_section` (`section`) |
+| `msm.run_release_action` | by `action`: `set_development_version` (`set_version`), `prepare_release` (`prepare`), `generate_deployment_script` (`generate_script`); answers the `version` and the `files` written |
+| `msm.import_schema` | by `source`: `lib/modeling.create_project_from_live_schema` (`live`, as a task), `lib/reference_editing.import_schema_reference` (`reference`: another schema's tables, sequences and views stored in a project's `development/references/<schema>.sql`), `import_workbench_model` (`workbench`, `msm_plugin/modeling.py`). With `dry_run`, `live` and `reference` list the schema's objects instead (`lib/live_schema.list_schema_objects`). `live` and `reference` need the db group |
 | `msm.set_section_sql_content` | `set_section_sql_content` |
 | `msm.split_sections` | `split_sections` |
-| `msm.generate_deployment_script` | `generate_deployment_script` |
 | `msm.deploy_schema` | `deploy_schema` |
 | `msm.online_alter_table` | `online_alter_table` (as a task; with the db group) |
 | `msm.get_object_templates` | `get_object_templates` (`msm_plugin/modeling.py`) |
@@ -360,9 +356,6 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.get_object_script_templates` | `get_object_script_templates` (`msm_plugin/modeling.py`) |
 | `msm.set_schema_statements` | `set_schema_statements` (`msm_plugin/modeling.py`) |
 | `msm.dump_rest_sdk` | `dump_rest_sdk` (`msm_plugin/modeling.py`) |
-| `msm.list_live_schema_objects` | `lib/live_schema.list_schema_objects` (with the db group) |
-| `msm.import_live_schema` | `lib/modeling.create_project_from_live_schema` (with the db group) |
-| `msm.import_schema_reference` | `lib/reference_editing.import_schema_reference`: another schema's tables, sequences and views stored in a project's `development/references/<schema>.sql` (with the db group) |
 | `msm.compare_schema` | `lib/live_compare.compare_schema`: two versions of a schema compared (a server's, its deployed catalog, a project's development snapshot or a release), all objects or some (with the db group) |
 | `msm.get_online_alter_defaults` | `get_online_alter_defaults` |
 | `msm.get_online_alter_settings` | `get_online_alter_settings` |
@@ -370,7 +363,6 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.rename_schema` | `lib/renaming.rename_schema` (dry_run; refusal reasons) |
 | `msm.list_extensions` | `list_extensions` (`msm_plugin/extension_functions.py`): the MSM extensions of installed shell plugins, with their parameters and last run in the project |
 | `msm.run_extension` | `run_extension` (`msm_plugin/extension_functions.py`): runs one on a project, with its `objects`, `object` or `diagram` (the diagram and the figures selected); the answer names the diagrams it changed |
-| `msm.list_projects` | `list_projects` |
 | `msm.add_project` | `add_project` |
 | `msm.update_project` | `update_project` |
 | `msm.remove_project` | `remove_project` |
@@ -379,7 +371,6 @@ the schema snapshot again first where the script was edited by hand.
 | `msm.update_schema_definition` | `update_schema_definition` (`msm_plugin/modeling.py`) |
 | `msm.edit_schema` | `edit_schema` (`msm_plugin/modeling.py`) |
 | `msm.edit_schema_diagram` | `edit_schema_diagram` (`msm_plugin/modeling.py`), by `action`: `lib.modeling`'s `create_diagram`, `layout_diagram`, `set_diagram`, `edit_diagram`, `rename_diagram`, `remove_diagram` |
-| `msm.import_workbench_model` | `import_workbench_model` (`msm_plugin/modeling.py`) |
 
 The diagram tools work on a project's schema snapshot in format `msm-schema/1`,
 made from the script's CREATE statements by the MariaDB SQL language server's
@@ -389,7 +380,7 @@ script, the `msm_metadata` VIEW: one `msm-diagram/1` row per EER diagram,
 after the snapshot's catalog (`msm-catalog/1`, the objects without their
 positions, files and notes), which is what a deployed server holds. The tools
 answer with the snapshot's row first, as before. `msm.update_schema_definition`
-and `msm.prepare_release` run the binary; a release fails without it, or when a
+and the action `prepare` of `msm.run_release_action` run the binary; a release fails without it, or when a
 statement of the script cannot be read. Every
 file a SOURCE directive of the script includes must be within the allowed paths.
 `msm.edit_schema_diagram`'s `create` and `layout` actions lay tables out in layers,
@@ -410,7 +401,7 @@ project's write lock, and files are replaced whole.
 breakout files under `development/sections/` by object kind (tables, table additions,
 inserts; procedures and functions, views, triggers, events; roles), which the
 sections then include; it finds the statements with the same binary.
-`msm.import_workbench_model` creates a project from a MySQL Workbench model (`.mwb`):
+`msm.import_schema` with the source `workbench` creates a project from a MySQL Workbench model (`.mwb`):
 the CREATE statements of a schema of the model (sections 140, 150 and 170, in breakout
 files under `development/sections/` where a section is large), its snapshot and its EER
 diagrams with their table, view, routine group, note and image figures (a picture is
@@ -472,12 +463,12 @@ like every other path.
 
 Each listed project also says whether LLMs may work on it (`mcp_access`). A server
 started without `--gui` - the one agents talk to - leaves the projects that say no
-out of `msm.list_projects` and refuses every path in or below them, in every tool
+out of `msm.get_project`'s list and refuses every path in or below them, in every tool
 group and whatever the allowed paths say; links are resolved first, and case is
 folded where the file system ignores it, so neither a link into such a project nor
 `SHOP.msm.project` for a listed `shop.msm.project` gets around it. Only the `--gui` server of the VS Code
-extension offers the `mcp_access` argument of `msm.create_project` and
-`msm.add_project` (and of `msm.update_project`), so an agent can
+extension offers the `mcp_access` argument of `msm.create_project`,
+`msm.import_schema`, `msm.add_project` and `msm.update_project`, so an agent can
 never grant itself access. A project added through the extension starts without
 access, one an agent adds or creates with it, and an entry written before the
 setting existed has it. In [multi-tenant mode](#multi-tenant-mode) every user has a
@@ -923,7 +914,7 @@ column in it, so `sql.check` reports an error in a section where it is.
 
 The tools that start a background task - the `util` tools, `dba.run_action`,
 `dba.change_vendor_object`, `msm.online_alter_table`,
-`msm.import_live_schema`, and the task tools of
+`msm.import_schema` (its source `live`), and the task tools of
 [extension groups](#tools-of-other-shell-plugins-extension-groups) - return its
 `task_id` at once. Three tools follow the tasks, whichever group started them. They are
 served whenever one of those tools is, not as a group of their own: so not to an agent
