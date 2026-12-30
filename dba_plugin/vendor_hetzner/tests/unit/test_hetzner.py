@@ -24,6 +24,7 @@ from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.vendor_hetzner import vendor as hetzner
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.provider import cloud_config, with_host_key
+from dba_plugin.dba_core.lib.vendor import ObjectNotFound
 from dba_plugin.vendor_hetzner.vendor import Hetzner
 
 TOKEN = "hc-test-token-never-shown"
@@ -489,6 +490,42 @@ def test_a_vm_status_is_fetched_fresh_by_id(vendor, mock_api):
     status = vendor.object_status("vms", "db1")
     assert status["status"] == "off"
     assert len(mock_api.requests_to("GET", "/v1/servers/1")) == 1
+
+
+def _created_and_gone(vendor, mock_api, action, status=200):
+    """A VM Hetzner accepted and removed again, with what became of its create action."""
+    _create_routes(mock_api)
+    mock_api.add("POST", "/v1/servers", status=201, json={
+        "server": _server(42, "db1", status="initializing"),
+        "action": {"id": 1, "command": "create_server", "status": "running", "progress": 0},
+        "next_actions": [{"id": 2, "command": "start_server", "status": "running", "progress": 0}]})
+    mock_api.add("GET", "/v1/servers/42", status=404, json={"error": {"code": "not_found", "message": "server not found"}})
+    mock_api.add("GET", "/v1/actions/1", status=status, json=action)
+    return vendor.create_object("vms", {"name": "db1", "size": "cx22", "image": "ubuntu-24.04", "ssh_keys": ["admin"]})
+
+
+@pytest.mark.parametrize("error, status", [
+    ({"code": "resource_unavailable", "message": "resource is currently unavailable"},
+     "create_failed: no cx22 is available in fsn1 at the moment, use another location or size or try again later "
+     "(resource_unavailable)"),
+    ({"code": "placement_error", "message": "error during placement"},
+     "create_failed: error during placement (placement_error)"),
+])
+def test_a_vm_hetzner_gave_up_creating_tells_why(vendor, mock_api, error, status):
+    created = _created_and_gone(vendor, mock_api, {"action": {
+        "id": 1, "command": "create_server", "status": "error", "error": error}})
+    current = vendor.current_status("vms", created)
+    assert current["status"] == status and vendor.has_failed(current), "waiting for it ends at once"
+
+
+@pytest.mark.parametrize("action, status", [
+    ({"action": {"id": 1, "command": "create_server", "status": "success"}}, 200),
+    ({"error": {"code": "not_found", "message": "action not found"}}, 404),
+])
+def test_a_vm_that_is_gone_for_another_reason_is_not_found(vendor, mock_api, action, status):
+    created = _created_and_gone(vendor, mock_api, action, status)
+    with pytest.raises(ObjectNotFound, match="There is no vms with the id '42'"):
+        vendor.current_status("vms", created)
 
 
 def test_a_vm_is_deleted_by_name_once_the_delete_finished(vendor, mock_api):

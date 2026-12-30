@@ -231,7 +231,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
     (`off`/`stopped`); up to 1 h. A delete ends when the object is gone (404
     or not listed) or `deleted`; up to 30 min. A failed/error status fails it.
   - Polls every 10 s by id (`vendor.current_status`: `_status_<type>`, a 404
-    = gone, else listing); up to 6 failed polls in a row are warnings. A
+    = gone, else listing); up to 6 failed polls in a row are warnings.
+    Hetzner accepts a server before it has a place for it and removes it
+    again; only the create action tells why, so its `_status_vms` answers
+    `create_failed: <reason>` for that 404 (as Proxmox VE's does). A
     deleted UpCloud object storage is reported `deleting`: it stays listed
     for a while and answers a second DELETE with 500.
   - One task per object: claims by name AND id, project None = `default`,
