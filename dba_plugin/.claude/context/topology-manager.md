@@ -349,10 +349,6 @@ See [topology-live-tests.md](topology-live-tests.md).
    an opt-in letting that node hold the limited token (risk 38, open for
    review). Its deployments read `degraded` until `monitoring` can be
    installed: the design's component is `missing`.
-10b. A server is not started with its node: `dba-mariadb.service` is never
-   enabled, so a node that restarts keeps it down until `start` or a
-   deploy. What should happen at boot is undecided (a stopped node, a
-   former writer, a Galera set that restarted whole).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
 12. Galera, open: garbd's package is built in the repository
@@ -366,3 +362,14 @@ See [topology-live-tests.md](topology-live-tests.md).
    `--wsrep-recover` once the unit is stopped) is not yet run live on
    Proxmox, nor are the waits for a stale view and the repairs without a
    member that does not answer.
+13. Start at boot on Hetzner, unchecked: `mariadbd` binds to the private
+   address, which Hetzner's images may bring up after
+   `network-online.target`; a failed bind is not retried
+   (`Restart=on-abnormal`), so the server could stay down after a reboot.
+   Reboot a Hetzner node first; a wait for the address in the unit or
+   `server.START_SCRIPT` changes the unit, which restarts every running
+   server at its next deploy: the user decides. garbd's start at boot has
+   unit tests only.
+14. A node command `start` on a stopped Galera member whose option file a
+   cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
+   the file is put back after it (`galera_set.node_started`).

@@ -23,7 +23,7 @@ import pytest
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed
-from dba_plugin.dba_core.lib.cluster import async_set, engine, server
+from dba_plugin.dba_core.lib.cluster import async_set, commands, engine, server
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import status
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -250,6 +250,59 @@ def test_a_restart_a_failed_deploy_left_marked_is_done_by_the_next():
         f"Restart the server of {NODE} with its new configuration"]
 
 
+def test_a_running_server_set_up_before_servers_started_at_boot_does_after_a_deploy_without_a_restart():
+    nodes = one_node()
+    access = nodes[NODE]
+    FakeServer().stub_on(access)
+    access.not_at_boot.add("mariadb")
+    access.stub("get_file", path=server.RESTART_PENDING, answer="")
+    access.expect("get_file", path=CONFIG, answer=wanted())
+    access.expect("service", action="status", answer="running")
+    access.expect("define_service", answer=False)
+    access.expect("get_file", path=CONFIG, answer=wanted())
+    access.expect("get_file", path=CONFIG, answer=wanted())
+    access.expect("run", argv=MARKED, as_root=True, answer=0)
+    access.expect("service", action="status", answer="running")   # and no start or restart
+    outcome = engine.deploy(FakeTask(), SETS, engine.Nodes(nodes.nodes, nodes.access))
+    nodes.assert_done()
+    assert [s["name"] for s in outcome.stages if s["status"] == "succeeded"] == [
+        f"Have the server of {NODE} start with its node"]
+    assert access.not_at_boot == set()
+
+
+def test_a_start_or_restart_has_the_server_start_at_boot_and_a_start_can_leave_that_to_its_caller():
+    access = one_node()[NODE]
+    access.stub("get_file", path=server.RESTART_PENDING, answer="")
+    access.stub("service", action="status", answer="stopped")
+    for action in ("start", "stop", "restart", "kill"):
+        access.stub("service", action=action, answer="done")
+    access.service("mariadb", "stop")
+    assert not access.starts_at_boot("mariadb")
+    server.start(access, at_boot=False)
+    assert not access.starts_at_boot("mariadb")
+    server.start(access)
+    assert access.starts_at_boot("mariadb")
+    access.service("mariadb", "kill")
+    assert not access.starts_at_boot("mariadb")
+    server.restart(access)
+    assert access.starts_at_boot("mariadb") and not access.start_at_boot("mariadb"), "nothing to change"
+
+
+@pytest.mark.parametrize("action, state, before, after", [
+    ("stop", "stopped", True, False),    # it ended by itself
+    ("kill", "failed", True, False),
+    ("start", "running", False, True),   # its stop failed after it was disabled
+])
+def test_a_command_with_nothing_to_do_now_still_decides_what_a_boot_does(action, state, before, after):
+    access = one_node()[NODE]
+    access.stub("service", action="status", answer=state)
+    if not before:
+        access.not_at_boot.add("mariadb")
+    step = commands._service_step(access, action, "mariadb")
+    assert step() is True and access.starts_at_boot("mariadb") is after
+    assert step() is False
+
+
 def test_a_server_id_a_member_holds_or_was_given_is_kept():
     nodes = one_node()
     access = nodes[NODE]
@@ -337,6 +390,17 @@ def test_the_plan_of_a_member_compares_its_server(state, config, mark, expected)
     changes, _ = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])
     nodes.assert_done()
     assert [(c["op"], c["reason"]) for c in changes] == expected
+
+
+def test_the_plan_says_that_a_running_server_does_not_start_at_boot_yet():
+    nodes = one_node()
+    access = nodes[NODE]
+    access.stub("get_file", path=CONFIG, answer=wanted())
+    access.stub("get_file", path=server.RESTART_PENDING, answer="")
+    access.stub("service", action="status", answer="running")
+    access.not_at_boot.add("mariadb")
+    changes, _ = engine.plan(SETS, engine.Nodes(nodes.nodes, nodes.access), [])
+    assert [(c["op"], c["reason"]) for c in changes] == [("configure", engine.NOT_AT_BOOT)]
 
 
 def test_the_plan_says_a_set_of_another_kind_is_not_set_up():

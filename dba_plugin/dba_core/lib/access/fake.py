@@ -131,6 +131,8 @@ class FakeAccess(NodeAccess):
     Attributes:
         calls (list): Every call made, as ``(method, arguments)``.
         closed (bool): Whether :meth:`close` was called.
+        not_at_boot (set): The components that do not start with their node:
+            a stop or kill adds one, a start takes it out.
     """
 
     def __init__(self, node: Optional[dict] = None, *, capabilities=CAPABILITIES):
@@ -138,6 +140,7 @@ class FakeAccess(NodeAccess):
         self.capabilities = frozenset(capabilities)
         self.calls = []
         self.closed = False
+        self.not_at_boot = set()
         self._expected = deque()
         self._stubs = []
         self._unexpected = []
@@ -226,8 +229,24 @@ class FakeAccess(NodeAccess):
     def _get_file(self, path, *, component) -> bytes:
         return self._take("get_file", {"path": path, "component": component}, _bytes)
 
-    def _service(self, component, action) -> str:
-        return self._take("service", {"component": component, "action": action}, _text)
+    def _service(self, component, action, *, at_boot=True) -> str:
+        answer = self._take("service", {"component": component, "action": action}, _text)
+        if action in ("stop", "kill"):
+            self.not_at_boot.add(component)
+        elif action != "status" and at_boot:
+            self.not_at_boot.discard(component)
+        return answer
+
+    def _starts_at_boot(self, component) -> bool:
+        return component not in self.not_at_boot
+
+    def _start_at_boot(self, component) -> None:
+        self.not_at_boot.discard(component)
+
+    def _stay_down_at_boot(self, component) -> bool:
+        changed = component not in self.not_at_boot
+        self.not_at_boot.add(component)
+        return changed
 
     def _logs(self, component, *, lines) -> str:
         return self._take("logs", {"component": component, "lines": lines}, _text)

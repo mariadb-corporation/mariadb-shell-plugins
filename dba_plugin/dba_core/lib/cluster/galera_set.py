@@ -147,6 +147,14 @@ def bootstrap_config(content: str) -> str:
     return content + "\n" + galera_state.BOOTSTRAP_CONFIG + "\n"
 
 
+def _own_config(access) -> Optional[str]:
+    """A member's own option file, also where a bootstrap that was cut off
+    left :func:`bootstrap_config` on the node: it must neither be put back
+    nor be read by a boot."""
+    content = server.read_config(access)
+    return content and content.removesuffix(bootstrap_config(""))
+
+
 def _reload(access) -> None:
     """A running member takes its new TLS files; where its provider cannot
     reload them, it is marked for the rolling restart."""
@@ -450,10 +458,12 @@ def _start_once(access, task, once: str, content: str) -> bool:
     ``once`` by then - and waits until it is synced. Puts it back also where
     the start failed; fails where it cannot be put back after a start, so
     that a deploy that says it succeeded never leaves ``once`` behind for
-    the service's next start."""
+    the service's next start. The server starts with its node only from then
+    on: a boot must never read ``once``, which may bootstrap."""
+    access.stay_down_at_boot(cat.MARIADB)   # a server that ended by itself is still enabled
     server.configure(access, once)
     try:
-        server.start(access)
+        server.start(access, at_boot=False)
         server.wait_ready(access, task, SYNC_SECONDS)
     except BaseException:
         try:
@@ -462,6 +472,7 @@ def _start_once(access, task, once: str, content: str) -> bool:
             pass  # the error that ended the start is the one to report; deploy writes it again
         raise
     server.configure(access, content)
+    access.start_at_boot(cat.MARIADB)
     return wait_synced(access, task)
 
 
@@ -865,6 +876,9 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
                        "deploy again to see the set as it is.")
     stages.run(f"Set up the state transfer account of `{set_name}`", lambda: ensure_sst_account(primary.access))
     _complete(stages, set_name, survey)
+    for member in [m for m in survey if not m.started]:   # set up before servers started at boot
+        stages.run(f"Have the server of {member.name} start with its node",
+                   lambda member=member: member.access.start_at_boot(cat.MARIADB))
     everyone = [_address(n) for n in members + arbiters]
     commands = {n["name"]: galera_arbiter.command(cluster_name(set_name, n), everyone, n["name"], _address(n),
                                                   tls_lib.mode(spec)) for n in arbiters}
@@ -1006,6 +1020,8 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
                 detail = "pending"   # an earlier deploy's file waits for the rolling restart all the same
         elif state == "running" and server.restart_pending(access):
             detail = "pending"
+        elif state == "running" and not access.starts_at_boot(cat.MARIADB):
+            detail = "not_at_boot"
         else:
             detail = None
         found.append((node, state, detail))
@@ -1039,6 +1055,8 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         elif no_primary:
             reason = ("No member runs in a primary component: deploy re-forms the quorum on the most advanced "
                       "member that runs, or recovers the set from a stopped member that is further on.")
+        elif detail == "not_at_boot":
+            reason = engine_lib.NOT_AT_BOOT
         elif state != "running":
             reason = f"Its server is {state}: deploy starts it, and it joins the set."
         else:
@@ -1164,6 +1182,16 @@ def check_node_command(action: str, set_name: str, node: dict, nodes) -> Optiona
     return _leave_refusal(action, set_name, node, _votes(set_name, node, nodes))
 
 
+def node_started(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
+    """A member a node command started (``commands.run``) starts with its
+    node from now on: its own option file is put back where a bootstrap that
+    was cut off left its own, which a boot would read."""
+    access = nodes.access(node)
+    current, own = server.read_config(access), _own_config(access)
+    if own != current:
+        stages.run(f"Write the configuration of {node['name']}", lambda: server.configure(access, own))
+
+
 def remove_member(stages, set_name: str, spec: dict, node: dict, nodes) -> None:
     """A member leaves its set before its node is deleted: its server stops
     cleanly, so that it leaves the cluster gracefully and the others keep
@@ -1211,7 +1239,7 @@ def rebuild_member(stages, set_name: str, spec: dict, node: dict, nodes, donor: 
         raise DbaError(f"The donor `{donor}` is not online in the primary component of `{set_name}`: choose an "
                        "online member, or none.")
     access, name = nodes.access(node), node["name"]
-    content = server.read_config(access)
+    content = _own_config(access)
     if not content:
         raise DbaError(f"`{name}` has no option file: deploy sets it up first.")
     stages.run(f"Stop the server of {name}", lambda: access.service(cat.MARIADB, "stop") and True)
@@ -1260,16 +1288,18 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
 
 
 def _configs(survey: list) -> dict:
-    """Each member's option file, by name, as deploy wrote it.
+    """Each member's option file, by name, as deploy wrote it; put back
+    where a bootstrap that was cut off left its own.
 
     Raises:
         DbaError: A member has none: deploy sets it up first.
     """
     configs = dict(zip([m.name for m in survey],
-                       vendor_lib.parallel(*[lambda m=m: server.read_config(m.access) for m in survey])))
+                       vendor_lib.parallel(*[lambda m=m: _own_config(m.access) for m in survey])))
     missing = [name for name, content in configs.items() if not content]
     if missing:
         raise DbaError(f"{', '.join(f'`{n}`' for n in missing)} has no option file: deploy sets it up first.")
+    vendor_lib.parallel(*[lambda m=m: server.configure(m.access, configs[m.name]) for m in survey])
     return configs
 
 
@@ -1285,6 +1315,9 @@ def _bring_in(stages, set_name: str, nodes, survey: list, done: str, writer: Opt
         raise DbaError(f"`{set_name}` was {done}, but no member says it is in a primary component now: look at its "
                        "status, and run again.")
     _complete(stages, set_name, survey)
+    for member in [m for m in survey if not m.started and not m.access.starts_at_boot(cat.MARIADB)]:
+        stages.run(f"Have the server of {member.name} start with its node",
+                   lambda member=member: member.access.start_at_boot(cat.MARIADB))
     stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, writer))
     galera_arbiter.start(stages, nodes.members(set_name, cat.GARBD), nodes)
 

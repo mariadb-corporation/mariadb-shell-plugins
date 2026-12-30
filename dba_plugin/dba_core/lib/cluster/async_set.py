@@ -154,6 +154,8 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
             changes.append(engine_lib.change("configure", name, set_name,
                                              "Its server runs an older configuration or service, which an earlier "
                                              "deploy wrote: deploy restarts it."))
+        elif not access.starts_at_boot(cat.MARIADB):
+            changes.append(engine_lib.change("configure", name, set_name, engine_lib.NOT_AT_BOOT))
     return changes, []
 
 
@@ -201,6 +203,8 @@ def _set_up(stages, access, content: str) -> None:
     # a running server goes on with an older option file, or service, until it restarts
     if not started and server.restart_pending(access):   # a start or restart takes the mark off
         stages.run(f"Restart the server of {node} with its new configuration", lambda: server.restart(access))
+    if not started:   # set up before servers started at boot
+        stages.run(f"Have the server of {node} start with its node", lambda: access.start_at_boot(cat.MARIADB))
     stages.run(f"Wait until the server of {node} answers", lambda: server.wait_ready(access, stages.task))
 
 
@@ -762,7 +766,7 @@ def start_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
     names = [n["name"] for n in members]
     for name in names:
         access = nodes.access(name)
-        stages.run(f"Start mariadb on {name}", lambda: server.start(access))
+        stages.run(f"Start mariadb on {name}", lambda: server.start(access) or access.start_at_boot(cat.MARIADB))
     for name in names:
         access = nodes.access(name)
         stages.run(f"Wait until the server of {name} answers", lambda: server.wait_ready(access, stages.task))

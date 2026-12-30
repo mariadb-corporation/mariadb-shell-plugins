@@ -199,8 +199,21 @@ _PLACE_EXISTS = 17
 # cancels the restart its Restart=on-abnormal schedules for the killed
 # server (or, where systemd has not seen it end yet, waits for the end and
 # leaves the unit down); in one command, so it runs well within RestartSec.
-# No stop where the kill failed: that would be a clean shutdown.
-_KILL = 'systemctl kill --signal=SIGKILL -- "$1" && systemctl stop -- "$1"'
+# No stop where the kill failed: that would be a clean shutdown. Then it is
+# disabled, so that it stays down when the node boots.
+_KILL = ('systemctl kill --signal=SIGKILL -- "$1" && systemctl stop -- "$1" && '
+         'systemctl disable --quiet -- "$1"')
+
+# Stops a unit, as root: $1 the unit. Disabled first, so that a node that
+# goes down meanwhile does not start it again at boot. The `failed` of a
+# unit that had failed - a Galera member that found no cluster at boot -
+# is cleared, which a stop alone leaves.
+_STOP = ('systemctl disable --quiet -- "$1" && systemctl stop -- "$1" && '
+         '{ systemctl reset-failed -- "$1" 2>/dev/null || true; }')
+
+# Starts or restarts a unit, as root: $1 the unit, $2 which. Enabled once it
+# started, so that it starts when the node boots.
+_START = 'systemctl "$2" -- "$1" && systemctl enable --quiet -- "$1"'
 
 # Creates the admin user, as root: $1 the user; its authorized keys on
 # stdin. Installs sudo where the image has none, gives the user sudo
@@ -608,16 +621,32 @@ class SshAccess(NodeAccess):
 
     # --- Services ---------------------------------------------------------------------
 
-    def _service(self, component, action) -> str:
+    def _service(self, component, action, *, at_boot=True) -> str:
         unit = unit_name(component)
         if action == "status":
             # as root: without D-Bus only root reaches systemd
             answer = self.run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], as_root=True)
             return service_state(_text(answer.stdout)) if answer.ok else "unknown"
         # a kill stops the unit at once: its Restart=on-abnormal would start the server again
-        argv = ["sh", "-c", _KILL, "sh", unit] if action == "kill" else ["systemctl", action, "--", unit]
+        script = {"kill": _KILL, "stop": _STOP}.get(action, _START if at_boot else None)
+        argv = ["sh", "-c", script, "sh", unit, action] if script else ["systemctl", action, "--", unit]
         result = self._root(argv, f"`systemctl {action}` of {unit}")
         return _text(result.stdout + result.stderr)
+
+    def _starts_at_boot(self, component) -> bool:
+        answer = self.run(["systemctl", "is-enabled", "--", unit_name(component)], as_root=True)
+        return _text(answer.stdout) == "enabled"   # exit code 1 where it is not
+
+    def _start_at_boot(self, component) -> None:
+        unit = unit_name(component)
+        self._root(["systemctl", "enable", "--quiet", "--", unit], f"`systemctl enable` of {unit}")
+
+    def _stay_down_at_boot(self, component) -> bool:
+        if not self._starts_at_boot(component):
+            return False
+        unit = unit_name(component)
+        self._root(["systemctl", "disable", "--quiet", "--", unit], f"`systemctl disable` of {unit}")
+        return True
 
     def _define_service(self, component, argv, *, user) -> bool:
         # the unit's text and its install are the VM install step's

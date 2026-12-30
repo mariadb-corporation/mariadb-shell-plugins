@@ -178,6 +178,8 @@ def service_unit(component: str, argv: list, user: Optional[str] = None) -> str:
     a signal, a core dump or a timeout, not a clean exit or a stop). A node
     command ``kill`` - a failure on purpose - stops the unit right after the
     kill, which cancels that pending restart (:meth:`.access.ssh.SshAccess.service`).
+    It starts at boot (``WantedBy``) only while the unit is enabled, which
+    :meth:`.access.base.NodeAccess.start_at_boot` does and a stop or kill undoes.
     ``Type=exec``: the package's ``mariadbd`` sends no systemd notification.
 
     Args:

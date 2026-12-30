@@ -582,6 +582,23 @@ result is the status of section 6.1 as it is after the operation, plus
 - **`deploy` checks the plan first** and refuses a plan with `blocked`
   entries. It applies the plan it computed, not one passed in, and names in
   its first task message what it will create and delete.
+- **A server starts with its node** - after a reboot of the node or of its
+  host - unless somebody stopped it: `deploy`, `start` and `restart` have it
+  start at boot, `stop` and `kill` have it stay down until the next of
+  those. The same holds for a Galera set's arbitrator, on VMs and on
+  containers alike. No boot moves or makes a writer:
+  - an async replica replicates again by itself. The writer of a set of
+    several comes back read-only, so the set takes no writes until a
+    `start` of the set, or a deploy, gives them back; after a `failover` it
+    missed, a deploy makes it a replica. A set's only server comes back
+    with its writes;
+  - a Galera member joins the members that run. Where none does - all were
+    rebooted - it gives up after one try and is `failed`: `start` or
+    `recover` of the set, or a deploy, brings the set back from the right
+    member;
+  - a server set up before servers started with their nodes does so from
+    the next deploy on, without a restart; the plan names it as a
+    `configure` change.
 - **`remove_nodes`** must name exactly as many nodes of the group as the
   count went down by, and never the writer.
 - **`upgrade` takes its release from the file** and never writes the file:
@@ -830,7 +847,14 @@ class Transfer:         # poll, wait(timeout), cancel
   owner. Components are systemd units `dba-<component>.service`;
   `define_service` writes the unit (`Type=exec`, `Restart=on-abnormal`,
   `RestartSec=5s`: a crashed server starts again) and reloads systemd, and
-  a service that runs keeps running until its next start. The server's
+  a service that runs keeps running until its next start. Whether it
+  starts at boot is whether the unit is enabled (`starts_at_boot`,
+  `start_at_boot`, `stay_down_at_boot`): the engine enables it once it
+  started, `stop` and `kill` disable it, also where it is down already. On
+  containers the restart policy `unless-stopped` does the same. A Galera
+  member the engine bootstraps is enabled only once its option file no
+  longer holds `wsrep_new_cluster`, so that a boot does not form a second
+  cluster. The server's
   command - a unit's or a container's - starts `mariadbd` through a short
   shell script: a Galera member that did not stop cleanly (`seqno: -1` in
   `grastate.dat`) first has `mariadbd --wsrep-recover` find its last

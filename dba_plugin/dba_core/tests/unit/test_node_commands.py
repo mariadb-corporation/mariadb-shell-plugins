@@ -231,6 +231,8 @@ def test_starting_a_server_waits_until_it_answers_and_takes_its_restart_mark_off
 def test_a_service_already_where_the_command_leaves_it_is_skipped(action, state, calls):
     nodes = FakeNodes([fake_node("shop-local-db-1", group="db", components=["agent"])])
     access = nodes["shop-local-db-1"]
+    if state != "running":
+        access.not_at_boot.add("agent")   # the command left it so; one that ended by itself: test_cluster_engine
     access.expect("service", component="agent", action="status", answer=state)
     for call in calls:
         access.expect("service", component="agent", action=call)

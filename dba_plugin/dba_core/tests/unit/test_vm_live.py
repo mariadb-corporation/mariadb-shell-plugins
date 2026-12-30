@@ -115,11 +115,15 @@ def _state(path, files) -> str:
     return deployments.get_deployment(path, "lab", store=files)["state"]
 
 
-def _until_state(path, files, wanted: str, seconds: float) -> str:
+def _until(read, wanted: str, seconds: float) -> str:
     deadline = time.monotonic() + seconds
-    while (state := _state(path, files)) != wanted and time.monotonic() < deadline:
+    while (state := read()) != wanted and time.monotonic() < deadline:
         time.sleep(5)
     return state
+
+
+def _until_state(path, files, wanted: str, seconds: float) -> str:
+    return _until(lambda: _state(path, files), wanted, seconds)
 
 
 def _admin(vendor, vm: dict, *argv) -> str:
@@ -139,6 +143,44 @@ def _admin(vendor, vm: dict, *argv) -> str:
 def _crash(vendor, vm: dict) -> None:
     """Crashes a member's server as a fault would (SIGSEGV)."""
     _admin(vendor, vm, "systemctl", "kill", "--signal=SIGSEGV", "--", "dba-mariadb.service")
+
+
+def _reboot(vendor, *vms: dict) -> None:
+    """Reboots guests at the same time, each from inside, and waits until
+    each answers after its boot."""
+    def booted(vm):
+        return _admin(vendor, vm, "stat", "-c", "%Y", "/proc/1").strip()
+
+    def back(vm):
+        try:
+            return booted(vm) != before[vm["name"]]
+        except (subprocess.SubprocessError, AssertionError):
+            return False   # down, or without its address yet
+
+    before = {vm["name"]: booted(vm) for vm in vms}
+    for vm in vms:
+        _admin(vendor, vm, "systemd-run", "--on-active=2", "systemctl", "reboot")
+    deadline = time.monotonic() + 180
+    for vm in vms:
+        while not back(vm):
+            assert time.monotonic() < deadline, f"{vm['name']} is not back after a reboot"
+            time.sleep(3)
+
+
+def _unit(vendor, vm: dict) -> tuple:
+    """Whether the server's unit is active, and whether it is enabled."""
+    shown = _admin(vendor, vm, "systemctl", "show", "--property=ActiveState,UnitFileState", "--",
+                   "dba-mariadb.service")
+    values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+    return values["ActiveState"], values["UnitFileState"]
+
+
+def _until_unit(vendor, vm: dict, wanted: str, seconds: float) -> str:
+    return _until(lambda: _unit(vendor, vm)[0], wanted, seconds)
+
+
+def _read_only(vendor, vm: dict) -> str:
+    return _admin(vendor, vm, "mariadb", "-N", "-B", "-e", "SELECT @@global.read_only").strip()
 
 
 def _cut_ssh(vendor, vm: dict, seconds: int) -> None:
@@ -406,9 +448,7 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         assert all(run(node, "stat", "-c", "%Y", "/proc/1")[1] != when for node, when in started.items())
         assert run(databases[1], "cat", "/sys/class/net/eth0/mtu") == (0, "1450\n")
         assert run(databases[1], "apt-get", "-q", "update")[0] == 0, "the way out works again"
-        # a server is not started with its node: the start action does it
-        _command(path, files, "start", databases[1])
-        assert set_state() == "ok"
+        assert _until(set_state, "ok", 90) == "ok", "the server started with its node"
 
         # a gateway deleted by someone else: the nodes behind it do not answer, and a deploy brings it back
         [found] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
@@ -431,6 +471,75 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         _sweep(proxmox, name)
         if port:
             port.close()
+
+
+@pytest.mark.proxmox
+def test_an_async_sets_servers_start_with_their_nodes(proxmox, tmp_path):
+    name = f"dbatest-b{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 2)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        vms = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        writer, replica = vms[f"{name}-lab-db-1"], vms[f"{name}-lab-db-2"]
+
+        _reboot(proxmox, replica)
+        assert _until_state(path, files, "ok", 90) == "ok", "the replica came back and replicates by itself"
+
+        # stopped on purpose: it stays down through a reboot, until it is started
+        _command(path, files, "stop", replica["name"])
+        _reboot(proxmox, replica)
+        time.sleep(15)
+        assert _unit(proxmox, replica) == ("inactive", "disabled")
+        assert _command(path, files, "start", replica["name"])["state"] == "ok"
+        assert _unit(proxmox, replica) == ("active", "enabled")
+
+        # a node set up before servers started at boot: the plan says so, a deploy enables it without a restart
+        _admin(proxmox, replica, "systemctl", "disable", "dba-mariadb.service")
+        pid = _admin(proxmox, replica, "systemctl", "show", "--property=MainPID", "--", "dba-mariadb.service")
+        assert _deploy(path, files)["state"] == "ok"
+        assert _unit(proxmox, replica) == ("active", "enabled")
+        assert pid == _admin(proxmox, replica, "systemctl", "show", "--property=MainPID", "--", "dba-mariadb.service")
+
+        # the writer comes back read-only: a start of the set gives it the writes again
+        _reboot(proxmox, writer)
+        assert _until_unit(proxmox, writer, "active", 60) == "active"
+        time.sleep(10)
+        assert (_read_only(proxmox, writer), _read_only(proxmox, replica)) == ("1", "1")
+        assert _state(path, files) != "ok"
+        assert _ended(deployments.run_action("start", path, "lab", set_name="main", store=files))["state"] == "ok"
+        assert (_read_only(proxmox, writer), _read_only(proxmox, replica)) == ("0", "1")
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+
+
+@pytest.mark.proxmox
+def test_a_galera_sets_servers_start_with_their_nodes(proxmox, tmp_path):
+    name = f"dbatest-h{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "galera", 3)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        found = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        vms = [found[f"{name}-lab-db-{index}"] for index in (1, 2, 3)]
+        assert [_unit(proxmox, vm) for vm in vms] == [("active", "enabled")] * 3, "the bootstrapped one too"
+
+        _reboot(proxmox, vms[2])
+        assert _until_state(path, files, "ok", 120) == "ok", "the member rejoined by itself"
+
+        # all at once: none finds a cluster, and each gives up after one try, out of the recovery's way
+        _reboot(proxmox, *vms)
+        began = time.monotonic()
+        assert [_until_unit(proxmox, vm, "failed", 120) for vm in vms] == ["failed"] * 3
+        print(f"every member gave up within {time.monotonic() - began:.0f} s of the boot")
+        time.sleep(15)
+        assert [_unit(proxmox, vm) for vm in vms] == [("failed", "enabled")] * 3, "and does not try again"
+        assert _ended(deployments.run_action("start", path, "lab", set_name="main", store=files))["state"] == "ok"
+        assert [_unit(proxmox, vm) for vm in vms] == [("active", "enabled")] * 3
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
 
 
 @pytest.fixture

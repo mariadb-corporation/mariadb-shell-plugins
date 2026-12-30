@@ -31,7 +31,8 @@ from dba_plugin.dba_core.lib.access.base import FileExists, FileMissing, NodeTim
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.cluster import server
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, FakeCommand, FakeTransfer
-from dba_plugin.dba_core.lib.access.ssh import (_KILL, STAGING_DIR, AuthenticationFailed, HostKeyChanged, SshAccess,
+from dba_plugin.dba_core.lib.access.ssh import (_KILL, _START, _STOP, STAGING_DIR, AuthenticationFailed, HostKeyChanged,
+                                                SshAccess,
                                                 find_key_file, jump_name, service_state)
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.tests.fake_ssh import FakeShell, ShellError
@@ -405,40 +406,74 @@ def test_a_service_is_defined_as_a_unit_written_through_root(tmp_path):
 
 
 def test_service_actions_and_logs(tmp_path):
-    access, shell = _access(tmp_path, {"systemctl start": (1, b"", b"Job failed"),
+    access, shell = _access(tmp_path, {"sh -c systemctl \"$2\"": (1, b"", b"Job failed"),
                                        "journalctl": (0, b"line\n", b"")})
     access.service("mariadb", "stop")
     access.service("mariadb", "kill")
     with pytest.raises(DbaError, match="`systemctl start` of dba-mariadb.service failed.*Job failed"):
         access.service("mariadb", "start")
     assert access.logs("mariadb", lines=5) == "line"
+    access.service("mariadb", "start", at_boot=False)
     ran = [argv[3:] for argv, _ in shell.sessions[0].ran]
-    assert ran[0] == ["systemctl", "stop", "--", "dba-mariadb.service"]
-    assert ran[1][:2] == ["sh", "-c"] and ran[1][3:] == ["sh", "dba-mariadb.service"]
+    assert ran[0] == ["sh", "-c", _STOP, "sh", "dba-mariadb.service", "stop"]
+    assert ran[1][:2] == ["sh", "-c"] and ran[1][3:] == ["sh", "dba-mariadb.service", "kill"]
+    assert ran[2] == ["sh", "-c", _START, "sh", "dba-mariadb.service", "start"]
     assert "systemctl kill --signal=SIGKILL" in ran[1][2] and '&& systemctl stop -- "$1"' in ran[1][2], \
         "the stop right after the kill cancels the restart systemd schedules for the killed server"
     assert ran[3][:4] == ["journalctl", "--unit", "dba-mariadb.service", "--lines"]
+    assert ran[4] == ["systemctl", "start", "--", "dba-mariadb.service"], "not enabled yet"
     with pytest.raises(DbaError, match="no component name"):
         access.service("../x", "status")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="runs the kill's shell script")
-def test_a_kill_stops_the_unit_only_after_a_kill_that_worked(tmp_path):
-    log = tmp_path / "log"
-    for kill_exit in (0, 1):
-        log.write_text("")
-        systemctl = tmp_path / "systemctl"
-        systemctl.write_text(f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" = kill ] && exit {kill_exit}\nexit 0\n')
-        systemctl.chmod(0o755)
-        done = subprocess.run(["sh", "-c", _KILL, "sh", "dba-mariadb.service"],
-                              env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=False)
-        calls = log.read_text().splitlines()
-        if kill_exit == 0:
-            assert done.returncode == 0
-            assert calls == ["kill --signal=SIGKILL -- dba-mariadb.service", "stop -- dba-mariadb.service"]
-        else:
-            assert done.returncode != 0 and calls == ["kill --signal=SIGKILL -- dba-mariadb.service"], \
-                "no clean shutdown where the kill failed"
+def _systemctl_calls(tmp_path, script: str, action: str, failing=None) -> tuple:
+    """The exit code of a unit's shell script and the verbs it ran, with a
+    stand-in ``systemctl`` whose verb ``failing`` fails."""
+    log, systemctl = tmp_path / "log", tmp_path / "systemctl"
+    log.write_text("")
+    systemctl.write_text(f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" = "{failing}" ] && exit 1\nexit 0\n')
+    systemctl.chmod(0o755)
+    done = subprocess.run(["sh", "-c", script, "sh", "dba-mariadb.service", action],
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, check=False)
+    calls = log.read_text().splitlines()
+    assert all(call.endswith(" -- dba-mariadb.service") for call in calls)
+    return done.returncode, [call.removesuffix(" -- dba-mariadb.service") for call in calls]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="runs the units' shell scripts")
+@pytest.mark.parametrize("script, action, failing, status, calls", [
+    (_KILL, "kill", None, 0, ["kill --signal=SIGKILL", "stop", "disable --quiet"]),
+    (_KILL, "kill", "kill", 1, ["kill --signal=SIGKILL"]),   # no clean shutdown where the kill failed
+    (_STOP, "stop", None, 0, ["disable --quiet", "stop", "reset-failed"]),
+    (_STOP, "stop", "reset-failed", 0, ["disable --quiet", "stop", "reset-failed"]),
+    (_STOP, "stop", "stop", 1, ["disable --quiet", "stop"]),
+    (_STOP, "stop", "disable", 1, ["disable --quiet"]),
+    (_START, "start", None, 0, ["start", "enable --quiet"]),
+    (_START, "restart", None, 0, ["restart", "enable --quiet"]),
+    (_START, "start", "start", 1, ["start"]),
+])
+def test_a_unit_starts_at_boot_until_it_is_stopped_or_killed(tmp_path, script, action, failing, status, calls):
+    assert _systemctl_calls(tmp_path, script, action, failing) == (status, calls)
+
+
+def test_a_service_is_enabled_to_start_at_boot_where_it_is_not(tmp_path):
+    states = iter([(1, b"disabled\n", b""), (1, b"disabled\n", b""), (0, b"enabled\n", b""), (0, b"enabled\n", b"")])
+    access, shell = _access(tmp_path, {"systemctl is-enabled": lambda argv, options: next(states)})
+    assert access.starts_at_boot("mariadb") is False
+    assert access.start_at_boot("mariadb") is True
+    assert access.starts_at_boot("mariadb") is True
+    assert access.start_at_boot("mariadb") is False
+    ran = [argv[3:] for argv, _ in shell.sessions[0].ran]
+    assert ran.count(["systemctl", "enable", "--quiet", "--", "dba-mariadb.service"]) == 1
+
+
+def test_a_service_is_disabled_to_stay_down_at_boot_where_it_is_enabled(tmp_path):
+    states = iter([(0, b"enabled\n", b""), (1, b"disabled\n", b"")])
+    access, shell = _access(tmp_path, {"systemctl is-enabled": lambda argv, options: next(states)})
+    assert access.stay_down_at_boot("mariadb") is True
+    assert access.stay_down_at_boot("mariadb") is False
+    ran = [argv[3:] for argv, _ in shell.sessions[0].ran]
+    assert ran.count(["systemctl", "disable", "--quiet", "--", "dba-mariadb.service"]) == 1
 
 
 def test_the_design_key_is_found_in_the_ssh_folder(tmp_path):
