@@ -366,6 +366,37 @@ def _series_versions(series: dict) -> dict:
     return flattened
 
 
+def series_maturity() -> dict:
+    """The series (``major.minor``) the index marks with a maturity, and that
+    maturity: ``{"13.2": "RC"}``.
+
+    The index ships one Preview or RC series of MariaDB's next release beside
+    the GA ones, its entry saying so with ``"maturity": "RC"`` (MariaDB's own
+    word for it). It is listed, and taken when asked for by name or by full
+    version, but never picked for a request that names no series: a bare
+    major, or no version at all. A series with no maturity is GA. An index
+    that cannot be read marks none.
+    """
+    try:
+        entries = load_index().get("serverVersions", [])
+    except DbaError:
+        return {}
+    return {f"{entry.get('major')}.{entry.get('minor')}": entry["maturity"]
+            for entry in entries if entry.get("maturity")}
+
+
+def maturity(version: str) -> Optional[str]:
+    """The maturity ("Preview", "RC") of the series a ``major.minor`` or
+    ``major.minor.patch`` version belongs to, or None when it is GA."""
+    major, minor, _patch = parse_version(version)
+    return None if minor is None else series_maturity().get(f"{major}.{minor}")
+
+
+def is_prerelease(version: str) -> bool:
+    """Whether a version belongs to the Preview or RC series (:func:`maturity`)."""
+    return maturity(version) is not None
+
+
 def _package_of(packages, key: str) -> Optional[dict]:
     """Returns the package built for the given platform key, if there is one."""
     for package in packages:
@@ -994,7 +1025,9 @@ def resolve(version: str, log=_stderr_log) -> ResolvedServer:
     Within the installed copies and within the published index a request that
     left a level off takes the newest release satisfying it - so a series gets
     the best of what is there rather than the first that happened to be listed,
-    and a bare major gets the newest series of that major.
+    and a bare major gets the newest series of that major. A bare major passes
+    over the Preview or RC series (:func:`series_maturity`) while a release of
+    another series of it is installed or published.
 
     The PATH is the one place that is NOT held to "newest": it holds a single
     server, and the question there is only whether it satisfies the request.
@@ -1028,8 +1061,12 @@ def resolve(version: str, log=_stderr_log) -> ResolvedServer:
         for installed in installed_versions()
         if matches(installed, major, minor, patch)
     ]
-    if matching:
-        found = matching[-1]
+    def without_prerelease(versions):
+        # Only a bare major can land on a Preview or RC without naming it.
+        return versions if minor is not None else [v for v in versions if not is_prerelease(v)]
+
+    if without_prerelease(matching):
+        found = without_prerelease(matching)[-1]
         install_dir = server_path(found)
         return ResolvedServer(
             found, find_server_binary(install_dir), SOURCE_INSTALLED
@@ -1045,7 +1082,11 @@ def resolve(version: str, log=_stderr_log) -> ResolvedServer:
                 f"MariaDB {_series_text(major, minor)} is not published for "
                 f"{require_platform_key()}."
             )
-        wanted = published[-1]
+        if not without_prerelease(published) and matching:
+            # The major has only its Preview or RC, and that is installed already.
+            found = matching[-1]
+            return ResolvedServer(found, find_server_binary(server_path(found)), SOURCE_INSTALLED)
+        wanted = (without_prerelease(published) or published)[-1]
 
     install_dir = install(wanted, log)
     binary = find_server_binary(install_dir)
@@ -1069,7 +1110,8 @@ def newest_series(platforms=LINUX_PLATFORMS) -> Optional[str]:
     What ``dba.edit_topology`` writes into a new topology that names no
     version. A series counts only when its ``latestPatch`` has a package for
     every one of the platforms, so the series offered is one whose current
-    release a node of either architecture can be given.
+    release a node of either architecture can be given, and only when it is
+    GA, not a Preview or RC (:func:`series_maturity`).
 
     Args:
         platforms: The platform keys, Linux on both architectures by default.
@@ -1080,7 +1122,7 @@ def newest_series(platforms=LINUX_PLATFORMS) -> Optional[str]:
     Raises:
         DbaError: The index cannot be read.
     """
-    releases = published_versions(platforms, latest=True)
+    releases = [r for r in published_versions(platforms, latest=True) if not is_prerelease(r)]
     return ".".join(releases[-1].split(".")[:2]) if releases else None
 
 
