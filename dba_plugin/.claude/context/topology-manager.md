@@ -339,8 +339,10 @@ See [topology-live-tests.md](topology-live-tests.md).
    names schemas holding tables only, not the views and routines of dump
    schemas without tables; a failed load leaves what it loaded so far,
    unsaid in the error; a menu entry for S3 targets
-   in `mcp setup`'s interactive menu; scheduled backups; the live Galera
-   backup test passing, once a shell release carries mariadb-shell#258.
+   in `mcp setup`'s interactive menu; scheduled backups. The live Galera
+   backup and restore test passes (x64) with a shell built from main
+   (`DBA_TEST_SHELL_VERSION`); users need a shell release with
+   mariadb-shell#258.
 10. Proxmox VE private layout (analysis 7.1), with the management node
    (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
    Workbench LXC template, the management node as NAT gateway and jump
@@ -349,11 +351,12 @@ See [topology-live-tests.md](topology-live-tests.md).
    the limited token (risk 38).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
-12. Galera, open: garbd waits for a garbd package of its own from
-   mariadb-shell's Linux builder (analysis 16.2), then needs its install on
-   VMs and containers and its catalogue entry (see "garbd gets a package of
-   its own" in [topology-galera.md](topology-galera.md), with the open
-   placement question); then run
+12. Galera, open: garbd's package is built in the repository
+   `mariadb-shell-topology-components` (analysis 16.2), not published yet;
+   it needs its install on VMs and containers and its catalogue entry (see
+   "garbd gets a package of its own" in
+   [topology-galera.md](topology-galera.md), with the open placement
+   question); then run
    `test_a_galera_set_with_an_arbitrator_node` again, which checks a
    cluster size of 3. A recovery on VMs (`SshAccess.run_offline` runs
    `--wsrep-recover` once the unit is stopped) is not yet run live on

@@ -1,7 +1,7 @@
 # Package repository: design
 
-Status: the decisions of section 10 are agreed (2026-12-29). Nothing of it is
-built yet.
+Status: the decisions of section 10 are agreed (2026-12-29). Steps 1 and 2 of
+section 9 are built.
 
 ## 1. Purpose
 
@@ -305,7 +305,8 @@ URLs contain the key, so URLs of such products are not recorded either.
 | `lib/deployments.py` | Findings for a repository that cannot be read, a package without a checksum, and a version or platform it lacks when downloads are off |
 | `lib/deployments.py` | `get_topology` and `run_action` pass the package details and actions on |
 | `mcp_plugin` | Path checks for them, and the settings in `mcp setup` |
-| `mariadb-shell` | Publish `node-tools`, `container-base` and `garbd` with a release |
+| `mariadb-shell` | Publish `node-tools` and `container-base` with a release |
+| `mariadb-shell-topology-components` | Build and publish `garbd`, in releases of its own |
 
 Proposed order, each step usable on its own:
 

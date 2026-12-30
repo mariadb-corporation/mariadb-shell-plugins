@@ -524,9 +524,9 @@ Consequences for this work:
   `parsec` or `caching_sha2_password` client plugins. The engine's local
   account and the state transfer account use `unix_socket` or
   `mysql_native_password`, which fits 4.2.
-- **No arbitrator yet.** `garbd` is not built. It is needed for the
-  management node (16) and is a new prerequisite (12). Until it ships,
-  validation asks for at least three Galera nodes.
+- **No arbitrator in them.** `garbd` is a package of its own, built in
+  `mariadb-shell-topology-components` (12, 16.2). Until the engine installs
+  it, an arbitrator in the design is left out with a warning.
 - **Not yet tested:** an encrypted state transfer, and the x86 package on a
   real host (its CI build and dependency check pass).
 - **Galera updates.** The release process checks for a newer Galera release
@@ -809,7 +809,7 @@ of the community sandbox packages of 6.5.
 |---|---|---|
 | `mariadb-shell` | Remote command and SFTP file copy on the existing libssh code, exposed to Python | Phase 2 (VM node access) |
 | `mariadb-shell` | ~~Cluster tools in the Linux sandbox tarballs (amd64, arm64): Galera, the Galera library, `mariadb-backup`, the client~~ Done in PR #252 (6.5); published with 26.12.2 | Phase 3 |
-| `mariadb-shell` | Build `garbd` next to `libgalera_smm.so` in the Linux builder and ship it in the package (16.2) | Phase 4 |
+| `mariadb-shell-topology-components` | `garbd` as a package of its own (16.2). Built and tested for x64 and arm64; not published yet | Phase 4 |
 | `mariadb-shell-workbench` | A deployment for a management node without public DNS; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
 | Monitoring agent | The agent package: open-source exporters and a local OpenTelemetry Collector, configured with the collector address directly, collectors switched on and off and the collection interval changed at runtime (16.3) | Phase 6c |
 | `mariadb-server` | Release of the MDEV-40688 fix (`rsync` state transfer as root); not blocking, the engine uses `mariabackup` | — |
@@ -822,7 +822,7 @@ of the community sandbox packages of 6.5.
 |---|---|---|
 | 1 | SQL clients have no routing layer; after a failover they must be told the new primary | Accepted for a test tool; status reports the writer; topologies with MaxScale (9.2) have routing |
 | 2 | Windows named pipes with the bundled HTTP client are unproven | First task of phase 3; fallback is a `tcp://` endpoint |
-| 3 | ~~The packages need a Galera library build~~ Resolved by `mariadb-shell` PR #252 (6.5). Remaining: encrypted state transfer and the x86 package on a real host are untested; no `garbd` yet | Test both in phase 4; `garbd` is a prerequisite (12, 16.2) |
+| 3 | ~~The packages need a Galera library build~~ Resolved by `mariadb-shell` PR #252 (6.5). Remaining: encrypted state transfer and the x86 package on a real host are untested | Test both in phase 4. `garbd` has a package of its own (12, 16.2) |
 | 4 | Engine SQL through the node's local client (4.2) means parsing client output | Decided: the node's client with `--xml` (contract 10.1); the shell session through an SSH tunnel was rejected |
 | 5 | Team access: a colleague has the file but not generated passwords | SSH access is the root of trust; with 4.2 the engine needs no database password |
 | 6 | Deployment lock design (5) | Decided: contract 10.2 |
@@ -848,7 +848,7 @@ of the community sandbox packages of 6.5.
 | 26 | The provisioner lists nodes only; the physical view also shows volumes, networks, firewalls and placement groups (15.3) | A resource listing by label on `NodeProvider`, phase 2 |
 | 27 | Status has one state per node and no id for a component on a node (15.3) | Status per component and the id "node name plus component" in the status contract, phase 2 |
 | 28 | Each new function adds to an already large number of MCP tools, and some harnesses limit the count | Four tools with `action` arguments and edit lists (4.5) |
-| 29 | `garbd` needs a compiled Boost library (program options), which the Galera library build avoided | Link it statically in the builder; confirm in the first build (16.2) |
+| 29 | ~~`garbd` needs a compiled Boost library (program options), which the Galera library build avoided~~ | Resolved: linked statically in its package (16.2) |
 | 30 | A management node on the same host as the database nodes adds no fault tolerance, as on containers | Accepted on containers; on VMs it goes into the same spread placement group as the database nodes (16.2) |
 | 31 | The monitoring agent is work outside this repository; its package, licence and control interface are not settled | Agree the control interface (16.3) before phase 6c |
 | 32 | The Workbench on the management node holds a shell with access to the nodes; its login is the deployment's front door | Login required, reachable only from the target's allowed sources (16.4) |
@@ -879,7 +879,7 @@ of the community sandbox packages of 6.5.
    ported modules and the container test suite.
 4. Galera on containers, including the check whether quorum can be re-formed
    on the surviving nodes without a full recovery.
-   With `garbd` shipped (12), the management node with `garbd` only, and
+   With `garbd` published (12), the management node with `garbd` only, and
    two-node Galera sets.
 5. Both topologies on VMs through the same engine, and on Proxmox VE in the
    LAN layout (7.1); rolling upgrade; S3 backup; the optional performance
@@ -1033,10 +1033,15 @@ component, sharing one network namespace.
 - **Placement.** On VMs the management node goes into the same spread
   placement group as the database nodes (7). On containers all nodes share
   one host, so `garbd` there shows the behaviour without adding tolerance.
-- **Prerequisite.** PR #252 built only the library target. `garbd` is the
-  `garb` target of the same Galera build. Unlike the library, it links
-  Boost's program options library, which has to be linked statically to
-  keep the package self-contained. To confirm in the first build.
+- **Its package.** `garbd` is not in the server packages: an arbitrator's
+  node should stay small, and `garbd` is versioned with Galera, not with the
+  server. It is built in a repository of its own,
+  `mariadb-shell-topology-components`, for the packages the topology manager
+  installs and nobody else publishes in a form it can use. The package
+  brings its OpenSSL and links Boost statically, so it needs only glibc 2.34
+  or newer and `libstdc++`. Its version is Galera's and a number of our own,
+  such as `26.4.27.1`. It is built from the same Galera release as the
+  library in the server packages; a weekly check compares the two.
 
 ### 16.3 Data collection
 

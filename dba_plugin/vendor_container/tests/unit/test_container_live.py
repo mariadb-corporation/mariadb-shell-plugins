@@ -28,6 +28,7 @@ volumes, networks and the node images built. The base image a build pulls
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
 import hashlib
+import os
 import re
 import secrets
 import shutil
@@ -43,6 +44,9 @@ from dba_plugin.dba_core.lib.cluster import galera_arbiter, node_sql, server
 from dba_plugin.dba_core.lib.container import engine as engine_lib, images, layout
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.packages import layout as package_layout, settings as package_settings
+from dba_plugin.dba_core.lib.packages.repository import Repository
+from dba_plugin.dba_core.lib.packages.storage import FolderStorage
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fixtures import task_ended as ended
@@ -1364,7 +1368,31 @@ def s3_target():
         s3_targets.delete_target(name)
 
 
-def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_target):
+@pytest.fixture
+def client_shell(monkeypatch, own_packages):
+    """The shell the backup and restore clients run: with
+    ``DBA_TEST_SHELL_VERSION`` that version, such as a build of our own
+    (``26.12.2-dev.20261230``), which is never picked by itself; else the
+    one the actions pick. It is taken from the user's package repository in
+    its default folder and copied to the tests' own."""
+    version = os.environ.get("DBA_TEST_SHELL_VERSION")
+    if not version:
+        return
+    users = Repository(FolderStorage(own_packages.removesuffix("-tests")))
+
+    def named(platform):
+        unit = users.find(package_layout.SHELL, version, platform)
+        if unit is None:
+            raise DbaError(f"{users.location} has no mariadb-shell {version} for {platform}.")
+        package_settings.own_repository().add(package_layout.SHELL, version, platform, [users.file(unit, unit.package)],
+                                              replace=True)
+        print("client shell:", version, platform)
+        return server_packages.ShellPackage(version, unit.package, "", "")
+
+    monkeypatch.setattr(server_packages, "shell_package", named)
+
+
+def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_target, client_shell):
     """The shell's dump from a replica, over TLS checked against the
     deployment's authority, to an S3 bucket; the account gone afterwards."""
     path, name, files = _set_topology(tmp_path, "s", "async", tls="required")
@@ -1402,7 +1430,7 @@ def test_a_backup_of_an_async_set_with_tls_required(opened, run, tmp_path, s3_ta
             _delete(path, name, files, deployment_id)
 
 
-def test_a_backup_of_a_galera_set(opened, run, tmp_path, s3_target):
+def test_a_backup_of_a_galera_set(opened, run, tmp_path, s3_target, client_shell):
     """The backup from a member that takes no writes, then the restores,
     loaded into the writer and spread by the cluster."""
     path, name, files = _set_topology(tmp_path, "t", "galera")
