@@ -775,7 +775,36 @@ class Hetzner(v.Vendor):
         }
 
     def _status_vms(self, obj: dict) -> dict:
-        return _server((self.client.get(f"/servers/{obj['id']}") or {}).get("server") or {})
+        try:
+            return _server((self.client.get(f"/servers/{obj['id']}") or {}).get("server") or {})
+        except rest_client.VendorApiError as e:
+            failed = self._failed_creation(obj) if e.status == 404 else None
+            if failed is None:
+                raise
+            return {**obj, "status": failed, "state": v.state_of(failed)}
+
+    def _failed_creation(self, obj: dict):
+        """The status of a server Hetzner gave up creating; None for one that
+        is gone for another reason.
+
+        Hetzner accepts a server before it has a place for it, and removes it
+        again when there is none: only the action that created it, which
+        ``obj`` holds as its creation answered it, tells why.
+        """
+        action_id = (obj["properties"].get("action") or {}).get("id")
+        if action_id is None:
+            return None
+        try:
+            action = (self.client.get(f"/actions/{action_id}") or {}).get("action") or {}
+        except rest_client.VendorApiError:
+            return None   # the server is gone either way, which the caller reports
+        if action.get("status") != "error":
+            return None
+        error = action.get("error") or {}
+        if error.get("code") == "resource_unavailable":
+            return (f"create_failed: no {obj['properties'].get('size')} is available in {obj['location']} at the "
+                    "moment, use another location or size or try again later (resource_unavailable)")
+        return f"create_failed: {error.get('message') or 'no reason given'} ({error.get('code') or 'no code'})"
 
     def _create_vms(self, settings) -> dict:
         settings = self.check_create_settings(types.VMS, settings)
