@@ -15,6 +15,10 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to
   `DBA_TEST_SSH_SOURCE=<ip>/32` where a firewall app blocks the lookup.
   A first connection to a new VM's address that a firewall app holds for
   approval looks like a hang at the wait for node access.
+- `test_vm_live.py::test_a_hetzner_nodes_server_starts_with_its_node`
+  (same marker, key and cost) reboots a node; the server has to listen on
+  its private address again. For both, `DBA_TEST_HETZNER_LOCATION` names
+  another location than fsn1, for when it has no cx23 left.
 - Reboots: `test_vm_live.py::test_an_async_sets_servers_start_with_their_nodes`
   and `::test_a_galera_sets_servers_start_with_their_nodes` (`--proxmox`;
   run at the same time, start one once the other's guests exist: a free

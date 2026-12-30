@@ -122,6 +122,10 @@ unless they say otherwise.
   main use `NodeProvider.login_user()`; done in the rebase).
 - **Start at boot** (user decisions): as with Docker's `unless-stopped`, a
   unit is enabled while its server is meant to run, garbd's too.
+  - The unit waits for no address: Hetzner's images bring the private one up
+    seconds after `mariadbd` started (`hc-net-ifup@` is not ordered before
+    `network-online.target`), and the server binds to it all the same, as
+    it sets `IP_FREEBIND`.
   - `NodeAccess.service`: start and restart enable (`ssh._START`;
     `at_boot=False` leaves it to the caller), `ssh._KILL` disables after the
     stop, `ssh._STOP` before it. `_STOP` also runs `reset-failed`: a member
