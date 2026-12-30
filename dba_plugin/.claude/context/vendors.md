@@ -175,6 +175,26 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to `dba_
     then Proxmox's; a running container is `starting` until it has an IPv4
     address (from the API, no guest agent); its one LAN address is both
     public and private.
+  - `_update_vms` changes labels only, in place of the JSON in the notes'
+    line; the provisioner's relabel after any design change needs it.
+  - Two creates at the same moment on different nodes can get one id from
+    `/cluster/nextid`: the loser answers `....conf' failed: File exists`,
+    not `already exists` (`_ID_TAKEN` retries both).
+  - Private network: settings `private_network` (VNet) and `gateway` (name
+    or address). Alone: `net0` on the bridge (eth0), `net1` on the VNet
+    (eth1); with a gateway: `net0` on the VNet with `gw=`. The create adds
+    the labels `dba_private_network` / `dba_gateway` (`vendor.py`
+    constants), from which `_status_vms` tells which address is which. The
+    next free address comes from `/cluster/sdn/vnets/<v>/subnets` (the
+    limited token reads it; not the zone, so the MTU is the class's
+    `private_network_mtu`), claimed per VNet. A gateway made again takes the
+    `gw=` its deployment's guests name (`_expected_gateway`); a delete
+    releases the guest's addresses with its name.
+  - `private_network.py`: `dba.vendor.proxmox.createPrivateNetwork(name,
+    options)`, with the key of project `admin`: zone, VNet, subnet, `PUT
+    /cluster/sdn`, ACL for the token of project `default`. Refuses where
+    others' SDN changes are pending (applying applies all). A shell
+    function only, no MCP tool: it changes the cluster's network.
   - `address`: dhcp, a given IPv4, or the next free one of the endpoint's
     range, with prefix and gateway from `/nodes/<n>/network/<bridge>`;
     taken = any pooled guest's `net0 ip=` plus in-process claims under

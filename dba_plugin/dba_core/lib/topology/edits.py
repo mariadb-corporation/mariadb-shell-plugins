@@ -39,7 +39,7 @@ import copy
 import re
 
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
-from dba_plugin.dba_core.lib.topology import catalogue as cat
+from dba_plugin.dba_core.lib.topology import catalogue as cat, document as doc_lib
 
 
 class EditError(DbaError):
@@ -244,6 +244,8 @@ class _Editor:
             target_groups = as_dict(target.get("groups"))
             if name in target_groups:
                 target_groups[new] = target_groups.pop(name)
+            if target.get("gateway") == name:
+                target["gateway"] = new
         self.rename_figures(lambda figure: _renamed_figure(figure, name, new))
 
     def remove_group(self, edit) -> None:
@@ -283,7 +285,9 @@ class _Editor:
             raise EditError("`settings` must be a JSON object.")
         current = self.entry(targets, name)
         for key in sorted(cat.fixed_while_deployed(current.get("vendor"))):
-            if key in settings and settings[key] != current.get(key):
+            # naming the gateway it has by default changes nothing
+            if (key in settings and settings[key] != current.get(key)
+                    and not (key == "gateway" and settings[key] == doc_lib.gateway_group(self.doc, name))):
                 self.refuse_while_deployed(f"The `{key}` of the target `{name}`", [name])
         merge(current, settings)
 

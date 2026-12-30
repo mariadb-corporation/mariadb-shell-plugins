@@ -24,6 +24,8 @@ VM. Listing shows both kinds.
 | `storage` | Without one, the node's storage for containers with the most free space. |
 | `bridge` | Without one, the node's only bridge, or `vmbr0`. |
 | `address` | `dhcp`, or a fixed IPv4 address on the bridge's subnet. Without one, the next free address of the range stored with the key (see below), or DHCP when none is stored. |
+| `private_network` | A virtual network (VNet) of the cluster (see "A private network" below). Alone, the guest is a gateway: one device on the bridge, one on this network. |
+| `gateway` | With a `private_network`: the guest is on that network only, and reaches the outside through this gateway - the name of a guest that is one, or its address there. |
 | `pool` | Without one, the only pool the token sees. |
 
 Every container is created unprivileged, with `nesting=1` (Debian 13's systemd needs it),
@@ -42,8 +44,10 @@ A guest's status follows Proxmox's tasks: `creating` until its creation task end
 (`create_failed: <reason>` if it failed), then Proxmox's own (`running`, `stopped`, or
 `<lock>_locked` while a backup or migration holds it). A running container is `starting`
 until it has an IPv4 address; its address comes from the API, without a guest agent, and
-is both its `public` and `private` address, since a guest is on the LAN. Deleting stops a
-running guest first, then deletes it with its disks. Nothing is billed.
+is both its `public` and `private` address, since a guest is on the LAN; on a private
+network a gateway has one of each, and a guest behind it only a `private` one. Deleting stops
+a running guest first, then deletes it with its disks. Its labels can be changed. Nothing is
+billed.
 
 ### Fixed addresses
 
@@ -61,10 +65,33 @@ cluster should get ranges that do not overlap. Each server needs one address whi
 exists - a three-node Galera cluster with a management node needs four, five while a node
 is replaced.
 
+### A private network
+
+Guests can be on a network inside the cluster instead of the LAN, with one guest as their
+gateway. The network is a VXLAN zone of Proxmox's software-defined network, which spans the
+cluster's nodes over the network they share, with one VNet and one subnet. An administrator
+creates it once per cluster, with an API token of their own stored as the key of the project
+`admin` (it needs `SDN.Allocate` on `/sdn`, `Permissions.Modify` and `Sys.Audit`):
+
+```js
+dba.vendor.proxmox.createPrivateNetwork("dbanet", {subnet: "10.240.0.0/24"})
+```
+
+It creates the zone (`dbavx`) between the addresses the cluster knows its nodes by (`peers`
+names others), the VNet and its subnet, applies them, and gives the token of the project
+`default` (option `project`) the role `PVESDNUser` on that VNet. **Applying reloads the
+network configuration of every node**, and applies every network change that waits on the
+cluster: where someone else's do, nothing is done. Repeated, it changes nothing.
+
+A VXLAN packet carries 50 bytes less than the hosts' network: 1450 on the usual 1500. Proxmox
+sets that on the host's side of a container's device only, whatever its `mtu` says, and the
+container keeps sending packets of 1500, which are lost: `apt-get` hangs. The topology manager
+sets it in each node (`/etc/network/interfaces`); a guest created by hand needs the same.
+
 ### In a topology
 
-A topology's target on `proxmox` (the LAN layout of the topology manager's analysis, section
-7.1) takes `project`, an optional list of `locations` (the cluster's hosts) and, per group,
+A topology's target on `proxmox` (the topology manager's analysis, section 7.1) takes
+`project`, an optional list of `locations` (the cluster's hosts) and, per group,
 `size`, `count` and `disk_gb`:
 
 ```json
@@ -75,8 +102,27 @@ A topology's target on `proxmox` (the LAN layout of the topology manager's analy
 The provisioner creates one container per node from `debian-13-standard`, with the design's
 SSH keys for root (a container takes no cloud-init; node access creates the admin user).
 The nodes of a database set and the management node are spread over the hosts: each new one
-goes to the host with the fewest, and a node keeps its host. There is no private network and
-no firewall: the plan says so in `not_applied`, and the nodes' traffic crosses the LAN.
+goes to the host with the fewest, and a node keeps its host. Without more, every node is on
+the LAN, as is its traffic, and there is no firewall: the plan says so in `not_applied`.
+
+With a `private_network` only one node is on the LAN, and the others are behind it:
+
+```json
+"lab": {"vendor": "proxmox", "project": "default", "private_network": "dbanet",
+        "groups": {"db": {"size": "2c-4g", "disk_gb": 40}, "mgmt": {"size": "1c-1g"}}}
+```
+
+- **The gateway** is the node of the group hosting `monitoring`, or of the group `gateway`
+  names: one node, and no database node. It is created first. It forwards what the others send
+  out under its own address (nftables), and lets nothing in but over SSH through it. An
+  unprivileged container can do that.
+- **SSH** to the other nodes goes through the gateway. Where this machine does not reach the
+  gateway at its LAN address, `jump_host` says where it does, such as a forwarded port.
+- **Made again**, the gateway takes the private address it had, since the other nodes'
+  default route names it. While it is gone they cannot be administered or fetch packages;
+  replication and Galera go on, as their traffic does not cross it.
+- Every deployment on one VNet shares its subnet, and can reach the others' nodes there.
+- `private_network` and `gateway` cannot change while the target is deployed.
 
 ## The API token
 
@@ -166,6 +212,7 @@ cluster's other guests are out of its reach. The token gets exactly these grants
 | `/pool/dba` | `DBAProvisioner` (custom, below) | `VM.Allocate`, `VM.Audit`, `VM.Clone`, `VM.PowerMgmt`, `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Disk`, `VM.Config.Network`, `VM.Config.Options`, `VM.Config.Cloudinit`, `VM.Config.HWType`, `VM.GuestAgent.Audit`, `Pool.Audit` | Create containers (and VMs) in the pool, size and configure them (`VM.Config.Options` includes the `nesting` feature), start, stop, restart and delete them. `VM.Clone`, `VM.Config.Cloudinit`, `VM.Config.HWType` and `VM.GuestAgent.Audit` are for VMs only: cloning the template, and reading a VM's address from its guest agent (a container's addresses come from the API without one) |
 | `/storage/<storage>` | `PVEDatastoreUser` (built in) | `Datastore.AllocateSpace`, `Datastore.Audit` | Create the guests' disks on that storage, and read the container template there |
 | `/sdn/zones/localnetwork/<bridge>` | `PVESDNUser` (built in) | `SDN.Use`, `SDN.Audit` | Attach the guests to the bridge (Proxmox VE 8 and later require `SDN.Use` on a bridge, with or without SDN) |
+| `/sdn/zones/<zone>/<vnet>` | `PVESDNUser` (built in) | `SDN.Use`, `SDN.Audit` | Only for a private network: attach the guests to it and read its subnet. `createPrivateNetwork` grants it |
 | `/nodes` | `PVEAuditor` (built in) | `Sys.Audit`, and the auditor's other read privileges | Read the nodes' load and free space, to place a guest |
 
 Tried on Proxmox VE 9.3 with exactly these grants: creating unprivileged containers in the

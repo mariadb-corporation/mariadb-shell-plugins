@@ -440,6 +440,8 @@ class _Checker:
                 bad(("ssh_sources", index),
                     f"`{source}` lets every address on the internet try to log in over SSH. "
                     "Name the addresses you work from instead.", "ssh_open", WARNING)
+        if "private_network" in vendor["settings"]:
+            self.check_gateway(name, value, bad)
         if value.get("private_nodes") is True:
             bad(("private_nodes",), "Nodes without a public address are not supported yet; remove `private_nodes`.")
         publish = value.get("publish")
@@ -448,6 +450,37 @@ class _Checker:
                 bad(("publish", component), f"`{component}` is published, but no group of the design hosts it.")
             if not (is_int(port) and 1 <= port <= 65535):
                 bad(("publish", component), "A port is a number from 1 to 65535.")
+
+    def check_gateway(self, name, value, bad) -> None:
+        """A target's private network needs a group whose one node is its
+        gateway: not a database node, which would have the others' traffic
+        go through it."""
+        if not value.get("private_network"):
+            if value.get("gateway"):
+                bad(("gateway",), "A gateway is one of a private network: name the `private_network` too.")
+            return
+        named = value.get("gateway")
+        if named is not None and not (isinstance(named, str) and named):
+            return   # its field says so
+        hosting = [group for group, details in self.groups.items() if cat.MONITORING in details["components"]]
+        if named is None and len(hosting) != 1:
+            bad((), f"The private network of `{name}` needs a gateway: a group with one node. Add one hosting "
+                "`monitoring`, or name another as `gateway`." if not hosting else
+                f"The groups {quoted(hosting)} host `monitoring`: name the one that is the private network's "
+                "`gateway`.", "target_incomplete")
+            return
+        gateway = named or hosting[0]
+        if gateway not in self.groups:
+            bad(("gateway",), f"The gateway `{gateway}` is no group of the design.")
+            return
+        at = ("gateway",) if named else ("private_network",)
+        if cat.MARIADB in self.groups[gateway]["components"]:
+            bad(at, f"The group `{gateway}` hosts `mariadb`, so it cannot be the gateway: the traffic of the other "
+                "nodes would go through a database node.")
+            return
+        count = self.count_overrides.get(name, {}).get(gateway, self.groups[gateway].get("count"))
+        if count != 1:
+            bad(at, f"The gateway is one node, and the group `{gateway}` has {count}.")
 
     def read_ssh_keys(self, design) -> None:
         keys = self.mapping(design, "ssh_keys", ("design",), "The SSH keys")

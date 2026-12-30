@@ -67,6 +67,11 @@ from dba_plugin.dba_core.lib.rest_client import VendorApiError
 # The label every object created for a named project carries, for vendors
 # whose API has no projects of its own.
 PROJECT_LABEL = "dba_project"
+# The labels a vendor gives a VM on a private network that VMs reach the
+# outside from through a gateway VM: the network, and - on a VM that is on
+# that network only - the name of its gateway.
+PRIVATE_NETWORK_LABEL = "dba_private_network"
+GATEWAY_LABEL = "dba_gateway"
 
 # The status of an object the vendor gives no state, such as a network or an
 # SSH key: it exists, and that is all there is to it.
@@ -574,6 +579,9 @@ class Vendor:
       in as to create the admin user.
     * ``locations_are_hosts`` - whether each location is one host, so that
       VMs created in different locations run on different hosts.
+    * ``private_network_mtu`` - for a vendor whose VMs take a
+      ``private_network`` and a ``gateway``: the largest packet that network
+      carries, which each node sets on its own device.
 
     Args:
         api_key (str): The API key; None for what needs none.
@@ -604,6 +612,7 @@ class Vendor:
     settings_groups = {}
     login_user = None
     locations_are_hosts = False
+    private_network_mtu = None
 
     def __init__(
         self,

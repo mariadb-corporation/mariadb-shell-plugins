@@ -307,7 +307,9 @@ def _refuse_set_while_deployed(before: dict, after: dict, deployed: set) -> None
                            "Delete its deployment first. Nothing was written.")
         current, new = as_dict(_targets(before).get(name)), as_dict(targets_after[name])
         for key in sorted(cat.fixed_while_deployed(current.get("vendor"))):
-            if new.get(key) != current.get(key):
+            # naming the gateway it has by default changes nothing
+            if (new.get(key) != current.get(key)
+                    and not (key == "gateway" and new.get(key) == doc_lib.gateway_group(before, name))):
                 raise DbaError(f"The `{key}` of the target `{name}` cannot change while it is deployed. "
                                "Delete the deployment first, or keep it. Nothing was written.")
 

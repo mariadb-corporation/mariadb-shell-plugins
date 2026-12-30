@@ -31,7 +31,9 @@ import json
 import os
 import secrets
 import shlex
+import socket
 import subprocess
+import threading
 import time
 
 import pytest
@@ -151,12 +153,17 @@ def _succeeded(result: dict) -> list:
 
 
 def _sweep(vendor, name: str) -> None:
-    """Deletes every guest the run's topology left, whatever happened."""
-    for vm in vendor.list_objects("vms", {"dba_topology": name}):
-        try:
-            vendor.delete_found("vms", vm)
-        except Exception as e:  # noqa: BLE001 - the sweep goes on
-            print(f"could not delete {vm['name']}: {e}")
+    """Deletes every guest the run's topology left, whatever happened: looked
+    for again where there were some, since a guest created just before a
+    failure is not listed yet."""
+    while found := vendor.list_objects("vms", {"dba_topology": name}):
+        for vm in found:
+            try:
+                vendor.delete_found("vms", vm)
+            except Exception as e:  # noqa: BLE001 - the sweep goes on
+                print(f"could not delete {vm['name']}: {e}")
+                return
+        time.sleep(15)
 
 
 @pytest.mark.proxmox
@@ -291,6 +298,140 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)
+
+
+class _GatewayPort:
+    """A port of this machine that leads to the SSH port of a run's gateway
+    through ``DBA_TEST_PROXMOX_JUMP``: each connection looks the gateway's
+    address up, which is known only once the deploy created it."""
+
+    def __init__(self, vendor, gateway: str):
+        self.vendor, self.gateway = vendor, gateway
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        self.address = None
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._forward, args=(connection,), daemon=True).start()
+
+    def _forward(self, connection):
+        with connection:
+            if self.address is None:
+                found = [vm for vm in self.vendor.list_objects("vms") if vm["name"] == self.gateway]
+                self.address = found and self.vendor.addresses(
+                    "vms", self.vendor.current_status("vms", found[0]))["public"] or None
+            if self.address is None:
+                return
+            subprocess.run(["ssh", "-o", "BatchMode=yes", "-W", f"{self.address}:22",
+                            os.environ["DBA_TEST_PROXMOX_JUMP"]],
+                           stdin=connection, stdout=connection, stderr=subprocess.DEVNULL, check=False)
+
+    def close(self):
+        self.server.close()
+
+
+@pytest.mark.proxmox
+def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path):
+    """On the cluster's VNet dbanet (``DBA_TEST_PROXMOX_NETWORK``), which
+    ``dba.vendor.proxmox.createPrivateNetwork`` creates."""
+    network = os.environ.get("DBA_TEST_PROXMOX_NETWORK") or "dbanet"
+    if network not in [item["name"] for item in proxmox.object_info("vms")["private_networks"]]:
+        pytest.skip(f"the cluster has no private network {network} for this token")
+    name = f"dbatest-n{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 2)
+    gateway = f"{name}-lab-mgmt-1"
+    port = _GatewayPort(proxmox, gateway) if os.environ.get("DBA_TEST_PROXMOX_JUMP") else None
+    document = doc_lib.load(path)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring"], "count": 1}
+    target = document["targets"]["lab"]
+    target.update(private_network=network)
+    target["groups"]["mgmt"] = {"size": "1c-1g", "disk_gb": 4}
+    target.pop("jump_host", None)
+    if port:
+        target["jump_host"] = f"127.0.0.1:{port.port}"
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+
+    def run(node, *argv):
+        deployment = deployments._find(files, path, "lab")
+        provider = deployments._provider(proxmox, deployment.deployment_id, deployment, files)
+        access = provider.access(next(n for n in provider.nodes() if n["name"] == node))
+        try:
+            answer = access.run(list(argv), as_root=True, timeout=60)
+            return answer.exit_code, answer.stdout.decode()
+        finally:
+            access.close()
+
+    def set_state():
+        # the deployment's own state stays degraded: this version does not install the design's monitoring
+        return deployments.get_deployment(path, "lab", store=files)["sets"]["main"]["state"]
+
+    try:
+        result = _deploy(path, files)
+        assert result["sets"]["main"]["state"] == "ok", result
+        vms = {vm["name"]: proxmox.addresses("vms", proxmox.current_status("vms", vm))
+               for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        assert vms[gateway]["public"] and vms[gateway]["private"]
+        databases = [f"{name}-lab-db-{index}" for index in (1, 2)]
+        assert [vms[node]["public"] for node in databases] == [None, None], "on the private network only"
+        for node in databases:
+            assert run(node, "cat", "/sys/class/net/eth0/mtu") == (0, "1450\n")
+        made = doc_lib.load(path)["deployments"]["lab"]["host_keys"]
+        assert set(made) == set(vms), "each node's host key was made here"
+        record = files.list_records()[0]
+        assert not record.get("jump_host_keys") and not record.get("host_keys"), "and none taken on first contact"
+
+        assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
+        stages = {s["name"]: s["status"] for s in files.list_history(record["deployment_id"])[0]["stages"]}
+        assert stages[f"Set up the gateway {gateway}"] == "skipped"
+        assert stages[f"Set the packet size of the private network on {databases[0]}"] == "skipped"
+
+        # a new connection that enters by the gateway's outer device is dropped
+        rules = run(gateway, "nft", "list", "ruleset")[1]
+        assert "policy drop" in rules and "masquerade" in rules
+        # after a restart of the gateway and of a node everything is as it was
+        started = {node: run(node, "stat", "-c", "%Y", "/proc/1")[1] for node in (databases[1], gateway)}
+        for node in started:
+            run(node, "systemd-run", "--on-active=2", "systemctl", "reboot")
+        time.sleep(15)
+        assert all(run(node, "stat", "-c", "%Y", "/proc/1")[1] != when for node, when in started.items())
+        assert run(databases[1], "cat", "/sys/class/net/eth0/mtu") == (0, "1450\n")
+        assert run(databases[1], "apt-get", "-q", "update")[0] == 0, "the way out works again"
+        # a server is not started with its node: the start action does it
+        _command(path, files, "start", databases[1])
+        assert set_state() == "ok"
+
+        # a gateway deleted by someone else: the nodes behind it do not answer, and a deploy brings it back
+        [found] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
+        proxmox.delete_found("vms", found)
+        assert set_state() != "ok"
+        if port:
+            port.address = None
+        assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
+
+        # a gateway made again is where the nodes behind it look for it
+        document = doc_lib.load(path)
+        document["targets"]["lab"]["groups"]["mgmt"]["size"] = "1c-2g"
+        doc_lib.save(path, document)
+        if port:
+            port.address = None   # its address on the hosts' network may be another one
+        assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
+        [again] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
+        assert again["properties"]["size"] == "1c-2g"
+        assert proxmox.addresses("vms", proxmox.current_status("vms", again))["private"] == vms[gateway]["private"]
+        assert run(databases[0], "apt-get", "-q", "update")[0] == 0, "and their way out"
+        _delete(path, files, name)
+        assert proxmox.list_objects("vms", {"dba_topology": name}) == []
+    finally:
+        _sweep(proxmox, name)
+        if port:
+            port.close()
 
 
 @pytest.fixture

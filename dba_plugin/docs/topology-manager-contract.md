@@ -165,7 +165,9 @@ A target holds only what differs per place.
 | `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
 | `service` | The name of an existing managed service | `mariadb_cloud` |
 | `private_nodes` | Reserved for the strict variant of A 7; must be absent or `false` | cloud |
-| `jump_host` | An SSH host to reach the nodes through, `[user@]host[:port]`, where this machine does not reach their addresses itself; logged in with the design's keys. It may change while deployed | cloud, `proxmox` |
+| `jump_host` | An SSH host to reach the nodes through, `[user@]host[:port]`, where this machine does not reach their addresses itself; logged in with the design's keys. It may change while deployed. With a `private_network`: where this machine reaches the gateway, when not at its own address | cloud, `proxmox` |
+| `private_network` | The cluster's virtual network (VNet) the nodes are on (A 7.1); only the gateway's node is on the hosts' network too, and the others are reached over SSH through it. Cannot change while deployed | `proxmox` |
+| `gateway` | The group whose one node is the private network's gateway, not one hosting `mariadb`; the only group hosting `monitoring` without it. Cannot change while deployed | `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
 

@@ -584,7 +584,8 @@ fetch OS packages through the LAN's router. Cluster traffic crosses the LAN;
 nothing but the LAN's own firewall restricts it. This suits a homelab, and
 it is what the provisioner supports first.
 
-**Private layout (with the management node, 16).** Closer to how a
+**Private layout (with the management node, 16).** Built, but for the
+Workbench template and the API key below. Closer to how a
 cluster is run for real: only the management node is on the user's
 network, and everything it drives sits on a network inside the cluster.
 
@@ -601,17 +602,23 @@ network, and everything it drives sits on a network inside the cluster.
   subnet and applying them (`PUT /cluster/sdn`) needs `SDN.Allocate` and
   `Sys.Modify`, beyond the limited token. As with the pool and the
   templates, a setup step with the administrator's token creates them, and
-  the limited token gets `SDN.Use` on `/sdn/zones/<zone>/<vnet>`.
+  the limited token gets `SDN.Use` on `/sdn/zones/<zone>/<vnet>`
+  (`dba.vendor.proxmox.createPrivateNetwork`).
 - **The management node is the gateway.** Its container has two network
   devices: one on the LAN bridge, with an address from the LAN range, and
-  one on the VNet holding the subnet's gateway address. It forwards and
+  one on the VNet, whose address there is the other nodes' gateway: any
+  free one, since several deployments share the subnet, and the same again
+  when the node is made again. It forwards and
   masquerades the database nodes' traffic out (nftables), so they can
   fetch OS packages, and nothing on the LAN can route in. It is the jump
   host for SSH (the tunnel code already forwards connections), and SQL
   clients on the user's machine reach the servers through a tunnel over
-  it. Whether forwarding and nftables work in an unprivileged container is
-  to be checked in a live run; a privileged gateway container, or a small
-  VM, is the fallback.
+  it. Forwarding and nftables work in an unprivileged container (checked
+  live, on a host whose NAT modules were not loaded before).
+- **The packet size.** Proxmox sets a VNet's MTU on the host's side of a
+  container's device only, so each node sets its own before anything is
+  installed on it; the gateway limits the TCP segment size of what it
+  forwards, so that a node's first downloads work before that.
 - **The Workbench template.** The management node starts from an LXC
   template we publish: Debian 13 with the Workbench and the management
   services of 16 installed, ready to be configured. An administrator
@@ -855,7 +862,7 @@ of the community sandbox packages of 6.5.
 | 33 | Enterprise Server packages may not exist for Debian 13 or for every version and architecture | Verify before phase 6b; the per-source description allows another OS image for `enterprise` sets if needed (9.4) |
 | 34 | Rules about who may do what get written into the tools, and a central host with stricter rules then needs a fork | One policy check on every tool call, with a permissive default here (17.2) |
 | 35 | Deployment records and history are tied to files next to the project file, which a central host for several users cannot share | A small storage interface, file-backed here (17.3) |
-| 36 | In the Proxmox private layout the database nodes reach OS packages only through the management node, and forwarding with nftables in an unprivileged container is untested (7.1) | Live run before building it; a privileged gateway container or a small VM as the fallback |
+| 36 | In the Proxmox private layout the database nodes reach OS packages only through the management node, with nftables in an unprivileged container (7.1) | Settled: checked live and built; the live tests cover a restart of the gateway and one made again |
 | 37 | The Proxmox management node is a single gateway and jump host (7.1) | Accepted: losing it stops administration and package access, not the database; it is rebuilt from its template |
 | 38 | Letting the Proxmox management node hold the limited API token (7.1) breaks the rule that no vendor key leaves the user's machine (16.4) | An opt-in target setting, off by default; the token is limited to one pool |
 

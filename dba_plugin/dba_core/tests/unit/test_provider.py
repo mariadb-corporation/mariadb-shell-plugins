@@ -775,3 +775,103 @@ def test_prepare_replaces_a_host_key_only_on_node_access_that_can():
     assert NodeProvider._replace_exposed_host_key(Replacing()) is True
     assert NodeProvider._replace_exposed_host_key(_Answering({"name": "shop-test-db-1"})) is False, \
         "node access without SSH has no host key"
+
+
+# --- A private network behind a gateway ----------------------------------------------------
+
+
+def _behind_gateway():
+    """A login that keeps what it is told, and a provider whose nodes are a gateway and one behind it."""
+    network = {"dba_private_network": "dbanet"}
+    gateway = {"name": "gw-1", "labels": network, "public_address": "192.0.2.5", "private_address": "10.240.0.1",
+               "group": "mgmt", "index": 1, "state": "ready", "set": None, "components": ["monitoring"]}
+    node = {"name": "db-1", "labels": {**network, "dba_gateway": "gw-1"}, "public_address": None,
+            "private_address": "10.240.0.2", "group": "db", "index": 1, "state": "ready", "set": "main",
+            "components": ["mariadb"]}
+    kept = []
+    login = provider_lib.Login(public_keys=(ssh_key(),), host_keys={"gw-1": "SHA256:gw"},
+                               keep=lambda *key: kept.append(key))
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, login)
+    provider._gateways = {"gw-1": gateway}
+    return provider, gateway, node, kept
+
+
+def test_a_node_on_a_private_network_is_reached_through_its_gateway():
+    provider, gateway, node, kept = _behind_gateway()
+    access = provider.access(node)
+    assert access.address == "10.240.0.2"
+    assert access.jump == {"host": "192.0.2.5", "port": 22, "user": "dba", "host_key": "SHA256:gw"}
+    # the gateway's host key is kept as the node's it is, not as a jump host's
+    access._on_host_key("192.0.2.5:22", "SHA256:a")
+    access._on_host_key(None, "SHA256:b")
+    assert kept == [("gw-1", None, "SHA256:a"), ("db-1", None, "SHA256:b")]
+    own = provider.access(gateway)
+    assert (own.address, own.port, own.jump, own.host_key) == ("192.0.2.5", 22, None, "SHA256:gw")
+
+
+def test_a_jump_host_is_where_the_gateway_is_reached():
+    provider, gateway, node, _ = _behind_gateway()
+    provider.login = provider_lib.Login(public_keys=(ssh_key(),), jump={"host": "127.0.0.1", "port": 2201})
+    own, access = provider.access(gateway), provider.access(node)
+    assert (own.address, own.port, own.jump) == ("127.0.0.1", 2201, None)
+    assert (access.jump["host"], access.jump["port"]) == ("127.0.0.1", 2201)
+
+
+def test_a_node_whose_gateway_is_gone_is_unreachable():
+    provider, _, node, _ = _behind_gateway()
+    provider._gateways = {}
+    with pytest.raises(NodeUnreachable, match="through the gateway `gw-1`, which is not there"):
+        provider.access(node).connect()
+
+
+def test_a_deployment_whose_gateway_is_gone_can_still_be_read():
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    provider, _, node, _ = _behind_gateway()
+    provider._gateways = {}
+    with engine.Nodes([node], provider.access) as nodes:
+        readings = engine.read({"main": {"kind": "async"}}, nodes)
+    assert readings["components"] == {"db-1/mariadb": "unknown"}
+
+
+def test_the_lock_is_on_no_node_behind_a_gateway_to_avoid(monkeypatch):
+    provider, gateway, node, _ = _behind_gateway()
+    tried = []
+
+    def access(node):
+        tried.append(node["name"])
+        raise NodeUnreachable("no")
+    monkeypatch.setattr(provider, "access", access)
+    assert provider.node_lock([gateway, node], ["main"], avoid={"gw-1"}) is None and tried == []
+    assert provider.node_lock([gateway, node], ["main"]) is None and tried == ["gw-1", "db-1"]
+
+
+def test_the_gateway_is_created_before_and_deleted_after_the_nodes_behind_it(monkeypatch):
+    done = []
+
+    class Vendor:
+        display_name = "Lab"
+
+        def create_object(self, object_type, settings):
+            done.append(("create", settings["name"]))
+            return {"object_type": object_type, "name": settings["name"]}
+
+        def delete_found(self, object_type, obj):
+            done.append(("delete", obj["name"]))
+
+    provider = NodeProvider(Vendor(), DEPLOYMENT)
+    monkeypatch.setattr(provider, "_listing", lambda: ({}, []))
+    monkeypatch.setattr(provider_lib.operations, "wait_ready",
+                        lambda task, vendor, object_type, what, obj, timeout: done.append(("ready", obj["name"])))
+    provider.apply([provider_lib.Change("create", "vms", name, {"name": name, **more}, "")
+                    for name, more in (("db-1", {"gateway": "gw-1"}), ("gw-1", {}))], FakeTask())
+    assert done == [("create", "gw-1"), ("ready", "gw-1"), ("create", "db-1"), ("ready", "db-1")]
+
+    done.clear()
+    network = {"dba_private_network": "dbanet"}
+    behind = {**network, "dba_gateway": "gw-1"}
+    monkeypatch.setattr(provider, "resources", lambda: {"vms": [
+        {"name": "gw-1", "node": "gw-1", "labels": network}, {"name": "db-1", "node": "db-1", "labels": behind},
+        {"name": "db-2", "node": "db-2", "labels": behind}]})
+    provider.destroy(FakeTask(), last="db-1")
+    assert done == [("delete", "db-2"), ("delete", "db-1"), ("delete", "gw-1")]

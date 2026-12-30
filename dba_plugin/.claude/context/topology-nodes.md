@@ -250,6 +250,34 @@ unless they say otherwise.
   - Open: UpCloud with firewall on and no rules is undocumented (we turn it
     off for an empty list); `labelled_deployment` raises where two
     deployments carry a target's labels.
+- **Private network** (`lib/gateway.py`, `provider.py`; `proxmox` targets
+  with `private_network`, analysis 7.1):
+  - The gateway is the node of `document.gateway_group` (the target's
+    `gateway`, else the only group hosting `monitoring`); the vendor's
+    labels tell it later (`_is_gateway`: on the network, naming no
+    gateway). `apply` creates it and waits for it before the nodes behind
+    it (`_BEHIND_GATEWAY`); `destroy` deletes it after the lock's holder.
+  - `access`: a node behind it is reached at its private address, with the
+    gateway as jump host, logged in as `dba` - so `prepare` takes the
+    gateway first, which bootstraps that user. `jump_host` is then where
+    the gateway is reached (the shell's SSH has one hop only). The
+    gateway's host key is that of the node, never a `jump_host_keys` entry.
+  - A gateway that is gone makes the nodes behind it unreachable at the
+    first call, not when their access is built, so that a status reads and
+    a deploy brings it back. A plan whose gateway is another than the
+    nodes' labels name is refused (their routes stay); naming the default
+    one as `gateway` is allowed while deployed.
+  - `node_lock` passes over nodes behind a gateway to avoid: the lock's
+    session would end when the gateway is made again.
+  - `prepare` sets each node's MTU (`set_mtu`: now, and `mtu` in
+    `/etc/network/interfaces`, which Proxmox keeps when it rewrites the
+    file at a start) and the gateway's nftables and `ip_forward`
+    (`ensure_gateway`). The gateway limits TCP's segment size, since the
+    bootstrap's `apt-get install sudo` comes before a node's own MTU.
+  - Live: `test_a_set_on_a_private_network_behind_the_management_node`
+    (`--proxmox`, ~3.5 min; `DBA_TEST_PROXMOX_NETWORK`, default `dbanet`),
+    with a port of its own as `jump_host` where `DBA_TEST_PROXMOX_JUMP` is
+    set.
 - **Package repository** (`lib/packages/`, design and decisions in
   [package-repository.md](../../docs/package-repository.md)). Built: layout
   and listing (`layout.py`; what is there follows from the paths, no
