@@ -362,14 +362,11 @@ See [topology-live-tests.md](topology-live-tests.md).
    `--wsrep-recover` once the unit is stopped) is not yet run live on
    Proxmox, nor are the waits for a stale view and the repairs without a
    member that does not answer.
-13. Start at boot on Hetzner, unchecked: `mariadbd` binds to the private
-   address, which Hetzner's images may bring up after
-   `network-online.target`; a failed bind is not retried
-   (`Restart=on-abnormal`), so the server could stay down after a reboot.
-   Reboot a Hetzner node first; a wait for the address in the unit or
-   `server.START_SCRIPT` changes the unit, which restarts every running
-   server at its next deploy: the user decides. garbd's start at boot has
-   unit tests only.
+13. Start at boot, not checked live: garbd's (its package comes first, item
+   12), and sets of several members on Hetzner, whose private address comes
+   late (`topology-nodes.md`, "Start at boot"). A replica whose first
+   connection fails waits for its `MASTER_CONNECT_RETRY` (60 s); a Galera
+   member should find its cluster within its default wait of about 30 s.
 14. A node command `start` on a stopped Galera member whose option file a
    cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
    the file is put back after it (`galera_set.node_started`).

@@ -130,9 +130,10 @@ def _admin(vendor, vm: dict, *argv) -> str:
     """Runs a command as root over plain SSH as the admin user, through the
     jump host where one is set; its output."""
     addresses = vendor.addresses("vms", vendor.current_status("vms", vm))
-    address = addresses["private"] or addresses["public"]
+    address = addresses["public"] or addresses["private"]
     assert address, f"no address of {vm}"
-    jump = ["-J", os.environ["DBA_TEST_PROXMOX_JUMP"]] if os.environ.get("DBA_TEST_PROXMOX_JUMP") else []
+    jump_host = os.environ.get("DBA_TEST_PROXMOX_JUMP") if vendor.name == "proxmox" else None
+    jump = ["-J", jump_host] if jump_host else []
     options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
     # ssh joins its arguments into one command line for the remote shell: each is quoted for it
     return subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n",
@@ -586,20 +587,26 @@ def _sweep_hetzner(vendor, name: str) -> list:
     return left
 
 
+def _hetzner_project(tmp_path, name: str) -> str:
+    document = doc_lib.new_document(name, "11.8", "async", 1)
+    document["design"]["ssh_keys"] = {"me": _public_key()}
+    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
+    document["targets"] = {"lab": {"vendor": "hetzner", "project": "default",
+                                   "location": os.environ.get("DBA_TEST_HETZNER_LOCATION", "fsn1"),
+                                   "network": "10.20.0.0/24", "ssh_sources": [_own_address()],
+                                   "groups": {"db": {"size": "cx23"}}}}
+    path = str(tmp_path / f"{name}.topology.json")
+    doc_lib.save(path, doc_lib.with_deployment_ids(document))
+    return path
+
+
 @pytest.mark.deploy
 def test_a_hetzner_node_replaces_the_host_key_its_user_data_holds(hetzner, tmp_path):
     """A billed run (a cx23 for minutes): the key cloud-init installed, which
     the metadata service hands any local process, is replaced over the first
     checked session, and the file keeps the new one."""
     name = f"dbatest-h{secrets.token_hex(2)}"
-    document = doc_lib.new_document(name, "11.8", "async", 1)
-    document["design"]["ssh_keys"] = {"me": _public_key()}
-    document["design"]["sets"]["main"]["options"] = {"innodb_buffer_pool_size": "64M"}
-    document["targets"] = {"lab": {"vendor": "hetzner", "project": "default", "location": "fsn1",
-                                   "network": "10.20.0.0/24", "ssh_sources": [_own_address()],
-                                   "groups": {"db": {"size": "cx23"}}}}
-    path = str(tmp_path / f"{name}.topology.json")
-    doc_lib.save(path, doc_lib.with_deployment_ids(document))
+    path = _hetzner_project(tmp_path, name)
     files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
     node = f"{name}-lab-db-1"
     replace = f"Replace the host key {node} got in its user data"
@@ -629,6 +636,28 @@ def test_a_hetzner_node_replaces_the_host_key_its_user_data_holds(hetzner, tmp_p
         stages = {s["name"]: s["status"] for s in files.list_history(record["deployment_id"])[0]["stages"]}
         assert stages.get(replace) in (None, "skipped"), stages
         assert doc_lib.load(path)["deployments"]["lab"]["host_keys"][node] == kept
+        _delete(path, files, name)
+        assert files.list_records() == []
+    finally:
+        left = _sweep_hetzner(hetzner, name)
+        print(f"swept: {left}")
+
+
+@pytest.mark.deploy
+def test_a_hetzner_nodes_server_starts_with_its_node(hetzner, tmp_path):
+    """A billed run (a cx23 for minutes): the server listens on the private
+    address after a reboot, though Hetzner's images bring that address up
+    after ``network-online.target``."""
+    name = f"dbatest-b{secrets.token_hex(2)}"
+    path = _hetzner_project(tmp_path, name)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        [vm] = hetzner.list_objects("vms", {"dba_topology": name})
+        private = hetzner.addresses("vms", hetzner.current_status("vms", vm))["private"].split("/")[0]
+        _reboot(hetzner, vm)
+        assert _until(lambda: f"{private}:3306 " in _admin(hetzner, vm, "ss", "-ltnH"), True, 60), _unit(hetzner, vm)
         _delete(path, files, name)
         assert files.list_records() == []
     finally:
