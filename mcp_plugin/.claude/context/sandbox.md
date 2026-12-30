@@ -30,6 +30,15 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
   - **The index is a static file** (`dba_plugin/dba_core/lib/sandbox_server_versions.json`), not fetched at run
     time: what a plugin version can install is then reproducible and reviewable in a diff,
     and a lookup costs no network. Publishing a new server version means shipping a plugin.
+  - **The series are MariaDB's, not one per major.** `tools/update_version` takes them from
+    mariadb.org's release API: every Stable LTS series not past end of life from 11.4 on, the
+    newest Stable rolling series, and the newest Preview/RC series that has a
+    `mariadb-X.Y.Z` tag, written with MariaDB's maturity word, `"maturity": "RC"` or
+    `"Preview"` (never "pre-release": that is how GitHub calls our own shell releases). The
+    reader lists it and takes it when named (`13.2`, `13.2.1`), but a bare major (`13`) and
+    `newest_series()` pass over it while anything else is there (`series_maturity()`,
+    `maturity()`, `is_prerelease()`); `sandbox.get_info(available_versions)` also answers
+    `maturity: {"13.2.1": "RC"}`, which the extension shows as "13.2.1 RC".
   - **Every package's SHA-256 is pinned there and checked as the body streams past.** This
     ends in running a downloaded executable as a database server. A mismatch is discarded
     with nothing installed — and this is NOT theoretical, it fired for real this session
@@ -114,8 +123,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 - lib/sandbox_servers.py -> the adapter over `dba_plugin/dba_core/lib/server_packages.py`
   (`available_versions`, `resolve`, `_packages()`, `_as_tool_errors()`, `SOURCE_*`).
   The library, its index (`sandbox_server_versions.json`: `sandboxServerIndexVersion` 1,
-  `serverVersions[]` of `{major, minor, latestPatch, patches[{"<patch>": [{os, url,
-  sha256sum}]}]}`, flattened once in `_series_versions`) and their stubbed tests
+  `serverVersions[]` of `{major, minor, maturity?, latestPatch, patches[{"<patch>":
+  [{os, url, sha256sum}]}]}`, flattened once in `_series_versions`) and their stubbed tests
   (`dba_plugin/dba_core/tests/unit/test_server_packages.py`) are the dba plugin's. **The
   checksums track the published assets** — if the release is re-cut they go stale and the
   e2e test is what says so.

@@ -90,6 +90,20 @@ def available_versions(series: Optional[str] = None) -> list:
         return library.available_versions(series)
 
 
+def version_maturity(versions) -> dict:
+    """Returns ``{version: maturity}`` for those of ``versions`` that belong
+    to the series the index marks as a Preview or RC of MariaDB's next
+    release, with MariaDB's word for it ("Preview", "RC"). GA ones are left
+    out.
+
+    Raises:
+        ToolError: The dba plugin is not installed, or the library refused.
+    """
+    library = _packages()
+    with _as_tool_errors():
+        return {version: library.maturity(version) for version in versions if library.maturity(version)}
+
+
 def resolve(version: str):
     """Finds a server of the requested version, downloading it if it takes that.
 
