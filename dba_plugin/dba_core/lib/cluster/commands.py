@@ -181,6 +181,8 @@ def _service_step(access, action: str, component: str):
     def step():
         # a monitoring component is several services
         names = monitoring.present(access, component) if component in cat.MONITORING_COMPONENTS else []
+        if component == cat.AGENT and action in ("stop", "kill") and access.is_container:
+            access.end_run(monitoring.FAST)
         return any([_act(access, action, name) for name in names or [component]])
     return step
 

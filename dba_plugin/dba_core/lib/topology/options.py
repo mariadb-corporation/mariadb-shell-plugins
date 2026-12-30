@@ -126,9 +126,11 @@ ACTIONS = {
     },
     "set_collection": {
         "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE), "kinds": cat.KINDS,
-        "options": {"interval": "Seconds between collections.", "duration": "Seconds until the design's value applies again.",
-                    "collectors": "The collectors to run meanwhile."},
-        "does": "Changes the agents' collection for a time.",
+        "options": {"interval": "Seconds between collections meanwhile, fewer than the design's.",
+                    "duration": "For how many seconds, 10 to 86400 (600 without it); 0 ends it now.",
+                    "collectors": "Which of the agents' collectors, `node` and `mariadb` (both without it)."},
+        "does": "Has the agents collect more often for a time, after which the design's interval applies again by "
+                "itself; pick a finer `Resolution` in the dashboards to see it.",
     },
     "delete": {
         "scopes": (SCOPE_DEPLOYMENT,), "kinds": cat.KINDS, "breaks_lock": False,

@@ -1104,9 +1104,21 @@ def test_the_management_node_monitors_a_set(opened, run, tmp_path, kind, options
         time.sleep(15)   # rates need a few samples
         assert _unanswered(result, expected) == []
         code, found = _grafana(result, "/api/search?type=dash-db")
-        assert code == 200 and {d["uid"] for d in found} == {f"dba-{n}" for n in dashboards.build()}
+        assert code == 200 and {d["uid"] for d in found} == {f"dba-{n}" for n in dashboards.build(5)}
         assert _grafana(result, "/api/dashboards/db", {"dashboard": {"title": "x"}})[0] in (401, 403)
         assert _grafana(result, "/api/admin/settings")[0] in (401, 403)
+
+        # one node a sample a second for a time: it ends by itself, the agent running on
+        agent = engine.container(f"{writer}-agent")["State"]["StartedAt"]
+        fast = _action("set_collection", path, files, node=writer, options={"interval": 1, "duration": 25})
+        assert fast["collection"]["nodes"] == [writer]
+        deadline = time.monotonic() + 22
+        samples = _metric(result, "count_over_time(mysql_up[12s])", lambda found: found.get(writer, 0) >= 9, seconds=22)
+        assert samples.get(writer, 0) >= 9 and max(samples.get(n, 0) for n in db if n != writer) <= 4, samples
+        while engine.container(f"{writer}-agent_fast") and time.monotonic() < deadline + 20:
+            time.sleep(1)
+        assert engine.container(f"{writer}-agent_fast") is None and engine.container(f"{writer}-agent_fast_timer") is None
+        assert engine.container(f"{writer}-agent")["State"]["StartedAt"] == agent
 
         other = next(n for n in db if n != writer)
         _action("stop", path, files, component=f"{other}/mariadb")

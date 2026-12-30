@@ -364,6 +364,30 @@ class NodeAccess:
         self._offers_images()
         return bool(self._remove_service(component))
 
+    def run_for(self, component: str, argv, seconds: int, *, image: str, files: dict) -> None:
+        """Starts a program of an image beside the node's components, for a
+        time: after ``seconds`` it is ended, by the node itself, whatever
+        becomes of the caller. It does not start again, also not when the
+        node boots. One running under the name already is replaced.
+
+        Args:
+            component (str): The name it runs under.
+            argv: The command, in place of the image's.
+            seconds (int): How long it runs at most.
+            image (str): The image, which is there (:meth:`ensure_image`).
+            files (dict): Its settings files: path to content, readable by
+                every user.
+        """
+        self._offers_images()
+        if not is_int(seconds) or seconds < 1:
+            raise DbaError("`seconds` is a positive number.")
+        self._run_for(component, _check_argv(argv), seconds, image=image, files=files)
+
+    def end_run(self, component: str) -> bool:
+        """Ends what :meth:`run_for` started before its time; whether it ran."""
+        self._offers_images()
+        return bool(self._end_run(component))
+
     def logs(self, component: str, *, lines: int = 200) -> str:
         """The last lines of a component's log."""
         self._offers(CAP_LOGS)

@@ -586,7 +586,10 @@ def _register_topology_tools(tool, gui: bool, run_dba) -> None:
         without the option prefix the newest backup of the set in the
         history; schemas the set holds already are refused unless the option
         replace is given, which the user is asked about; the option users
-        also loads the dump's accounts) and set_collection.
+        also loads the dump's accounts) and set_collection (the monitoring
+        agents collect more often for a time - options interval and
+        duration, in seconds - and then at the design's interval again by
+        themselves).
         dba.get_topology with detail options lists each with its scopes,
         options and whether this version offers it yet; dba.get_deployment's
         status lists those a set offers. One operation runs per deployment

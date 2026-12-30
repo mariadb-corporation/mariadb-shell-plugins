@@ -33,6 +33,11 @@ again only what differs (:func:`_apply`): it is stopped before its files
 change and started after, so a deploy that fails in between leaves it
 stopped, which the next one completes.
 
+For a time the figures can be collected more often (:func:`collect_faster`):
+a second collector (:data:`FAST`) with the agent's settings but a shorter
+interval runs beside the agent and is ended by the node itself, so that the
+agent's own pace is never touched and nothing has to put it back.
+
 The server exporter logs in over the loopback address with an account of its
 own (:data:`USER`), one per set, made on the writer. Its password is kept in
 the exporters' settings only: a deploy takes it from there, and makes a new
@@ -52,8 +57,8 @@ from typing import Optional
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import FileMissing, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import dashboards, server as server_lib, tls as tls_lib
-from dba_plugin.dba_core.lib.general import DbaError, as_dict
-from dba_plugin.dba_core.lib.topology import catalogue as cat
+from dba_plugin.dba_core.lib.general import DbaError, as_dict, is_int, quoted
+from dba_plugin.dba_core.lib.topology import catalogue as cat, validation
 
 COLLECTOR_IMAGE = "otel/opentelemetry-collector-contrib:0.167.0"
 NODE_EXPORTER_IMAGE = "prom/node-exporter:v1.13.1"
@@ -77,6 +82,14 @@ _FOLDERS = ((f"{CONFIG_DIR}/provisioning/datasources", "0", "0"), (f"{CONFIG_DIR
 COLLECTOR_CONFIG = "/etc/otelcol-contrib/config.yaml"
 EXPORTER_CONFIG = "/etc/mysqld-exporter.cnf"
 _EXPORTER_OWNER = "65534:65534"
+
+#: The collector that runs beside the agent for a time.
+FAST = "agent_fast"
+FAST_SECONDS = 600
+LEAST_FAST_SECONDS = 10
+MOST_FAST_SECONDS = 24 * 3600
+# How long a collector that refuses its settings takes at most to end.
+_FAST_CHECK_SECONDS = 2
 
 # How long a started Grafana may take to answer: a first start makes its database.
 READY_SECONDS = 120
@@ -147,6 +160,17 @@ def _exports_server(node: dict, settings: dict) -> bool:
     return cat.COLLECTOR_MARIADB in _collectors(settings) and cat.MARIADB in (node.get("components") or [])
 
 
+def _pace(interval: int) -> dict:
+    """How often a collector reads an exporter."""
+    return {"scrape_interval": f"{interval}s", "scrape_timeout": f"{min(interval, 10)}s"}
+
+
+def _agent_collector(name: str, config: bytes) -> Service:
+    """The agent's collector, or the one beside it (:data:`FAST`)."""
+    return Service(name, COLLECTOR_IMAGE, ["/otelcol-contrib", f"--config={COLLECTOR_CONFIG}"],
+                   {COLLECTOR_CONFIG: File(config)})
+
+
 def _collector(receivers: dict, endpoint: str) -> bytes:
     """The settings of an OpenTelemetry Collector sending what its one receiver gets."""
     return _json({"receivers": receivers, "exporters": {"otlp_http": {"endpoint": endpoint}},
@@ -164,7 +188,7 @@ def _agent(node: dict, settings: dict, server: str, password: Optional[str], tls
     services, jobs = [], []
 
     def scrape(job, port):
-        jobs.append({"job_name": job, "scrape_interval": f"{interval}s", "scrape_timeout": f"{min(interval, 10)}s",
+        jobs.append({"job_name": job, **_pace(interval),
                      "static_configs": [{"targets": [f"{HOST}:{port}"], "labels": labels}]})
 
     if cat.COLLECTOR_NODE in _collectors(settings):
@@ -180,8 +204,7 @@ def _agent(node: dict, settings: dict, server: str, password: Optional[str], tls
     # the collector refuses to start with nothing to scrape, as where only `mariadb` is asked for and there is none
     receiver = {"prometheus": {"config": {"scrape_configs": jobs}}} if jobs else {"nop": {}}
     config = _collector(receiver, f"http://{server}:{OTLP_PORT}")
-    return services + [Service("agent", COLLECTOR_IMAGE, ["/otelcol-contrib", f"--config={COLLECTOR_CONFIG}"],
-                               {COLLECTOR_CONFIG: File(config)})]
+    return services + [_agent_collector("agent", config)]
 
 
 def _exporter_config(password: str, tls: bool) -> bytes:
@@ -244,7 +267,7 @@ def _monitoring(settings: dict, agent: dict) -> list:
              f"{CONFIG_DIR}/provisioning/datasources/prometheus.yaml": File(_json(source)),
              f"{CONFIG_DIR}/provisioning/dashboards/mariadb.yaml": File(_json(provider)),
              **{f"{CONFIG_DIR}/dashboards/{name}.json": File(_json(content))
-                for name, content in dashboards.build().items()}}, shared=True)]
+                for name, content in dashboards.build(interval).items()}}, shared=True)]
 
 
 # --- What is on a node -------------------------------------------------------------------
@@ -506,6 +529,9 @@ def deploy(stages, design: dict, nodes) -> list:
                           _requires_tls(design, node)) if node in agents else []
         changed = [_apply(access, service) for service in services]
         keep = {s.name for s in services} | set(cat.SERVICES[cat.MONITORING] if cat.MONITORING in wanted[name] else ())
+        # one with settings the agent no longer has, or in the network of a node container replaced since, ends too
+        if cat.AGENT in (node.get("components") or []) and (not services or any(changed)):
+            changed.append(access.end_run(FAST))
         changed += [access.remove_service(left) for c in cat.MONITORING_COMPONENTS
                     if c in (node.get("components") or []) for left in present(access, c) if left not in keep]
         return any(changed)
@@ -518,3 +544,117 @@ def deploy(stages, design: dict, nodes) -> list:
         stages.run(f"Wait until Grafana answers on {server['name']}",
                    lambda: _wait_answering(nodes.access(server), stages.task))
     return not_applied
+
+
+# --- For a time --------------------------------------------------------------------------
+
+
+def _faster(access, interval: int, collectors) -> Optional[bytes]:
+    """The settings of a node's agent with a shorter interval, for those of
+    its collectors named; None where none of them would collect more often,
+    or the agent does not run."""
+    if access.service(cat.AGENT, "status") != "running":
+        return None
+    settings = json.loads(access.get_file(COLLECTOR_CONFIG, component=cat.AGENT))
+    config = as_dict(as_dict(as_dict(settings.get("receivers")).get("prometheus")).get("config"))
+    jobs = [{**job, **_pace(interval)} for job in config.get("scrape_configs") or []
+            if job["job_name"] in collectors and int(job["scrape_interval"].rstrip("s")) > interval]
+    if not jobs:
+        return None
+    config["scrape_configs"] = jobs
+    return _json(settings)
+
+
+def check_options(options: dict) -> tuple:
+    """What the set_collection action's options ask for: the seconds it
+    lasts - 0 to end it now -, the interval and the collectors.
+
+    Raises:
+        DbaError: They are refused.
+    """
+    seconds, interval = options.get("duration", FAST_SECONDS), options.get("interval")
+    if seconds == 0 and is_int(seconds):
+        if interval is not None or options.get("collectors") is not None:
+            raise DbaError("A `duration` of 0 ends it now; it takes no `interval` and no `collectors`.")
+        return 0, None, []
+    if not is_int(seconds) or not LEAST_FAST_SECONDS <= seconds <= MOST_FAST_SECONDS:
+        raise DbaError(f"`duration` must be a whole number from {LEAST_FAST_SECONDS} to {MOST_FAST_SECONDS}, "
+                       "or 0 to end it now.")
+    if interval is None:
+        raise DbaError("Name the seconds between collections with the option `interval`.")
+    settings = cat.COMPONENTS[cat.AGENT]["settings"]
+    for key in ("interval", "collectors"):
+        if options.get(key) is not None:
+            problem = ("`collectors` names one or more." if options[key] == [] else
+                       validation.setting_problem(key, settings[key], options[key]))
+            if problem:
+                raise DbaError(problem)
+    return seconds, interval, _collectors(options)
+
+
+def agents(nodes, set_name: Optional[str] = None, node: Optional[str] = None) -> list:
+    """The nodes with an agent: every one, a set's or the one named.
+
+    Raises:
+        DbaError: There is no node of that name.
+    """
+    chosen = [nodes.node(node)] if node else nodes.nodes
+    return [n for n in chosen if cat.AGENT in (n.get("components") or []) and set_name in (None, n.get("set"))]
+
+
+def fast_settings(nodes, chosen: list, interval: int, collectors: list) -> dict:
+    """What :func:`collect_faster` runs on each of the nodes ``chosen``: the
+    settings by node, without those where nothing would be collected more
+    often.
+
+    Raises:
+        DbaError: That is none of them.
+    """
+    if not chosen:
+        raise DbaError("There is no `agent` to collect more often: add it, and a `monitoring`, to the topology and "
+                       "deploy it.")
+    found = vendor_lib.parallel(*[lambda n=n: _faster(nodes.access(n), interval, collectors) for n in chosen])
+    answer = {n["name"]: settings for n, settings in zip(chosen, found) if settings is not None}
+    if not answer:
+        raise DbaError(f"No agent would collect more often: each collects {quoted(collectors)} every {interval} "
+                       "seconds or less already, does not collect it, or does not run.")
+    return answer
+
+
+def collect_faster(stages, nodes, settings: dict, seconds: int) -> None:
+    """Has nodes collect with the ``settings`` of :func:`fast_settings` for
+    some seconds, in place of what an earlier call started there.
+
+    Raises:
+        DbaError: One cannot be started, or ended at once; then none is left.
+    """
+    # the agents may run an image of another version of this plugin
+    stages.run("Fetch the collector's image", lambda: _fetch(nodes.access(next(iter(settings))), [COLLECTOR_IMAGE]))
+
+    def start(name, config):
+        service = _agent_collector(FAST, config)
+        nodes.access(name).run_for(FAST, service.argv, seconds, image=service.image,
+                                   files={path: file.data for path, file in service.files.items()})
+        return True
+
+    stages.run("Collect more often", lambda: any(vendor_lib.parallel(
+        *[lambda item=item: start(*item) for item in settings.items()])))
+
+    def check():
+        # one that ends is removed with its log, so nothing else would tell
+        stages.task.sleep(_FAST_CHECK_SECONDS)
+        states = vendor_lib.parallel(*[lambda n=n: nodes.access(n).service(FAST, "status") for n in settings])
+        ended = [n for n, state in zip(settings, states) if state != "running"]
+        if ended:
+            vendor_lib.parallel(*[lambda n=n: nodes.access(n).end_run(FAST) for n in settings])
+            raise DbaError(f"The faster collector ended at once on {quoted(ended)}; the agents collect at the design's "
+                           "interval. Deploy, which brings the agents' settings up to date, then try again.")
+        return True
+
+    stages.run("Check that the collectors run", check)
+
+
+def collect_as_designed(stages, nodes, chosen: list) -> bool:
+    """Ends on the nodes ``chosen`` what :func:`collect_faster` started; whether there was any."""
+    return bool(stages.run("Collect at the design's pace again", lambda: any(vendor_lib.parallel(
+        *[lambda n=n: nodes.access(n).end_run(FAST) for n in chosen]))))

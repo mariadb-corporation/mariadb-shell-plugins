@@ -26,6 +26,7 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments
 from dba_plugin.dba_core.lib.cluster import dashboards, monitoring
+from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import catalogue as cat, document as doc_lib, validation
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
 from dba_plugin.dba_core.tests.fixtures import task_ended as ended
@@ -193,6 +194,142 @@ def test_only_the_collectors_asked_for_run(engine, project, files):
     assert "must be one of: node, mariadb; not 'redis'" in blocked["message"]
 
 
+def fast(engine, node):
+    return engine.by_name(f"{node}-agent_fast"), engine.by_name(f"{node}-agent_fast_timer")
+
+
+def test_set_collection_runs_a_faster_collector_beside_the_agent_until_its_timer_ends(engine, project, files):
+    act("deploy", project, files)
+    before = starts(engine, *parts(DB[0], "agent"))
+    result = act("set_collection", project, files, node=DB[0], options={"interval": 1, "duration": 60})
+    assert result["collection"]["nodes"] == [DB[0]] and result["collection"]["interval"] == 1
+    assert result["summary"].startswith(f"`{DB[0]}` collects every second until ")
+    collector, timer = fast(engine, DB[0])
+    assert timer["Config"]["Entrypoint"] + timer["Config"]["Cmd"] == ["sleep", "60"]
+    # the kernel ends the collector with the timer, and the engine removes both; no boot brings them back
+    assert collector["HostConfig"]["PidMode"] == f"container:{DB[0]}-agent_fast_timer"
+    for container in (collector, timer):
+        assert container["HostConfig"]["AutoRemove"] and container["HostConfig"]["RestartPolicy"] == {"Name": "no"}
+        assert container["State"]["Status"] == "running"
+    config = json.loads(content(engine, f"{DB[0]}-agent_fast", monitoring.COLLECTOR_CONFIG))
+    jobs = config["receivers"]["prometheus"]["config"]["scrape_configs"]
+    assert [(j["job_name"], j["scrape_interval"], j["scrape_timeout"]) for j in jobs] == [
+        ("node", "1s", "1s"), ("mariadb", "1s", "1s")]
+    assert fast(engine, DB[1]) == (None, None) and starts(engine, *before) == before
+    assert plan(project, files)["in_sync"] is True
+    [record] = files.list_records()
+    assert files.list_history(record["deployment_id"])[0]["collection"] == result["collection"]
+
+
+def test_set_collection_again_replaces_it_and_a_duration_of_0_ends_it(engine, project, files):
+    act("deploy", project, files)
+    act("set_collection", project, files, options={"interval": 5})
+    result = act("set_collection", project, files, set_name="main", options={"interval": 2, "collectors": ["node"]})
+    assert result["collection"]["nodes"] == DB
+    config = json.loads(content(engine, f"{DB[1]}-agent_fast", monitoring.COLLECTOR_CONFIG))
+    assert [j["job_name"] for j in config["receivers"]["prometheus"]["config"]["scrape_configs"]] == ["node"]
+    assert fast(engine, DB[1])[1]["Config"]["Cmd"] == ["600"]
+    assert "interval again" in act("set_collection", project, files, options={"duration": 0})["summary"]
+    assert fast(engine, DB[0]) == fast(engine, DB[1]) == (None, None)
+    assert "already" in act("set_collection", project, files, options={"duration": 0})["summary"]
+
+
+def test_a_stopped_agent_stops_its_faster_collector(engine, project, files):
+    act("deploy", project, files)
+    act("set_collection", project, files, options={"interval": 1})
+    act("stop", project, files, component=f"{DB[0]}/agent")
+    assert fast(engine, DB[0]) == (None, None) and None not in fast(engine, DB[1])
+
+
+def test_an_agent_taken_off_takes_its_faster_collector_along(engine, project, files):
+    act("deploy", project, files)
+    act("set_collection", project, files, options={"interval": 1})
+    edit(project, lambda design: (design["groups"].pop("mgmt"), design["groups"]["db"].update(components=["mariadb"])))
+    act("deploy", project, files)
+    assert fast(engine, DB[0]) == (None, None)
+
+
+def test_a_deploy_that_changes_the_agent_ends_its_faster_collector(engine, project, files):
+    act("deploy", project, files)
+    act("set_collection", project, files, options={"interval": 1})
+    act("deploy", project, files)
+    assert None not in fast(engine, DB[0]), "nothing changed"
+    edit(project, lambda design: design.setdefault("components", {}).update(agent={"collectors": ["node"]}))
+    act("deploy", project, files)
+    assert fast(engine, DB[0]) == (None, None)
+
+
+def test_set_collection_fetches_the_collectors_image_where_the_engine_lacks_it(engine, project, files):
+    act("deploy", project, files)
+    del engine.images[monitoring.COLLECTOR_IMAGE]   # the agents run another version's
+    act("set_collection", project, files, options={"interval": 1})
+    assert monitoring.COLLECTOR_IMAGE in engine.images and None not in fast(engine, DB[0])
+
+
+def test_a_faster_collector_that_ends_at_once_fails_the_action(engine, project, files, monkeypatch):
+    from dba_plugin.dba_core.lib.access.container import ContainerAccess
+
+    act("deploy", project, files)
+    run_for = ContainerAccess._run_for
+
+    def ends(self, component, *args, **kwargs):
+        run_for(self, component, *args, **kwargs)
+        if self.node["name"] == DB[0]:
+            self._remove_service(component)   # as the engine does with one that ended
+
+    monkeypatch.setattr(ContainerAccess, "_run_for", ends)
+    result = ended(deployments.run_action("set_collection", project, "local", store=files, options={"interval": 1}))
+    assert result["status"] != "COMPLETED" and f"ended at once on `{DB[0]}`" in str(result)
+    assert fast(engine, DB[0]) == fast(engine, DB[1]) == (None, None)
+
+
+def test_the_policy_of_set_collection_sees_the_set_and_group_of_the_node(engine, project, files, monkeypatch):
+    act("deploy", project, files)
+    [record] = files.list_records()
+    seen = {}
+
+    def check(*args, labels=None, **kwargs):
+        seen.update(labels)
+        raise DbaError("refused")
+
+    monkeypatch.setattr(deployments.policy_lib, "check_call", check)
+    with pytest.raises(DbaError, match="refused"):
+        deployments.run_action("set_collection", deployment_id=record["deployment_id"], node=DB[0], store=files,
+                               options={"interval": 1})
+    assert (seen["dba_set"], seen["dba_group"]) == ("main", "db")
+
+
+def test_a_container_the_engine_is_removing_already_is_waited_for(monkeypatch):
+    from dba_plugin.dba_core.lib.container import engine as engine_lib
+
+    client = engine_lib.EngineClient(engine_lib.parse_endpoint("unix:///nowhere.sock"))
+    there = [{"Id": "1"}, None]
+
+    def request(*args, **kwargs):
+        raise engine_lib.EngineError("removal of container 1 is already in progress", 409)
+
+    monkeypatch.setattr(client, "request", request)
+    monkeypatch.setattr(client, "container", lambda name: there.pop(0))
+    client.remove_container("1")
+    assert there == []
+
+
+@pytest.mark.parametrize("arguments, message", [
+    ({"options": {}}, "option `interval`"), ({"options": {"interval": 0}}, "interval must be at least 1"),
+    ({"options": {"interval": 1, "duration": 5}}, "`duration` must be .* from 10 to 86400, or 0"),
+    ({"options": {"interval": 1, "duration": 86401}}, "`duration` must be"),
+    ({"options": {"interval": 1, "collectors": ["redis"]}}, "must be one of: node, mariadb"),
+    ({"options": {"interval": 1, "collectors": []}}, "names one or more"),
+    ({"options": {"interval": 1, "duration": 0}}, "takes no `interval`"),
+    ({"options": {"interval": 15}}, "No agent would collect more often"),
+    ({"options": {"interval": 1}, "node": MGMT}, "There is no `agent`"),
+])
+def test_what_set_collection_refuses(engine, project, files, arguments, message):
+    act("deploy", project, files)
+    with pytest.raises(DbaError, match=message):
+        deployments.run_action("set_collection", project, "local", store=files, **arguments)
+
+
 def test_a_failed_image_fetch_fails_the_deploy_after_the_sets_and_the_next_completes_it(engine, project, files,
                                                                                         monkeypatch):
     from dba_plugin.dba_core.lib.container import engine as engine_lib
@@ -265,7 +402,7 @@ def test_tls_required_has_the_exporter_log_in_over_tls():
 
 
 def test_every_dashboard_has_its_panels_and_the_home_page_is_one():
-    built = dashboards.build()
+    built = dashboards.build(15)
     assert set(built) == {"servers", "replication", "galera", "hosts"} and dashboards.HOME in built
     for dashboard in built.values():
         assert dashboard["panels"] and len({p["id"] for p in dashboard["panels"]}) == len(dashboard["panels"])

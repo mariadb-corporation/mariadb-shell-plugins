@@ -571,7 +571,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `benchmark` | set | change | all; VMs later | `workloads`, `seconds`, `threads`, `allow_data` | sysbench's OLTP workloads from a client apart from the servers, results kept in the history |
 | `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
 | `restore` | set | change; destroy with `replace` | all; VMs later | `s3_target`, `prefix`, `threads`, `replace`, `users` | The shell's `util.loadDump` of a dump in an S3 bucket into the set's writer, from a client apart from the servers |
-| `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Changes the agent's collection rate for a time (A 16.3) |
+| `set_collection` | deployment, set, node | operate | all; VMs later | `interval`, `duration`; `collectors` | Has the agents collect more often for a time (A 16.3) |
 | `delete` | deployment | destroy | all | `confirm_project`, `delete_data`, `confirm_delete_data` | Deletes the deployment, section 8 |
 
 - **One operation per deployment at a time.** A second is refused with who
@@ -636,6 +636,14 @@ result is the status of section 6.1 as it is after the operation, plus
   `latency_p95_ms`, `ignored_errors` and `targets`; `note` where the
   schema could not be dropped afterwards, or a reader had not applied the
   run's writes in time.
+- **`set_collection`** takes an `interval` shorter than the one the agents
+  collect at, a `duration` in seconds (10 to 86400, 600 by default) and, to
+  collect only some figures more often, `collectors`. The design's interval
+  applies again by itself at the end, also when the client that started it
+  is gone; a reboot of the node, stopping its agent or a deploy that changes
+  the agent ends it early, and a `duration` of 0 ends it now. A second call
+  replaces the first. The result and the history carry `collection`:
+  `nodes`, `interval` and `until`.
 - **`backup` dumps a set to S3** with the shell's `util.dumpInstance`,
   run from a client apart from the servers like the benchmark's (on
   containers a one-off container of the shell's own Linux package of the
@@ -1379,7 +1387,7 @@ actions are built for both kinds on containers.
 them up after the sets, without restarting a server, and the status names
 Grafana's address in `endpoints` (`purpose` `dashboards`).
 
-Not yet: set_collection; monitoring on VMs, and its `metrics` endpoint; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
+Not yet: monitoring on VMs, and its `metrics` endpoint; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

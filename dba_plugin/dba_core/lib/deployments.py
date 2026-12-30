@@ -1538,6 +1538,55 @@ _KEPT = "_kept"
 _DONE = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed", "rebuild": "rebuilt"}
 
 
+def _set_collection(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
+                    owner) -> dict:
+    """The set_collection action: the agents of the deployment, a set or a
+    node collect more often for a time (:func:`monitoring.collect_faster`),
+    or at the design's pace again with a ``duration`` of 0."""
+    seconds, interval, collectors = monitoring.check_options(options)
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
+    nodes = provider.nodes()
+    _refuse(deployment, "set_collection", capabilities=_capabilities(provider))
+    if scope.scope == needs.SCOPE_SET:
+        _scoped_sets(deployment, scope, _set_kinds(deployment))
+    group = None
+    if scope.node:
+        with engine_lib.Nodes(nodes, provider.access) as handles:
+            node = handles.node(scope.node)
+        # the node's own set, as the provisioner labelled it
+        scope.set_name, group = node.get("set"), node.get("group")
+
+    def settings(handles):
+        return monitoring.fast_settings(handles, monitoring.agents(handles, scope.set_name, scope.node), interval,
+                                        collectors)
+
+    if seconds:   # refused before anyone is asked
+        with engine_lib.Nodes(nodes, provider.access) as handles:
+            settings(handles)
+
+    def body(stages, handles):
+        if not seconds:
+            ended = monitoring.collect_as_designed(stages, handles,
+                                                   monitoring.agents(handles, scope.set_name, scope.node))
+            return lambda state: ("The agents collect at the design's interval again." if ended else
+                                  "The agents collect at the design's interval already.")
+        faster = settings(handles)
+        monitoring.collect_faster(stages, handles, faster, seconds)
+        names = sorted(faster)
+        until = store_lib.timestamp(datetime.now(timezone.utc) + timedelta(seconds=seconds))
+        every = f"every {interval} seconds" if interval > 1 else "every second"
+        return (lambda state: f"{quoted(names)} collect{'s' if len(names) == 1 else ''} {every} until {until}, "
+                              "then at the design's interval again.",
+                {"collection": {"nodes": names, "interval": interval, "until": until}})
+
+    what = scope.node or scope.set_name
+    place = f"{what} of {deployment.name}" if what else deployment.name
+    return _locked_command(deployment, "set_collection", scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes),
+                           labels=deployment.labels(dba_set=scope.set_name, dba_group=group),
+                           subject=f"`set_collection` of `{place}`", title=f"Set the collection of {place}", body=body)
+
+
 def _scoped_sets(deployment: _Deployment, scope: _Scope, sets: dict) -> list:
     """The sets a set or deployment action is on: the one named (or the only
     one, which ``scope`` is given), else every set."""
@@ -1874,6 +1923,8 @@ def run_action(action: str, topology_path=None, target=None, deployment_id=None,
         return _backup(deployment, scope, options, caller, policy, ask, store, context, owner)
     if action == "restore":
         return _restore(deployment, scope, options, caller, policy, ask, store, context, owner)
+    if action == "set_collection":
+        return _set_collection(deployment, scope, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)
