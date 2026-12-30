@@ -229,13 +229,13 @@ def test_starting_a_server_waits_until_it_answers_and_takes_its_restart_mark_off
     ("stop", "stopped", []), ("start", "running", []), ("kill", "stopped", []), ("kill", "failed", []),
     ("stop", "running", ["stop"]), ("kill", "running", ["kill"]), ("restart", "stopped", ["restart"])])
 def test_a_service_already_where_the_command_leaves_it_is_skipped(action, state, calls):
-    nodes = FakeNodes([fake_node("shop-local-db-1", group="db", components=["agent"])])
+    nodes = FakeNodes([fake_node("shop-local-db-1", group="db", components=["nginx"])])
     access = nodes["shop-local-db-1"]
     if state != "running":
-        access.not_at_boot.add("agent")   # the command left it so; one that ended by itself: test_cluster_engine
-    access.expect("service", component="agent", action="status", answer=state)
+        access.not_at_boot.add("nginx")   # the command left it so; one that ended by itself: test_cluster_engine
+    access.expect("service", component="nginx", action="status", answer=state)
     for call in calls:
-        access.expect("service", component="agent", action=call)
+        access.expect("service", component="nginx", action=call)
     stages = engine_lib.Stages(FakeTask())
     with engine_lib.Nodes(nodes.nodes, nodes.access) as handles:
         commands.run(stages, action, handles.node("shop-local-db-1"), None, handles, {})

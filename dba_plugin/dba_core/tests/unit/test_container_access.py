@@ -148,6 +148,7 @@ def test_a_components_service_is_its_container(docker, node):
 
 @pytest.mark.parametrize("state, exit_code, expected", [
     ("running", 0, "running"), ("created", 0, "stopped"), ("paused", 0, "stopped"), ("exited", 0, "stopped"),
+    ("exited", 143, "stopped"),
     ("exited", 1, "failed"), ("dead", 0, "failed"), ("restarting", 0, "failed"), ("removing", 0, "unknown"),
 ])
 def test_component_states(state, exit_code, expected):

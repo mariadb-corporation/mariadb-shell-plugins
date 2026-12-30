@@ -28,11 +28,15 @@ volumes, networks and the node images built. The base image a build pulls
 # cSpell:ignore mysqlsh MariaDB mariadbd
 
 import hashlib
+import json
 import os
 import re
 import secrets
 import shutil
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import pytest
 from mysqlsh import task_manager
@@ -40,7 +44,7 @@ from mysqlsh import task_manager
 from dba_plugin.dba_core.lib import deployments, operations, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileExists
 from dba_plugin.dba_core.lib.access.container import ContainerAccess
-from dba_plugin.dba_core.lib.cluster import galera_arbiter, node_sql, server
+from dba_plugin.dba_core.lib.cluster import dashboards, galera_arbiter, node_sql, server
 from dba_plugin.dba_core.lib.container import engine as engine_lib, images, layout
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
@@ -1024,6 +1028,102 @@ def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path, garbd_packa
         repaired = _deploy(path, files)
         assert repaired["state"] == "ok", repaired
     finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
+def _grafana(status, path, body=None) -> tuple:
+    """A call of a deployment's Grafana, as anyone reaching its port makes it: the status code and the answer."""
+    [url] = [e["url"] for e in status["endpoints"] if e["component"] == "monitoring"]
+    request = urllib.request.Request(url.rstrip("/") + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as answer:
+            return answer.status, json.loads(answer.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def _metric(status, query, until=lambda found: found, seconds=90) -> dict:
+    """What a query answers through Grafana, by node, once ``until`` says it is there."""
+    path = f"/api/datasources/proxy/uid/{dashboards.DATASOURCE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+    deadline = time.monotonic() + seconds
+    while True:
+        code, answer = _grafana(status, path)
+        found = {} if code != 200 else {r["metric"].get("instance"): float(r["value"][1])
+                                        for r in answer["data"]["result"]}
+        if until(found) or time.monotonic() > deadline:
+            return found
+        time.sleep(2)
+
+
+def _unanswered(status, names) -> list:
+    """The panels' queries of some dashboards that find nothing."""
+    return [(name, title) for name, title, query in dashboards.queries() if name in names
+            and not _metric(status, query.replace("$node", ".*").replace("$__rate_interval", "1m"), seconds=30)]
+
+
+@pytest.mark.parametrize("kind, options, expected", [
+    ("async", {"tls": "required"}, ("servers", "hosts", "replication")),
+    ("galera", {}, ("servers", "hosts", "galera"))])
+def test_the_management_node_monitors_a_set(opened, run, tmp_path, kind, options, expected):
+    """A set deployed without monitoring gets it, its servers running on;
+    the figures of every node reach Grafana, which lets anyone look and no
+    one change; a stopped server shows; and it goes again."""
+    path, name, files = _set_topology(tmp_path, "m", kind, **options)
+    document = doc_lib.load(path)
+    db = [f"{name}-local-db-{i}" for i in range(1, document["design"]["groups"]["db"]["count"] + 1)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        engine = provider.engine
+        before = {n: engine.container(f"{n}-mariadb")["State"]["StartedAt"] for n in db}
+
+        document = doc_lib.load(path)
+        document["design"]["groups"]["db"]["components"] = ["mariadb", "agent"]
+        document["design"]["components"] = {"agent": {"interval": 5}}
+        document["design"]["groups"]["mgmt"] = {"components": ["monitoring"], "count": 1}
+        document["targets"]["local"]["publish"] = {"monitoring": 3300 if kind == "async" else 3320}
+        doc_lib.save(path, document)
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        assert {n: engine.container(f"{n}-mariadb")["State"]["StartedAt"] for n in db} == before
+        plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+        assert plan["in_sync"] is True, plan["changes"]
+        assert {s["status"] for s in _deploy(path, files)["stages"]} == {"skipped"}
+
+        up = _metric(result, "mysql_up", lambda found: len(found) == len(db) and all(found.values()))
+        assert up == dict.fromkeys(db, 1.0), up
+        assert set(_metric(result, "node_load1", lambda found: len(found) == len(db))) == set(db)
+        writer = result["sets"]["main"]["writer"]
+        read_only = _metric(result, "mysql_global_variables_read_only")
+        assert [n for n, value in read_only.items() if not value] == [writer], read_only
+        time.sleep(15)   # rates need a few samples
+        assert _unanswered(result, expected) == []
+        code, found = _grafana(result, "/api/search?type=dash-db")
+        assert code == 200 and {d["uid"] for d in found} == {f"dba-{n}" for n in dashboards.build()}
+        assert _grafana(result, "/api/dashboards/db", {"dashboard": {"title": "x"}})[0] in (401, 403)
+        assert _grafana(result, "/api/admin/settings")[0] in (401, 403)
+
+        other = next(n for n in db if n != writer)
+        _action("stop", path, files, component=f"{other}/mariadb")
+        assert _metric(result, "mysql_up", lambda found: found.get(other) == 0)[other] == 0
+        _action("start", path, files, component=f"{other}/mariadb")
+
+        document = doc_lib.load(path)
+        document["design"]["groups"]["db"]["components"] = ["mariadb"]
+        del document["design"]["groups"]["mgmt"], document["design"]["components"]
+        document["targets"]["local"]["publish"] = {}
+        doc_lib.save(path, document)
+        result = _deploy(path, files)
+        assert result["state"] == "ok" and not [c for n in result["nodes"] for c in n["components"]
+                                                if c["component"] != "mariadb"], result
+    finally:
+        if deployment_id is None:
+            deployment_id = next((r["deployment_id"] for r in files.list_records()), None)
         if deployment_id is not None:
             _delete(path, name, files, deployment_id)
 

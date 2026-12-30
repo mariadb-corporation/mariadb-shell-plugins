@@ -72,6 +72,11 @@ WORKBENCH = "workbench"
 #   with what they are needed for;
 # * ``single`` - whether it runs on one node of one group only;
 # * ``with`` - the component whose group it must share.
+# What the agent collects without a `collectors` setting, all it can.
+COLLECTOR_NODE = "node"
+COLLECTOR_MARIADB = "mariadb"
+COLLECTORS = (COLLECTOR_NODE, COLLECTOR_MARIADB)
+
 COMPONENTS = {
     MARIADB: {"member": True},
     GARBD: {"member": True, "set_kinds": (KIND_GALERA,)},
@@ -98,15 +103,18 @@ COMPONENTS = {
     AGENT: {
         "needs": ((MONITORING,), "a `monitoring` to send its data to"),
         "settings": {
-            "collectors": field("Collectors", "The collectors the agent runs.", sf.LIST, min_length=1),
-            "interval": field("Interval", "How often the agent collects, in seconds.", sf.INTEGER,
+            "collectors": field("Collectors", "The collectors the agent runs: `node` for the host's figures, "
+                                "`mariadb` for the server's; both without it.", sf.LIST, min_length=1,
+                                choices=list(COLLECTORS), strict=True),
+            "interval": field("Interval", "How often the agent collects, in seconds; 15 without it.", sf.INTEGER,
                               minimum=1, maximum=3600),
         },
     },
     MONITORING: {
         "single": True,
         "settings": {
-            "retention_days": field("Retention", "How many days of metrics to keep.", sf.INTEGER, minimum=1),
+            "retention_days": field("Retention", "How many days of metrics to keep; 15 without it.", sf.INTEGER,
+                                    minimum=1),
         },
     },
     WORKBENCH: {"with": MONITORING},
@@ -123,7 +131,16 @@ SET_MEMBERS = tuple(name for name, component in COMPONENTS.items() if component.
 # The engine sets up async sets (a set of one member so far) and Galera sets
 # on containers, and their MariaDB servers.
 AVAILABLE_KINDS = frozenset({KIND_ASYNC, KIND_GALERA})
-AVAILABLE_COMPONENTS = frozenset({MARIADB})
+AVAILABLE_COMPONENTS = frozenset({MARIADB, AGENT, MONITORING})
+
+# The monitoring components: no member of a set, added to a node and taken
+# from it without the node being made again. Each is several services on its
+# node, the main one - named as the component is - first.
+SERVICES = {AGENT: ("agent", "agent_node", "agent_mariadb"),
+            MONITORING: ("monitoring", "monitoring_collector", "monitoring_grafana")}
+MONITORING_COMPONENTS = tuple(SERVICES)
+DEFAULT_INTERVAL = 15
+DEFAULT_RETENTION_DAYS = 15
 
 # --- Targets -------------------------------------------------------------------
 
@@ -202,8 +219,12 @@ _PROXMOX_GROUP_SETTINGS = {
 # them (topology-manager-analysis.md, section 5).
 # What a container target publishes where it names no ``publish``: MariaDB,
 # from host port 3310 on - one port per node hosting it, in order - so that
-# it keeps clear of a server of this machine on 3306.
-DEFAULT_PUBLISH = {"mariadb": 3310}
+# it keeps clear of a server of this machine on 3306 - and Grafana, where
+# the topology hosts `monitoring`, from 3300 on.
+DEFAULT_PUBLISH = {"mariadb": 3310, "monitoring": 3300}
+
+# The components this version sets up on some vendors only.
+COMPONENT_VENDORS = {AGENT: (VENDOR_CONTAINER,), MONITORING: (VENDOR_CONTAINER,)}
 
 VENDORS = {
     VENDOR_CONTAINER: {
@@ -212,7 +233,8 @@ VENDORS = {
                               min_length=1, fixed_while_deployed=True),
             "publish": field("Published ports", "The first host port to publish each component on, by "
                              "component; the nodes hosting it get that port and the next ones, on this machine "
-                             "only. Without it MariaDB is published from 3310 on; `{}` publishes nothing.",
+                             "only. Without it MariaDB is published from 3310 on and Grafana (`monitoring`) from 3300 "
+                             "on; `{}` publishes nothing.",
                              sf.DICT, default=DEFAULT_PUBLISH),
         },
         "group_settings": {"count": _COUNT},
@@ -301,3 +323,14 @@ def has_projects(vendor) -> bool:
     """Whether a target on a vendor lives in a vendor project, which deleting
     its deployment has to name."""
     return isinstance(vendor, str) and "project" in VENDORS.get(vendor, {}).get("settings", {})
+
+
+def monitoring_component(service) -> str | None:
+    """The monitoring component a service belongs to - ``agent_node`` to
+    ``agent`` -; None for any other component's."""
+    return next((component for component, services in SERVICES.items() if service in services), None)
+
+
+def runs_on(component: str, vendor) -> bool:
+    """Whether this version sets a component up on a vendor's nodes."""
+    return vendor in COMPONENT_VENDORS.get(component, (vendor,))

@@ -138,8 +138,8 @@ write it.
 | `maxscale` | Any group | `listeners` | The download key |
 | `rest_daemon` | Any group | `metadata_schema` | A `mariadb` or `maxscale` to connect to |
 | `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
-| `agent` | Any group | `collectors` (list), `interval` (seconds) | A `monitoring` in the topology |
-| `monitoring` | One group of count 1 | `retention_days` | — |
+| `agent` | Any group | `collectors` (list of `node` and `mariadb`, both by default), `interval` (seconds, default 15) | A `monitoring` in the topology |
+| `monitoring` | One group of count 1 | `retention_days` (default 15) | — |
 | `workbench` | The group hosting `monitoring` | — | — |
 
 A group's `components` list is what its nodes host. The same component may
@@ -161,7 +161,7 @@ A target holds only what differs per place.
 | `groups.<group>.volume` | Data volume size; without it the data lives on the VM's disk | cloud |
 | `groups.<group>.disk_gb` | Each node's disk in GB, its data included | `proxmox` |
 | `groups.<group>.count` | Overrides the design's count for this target, for example fewer nodes on a laptop | container, cloud, `proxmox` |
-| `publish.<component>` | A host port to publish, for example `{"nginx": 8443, "mariadb": 13306}` | container |
+| `publish.<component>` | A host port to publish, for example `{"nginx": 8443, "mariadb": 13306}`. Without `publish`: `mariadb` from 3310 and `monitoring` (Grafana) from 3300 | container |
 | `endpoint` | The container engine's endpoint; found automatically without it (A 6.1) | container |
 | `service` | The name of an existing managed service | `mariadb_cloud` |
 | `private_nodes` | Reserved for the strict variant of A 7; must be absent or `false` | cloud |
@@ -227,7 +227,7 @@ planned or deployed.
 | `target_incomplete` | A target without a setting its vendor requires: on a cloud vendor `location`, `network`, `ssh_sources` and a size for every group; on `mariadb_cloud` the `service` | error, on that target only |
 | `ssh_key` | A value that is no public key; no key at all with a cloud target | error |
 | `ssh_open` | `ssh_sources` contains `0.0.0.0/0` or `::/0` | warning |
-| `not_available` | A component or kind this version cannot deploy yet (section 11) | warning |
+| `not_available` | A component or kind this version cannot deploy yet (section 11), or not on that target: `agent` and `monitoring` run on containers only | warning |
 | `not_published` | A set's `version` names a series with no server package published for Linux on both architectures in the plugin's index; an exact version whose series is published at a later release only | error; warning for the exact version |
 
 `target_incomplete` and `target_setting` block only their own target; the
@@ -1375,7 +1375,11 @@ The `upgrade` action is built for async and Galera sets, within a series
 (arbitrators keep their `garbd`). The `benchmark`, `backup` and `restore`
 actions are built for both kinds on containers.
 
-Not yet: set_collection; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
+`agent` and `monitoring` are built on containers (A 16.3): a deploy sets
+them up after the sets, without restarting a server, and the status names
+Grafana's address in `endpoints` (`purpose` `dashboards`).
+
+Not yet: set_collection; monitoring on VMs, and its `metrics` endpoint; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

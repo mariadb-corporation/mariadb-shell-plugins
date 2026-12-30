@@ -59,7 +59,7 @@ task's ``restore`` and kept in the operation history.
 import re
 from typing import Optional
 
-from dba_plugin.dba_core.lib.cluster import async_topology, backup, benchmark, client_run, node_sql, server
+from dba_plugin.dba_core.lib.cluster import async_topology, backup, benchmark, client_run, monitoring, node_sql, server
 from dba_plugin.dba_core.lib.cluster import shell_client
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
 from dba_plugin.dba_core.lib.topology.options import COMMON_OPTIONS
@@ -74,7 +74,7 @@ PROGRESS_FILE = "load-progress.json"
 # The accounts a load never brings: the server's own and the deployment's,
 # which the engine made and relies on.
 OWN_ACCOUNTS = ("root", server.SERVER_USER, "mariadb.sys", "PUBLIC", async_topology.REPLICATION_USER, backup.USER,
-                benchmark.USER, USER)
+                benchmark.USER, monitoring.USER, USER)
 _OPTIONS = ("s3_target", "prefix", "threads", "replace", "users")
 # The figures the shell reports at the end of a load, by the result's names.
 _FIGURES = {

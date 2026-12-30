@@ -1,0 +1,520 @@
+# Copyright (c) 2026, MariaDB plc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License, version 2.0,
+# as published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See
+# the GNU General Public License, version 2.0, for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+
+"""Monitoring (topology-manager-analysis.md, section 16.3): the ``agent`` on
+the nodes and ``monitoring`` on the management node, both made of open-source
+programs from their projects' official images.
+
+* The ``agent`` is an OpenTelemetry Collector that reads the exporters of its
+  node - Node Exporter for the host, the MySQL server exporter for the
+  database server - and pushes to the management node. The exporters listen
+  on the loopback address only.
+* ``monitoring`` is an OpenTelemetry Collector taking what the agents push
+  (:data:`OTLP_PORT`), Prometheus keeping it, and Grafana with the dashboards
+  of :mod:`.dashboards`, which anyone who reaches its port may look at and
+  no one may change.
+
+Each program is a service of its own (:data:`catalogue.SERVICES`), in the node's
+network namespace, described by a :class:`Service`: its image, command, user
+and settings files. A deploy compares each with what is on the node and makes
+again only what differs (:func:`_apply`): it is stopped before its files
+change and started after, so a deploy that fails in between leaves it
+stopped, which the next one completes.
+
+The server exporter logs in over the loopback address with an account of its
+own (:data:`USER`), one per set, made on the writer. Its password is kept in
+the exporters' settings only: a deploy takes it from there, and makes a new
+one where none is left.
+
+So far this runs on container nodes only (:data:`catalogue.COMPONENT_VENDORS`).
+"""
+
+# cSpell:ignore MariaDB mysqld otelcol otlp tsdb promql
+
+import json
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+from dba_plugin.dba_core.lib import vendor as vendor_lib
+from dba_plugin.dba_core.lib.access.base import FileMissing, NodeTimeout, NodeUnreachable
+from dba_plugin.dba_core.lib.cluster import dashboards, server as server_lib, tls as tls_lib
+from dba_plugin.dba_core.lib.general import DbaError, as_dict
+from dba_plugin.dba_core.lib.topology import catalogue as cat
+
+COLLECTOR_IMAGE = "otel/opentelemetry-collector-contrib:0.167.0"
+NODE_EXPORTER_IMAGE = "prom/node-exporter:v1.13.1"
+SERVER_EXPORTER_IMAGE = "prom/mysqld-exporter:v0.21.0"
+PROMETHEUS_IMAGE = "prom/prometheus:v3.17.0"
+GRAFANA_IMAGE = "grafana/grafana:13.4.1"
+
+OTLP_PORT = 4318
+PROMETHEUS_PORT = 9090
+GRAFANA_PORT = 3000
+NODE_EXPORTER_PORT = 9100
+SERVER_EXPORTER_PORT = 9104
+
+#: The management node's folder, a volume of its own on containers.
+DIR = "/var/lib/mariadb-dba-monitoring"
+CONFIG_DIR = f"{DIR}/config"
+#: Its folders, each with its user and group: what a program writes itself is its image's user's.
+_FOLDERS = ((f"{CONFIG_DIR}/provisioning/datasources", "0", "0"), (f"{CONFIG_DIR}/provisioning/dashboards", "0", "0"),
+            (f"{CONFIG_DIR}/dashboards", "0", "0"), (f"{DIR}/prometheus", "65534", "65534"),
+            (f"{DIR}/grafana", "472", "0"))
+COLLECTOR_CONFIG = "/etc/otelcol-contrib/config.yaml"
+EXPORTER_CONFIG = "/etc/mysqld-exporter.cnf"
+_EXPORTER_OWNER = "65534:65534"
+
+# How long a started Grafana may take to answer: a first start makes its database.
+READY_SECONDS = 120
+
+USER = "mariadb_dba_monitor"
+HOST = "127.0.0.1"
+PRIVILEGES = ("PROCESS", "SLAVE MONITOR")
+_CONNECTIONS = 3
+
+
+@dataclass(frozen=True)
+class File:
+    """A settings file: its content, mode and owner."""
+
+    data: bytes
+    mode: int = 0o644
+    owner: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Service:
+    """A program of a component on a node. ``files`` are in its own file
+    system, or, with ``shared``, in the node's, which it sees too."""
+
+    name: str
+    image: str
+    argv: list
+    files: dict = field(default_factory=dict)
+    shared: bool = False
+
+    @property
+    def holder(self) -> Optional[str]:
+        """Whose file system holds the files, as node access names it."""
+        return None if self.shared else self.name
+
+
+def _json(value) -> bytes:
+    """A settings file: JSON, which every YAML reader reads."""
+    return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+# --- What the design asks for ------------------------------------------------------------
+
+
+def designed(nodes: list, groups) -> list:
+    """The nodes with the monitoring components the design's ``groups`` put
+    on them besides those they have."""
+    answer = []
+    for node in nodes:
+        have = list(node.get("components") or [])
+        answer.append({**node, "components": have + [c for c in _wanted(node, groups) if c not in have]})
+    return answer
+
+
+def _wanted(node: dict, groups) -> list:
+    """The monitoring components the design puts on a node."""
+    wanted = as_dict(as_dict(groups).get(node.get("group"))).get("components") or []
+    return [c for c in cat.MONITORING_COMPONENTS if c in wanted]
+
+
+def _collectors(settings: dict) -> list:
+    """The collectors the agents run, as the catalog writes them: validation takes any case."""
+    return [str(name).strip().lower() for name in settings.get("collectors") or cat.COLLECTORS]
+
+
+def _exports_server(node: dict, settings: dict) -> bool:
+    """Whether a node's agent reads a database server."""
+    return cat.COLLECTOR_MARIADB in _collectors(settings) and cat.MARIADB in (node.get("components") or [])
+
+
+def _collector(receivers: dict, endpoint: str) -> bytes:
+    """The settings of an OpenTelemetry Collector sending what its one receiver gets."""
+    return _json({"receivers": receivers, "exporters": {"otlp_http": {"endpoint": endpoint}},
+                  "service": {"telemetry": {"metrics": {"level": "none"}},
+                              "pipelines": {"metrics": {"receivers": list(receivers), "exporters": ["otlp_http"]}}}})
+
+
+def _agent(node: dict, settings: dict, server: str, password: Optional[str], tls: bool) -> list:
+    """The agent's services on a node; the server exporter only with a
+    ``password`` (an empty one stands for one not known)."""
+    interval = settings.get("interval") or cat.DEFAULT_INTERVAL
+    labels = {"instance": node["name"], "dba_group": str(node.get("group"))}
+    if node.get("set"):
+        labels["dba_set"] = node["set"]
+    services, jobs = [], []
+
+    def scrape(job, port):
+        jobs.append({"job_name": job, "scrape_interval": f"{interval}s", "scrape_timeout": f"{min(interval, 10)}s",
+                     "static_configs": [{"targets": [f"{HOST}:{port}"], "labels": labels}]})
+
+    if cat.COLLECTOR_NODE in _collectors(settings):
+        scrape(cat.COLLECTOR_NODE, NODE_EXPORTER_PORT)
+        services.append(Service("agent_node", NODE_EXPORTER_IMAGE, [
+            "/bin/node_exporter", f"--web.listen-address={HOST}:{NODE_EXPORTER_PORT}"]))
+    if _exports_server(node, settings) and password is not None:
+        scrape(cat.COLLECTOR_MARIADB, SERVER_EXPORTER_PORT)
+        services.append(Service("agent_mariadb", SERVER_EXPORTER_IMAGE, [
+            "/bin/mysqld_exporter", f"--config.my-cnf={EXPORTER_CONFIG}",
+            f"--web.listen-address={HOST}:{SERVER_EXPORTER_PORT}"],
+            {EXPORTER_CONFIG: File(_exporter_config(password, tls), 0o600, _EXPORTER_OWNER)}))
+    # the collector refuses to start with nothing to scrape, as where only `mariadb` is asked for and there is none
+    receiver = {"prometheus": {"config": {"scrape_configs": jobs}}} if jobs else {"nop": {}}
+    config = _collector(receiver, f"http://{server}:{OTLP_PORT}")
+    return services + [Service("agent", COLLECTOR_IMAGE, ["/otelcol-contrib", f"--config={COLLECTOR_CONFIG}"],
+                               {COLLECTOR_CONFIG: File(config)})]
+
+
+def _exporter_config(password: str, tls: bool) -> bytes:
+    # over the loopback address there is no one to impersonate the server: its certificate names the node
+    return (f"[client]\nuser={USER}\npassword={password}\nhost={HOST}\nport=3306\n"
+            + ("tls=skip-verify\n" if tls else "")).encode("utf-8")
+
+
+def _kept_password(access) -> Optional[str]:
+    """The password a node's server exporter has; None without one.
+
+    Raises:
+        NodeUnreachable: The node does not answer.
+    """
+    text = (server_lib.read_file(access, EXPORTER_CONFIG, "agent_mariadb") or b"").decode("utf-8", "replace")
+    return next((line.partition("=")[2] for line in text.splitlines() if line.startswith("password=")), None) or None
+
+
+def _monitoring(settings: dict, agent: dict) -> list:
+    """The management node's services, for agents with the settings ``agent``."""
+    interval = agent.get("interval") or cat.DEFAULT_INTERVAL
+    days = settings.get("retention_days") or cat.DEFAULT_RETENTION_DAYS
+    collector = _collector({"otlp": {"protocols": {"http": {"endpoint": f"0.0.0.0:{OTLP_PORT}"}}}},
+                           f"http://{HOST}:{PROMETHEUS_PORT}/api/v1/otlp")
+    # the agents resend what they could not deliver, which may then arrive out of order
+    prometheus = {"storage": {"tsdb": {"out_of_order_time_window": "10m"}},
+                  # the names stay the exporters' own: no "_total" or unit added
+                  "otlp": {"translation_strategy": "UnderscoreEscapingWithoutSuffixes"}}
+    grafana = "\n".join((
+        "[server]", f"http_port = {GRAFANA_PORT}",
+        "[auth]", "disable_login_form = true", "[auth.basic]", "enabled = false",
+        "[auth.anonymous]", "enabled = true", "org_role = Viewer",
+        "[analytics]", "reporting_enabled = false", "check_for_updates = false", "check_for_plugin_updates = false",
+        "[plugins]", "preinstall_disabled = true",
+        "[dashboards]", f"default_home_dashboard_path = {CONFIG_DIR}/dashboards/{dashboards.HOME}.json", ""))
+    source = {"apiVersion": 1, "datasources": [{
+        "name": "Prometheus", "uid": dashboards.DATASOURCE, "type": "prometheus", "access": "proxy",
+        "url": f"http://{HOST}:{PROMETHEUS_PORT}", "isDefault": True,
+        # what `$__rate_interval` spans four of: a rate needs two samples
+        "jsonData": {"timeInterval": f"{interval}s"}}]}
+    provider = {"apiVersion": 1, "providers": [{
+        "name": "mariadb", "type": "file", "disableDeletion": True, "allowUiUpdates": False,
+        "options": {"path": f"{CONFIG_DIR}/dashboards"}}]}
+    return [
+        Service("monitoring", PROMETHEUS_IMAGE, [
+            "/bin/prometheus", f"--config.file={CONFIG_DIR}/prometheus.yml", f"--storage.tsdb.path={DIR}/prometheus",
+            f"--storage.tsdb.retention.time={days}d", "--web.enable-otlp-receiver",
+            # a figure is the current one until the next is due, five minutes at least
+            f"--query.lookback-delta={max(300, 2 * interval)}s", f"--web.listen-address={HOST}:{PROMETHEUS_PORT}"],
+            {f"{CONFIG_DIR}/prometheus.yml": File(_json(prometheus))}, shared=True),
+        Service("monitoring_collector", COLLECTOR_IMAGE, ["/otelcol-contrib", f"--config={CONFIG_DIR}/collector.yaml"],
+                {f"{CONFIG_DIR}/collector.yaml": File(collector)}, shared=True),
+        Service("monitoring_grafana", GRAFANA_IMAGE, [
+            "/usr/share/grafana/bin/grafana", "server", "--homepath=/usr/share/grafana",
+            f"--config={CONFIG_DIR}/grafana.ini",
+            # here, not in the file: the image's environment variables would win over it
+            f"cfg:paths.data={DIR}/grafana", f"cfg:paths.plugins={DIR}/grafana/plugins",
+            f"cfg:paths.provisioning={CONFIG_DIR}/provisioning"],
+            {f"{CONFIG_DIR}/grafana.ini": File(grafana.encode("utf-8")),
+             f"{CONFIG_DIR}/provisioning/datasources/prometheus.yaml": File(_json(source)),
+             f"{CONFIG_DIR}/provisioning/dashboards/mariadb.yaml": File(_json(provider)),
+             **{f"{CONFIG_DIR}/dashboards/{name}.json": File(_json(content))
+                for name, content in dashboards.build().items()}}, shared=True)]
+
+
+# --- What is on a node -------------------------------------------------------------------
+
+
+def state(access, component: str) -> str:
+    """A component's state: its services' as one - ``missing`` without its
+    main service - or without any of ``monitoring``'s, which has them all;
+    the agent's depend on its collectors -, else the worst of those there are."""
+    found = [access.service(name, "status") for name in cat.SERVICES[component]]
+    if found[0] == "missing" or (component == cat.MONITORING and "missing" in found):
+        return "missing"
+    return next((s for s in ("failed", "unknown", "stopped") if s in found), "running")
+
+
+def present(access, component: str) -> list:
+    """The services of a component that are on a node."""
+    return [name for name in cat.SERVICES[component] if access.service(name, "status") != "missing"]
+
+
+def logs(access, component: str, lines: int) -> str:
+    """The last lines of a component's log: of each of its services, under its name."""
+    return "\n".join(f"--- {name}\n{access.logs(name, lines=lines).rstrip()}"
+                     for name in present(access, component) or [component])
+
+
+def _files_differ(access, service: Service) -> bool:
+    for path, wanted in service.files.items():
+        try:
+            if access.get_file(path, component=service.holder) != wanted.data:
+                return True
+        except FileMissing:
+            return True
+    return False
+
+
+def _pending(access, service: Service) -> Optional[str]:
+    """What a deploy does to a service: ``create``, ``configure``, ``start``,
+    or None where it runs as it should."""
+    status = access.service(service.name, "status")
+    if status == "missing":
+        return "create"
+    if not access.service_defined(service.name, service.argv, image=service.image) or _files_differ(access, service):
+        return "configure"
+    return None if status == "running" else "start"
+
+
+def _apply(access, service: Service) -> bool:
+    """Brings a service to what it should be and starts it; whether
+    anything was to be done. Its image is there already (:func:`_fetch`)."""
+    pending = _pending(access, service)
+    if pending is None:
+        return False
+    if pending != "start":
+        if pending == "configure":   # whatever its state: one that keeps failing is started again in between
+            access.service(service.name, "stop")
+        access.define_service(service.name, service.argv, image=service.image)
+        for path, wanted in service.files.items():
+            access.put_file(path, wanted.data, mode=wanted.mode, owner=wanted.owner, component=service.holder)
+    access.service(service.name, "start")
+    return True
+
+
+def _answers(access) -> bool:
+    return access.run(["bash", "-c", 'exec 3<>"/dev/tcp/$0/$1"', HOST, str(GRAFANA_PORT)], timeout=10).ok
+
+
+def _wait_answering(access, task) -> bool:
+    """Waits until a started Grafana takes connections; whether it had to.
+
+    Raises:
+        DbaError: It does not, or it stopped.
+    """
+    if _answers(access):
+        return False
+    deadline = time.monotonic() + READY_SECONDS
+    while time.monotonic() < deadline:
+        task.sleep(1)
+        if _answers(access):
+            return True
+        if access.service("monitoring_grafana", "status") == "failed":
+            break
+    raise DbaError(f"Grafana does not answer on `{access.node['name']}`. "
+                   f"{server_lib.log_tail(access, 'monitoring_grafana')}".strip())
+
+
+def _prepare_folders(access) -> bool:
+    missing = [folder for folder in _FOLDERS if not access.run(["test", "-d", folder[0]], as_root=True).ok]
+    for path, user, group in missing:
+        made = access.run(["install", "-d", "-m", "755", "-o", user, "-g", group, path], as_root=True)
+        if not made.ok:
+            raise DbaError(f"{path} cannot be made on `{access.node['name']}`: {server_lib.tail(made.stderr)}")
+    return bool(missing)
+
+
+# --- Plan and deploy ---------------------------------------------------------------------
+
+
+def _server(nodes: list, groups) -> Optional[dict]:
+    """The management node: the one the design puts ``monitoring`` on."""
+    return next((n for n in nodes if cat.MONITORING in _wanted(n, groups)), None)
+
+
+def _requires_tls(design: dict, node: dict) -> bool:
+    return tls_lib.mode(as_dict(as_dict(design.get("sets")).get(node.get("set")))) == tls_lib.REQUIRED
+
+
+def not_offered(design: dict) -> list:
+    """The ``not_applied`` entries of a design on a vendor whose nodes
+    cannot run monitoring yet (:func:`catalogue.runs_on`)."""
+    hosted = {c for group in as_dict(design.get("groups")).values() for c in as_dict(group).get("components") or []}
+    return [{"what": "component", "name": c, "message": (
+        f"`{c}` is set up on containers only in this version: its nodes are made, and it does not run on them.")}
+        for c in cat.MONITORING_COMPONENTS if c in hosted]
+
+
+def plan(design: dict, nodes, planned: list) -> list:
+    """What a deploy would do for the monitoring components.
+
+    Args:
+        design (dict): The design: its ``groups``, ``components`` and ``sets``.
+        nodes (Nodes): The nodes there are and stay.
+        planned (list): The nodes the provisioner makes, or makes again.
+
+    Returns:
+        list: The changes, as :func:`.engine.change` makes them.
+    """
+    from dba_plugin.dba_core.lib.cluster import engine as engine_lib
+
+    groups, settings = as_dict(design.get("groups")), as_dict(design.get("components"))
+    remade = {n["name"] for n in planned}
+    server = _server([*nodes.nodes, *planned], groups)
+    changes = [engine_lib.change("create", f"{node['name']}/{c}", None, _REASONS[c])
+               for node in planned for c in _wanted(node, groups)]
+
+    def of_node(node):
+        access, found, wanted = nodes.access(node), [], _wanted(node, groups)
+        try:
+            for component in cat.MONITORING_COMPONENTS:
+                name = f"{node['name']}/{component}"
+                there = present(access, component) if component in (node.get("components") or []) else []
+                if component not in wanted:
+                    if there:
+                        found.append(engine_lib.change("delete", name, None, "The file no longer asks for it."))
+                    continue
+                if component == cat.AGENT and server is None:
+                    continue   # validation refuses it
+                agent = as_dict(settings.get(cat.AGENT))
+                services = (_monitoring(as_dict(settings.get(component)), agent) if component == cat.MONITORING else
+                            _agent(node, agent, server["name"], _kept_password(access) or "",
+                                   _requires_tls(design, node)))
+                if not there:
+                    found.append(engine_lib.change("create", name, None, _REASONS[component]))
+                elif set(there) - {s.name for s in services} or any(_pending(access, s) for s in services):
+                    found.append(engine_lib.change("configure", name, None,
+                                                   "Its programs or settings differ from the file's, or do not run."))
+        except NodeUnreachable:
+            pass   # the status says so
+        return found
+
+    for found in vendor_lib.parallel(*[lambda n=n: of_node(n) for n in nodes.nodes if n["name"] not in remade]):
+        changes += found
+    return changes
+
+
+_REASONS = {cat.AGENT: "Collects the node's and its server's figures and sends them to `monitoring`.",
+            cat.MONITORING: "Keeps the agents' figures and shows them: the collector, Prometheus and Grafana."}
+
+
+def _ensure_account(access, password: str) -> bool:
+    from dba_plugin.dba_core.lib.cluster import node_sql
+
+    if node_sql.account_has_password(access, USER, HOST, password):
+        return False
+    node_sql.ensure_account(access, USER, HOST, PRIVILEGES, password=password, max_connections=_CONNECTIONS)
+    return True
+
+
+def _fetch(access, images) -> bool:
+    """Fetches the images the engine lacks, side by side; whether there were any."""
+    return any(vendor_lib.parallel(*[lambda image=image: access.ensure_image(image) for image in images]))
+
+
+def _passwords(stages, design: dict, nodes, exporting: list) -> tuple:
+    """The monitoring account of each set with nodes ``exporting`` a server's
+    figures, made on its writer: the password by set, and the
+    ``not_applied`` entries of those without one."""
+    from dba_plugin.dba_core.lib.cluster import client_run
+
+    def kept_on(node):
+        try:
+            return _kept_password(nodes.access(node))
+        except (NodeUnreachable, NodeTimeout):
+            return None   # another member has the same
+
+    passwords, not_applied = {}, []
+    for set_name in sorted({n["set"] for n in exporting}):
+        kept = next(filter(None, (kept_on(n) for n in exporting if n["set"] == set_name)), None)
+        try:
+            writer = client_run.targets_of(set_name, as_dict(as_dict(design.get("sets")).get(set_name)), nodes).writer
+        except DbaError as e:
+            if kept is None:
+                not_applied.append({"what": "component", "name": f"{set_name}/{cat.AGENT}", "message": (
+                    f"The servers of `{set_name}` are not monitored yet: the monitoring account needs a writer. {e} "
+                    "The next deploy completes it.")})
+            passwords[set_name] = kept
+            continue
+        password = kept or secrets.token_urlsafe(24)
+        stages.run(f"Make the monitoring account of {set_name}",
+                   lambda: _ensure_account(nodes.access(writer), password))
+        passwords[set_name] = password
+    return passwords, not_applied
+
+
+def deploy(stages, design: dict, nodes) -> list:
+    """Sets up the monitoring components, after the sets: the management
+    node first, then the agents; those the design no longer has are taken off.
+
+    Args:
+        stages (Stages): Where the stages run.
+        design (dict): The design: its ``groups``, ``components`` and ``sets``.
+        nodes (Nodes): The deployment's nodes.
+
+    Returns:
+        list: The ``not_applied`` entries.
+
+    Raises:
+        DbaError: An image cannot be fetched, a service not be made, or
+            Grafana does not answer.
+    """
+    groups = as_dict(design.get("groups"))
+    agent, central = (as_dict(as_dict(design.get("components")).get(c)) for c in cat.MONITORING_COMPONENTS)
+    server = _server(nodes.nodes, groups)
+    wanted = {n["name"]: _wanted(n, groups) for n in nodes.nodes}
+    agents = [n for n in nodes.nodes if cat.AGENT in wanted[n["name"]]] if server is not None else []
+    management = _monitoring(central, agent) if server is not None else []
+    if server is not None:
+        access = nodes.access(server)
+        images = [s.image for s in (*management, *(s for n in agents for s in _agent(n, agent, "", "", False)))]
+        stages.run("Fetch the monitoring images", lambda: _fetch(access, dict.fromkeys(images)))
+        stages.run(f"Make the monitoring folders on {server['name']}", lambda: _prepare_folders(access))
+        for service in management:
+            stages.run(f"Set up {service.name} on {server['name']}", lambda service=service: _apply(access, service))
+    passwords, not_applied = _passwords(stages, design, nodes, [n for n in agents if _exports_server(n, agent)])
+
+    def answering(node) -> bool:
+        """:func:`set_up`, passing over a node that does not answer, as the set may have been set up without it."""
+        try:
+            return set_up(node)
+        except (NodeUnreachable, NodeTimeout) as e:
+            not_applied.append({"what": "component", "name": f"{node['name']}/{cat.AGENT}", "message": (
+                f"The monitoring of `{node['name']}` was not set up: {e} The next deploy completes it.")})
+            return False
+
+    def set_up(node) -> bool:
+        """The agent of one node, and what the design no longer has there."""
+        access, name = nodes.access(node), node["name"]
+        services = _agent(node, agent, server["name"], passwords.get(node.get("set")),
+                          _requires_tls(design, node)) if node in agents else []
+        changed = [_apply(access, service) for service in services]
+        keep = {s.name for s in services} | set(cat.SERVICES[cat.MONITORING] if cat.MONITORING in wanted[name] else ())
+        changed += [access.remove_service(left) for c in cat.MONITORING_COMPONENTS
+                    if c in (node.get("components") or []) for left in present(access, c) if left not in keep]
+        return any(changed)
+
+    touched = [n for n in nodes.nodes if n in agents or set(cat.MONITORING_COMPONENTS) & set(n.get("components") or [])]
+    if touched:
+        stages.run("Set up the agents on the nodes",
+                   lambda: any(vendor_lib.parallel(*[lambda n=n: answering(n) for n in touched])))
+    if server is not None:   # last: a first start takes a while, and nothing else waits for it
+        stages.run(f"Wait until Grafana answers on {server['name']}",
+                   lambda: _wait_answering(nodes.access(server), stages.task))
+    return not_applied

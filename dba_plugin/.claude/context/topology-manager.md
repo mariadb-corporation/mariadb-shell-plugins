@@ -40,7 +40,9 @@ files, commits or PRs.
     `fixed_while_deployed` places a deployment. `fixed_while_deployed(vendor)`,
     `is_managed(vendor)`, `has_projects(vendor)` are what the edits and tools
     read, so no code names a vendor. `AVAILABLE_KINDS` /
-    `AVAILABLE_COMPONENTS` gate what the engine can deploy yet (empty).
+    `AVAILABLE_COMPONENTS` gate what the engine can deploy yet;
+    `COMPONENT_VENDORS` limits a component to some vendors (monitoring:
+    containers).
   - `validation.validate(document, download_key=, available_kinds=,
     available_components=)` never raises: findings `{code, path (JSON
     pointer), message, severity, targets?}`; an error without `targets`
@@ -347,8 +349,8 @@ See [topology-live-tests.md](topology-live-tests.md).
    `topology-nodes.md`, "Private network"): built, with the management
    node as NAT gateway and jump host. Left: the Workbench LXC template, and
    an opt-in letting that node hold the limited token (risk 38, open for
-   review). Its deployments read `degraded` until `monitoring` can be
-   installed: the design's component is `missing`.
+   review). Its deployments read `degraded` until `monitoring` runs on
+   VMs too: the design's component is `missing`.
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
 12. Galera, open: garbd is installed from the package repository, but its
@@ -367,3 +369,7 @@ See [topology-live-tests.md](topology-live-tests.md).
 14. A node command `start` on a stopped Galera member whose option file a
    cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
    the file is put back after it (`galera_set.node_started`).
+15. Monitoring, open (what is built: `topology-engine.md`, "Monitoring"):
+   VMs (a package of the agent's parts, access through nginx),
+   `set_collection` (the collector reads its settings again on `SIGHUP`),
+   alerts, more collectors.

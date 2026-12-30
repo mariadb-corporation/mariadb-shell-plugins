@@ -785,9 +785,10 @@ class EngineClient:
 
     def remove_container(self, name: str, force: bool = True) -> None:
         """Removes a container - running or not, with ``force`` - leaving its
-        named volumes; one that is gone already is no error."""
+        named volumes; the unnamed ones its image asks for go with it. One
+        that is gone already is no error."""
         self.request("DELETE", f"/containers/{urllib.parse.quote(name, safe='')}",
-                     params={"force": "1" if force else None}, allowed=(404,))
+                     params={"force": "1" if force else None, "v": "1"}, allowed=(404,))
 
     def logs(self, name: str, lines: int = 200) -> tuple:
         """The last lines a container wrote: its stdout and its stderr."""

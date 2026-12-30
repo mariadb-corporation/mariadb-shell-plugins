@@ -104,7 +104,8 @@ def test_the_deployments_own_accounts_are_never_loaded():
     options = {"threads": 4, "users": True, "replace": False}
     argv = restore_lib.argv("10.0.0.2", "p", {"bucket": "b", "region": "r"}, options, False)
     [exclude] = [a for a in argv if a.startswith("--excludeUsers:json=")]
-    assert set(json.loads(exclude.split("=", 1)[1])) >= {"root", "mysql", "dba_replication", "dba_restore"}
+    assert set(json.loads(exclude.split("=", 1)[1])) >= {"root", "mysql", "dba_replication", "dba_restore",
+                                                          "mariadb_dba_monitor"}
     assert "--loadUsers:bool=true" in argv and "--dropExistingObjects:bool=true" not in argv
     argv = restore_lib.argv("10.0.0.2", "p", {"bucket": "b", "region": "r"}, {**options, "users": False}, False)
     assert "--loadUsers:bool=false" in argv and not [a for a in argv if a.startswith("--excludeUsers")]

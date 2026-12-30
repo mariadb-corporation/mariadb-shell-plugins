@@ -1308,7 +1308,8 @@ def revoke(access, privileges, user: str, host: str = "%", *, database: str = "*
 
 # operator: pkg/controller/replication/user_sql.go reconcileReplUserSql
 def ensure_account(access, user: str, host: str, privileges, *, password: Optional[str] = None,
-                   unix_socket: bool = False, require_ssl: bool = False, **kwargs) -> None:
+                   unix_socket: bool = False, require_ssl: bool = False, max_connections: Optional[int] = None,
+                   **kwargs) -> None:
     """Creates or updates an account and grants it privileges, in one call:
     the account ends up with this authentication whether or not it existed.
 
@@ -1320,11 +1321,13 @@ def ensure_account(access, user: str, host: str, privileges, *, password: Option
         password (str): Its password; on stdin, masked in errors.
         unix_socket (bool): Socket login.
         require_ssl (bool): Only over TLS.
+        max_connections (int): How many connections it may have at a time.
         **kwargs: ``client``, ``timeout`` as for :func:`execute`.
     """
     if password is None and not unix_socket:
         raise DbaError(f"The account `{user}` needs a password or a socket login.")
-    options = {"password": password, "unix_socket": unix_socket, "require_ssl": require_ssl}
+    options = {"password": password, "unix_socket": unix_socket, "require_ssl": require_ssl,
+               "max_connections": max_connections}
     execute(access, [create_user_statement(user, host, **options), alter_user_statement(user, host, **options),
                      grant_statement(privileges, user, host)], secrets=[password], **kwargs)
 

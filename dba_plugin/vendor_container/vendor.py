@@ -57,8 +57,8 @@ _RESERVED = frozenset({"HostConfig", "Labels", "NetworkingConfig"})
 
 
 def _status(state: str, exit_code) -> str:
-    if state == "exited":
-        return "failed" if exit_code not in (None, 0) else "stopped"
+    if state == "exited":   # 143: ended by the SIGTERM a stop sends
+        return "failed" if exit_code not in (None, 0, 143) else "stopped"
     return _STATUSES.get(state, state or "unknown")
 
 

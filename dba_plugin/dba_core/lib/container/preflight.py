@@ -39,6 +39,10 @@ MIB = 1024 * 1024
 # and lighter components.
 SERVER_NODE_MEMORY = 512 * MIB
 OTHER_NODE_MEMORY = 128 * MIB
+# What monitoring takes besides: Prometheus, Grafana and a collector on the
+# management node, a collector and the exporters on a node with the agent.
+MONITORING_MEMORY = 384 * MIB
+AGENT_MEMORY = 64 * MIB
 # What the engine's own processes keep.
 ENGINE_RESERVE = 256 * MIB
 
@@ -90,7 +94,8 @@ def _problem(message: str) -> dict:
     return {"what": "container_engine", "message": message}
 
 
-def check(engine, *, server_nodes: int = 0, other_nodes: int = 0, ports=None, own=None) -> Engine:
+def check(engine, *, server_nodes: int = 0, other_nodes: int = 0, ports=None, own=None,
+          monitoring_nodes: int = 0, agent_nodes: int = 0) -> Engine:
     """Checks that an engine can host a deployment.
 
     Args:
@@ -101,6 +106,8 @@ def check(engine, *, server_nodes: int = 0, other_nodes: int = 0, ports=None, ow
             ``{13306: "`mariadb` of shop-local-db-1"}``.
         own (set): The ids of the deployment's own containers, whose ports
             are no conflict.
+        monitoring_nodes (int): How many of the nodes host ``monitoring``.
+        agent_nodes (int): How many host the ``agent``.
 
     Returns:
         Engine: What was read, and the problems.
@@ -127,7 +134,8 @@ def check(engine, *, server_nodes: int = 0, other_nodes: int = 0, ports=None, ow
         problems.append(_problem(str(e)))
 
     memory = info.get("MemTotal")
-    need = server_nodes * SERVER_NODE_MEMORY + other_nodes * OTHER_NODE_MEMORY
+    need = (server_nodes * SERVER_NODE_MEMORY + other_nodes * OTHER_NODE_MEMORY
+            + monitoring_nodes * MONITORING_MEMORY + agent_nodes * AGENT_MEMORY)
     if isinstance(memory, int) and memory and need and memory - ENGINE_RESERVE < need:
         problems.append(_problem(
             f"The container engine has {memory // MIB} MiB of memory, and the {server_nodes + other_nodes} nodes "
