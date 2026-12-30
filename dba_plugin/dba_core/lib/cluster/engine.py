@@ -197,6 +197,11 @@ def not_configured(set_name: str, kind) -> dict:
         "nothing runs on them.")}
 
 
+NOT_AT_BOOT = ("It does not start when its node boots, as set up before servers did: deploy has it start then, "
+               "without a restart.")
+"""The plan's reason for a running component whose service is not started at boot (:meth:`NodeAccess.start_at_boot`)."""
+
+
 def change(op: str, name: str, set_name: Optional[str], reason: str, what: str = "component") -> dict:
     """A member or component change as the plan reports it (contract section 6.2)."""
     entry = {"op": op, "what": what, "name": name, "billed": False, "reason": reason}

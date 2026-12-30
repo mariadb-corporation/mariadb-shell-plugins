@@ -170,6 +170,8 @@ def test_what_an_implementation_does_not_offer_is_refused():
             return Result(0, " ".join(argv).encode())
 
     plain = RunOnly({"name": "db-1"})
+    with pytest.raises(NotOffered, match="`service`"):
+        plain.start_at_boot("mariadb")
     assert plain.run(["echo", "hi"]).stdout == b"echo hi"
     with pytest.raises(NotOffered, match="`get_file` is not offered on the node `db-1`"):
         plain.get_file("/etc/hostname")

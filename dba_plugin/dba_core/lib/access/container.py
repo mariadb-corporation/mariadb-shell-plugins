@@ -452,7 +452,8 @@ class ContainerAccess(NodeAccess):
                            "copied in.")
         return ContainerTransfer(self, container, local_path, path, mode, owner, exclusive, on_progress)
 
-    def _service(self, component, action) -> str:
+    def _service(self, component, action, *, at_boot=True) -> str:
+        # at_boot: the restart policy's, unless-stopped
         container = self.container(component)
         if action == "status":
             return component_state(self._details(container))

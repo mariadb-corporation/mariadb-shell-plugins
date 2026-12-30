@@ -93,6 +93,11 @@ unless they say otherwise.
   donor's gcache holds the gap (Galera falls back to SST); a crashed one
   gets its recovered position written into its grastate
   (`_keep_position`), so its join does not run `--wsrep-recover` again.
+  All members rebooted: each boots once (`topology-nodes.md`, start at
+  boot), finds no primary component and ends `failed`, enabled; `start`,
+  `recover` or deploy recovers the set as after a full stop. While they
+  still try (about 30 s, `pc.wait_prim_timeout`'s default) those refuse
+  with "runs but does not answer yet".
   Known limit: after a split brain under one cluster uuid (manual
   bootstraps on both sides), a member behind with diverged writes up to its
   seqno takes the rest by IST and stays diverged silently. `_bring_in` ends start and recover:

@@ -15,6 +15,20 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to
   `DBA_TEST_SSH_SOURCE=<ip>/32` where a firewall app blocks the lookup.
   A first connection to a new VM's address that a firewall app holds for
   approval looks like a hang at the wait for node access.
+- Reboots: `test_vm_live.py::test_an_async_sets_servers_start_with_their_nodes`
+  and `::test_a_galera_sets_servers_start_with_their_nodes` (`--proxmox`;
+  run at the same time, start one once the other's guests exist: a free
+  address is claimed per process, `vendor.py` `_CLAIM_LOCK`) reboot guests from inside: a replica and
+  a Galera member rejoin by themselves, a stopped node stays down, a
+  disabled unit is enabled by a deploy with the same PID, a rebooted writer
+  is read-only until `start` of the set, and three Galera members rebooted
+  together end `failed` until `start` of the set.
+- Tests in a git worktree: the shell loads the plugins of
+  `MARIADB_SHELL_PLUGINS_PATH` first, so where that names the main checkout
+  set it to the worktree for the run, else its code is tested. `--proxmox`
+  reads the stored key only where the shell runs the runner
+  (`mariadb-shell --py -f run_tests.py ...`); under `python3` its tests are
+  skipped.
 - Live test vendor for engine work: the user's Proxmox VE cluster first
   (free; tokens under vendor `proxmox`, projects `default` (limited, pool
   `dba`, fixed address range), `status` (read-only), `admin` (setup only);

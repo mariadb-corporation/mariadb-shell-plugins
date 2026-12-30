@@ -447,11 +447,16 @@ def initialize(access) -> bool:
     return mark_initialized(access)
 
 
-def start(access, component: str = cat.MARIADB) -> bool:
-    """Starts the server - or ``component`` - where it does not run."""
+def start(access, component: str = cat.MARIADB, *, at_boot: bool = True) -> bool:
+    """Starts the server - or ``component`` - where it does not run.
+
+    Args:
+        at_boot (bool): Whether it starts with its node from now on;
+            without, the caller says so later (:meth:`NodeAccess.start_at_boot`).
+    """
     if access.service(component, "status") == "running":
         return False
-    access.service(component, "start")
+    access.service(component, "start", at_boot=at_boot)
     after_start(access, component)
     return True
 
@@ -465,14 +470,15 @@ def after_start(access, component: str) -> None:
 
 def stop(access) -> bool:
     """Stops the server for good - also one its service keeps restarting -
-    so that its data directory can be replaced.
+    so that its data directory can be replaced. One that is down already is
+    kept down when its node boots.
 
     Raises:
         DbaError: It does not stay stopped.
     """
     state = access.service(cat.MARIADB, "status")
     if state in ("stopped", "missing"):
-        return False
+        return access.stay_down_at_boot(cat.MARIADB)
     access.service(cat.MARIADB, "stop")
     state = access.service(cat.MARIADB, "status")
     if state not in ("stopped", "missing"):

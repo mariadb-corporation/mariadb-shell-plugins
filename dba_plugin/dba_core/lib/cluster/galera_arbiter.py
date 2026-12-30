@@ -87,8 +87,13 @@ def deploy(stages, set_name: str, arbiters: list, nodes, commands: dict,
         argv = commands[name]
         stages.run(f"Define the arbitrator of {name}",
                    lambda access=access, argv=argv: server.define(access, cat.GARBD, argv))
-        if stages.run(f"Start the arbitrator of {name}", lambda access=access: server.start(access, cat.GARBD)) \
-                or not server.restart_pending(access, cat.GARBD):
+        started = stages.run(f"Start the arbitrator of {name}",
+                             lambda access=access: server.start(access, cat.GARBD))
+        if started:
+            continue
+        stages.run(f"Have the arbitrator of {name} start with its node",   # set up before they started at boot
+                   lambda access=access: access.start_at_boot(cat.GARBD))
+        if not server.restart_pending(access, cat.GARBD):
             continue
         refused = refusal(node)
         if refused is not None:
@@ -163,5 +168,7 @@ def plan(set_name: str, arbiters: list, nodes, new: list) -> tuple:
             changes.append(engine_lib.change("configure", f"{name}/{cat.GARBD}", set_name,
                                              "Its arbitrator runs an older command or certificate: deploy restarts "
                                              "it while the set keeps a majority without its vote."))
+        elif not access.starts_at_boot(cat.GARBD):
+            changes.append(engine_lib.change("configure", f"{name}/{cat.GARBD}", set_name, engine_lib.NOT_AT_BOOT))
     return changes, not_applied
 

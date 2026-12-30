@@ -564,6 +564,76 @@ def test_a_failed_bootstrap_leaves_no_bootstrap_in_the_option_file():
     with pytest.raises(DbaError, match="is not ready: its server is failed"):
         deploy(nodes)
     assert "wsrep_new_cluster" not in source.config
+    assert not source.access.starts_at_boot("mariadb")
+
+
+def test_a_bootstrapped_member_starts_at_boot_only_once_the_bootstrap_is_out_of_its_option_file():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.service("mariadb", "stop")
+    source, real_put, seen = sims[NAMES[2]], sims[NAMES[2]]._put_file, []
+
+    def put(call):
+        if call["path"] == server.CONFIG_FILE:   # what a boot would read until this write
+            seen.append(("wsrep_new_cluster" in source.config, source.access.starts_at_boot("mariadb")))
+        return real_put(call)
+    source.access.stub("put_file", answer=put)
+    deploy(nodes)
+    assert seen == [(False, False), (True, False)]
+    assert all(sims[n].access.starts_at_boot("mariadb") for n in NAMES)
+
+
+def test_a_start_after_a_cut_off_bootstrap_leaves_no_bootstrap_for_a_boot():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].stop(clean=True)   # ended by itself: still enabled
+    source = sims[NAMES[2]]
+    source.config = galera_set.bootstrap_config(source.config)
+    real_put, at_boot = source._put_file, []
+
+    def put(call):
+        if call["path"] == server.CONFIG_FILE and b"wsrep_new_cluster" in call["data"]:
+            at_boot.append(source.access.starts_at_boot("mariadb"))
+        return real_put(call)
+    source.access.stub("put_file", answer=put)
+    commands.run_sets(engine.Stages(FakeTask()), "start", ["main"], SETS, engine_nodes(nodes))
+    assert at_boot == [False], "disabled before the bootstrap is written"
+    assert all("wsrep_new_cluster" not in sims[n].config for n in NAMES)
+    assert all(sims[n].access.starts_at_boot("mariadb") for n in NAMES)
+
+
+def test_a_node_start_puts_back_the_option_file_a_cut_off_bootstrap_left():
+    nodes, cluster, sims = deployed()
+    source = sims[NAMES[0]]
+    source.config = galera_set.bootstrap_config(source.config)
+    source.access.not_at_boot.add("mariadb")
+    commands.run(engine.Stages(FakeTask()), "start", source.access.node, "mariadb", engine_nodes(nodes), SETS)
+    assert "wsrep_new_cluster" not in source.config and source.access.starts_at_boot("mariadb")
+
+
+def test_a_set_whose_members_all_rebooted_is_recovered_by_a_start():
+    nodes, cluster, sims = deployed()
+    cluster.commit(3)
+    for name in NAMES:   # each stops cleanly with its node; none finds a cluster at its boot
+        sims[name].stop(clean=True)
+    for name in NAMES:
+        sims[name].start()
+    assert [sims[n].service for n in NAMES] == ["failed"] * 3
+    assert all(sims[n].access.starts_at_boot("mariadb") for n in NAMES)
+    commands.run_sets(engine.Stages(FakeTask()), "start", ["main"], SETS, engine_nodes(nodes))
+    assert read(nodes)["state"] == "ok"
+    assert all(sims[n].access.starts_at_boot("mariadb") for n in NAMES), "the recovery's stops are undone"
+
+
+def test_running_members_set_up_before_servers_started_at_boot_do_after_a_deploy_without_a_restart():
+    nodes, cluster, sims = deployed()
+    for name in NAMES:
+        sims[name].access.not_at_boot.add("mariadb")
+    assert {c["reason"] for c in engine.plan(SETS, engine_nodes(nodes), [])[0]} == {engine.NOT_AT_BOOT}
+    starts = [len(sims[n].started_with) for n in NAMES]
+    assert ran(deploy(nodes)) == [f"Have the server of {n} start with its node" for n in NAMES]
+    assert [len(sims[n].started_with) for n in NAMES] == starts
+    assert engine.plan(SETS, engine_nodes(nodes), [])[0] == []
 
 
 def test_members_of_different_cluster_states_are_left_to_a_person():
@@ -1329,6 +1399,12 @@ def test_a_set_with_an_arbitrator_counts_it_in_the_cluster_address_and_starts_it
     assert [(c["name"], c["reason"]) for c in plan] == [
         (f"{ARBITER}/garbd", "Its arbitrator is failed: deploy starts it.")]
     assert ran(deploy(nodes)) == [f"Start the arbitrator of {ARBITER}"]
+    nodes[ARBITER].not_at_boot.add("garbd")   # set up before arbitrators started at boot
+    plan = engine.plan(SETS, engine_nodes(nodes), [])[0]
+    assert [(c["name"], c["reason"]) for c in plan] == [(f"{ARBITER}/garbd", engine.NOT_AT_BOOT)]
+    starts = arbiter.starts
+    assert ran(deploy(nodes)) == [f"Have the arbitrator of {ARBITER} start with its node"]
+    assert arbiter.starts == starts
 
 
 def test_tls_reaches_the_members_and_the_arbitrators_in_one_pass(monkeypatch):

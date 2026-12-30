@@ -183,7 +183,11 @@ def _service_step(access, action: str, component: str):
         if state == "missing":
             raise DbaError(f"`{component}` is not set up on `{access.node['name']}`: deploy sets it up.")
         if state == _DONE.get(action) or (action == "kill" and state != "running"):
-            return False
+            # nothing to do now, but its next boot does as the command says: a server
+            # that ended by itself is still enabled, one whose stop failed no longer
+            if action == "start":
+                return access.start_at_boot(component)
+            return access.stay_down_at_boot(component)
         access.service(component, action)
         if action in ("start", "restart"):
             server.after_start(access, component)

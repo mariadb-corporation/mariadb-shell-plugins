@@ -245,7 +245,7 @@ class NodeAccess:
         self._offers(CAP_GET_FILE)
         return self._get_file(_check_path(path), component=component)
 
-    def service(self, component: str, action: str) -> str:
+    def service(self, component: str, action: str, *, at_boot: bool = True) -> str:
         """Starts, stops, restarts or kills a component's service, or reads its state.
 
         ``kill`` ends the service at once, without a clean shutdown
@@ -255,6 +255,15 @@ class NodeAccess:
         ``Restart=on-abnormal`` schedules), and it stays down until a
         ``start``: a simulated failure.
 
+        A service started or restarted starts again when its node boots; one
+        stopped or killed stays down then too.
+
+        Args:
+            component (str): The component.
+            action (str): One of :data:`SERVICE_ACTIONS`.
+            at_boot (bool): Without, a ``start`` leaves it to the caller to
+                have the service start at boot (:meth:`start_at_boot`).
+
         Returns:
             For ``status`` a component state of :data:`COMPONENT_STATES`;
             otherwise what the service manager said.
@@ -262,11 +271,42 @@ class NodeAccess:
         self._offers(CAP_SERVICE)
         if action not in SERVICE_ACTIONS:
             raise DbaError(f"A service action is one of {', '.join(SERVICE_ACTIONS)}, not {action!r}.")
-        answer = self._service(component, action)
+        answer = self._service(component, action, at_boot=at_boot)
         if action == "status" and answer not in COMPONENT_STATES:
             raise DbaError(f"The state of `{component}` on `{self.node.get('name')}` was answered as "
                            f"{answer!r}, which is no component state.")
         return answer
+
+    def starts_at_boot(self, component: str) -> bool:
+        """Whether a component's service starts when its node boots. On
+        containers always True: the restart policy ``unless-stopped``
+        starts each one that nobody stopped or killed."""
+        self._offers(CAP_SERVICE)
+        return bool(self._starts_at_boot(component))
+
+    def start_at_boot(self, component: str) -> bool:
+        """Has a component's service start when its node boots, until it is
+        stopped or killed (:meth:`service`); it is not started now, nor
+        restarted.
+
+        Returns:
+            bool: Whether that changed anything.
+        """
+        if self.starts_at_boot(component):
+            return False
+        self._start_at_boot(component)
+        return True
+
+    def stay_down_at_boot(self, component: str) -> bool:
+        """Has a component's service not start when its node boots, until it
+        is started again; it is not stopped now. Nothing to do on
+        containers: the restart policy tells one that was stopped.
+
+        Returns:
+            bool: Whether that changed anything.
+        """
+        self._offers(CAP_SERVICE)
+        return bool(self._stay_down_at_boot(component))
 
     def define_service(self, component: str, argv, *, user: Optional[str] = None) -> bool:
         """Makes a component's service run a command, without starting it:
@@ -392,8 +432,17 @@ class NodeAccess:
     def _get_file(self, path: str, *, component) -> bytes:
         raise NotImplementedError
 
-    def _service(self, component: str, action: str) -> str:
+    def _service(self, component: str, action: str, *, at_boot: bool = True) -> str:
         raise NotImplementedError
+
+    def _starts_at_boot(self, component: str) -> bool:
+        return True   # an implementation whose service manager needs telling says otherwise
+
+    def _start_at_boot(self, component: str) -> None:
+        raise NotImplementedError
+
+    def _stay_down_at_boot(self, component: str) -> bool:
+        return False   # as for _starts_at_boot
 
     def _logs(self, component: str, *, lines: int) -> str:
         raise NotImplementedError

@@ -120,6 +120,26 @@ unless they say otherwise.
   host_key=, jump=)` answers it (bootstrap user from the vendor's
   `login_user` where `user_data` is not a VM field; after the rebase onto
   main use `NodeProvider.login_user()`; done in the rebase).
+- **Start at boot** (user decisions): as with Docker's `unless-stopped`, a
+  unit is enabled while its server is meant to run, garbd's too.
+  - `NodeAccess.service`: start and restart enable (`ssh._START`;
+    `at_boot=False` leaves it to the caller), `ssh._KILL` disables after the
+    stop, `ssh._STOP` before it. `_STOP` also runs `reset-failed`: a member
+    that failed at boot stays `failed` after a plain stop, which
+    `server.stop` refuses.
+  - `starts_at_boot`, `start_at_boot`, `stay_down_at_boot` (nothing to do on
+    containers): a command that finds its work done still sets the next boot
+    (`commands._service_step`, `server.stop`), since a server that ended by
+    itself is still enabled.
+  - Existing nodes: the deploy stage "Have the server of X start with its
+    node", without a restart, since the unit's text is unchanged; the plan's
+    reason is `engine.NOT_AT_BOOT`.
+  - No boot reads `wsrep_new_cluster`: `galera_set._start_once` disables
+    first and enables once the plain option file is back; `_own_config`
+    takes out what a cut-off bootstrap left.
+  - A Galera member that finds no cluster at boot exits and is not retried
+    (`Restart=on-abnormal`): a retrying unit reads `activating` = `unknown`,
+    which stops a recovery. Nothing on a node turns writes on.
 - **VM install step** (`lib/vm_install.py`, A 6.5 and 7; stages the engine
   calls, each skipped where done): `upload_package` (package from
   `fetch_package` to `/var/lib/mariadb-dba/packages/`, skipped when the
