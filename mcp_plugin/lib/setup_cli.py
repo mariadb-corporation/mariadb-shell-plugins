@@ -313,7 +313,7 @@ def _check_combination(options: dict) -> None:
         None
 
     Raises:
-        mysqlsh.Error: If the options cannot all be honoured as given.
+        mysqlsh.Error: If the options cannot all be honored as given.
     """
     actions = _actions(options)
 

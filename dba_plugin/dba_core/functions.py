@@ -383,7 +383,7 @@ def create_object(
     Creating takes minutes, a managed service far longer, so this returns
     the id of a task at once. Follow it with task.get(taskId), which reports
     the vendor's status of the object as it changes. The task ends once the
-    object is ready to use, with the object as its result. Cancelling it
+    object is ready to use, with the object as its result. Canceling it
     with task.cancel(taskId) stops the waiting, not the vendor; delete what
     was created on its own.
 

@@ -25,7 +25,7 @@ tools drive a program of their own, are not wrappers around anything, and raise
 
 **This is LOAD-BEARING on MCP SDK 2.1 and later**, and the reason is worth
 knowing, because the SDK changed its mind and the module was briefly deleted on
-the strength of the older behaviour (commit d530e97d, reverted):
+the strength of the older behavior (commit d530e97d, reverted):
 
 * 1.28.x and 2.0.0 APPEND a tool's message whatever type was raised -
   ``Tool.run`` ends in a single ``except Exception`` that raises

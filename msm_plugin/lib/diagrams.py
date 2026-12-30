@@ -894,7 +894,7 @@ class FigureKind:
             (Workbench links the group instead, ``routineGroup``).
         objects: The snapshot list the objects are in, a catalog() key.
         many: Whether the figure lists several objects (a routine group).
-        color: The colour a new figure gets.
+        color: The color a new figure gets.
         rows: The card's rows for the object (or the objects), a text each.
         sections: Each section of the card, (members, open), for the
             object(s), the figure's flags and the diagram's options

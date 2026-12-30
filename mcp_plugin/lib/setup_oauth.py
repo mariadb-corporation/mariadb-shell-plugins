@@ -132,7 +132,7 @@ def check_combination(options: dict) -> None:
     """Refuses options that are unknown or do not go together.
 
     Raises:
-        mysqlsh.Error: If the options cannot all be honoured.
+        mysqlsh.Error: If the options cannot all be honored.
     """
     _reject_unknown(options, KNOWN_OPTIONS)
 

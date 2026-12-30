@@ -60,8 +60,8 @@ def register_task_tools(server) -> None:
                 once. Ends early when the task finishes.
 
         Returns:
-            A dict with the task's status (pending, running, completed, failed
-            or cancelled), its task_type (util, dba), kind and title, its
+            A dict with the task's status (``pending``, ``running``,
+            ``completed``, ``failed`` or ``cancelled``), its task_type (util, dba), kind and title, its
             stages with their state, the current stage and its progress
             (current, total, percent, and throughput, eta_seconds and items
             where the stage measures them), the messages after since (each
@@ -103,7 +103,7 @@ def register_task_tools(server) -> None:
         stopped can be resumed by loading the same dump again. A dba task
         stops waiting for the vendor: what the vendor already started, such
         as building a server, goes on there and has to be deleted on its own.
-        The task then ends as cancelled. Cancelling a finished task does
+        The task then ends as ``cancelled``. Canceling a finished task does
         nothing.
 
         Args:

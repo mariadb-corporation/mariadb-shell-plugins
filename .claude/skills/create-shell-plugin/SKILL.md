@@ -95,6 +95,10 @@ specifically wants to intercept SQL, not for ordinary commands.
 **validates** them. Registration fails loudly if docs are wrong, so follow this
 exactly:
 
+- **Language**: American English (color, behavior, canceled), as the MariaDB
+  documentation style guide asks: docstrings become the shell's API Reference
+  and MCP tool descriptions. A name the code defines keeps its spelling inside
+  double backticks, which `scripts/check_spelling.py` skips.
 - **Brief**: the first line(s) up to the first blank line. Required.
 - **Details**: free paragraphs after the brief. Optional. Arbitrary `Section:`
   headers (a line ending in `:`) render as bold sections.

@@ -1234,7 +1234,7 @@ class Vendor:
         """Creates one object. See ``_create_<type>``.
 
         For a vendor without projects of its own, the object created for a
-        named project is labelled with it, so that listing the project
+        named project is labeled with it, so that listing the project
         finds it.
         """
         create = self._operation("create", object_type)

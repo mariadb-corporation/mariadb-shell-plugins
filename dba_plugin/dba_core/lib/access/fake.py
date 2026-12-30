@@ -40,7 +40,7 @@ of one node's calls is fixed, that across nodes running side by side is not.
 ``start`` answers a :class:`FakeCommand` and ``put_local_file`` a
 :class:`FakeTransfer`, scripted the same way: a test hands one in as the
 answer to say what the command prints and how it ends, or that it runs
-until cancelled; a :class:`Result` (or exit code, or stdout) for ``start``
+until canceled; a :class:`Result` (or exit code, or stdout) for ``start``
 is a command that prints it and ends.
 :class:`FakeNodes` holds one per node, by name, and hands them out as a
 provisioner's ``access(node)`` does::
@@ -273,7 +273,7 @@ class FakeCommand(RunningCommand):
         result (Result): Its exit code and output; a success without one.
         chunks: ``(stream, bytes)`` pieces of output, passed on one by one
             in place of the result's stdout and stderr.
-        hang (bool): It runs until cancelled: :meth:`wait` with a timeout
+        hang (bool): It runs until canceled: :meth:`wait` with a timeout
             answers None.
 
     Attributes:
@@ -345,11 +345,11 @@ class FakeCommand(RunningCommand):
 
 class FakeTransfer(Transfer):
     """A scripted transfer: done once waited on, or failing, or running
-    until cancelled.
+    until canceled.
 
     Args:
         fails (DbaError): What its wait raises.
-        hang (bool): It moves nothing until cancelled.
+        hang (bool): It moves nothing until canceled.
     """
 
     def __init__(self, *, fails: Optional[BaseException] = None, hang: bool = False):

@@ -247,7 +247,7 @@ def _toggle_extension_group() -> None:
 
 
 def _select_user(message: str):
-    """Prompts for one of the users; returns their id, or None if cancelled."""
+    """Prompts for one of the users; returns their id, or None if canceled."""
     users = tenants.read_users()
     if not users:
         print("\nNo users yet.")

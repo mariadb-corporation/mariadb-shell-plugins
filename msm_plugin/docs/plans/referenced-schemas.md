@@ -125,7 +125,7 @@ recommendation). As built:
   (`diagrams.figure_schema`). A figure msm adds for another schema has
   `schema` and `table`/`view`/`sequence` as the entry spells them, `name`
   = `sakila.film` (the card's title, which the width estimate uses), and
-  `REFERENCED_FIGURE_COLOR` `#D0D3D8`, one grey for every kind. Group
+  `REFERENCED_FIGURE_COLOR` `#D0D3D8`, one gray for every kind. Group
   figures always list the project's own routines and events.
 - `diagrams.Catalogs(snapshot)` holds the catalog of the own schema (key
   None) and of each `referenced_schemas` entry (key: lower-case name, built

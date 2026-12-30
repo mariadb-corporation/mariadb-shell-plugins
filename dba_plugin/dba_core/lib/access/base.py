@@ -24,7 +24,7 @@ shell, a file path is absolute, a service action is one of
 ``_put_file`` and so on. What an implementation offers beyond ``run`` it
 lists in ``capabilities``; the others raise :class:`NotOffered`.
 
-Long work shows its progress and can be cancelled: :meth:`NodeAccess.start`
+Long work shows its progress and can be canceled: :meth:`NodeAccess.start`
 answers a :class:`RunningCommand` whose output streams while it runs, and
 :meth:`NodeAccess.put_local_file` a :class:`Transfer` of a local file.
 
@@ -345,7 +345,7 @@ class NodeAccess:
               component: Optional[str] = None, as_root: bool = False,
               on_output: Optional[Callable] = None) -> "RunningCommand":
         """Starts a command that runs on while its output streams: for long
-        work that shows its progress and can be cancelled. Never through a
+        work that shows its progress and can be canceled. Never through a
         shell, as :meth:`run`.
 
         Args:
@@ -380,7 +380,7 @@ class NodeAccess:
                        on_progress: Optional[Callable] = None) -> "Transfer":
         """Starts copying a file of this machine to the node, streamed, for
         files too large for :meth:`put_file`. It appears whole or not at
-        all; a cancelled or failed copy leaves nothing behind.
+        all; a canceled or failed copy leaves nothing behind.
 
         Args:
             local_path (str): The file on this machine.

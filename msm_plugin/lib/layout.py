@@ -37,13 +37,13 @@ the edges, drawn from the referring (child) table to the referenced
 4. An edge spanning layers gets a dummy node in each layer it passes, and the
    layers are ordered by barycenter sweeps, keeping the order with the
    fewest crossings.
-5. x placement: every node pulled towards the mean of its neighbours, the
+5. x placement: every node pulled towards the mean of its neighbors, the
    least-squares positions that keep the order and the gaps (pool adjacent
    violators); y: a row per layer, as tall as its tallest table.
 
 The result is deterministic: it depends on the tables' order and sizes and
 the foreign keys alone. Unlike MySQL Workbench's Autolayout (a hill climber
-over figure positions that never counts crossings), it minimises crossings
+over figure positions that never counts crossings), it minimizes crossings
 and keeps Workbench's 80 px minimum gap between figures.
 
 The figure sizes are estimated from the measurements of the MariaDB VS Code
@@ -358,7 +358,7 @@ def _layers(group: list, up: list) -> dict:
 
 
 def _crossings(rows: list, below: dict) -> int:
-    """The edge crossings between every pair of neighbouring layers."""
+    """The edge crossings between every pair of neighboring layers."""
     total = 0
     for upper, lower in zip(rows, rows[1:]):
         position = {node: index for index, node in enumerate(lower)}

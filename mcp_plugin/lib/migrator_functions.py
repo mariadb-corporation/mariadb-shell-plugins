@@ -522,7 +522,7 @@ def _load_failure_decision(stdout: str, detail: Optional[str] = None) -> dict:
     the gate fires again on a resumed precheck.
 
     The findings are the lines of the orchestrator's ``LOAD FAILURES:``
-    block. A stop recognised from the report alone may come with none, and
+    block. A stop recognized from the report alone may come with none, and
     then ``detail`` - the file the gate read them from - is where they are.
 
     Args:

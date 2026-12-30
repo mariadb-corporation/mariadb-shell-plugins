@@ -84,7 +84,7 @@ Rules:
 - **A platform folder is one installable unit.** It holds one tarball, or
   all packages of a set that are installed together.
 - **Product** is a lowercase id. Editions are separate products: community
-  and Enterprise Server have different versions, files and licences.
+  and Enterprise Server have different versions, files and licenses.
 - **Version** is the publisher's full version without a leading `v`. There
   is no folder per series (`11.8/`): the series follows from the version, and
   a second place to state it could disagree with the first.
@@ -116,7 +116,7 @@ The listing reads folder names, three levels deep, and file sizes. It opens
 no package, so it stays fast on a network share.
 
 What a product *is* does not belong in the repository. It is code in the
-plugin, beside the topology manager's component catalogue: its title,
+plugin, beside the topology manager's component catalog: its title,
 the files a unit must contain, the platforms it comes for, where new
 versions are published and whether they need a download key. A new product
 is a new entry there.
@@ -238,8 +238,8 @@ would need a Debian system there. This commits us to two things:
   `node-tools` or `container-base` without waiting for a shell release. Their
   version is therefore Debian's release and the build date, such as
   `13.20261229`, not the shell's.
-- **Licences.** The packages are redistributed unchanged, with their licence
-  files and the source offer their licences ask for. To be checked before the
+- **Licenses.** The packages are redistributed unchanged, with their license
+  files and the source offer their licenses ask for. To be checked before the
   first publication.
 
 ## 8. Tools
@@ -342,6 +342,6 @@ Agreed 2026-12-29.
   topology's `version` takes three numbers only.
 - Which part of the tool chain adds the `-dev.<date>` version: the build, or
   `add` with a `version` argument.
-- The licence check for `node-tools` and `container-base` (section 7).
+- The license check for `node-tools` and `container-base` (section 7).
 - How the packages of Enterprise Server and MaxScale are listed and fetched
   with a download key, to be checked against the download service.

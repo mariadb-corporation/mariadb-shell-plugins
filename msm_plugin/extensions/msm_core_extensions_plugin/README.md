@@ -9,7 +9,7 @@ folder.
 | --- | --- | --- |
 | `msmCoreExt.generateAuditLogTriggers` | project, schema, a table; a selection of tables | Writes triggers that log every change of the tables into an `audit_log` table |
 | `msmCoreExt.exportSchemaOverview` | project, schema; a selection of objects | Writes a readable overview of the schema, Markdown or HTML, into a folder |
-| `msmCoreExt.colorFigures` | the figures selected on a diagram | Gives them a colour |
+| `msmCoreExt.colorFigures` | the figures selected on a diagram | Gives them a color |
 
 Each extension is a module of its own that declares its
 `@plugin_function(..., msm={...})`; `init.py` declares the plugin object
@@ -85,5 +85,5 @@ triggers.
 
 ## colorFigures
 
-Started from a diagram: gives the figures selected there the colour `color`
+Started from a diagram: gives the figures selected there the color `color`
 (`#RRGGBB`, default `#FF0000`), through `extension_api.edit_diagram`.

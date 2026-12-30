@@ -466,7 +466,7 @@ Read-only painting; generating the ALTERs to reconcile is out of scope.
   `src/modeler/modelFormat.ts` next to `ISchemaDefinition`). Its
   `uncertain` entries (a view's SELECT, an expression the server may only
   have rewritten) are painted apart from the differences, e.g. in a
-  neutral colour with both texts in the tooltip, and do not count in the
+  neutral color with both texts in the tooltip, and do not count in the
   Drift bar's "n objects differ".
 
 ### Protocol and webview
@@ -476,17 +476,17 @@ Read-only painting; generating the ALTERs to reconcile is out of scope.
   `{ kind: "requestDrift" }` and `{ kind: "clearDrift" }`.
 - `webview/src/modeler/tableCard.ts`: card content takes an optional
   `drift` for its table:
-  - changed column / index / FK / check: the row in the warning colour
+  - changed column / index / FK / check: the row in the warning color
     with a tooltip "expected … / live …" (both texts from `MemberDiff`);
   - dropped (in catalog, not live): the row struck through;
   - added (live only): an extra row appended under its section in a
-    dashed style, labelled from the live catalog;
-  - a table dropped on the server: the card's border in the error colour
+    dashed style, labeled from the live catalog;
+  - a table dropped on the server: the card's border in the error color
     and a "missing on server" badge in its title;
   - column order changed: a small "reordered" note under the Columns
     heading.
 - Connections: an FK the server lacks draws its line dashed in the error
-  colour; an FK the server has and the diagram does not is listed, not
+  color; an FK the server has and the diagram does not is listed, not
   drawn (the diagram's figures are not changed by a drift view).
 - A **Drift bar** above the canvas: "n objects differ on <connection>",
   live-only objects listed by name (tables, views, routines, triggers,

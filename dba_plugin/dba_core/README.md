@@ -276,7 +276,7 @@ The vendors' own Python SDKs are deliberately not used: they need packages the s
 not bundle (`requests`, `python-dateutil`), and MariaDB Cloud has none. All the APIs are
 JSON over HTTPS, so the shared client on the bundled `httpx2` serves them alike, with the
 same retries (a 429 always; a 502, 503, 504 or a failed connection for idempotent
-requests, honouring `Retry-After`) and the same error messages.
+requests, honoring `Retry-After`) and the same error messages.
 
 ## Tests
 

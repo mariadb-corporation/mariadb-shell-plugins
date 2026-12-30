@@ -53,7 +53,7 @@ next run would lose an object placed there.
 
 A table or sequence is a plain CREATE; any other object CREATE OR REPLACE,
 unless the object of its kind it follows drops itself first, as its new
-neighbour then does too.
+neighbor then does too.
 """
 
 import bisect

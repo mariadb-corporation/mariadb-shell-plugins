@@ -26,7 +26,7 @@ background tasks of the shell's task manager (``mysqlsh.task_manager``, task
 type ``dba``): the call checks what it can without the vendor, starts the
 task and returns its id, and the caller follows it with ``task.get``. A
 create task ends once the object is ready to use, a deletion's once the
-object is gone; cancelling one stops the waiting, not what the vendor already
+object is gone; canceling one stops the waiting, not what the vendor already
 started. One object is worked on by one task at a time.
 """
 
@@ -578,7 +578,7 @@ def _wait(task, vendor, describe, poll, done, timeout):
     Raises:
         DbaError: The vendor reports a failure, the polls keep failing, or
             ``timeout`` passed.
-        mysqlsh.task_manager.TaskCancelled: The task was cancelled.
+        mysqlsh.task_manager.TaskCancelled: The task was canceled.
     """
     deadline = time.monotonic() + timeout
     status = None

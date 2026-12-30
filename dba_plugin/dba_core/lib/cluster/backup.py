@@ -42,7 +42,7 @@ A run, each step a stage:
    the set has it, the server's certificate checked against the
    deployment's authority;
 4. the account dropped again, also where a step failed or the task was
-   cancelled.
+   canceled.
 
 The result - where the dump went, from which member, and the shell's
 figures - is the task's ``backup`` and kept in the operation history.

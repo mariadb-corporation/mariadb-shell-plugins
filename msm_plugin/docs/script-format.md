@@ -102,7 +102,7 @@ where none is.
   the ids of the sections they run between, and a deployment counterpart
   under the pairing rule if they reach a deployment. Ids are spaced by 10 so
   there is room: data migration helpers that must run between 240 and 260
-  would be 250's neighbour, 245 or 255, never 250 itself.
+  would be 250's neighbor, 245 or 255, never 250 itself.
 - **160** stays between 150 and 170, although msm writes it and the
   sections around it are hand-written: it runs after the objects it
   describes exist, and moving it would change an id every project and

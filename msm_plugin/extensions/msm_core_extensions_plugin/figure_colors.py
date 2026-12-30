@@ -14,7 +14,7 @@
 #
 # This program is distributed in the hope that it will be useful,  but
 
-"""msmCoreExt.colorFigures: gives the figures selected on a diagram a colour."""
+"""msmCoreExt.colorFigures: gives the figures selected on a diagram a color."""
 
 import re
 
@@ -37,26 +37,26 @@ _COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
     },
 )
 def color_figures(schema_project_path, diagram=None, color="#FF0000"):
-    """Gives the figures selected on a diagram a colour.
+    """Gives the figures selected on a diagram a color.
 
     Args:
         schema_project_path (str): The path to the schema project.
         diagram (dict): The diagram and the figures selected on it.
-        color (str): The colour, written #RRGGBB. Defaults to #FF0000.
+        color (str): The color, written #RRGGBB. Defaults to #FF0000.
 
     Returns:
-        A message and the figures coloured.
+        A message and the figures colored.
     """
     if not _COLOR.match(color or ""):
-        raise ValueError(f"The colour must be written #RRGGBB, not {color}.")
+        raise ValueError(f"The color must be written #RRGGBB, not {color}.")
     figures = (diagram or {}).get("figures") or []
     if not figures:
-        raise ValueError("Select the figures to colour on a diagram first.")
+        raise ValueError("Select the figures to color on a diagram first.")
     api().edit_diagram(
         schema_project_path, diagram["name"],
         [{"op": "set_figure", "figure": figure, "color": color} for figure in figures],
     )
     return {
-        "message": f"{len(figures)} figure(s) coloured {color} on {diagram['name']}.",
+        "message": f"{len(figures)} figure(s) colored {color} on {diagram['name']}.",
         "figures": figures,
     }

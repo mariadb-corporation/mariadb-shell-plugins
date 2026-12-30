@@ -28,7 +28,7 @@ deployment would have a CA of its own to trust.
 
 Trusting it is done as the MySQL Shell for VS Code's welcome wizard did,
 and macOS and Windows ask the user to confirm in a system dialog. Unlike
-the wizard, a dialog that is cancelled is reported as such: the command's
+the wizard, a dialog that is canceled is reported as such: the command's
 exit code is checked, and then whether the CA is trusted at all.
 """
 
@@ -281,7 +281,7 @@ def is_trusted() -> bool:
     """Whether the system trusts the CA, and so the daemons' certificate.
 
     Asked of the system itself, not of what is stored: on macOS a
-    certificate can be in the keychain without being trusted - a cancelled
+    certificate can be in the keychain without being trusted - a canceled
     authorization leaves it there so.
     """
     paths = _paths()

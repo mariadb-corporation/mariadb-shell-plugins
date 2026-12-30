@@ -294,7 +294,7 @@ class InstallTurn:
     dies mid-install leaves the lock busy for as long as its installer runs.
 
     POSIX only, as the launchers: on Windows install.ps1's own mutex
-    serialises installs, and the .cmd launcher adds no lock either.
+    serializes installs, and the .cmd launcher adds no lock either.
     """
 
     def __init__(self, prefix: str, log):

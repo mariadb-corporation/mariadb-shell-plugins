@@ -828,7 +828,7 @@ def test_msm_resolves_a_directory_parameter(registry, tmp_path):
 
 
 @needs_lsp
-def test_the_selected_figures_are_coloured(tmp_path):
+def test_the_selected_figures_are_colored(tmp_path):
     path = make_project(tmp_path)
     modeling.create_diagram(path, "main", tables=["customer", "orders"], lsp_path=LSP)
     figures = {
@@ -838,7 +838,7 @@ def test_the_selected_figures_are_coloured(tmp_path):
     with extensions.running("msmCoreExt.colorFigures", path, LSP) as run:
         result = figure_colors.color_figures(
             path, {"name": "main", "figures": [figures["orders"]["id"]]}, "#00AA00")
-    assert result["message"] == "1 figure(s) coloured #00AA00 on main."
+    assert result["message"] == "1 figure(s) colored #00AA00 on main."
     assert run.diagrams == ["main"]
     colors = {
         figure.get("table"): figure.get("color")

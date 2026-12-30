@@ -1844,7 +1844,7 @@ def register_msm_tools(server, function_groups=()) -> None:
         Returns:
             live: {task_id, status}: the import runs as a task of type msm and
             kind import_live_schema, followed with task.get, stopped with
-            task.cancel (a cancelled import leaves no project behind). Its
+            task.cancel (a canceled import leaves no project behind). Its
             stages: "Reading the objects" (a step per object), "Writing the
             project", "Making the schema snapshot". Its result: project_path,
             schema, the numbers of tables, sequences, views, routines,

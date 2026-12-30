@@ -70,6 +70,27 @@ jobs:
       - name: Run ruff
         run: pipx run ruff==0.17.6 check --output-format=github
 
+  # The docstrings, which become the shell's API Reference and the MCP tool
+  # descriptions, and the Markdown files are spelled in American English, as
+  # the documentation's style guide asks, and without the typos codespell
+  # knows (scripts/check_spelling.py). On a hosted runner, for every run,
+  # [bypass-ci] ones included, and it takes seconds.
+  spelling:
+    name: Check Spelling
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Pinned, so a new codespell dictionary cannot fail a pull request that
+      # changed nothing.
+      - name: Check the spelling of the documentation
+        run: |
+          pip install --quiet codespell==2.4.3
+          python3 scripts/check_spelling.py
+
   # Skipping this job skips the two that need it, so the VM is not started;
   # the verify job then passes, as it does when no plugin changed. A run on
   # the hosted runner (a fork pull request, which cannot use the GCP
@@ -273,12 +294,13 @@ jobs:
   # not start or "changes" failed, so it cannot be the required check itself:
   # such a run would let the pull request be merged untested. This job runs
   # whatever happened before it, unless the run was cancelled, on a hosted
-  # runner. It passes for a [bypass-ci] run, when the build passed, and when
-  # "changes" succeeded and found no plugin changed; it fails otherwise.
+  # runner. It fails when the spelling check failed. Otherwise it passes for
+  # a [bypass-ci] run, when the build passed, and when "changes" succeeded and
+  # found no plugin changed; it fails otherwise.
   # ==========================================================================
   verify:
     name: Shell-Plugins-CI-Verification
-    needs: [ bypass, ensure-runner, changes, build ]
+    needs: [ bypass, ensure-runner, changes, build, spelling ]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -289,6 +311,7 @@ jobs:
           ENSURE_RUNNER: ${{ needs.ensure-runner.result }}
           CHANGES: ${{ needs.changes.result }}
           BUILD: ${{ needs.build.result }}
+          SPELLING: ${{ needs.spelling.result }}
           CHANGED: >-
             ${{ needs.changes.outputs.rest_plugin }}
             ${{ needs.changes.outputs.msm_plugin }}
@@ -297,6 +320,10 @@ jobs:
         run: |
           echo "bypass: $BYPASS, ensure-runner: $ENSURE_RUNNER, changes: $CHANGES, build: $BUILD"
           echo "plugins changed (rest msm mcp dba): $CHANGED"
+          if [ "$SPELLING" != success ]; then
+            echo "::error::The documentation has spelling errors (spelling: $SPELLING); see the Check Spelling job, or run scripts/check_spelling.py."
+            exit 1
+          fi
           if [ "$BYPASS" = true ]; then
             echo "[bypass-ci]: nothing to verify."
           elif [ "$BUILD" = success ]; then
