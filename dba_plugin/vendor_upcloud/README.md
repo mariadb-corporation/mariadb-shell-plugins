@@ -23,7 +23,7 @@ dba.set.apiKey('upcloud', 'dba-api-user:password')
 ```
 
 UpCloud has no projects: one key serves every project, and what is created
-for a project is labelled `dba_project=<project>`.
+for a project is labeled `dba_project=<project>`.
 
 ## Object types
 

@@ -276,7 +276,7 @@ def register_dba_tools(server, function_groups=()) -> None:
             the result's connection is the URI of the connection stored for
             it, which db.connect opens; its password is never shown.
             Deleting the server drops the connections stored for it;
-            deleting a VM keeps the volumes attached to it. Cancelling the
+            deleting a VM keeps the volumes attached to it. Canceling the
             task stops the waiting, not the vendor.
         """
         check_arguments("action", action, _CHANGE_ACTIONS, {

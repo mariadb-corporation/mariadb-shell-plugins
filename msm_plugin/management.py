@@ -888,7 +888,7 @@ def online_alter_table(schema: str, table: str, spec: str, **kwargs) -> dict:
 
     Tries ALGORITHM=INSTANT, then NOCOPY, INPLACE and COPY with LOCK=NONE, then a Galera NBO where
     allowed, then LOCK=SHARED and LOCK=EXCLUSIVE, each with explicit clauses the server
-    either honours or refuses at once. The result says which applied the change, or
+    either honors or refuses at once. The result says which applied the change, or
     NEEDS_EXTERNAL where none did and nothing was changed.
 
     Args:

@@ -140,7 +140,7 @@ def select_or_cancel(message: str, choices: list) -> int:
         choices (list): The choices to offer, in order.
 
     Returns:
-        The selected zero-based index, or -1 if the user cancelled.
+        The selected zero-based index, or -1 if the user canceled.
     """
     index = select(message, list(choices) + [CANCEL_LABEL])
 

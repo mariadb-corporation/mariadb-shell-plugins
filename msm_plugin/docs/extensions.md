@@ -5,7 +5,7 @@ MSM schema project: it reads the project's schema objects and writes SQL into
 the project, as msm's own functions do. msm ships a collection of them in
 [`extensions/msm_core_extensions_plugin`](../extensions/msm_core_extensions_plugin)
 (`msmCoreExt`): audit log triggers for the schema's tables, a Markdown or
-HTML overview of the schema, and colouring the figures selected on a
+HTML overview of the schema, and coloring the figures selected on a
 diagram.
 
 An extension is an ordinary shell plugin, kept and installed like any other
@@ -132,7 +132,7 @@ your plugin). Within a run, every file it writes is reported to the caller.
 `msmCoreExt.colorFigures`
 ([`figure_colors.py`](../extensions/msm_core_extensions_plugin/figure_colors.py))
 is an extension started from a diagram: it gives the figures selected there a
-colour through `edit_diagram`.
+color through `edit_diagram`.
 
 Use `apply_statements` for objects a user may go on editing (a table the
 extension creates once), `write_generated_part` for what the extension writes

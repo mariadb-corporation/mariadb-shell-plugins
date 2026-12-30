@@ -235,7 +235,7 @@ other targets stay deployable. Findings that hold for some targets only
 carry `targets`, the list of those targets.
 
 The settings of components and targets are described as fields in the
-catalogue (`topology/catalogue.py`), in the shape the vendor objects' settings
+catalog (`topology/catalogue.py`), in the shape the vendor objects' settings
 use, and checked by that description. A file is stricter than a dialog:
 `"3"` is no number and a single value is no list.
 
@@ -688,7 +688,7 @@ result is the status of section 6.1 as it is after the operation, plus
 - **Node commands** act on the node's component services, never on the
   VM or node container: `start` and `restart` wait until a server answers,
   `kill` ends a service with SIGKILL and it stays down until `start` (on
-  VMs the unit is stopped right after the kill, cancelling the restart
+  VMs the unit is stopped right after the kill, canceling the restart
   systemd schedules for a crashed server).
   `rebuild` deletes a member's data, so it is `destroy` (analysis 17.2):
   an agent's is put to the user. What a target, the engine and this
@@ -696,13 +696,13 @@ result is the status of section 6.1 as it is after the operation, plus
   whether it is "not available in this version yet" or "not supported by
   this target", and what can be refused is refused before the user is
   asked.
-- **Every stage is safe to repeat.** A cancelled or failed operation leaves
+- **Every stage is safe to repeat.** A canceled or failed operation leaves
   the deployment in a state the same action, run again, completes.
 - **Async sets** (built on containers): nothing moves the writer by itself.
   `switchover` stops the writes on the primary (`read_only`), waits for the
   replicas, configures the new primary, points the others (the old primary
   too) at it, arms semi-sync there and gives it the writes; one that fails
-  or is cancelled before the last step is undone, the old primary taking
+  or is canceled before the last step is undone, the old primary taking
   the writes back. `failover` is refused while a writer answers, and while
   the primary the replicas replicate from answers again read-only (deploy
   makes it the writer again) unless `to` names another member and
@@ -745,7 +745,7 @@ Proposed modules, all under `dba_plugin/dba_core/lib`:
 
 | Module | Holds |
 |---|---|
-| `topology/document.py`, `edits.py`, `validation.py`, `options.py` | The file format, edits, validation, the options catalogue |
+| `topology/document.py`, `edits.py`, `validation.py`, `options.py` | The file format, edits, validation, the options catalog |
 | `access/base.py`, `ssh.py`, `container.py`, `fake.py` | `NodeAccess` and its three implementations |
 | `provider.py` | `NodeProvider` over the vendor contract |
 | `policy.py` | The policy check, the action classes and the default policy |
@@ -824,7 +824,7 @@ class Transfer:         # poll, wait(timeout), cancel
   answers, and a call that was not expected fails the test. Standing
   answers (`stub`) serve what the engine polls; a test probing several
   nodes gives each its own `FakeAccess`.
-- Long work shows its progress and can be cancelled: `start` answers a
+- Long work shows its progress and can be canceled: `start` answers a
   running command whose output reaches `on_output` (or `read_new`) as it
   comes, and whose `poll` tells whether it runs, how it ended and the
   seconds since its last output (`last_output_at`); `put_local_file`
@@ -953,7 +953,7 @@ class NodeProvider:
   a VM setting `networks`; cloud-init needs a VM setting `user_data`, and
   without it the design's keys are installed for the vendor's
   `login_user`, as whom node access creates the admin user
-  (`NodeProvider.login_user`). A group setting of the catalogue that is
+  (`NodeProvider.login_user`). A group setting of the catalog that is
   also a VM setting of the vendor, such as Proxmox's `disk_gb`, is passed
   to each VM. What a vendor lacks is reported in the plan's
   `not_applied`.
@@ -968,7 +968,7 @@ class NodeProvider:
   and the plan saying that nodes of different groups may share a host; the design's SSH keys, stored as `<topology>-<target>-<key>`
   where the vendor stores keys (a key the project holds already is named as
   it is, never stored twice, and never deleted with the deployment); per
-  node a VM, created from the vendor's `image` of the catalogue (Debian 13),
+  node a VM, created from the vendor's `image` of the catalog (Debian 13),
   with cloud-init creating the admin user `dba` with the design's keys and
   installing the node's host key pair made at its creation; and
   per node of a group with a `volume`, a volume `<node>-data`.
@@ -1246,7 +1246,7 @@ the tests:
 3. `NodeProvider` over Hetzner and UpCloud: `plan`, `apply`, `nodes`,
    `resources`, `destroy`, tested against the vendors' fake clients.
    Hetzner placement groups, UpCloud firewall rules and server groups
-   (A 2). The vendors work without behaviour changes for existing callers.
+   (A 2). The vendors work without behavior changes for existing callers.
 4. The policy check with the default policy, and the vendor tools moved
    onto it.
 5. The store, file-backed.
@@ -1289,7 +1289,7 @@ whose nodes the provisioner creates (Hetzner and UpCloud):
   `capabilities` with `NotOffered`. `FakeAccess` (`access/fake.py`) answers
   the calls a test scripted, in order; a call not scripted fails the test,
   also where the code under test caught the error. Long work streams:
-  `start` and `put_local_file` report progress and can be cancelled.
+  `start` and `put_local_file` report progress and can be canceled.
   `NodeProvider.access` answers `SshAccess` (section 9.1), tested against
   sshd containers and a jump host (`run_tests.py --ssh`).
 - The VM install step's stages (`lib/vm_install.py`): the server package
@@ -1385,7 +1385,7 @@ server (phases 3 to 5), REST Daemon and nginx (6), the commercial
 components (6b), the management node's services (6c), the editor (7).
 
 Until a phase delivers a component or kind, validation reports it with
-`not_available`, and the options catalogue marks it, so the editor can show
+`not_available`, and the options catalog marks it, so the editor can show
 it as coming and an agent does not plan with it.
 
 ## 12. Open points

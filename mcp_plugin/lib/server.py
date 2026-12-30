@@ -131,7 +131,7 @@ def server_instructions(
 ) -> str:
     """Returns the instructions the server hands every client at initialize.
 
-    A client that honours them - Claude Code puts them in the system prompt
+    A client that honors them - Claude Code puts them in the system prompt
     of every session the server is connected to - learns before its first
     tool call that database work goes through these tools, not through the
     command-line clients run from a shell. That matters for more than style:

@@ -1483,7 +1483,7 @@ def _require_known(what: str, objects: dict, names: list) -> None:
 
 def _new_figure(figure_type: str, name: str, taken: set, **members) -> dict:
     """A figure msm adds: not placed or sized yet, expanded, in the kind's
-    colour, with the members naming what it shows."""
+    color, with the members naming what it shows."""
     return {
         "id": diagrams.new_id(taken),
         "type": figure_type,

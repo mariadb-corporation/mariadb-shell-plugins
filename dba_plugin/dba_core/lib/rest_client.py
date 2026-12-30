@@ -25,7 +25,7 @@ What it adds over a bare ``httpx2.Client``:
 
 * Retries of what is safe to retry: a 429 always (the vendor did nothing),
   a 502, 503 or 504 and a failed connection only for an idempotent method.
-  ``Retry-After`` is honoured, up to :data:`MAX_RETRY_DELAY`.
+  ``Retry-After`` is honored, up to :data:`MAX_RETRY_DELAY`.
 * Every failure becomes a :class:`VendorApiError` whose message is the
   vendor's own, found in whatever shape its error body has.
 * The credentials never reach a message: errors name the method, the path

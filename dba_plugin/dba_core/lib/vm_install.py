@@ -53,7 +53,7 @@ their counterpart for a Galera set's arbitrator, whose node has no server: its
 package (:func:`.server_packages.component_package`), unpacked to
 ``/opt/mariadb-dba/garbd/<version>-<sha12>``. Long stages report to a task
 (``stage_started``, ``progress``, ``stage_finished``) and stop when it is
-cancelled: the copy and the OS package install are cancelled with it.
+canceled: the copy and the OS package install are canceled with it.
 """
 
 # cSpell:ignore MariaDB mariadbd socat iproute openssl nologin useradd dpkg noninteractive
@@ -240,7 +240,7 @@ def _root(access: NodeAccess, argv: list, what: str, **kwargs) -> Result:
 
 
 def _waited(waitable, task, cancel) -> dict:
-    """Waits for a transfer or command, cancelling it with the task."""
+    """Waits for a transfer or command, canceling it with the task."""
     if task is None:
         return waitable.wait()
     task.set_canceller(cancel)

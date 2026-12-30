@@ -26,7 +26,7 @@ This work is for developers and DBAs who need to see how an application
 behaves on a clustered MariaDB setup: what a switchover does to open
 connections, how the application copes with replica lag or a lost Galera
 node, how a rolling upgrade looks from the client side. The topologies are
-therefore modelled on real-world layouts, on a laptop in containers or on
+therefore modeled on real-world layouts, on a laptop in containers or on
 cloud VMs when the test needs real networks and real machines.
 
 It is a test and development tool, and the design choices follow from that:
@@ -73,7 +73,7 @@ Decisions already taken with the project owner:
 |---|---|
 | Scope | Test and development clusters for developers and DBAs; production runs on MariaDB Cloud |
 | Operator logic | Port the algorithms from Go to Python |
-| Server packages | The regular Linux sandbox packages, which carry the cluster tools since `mariadb-shell` PR #252; no separate flavour |
+| Server packages | The regular Linux sandbox packages, which carry the cluster tools since `mariadb-shell` PR #252; no separate flavor |
 | Failover | Operator- or GUI-triggered only; checks exposed so a monitor can follow later |
 | SSH | Extend the shell's C++ libssh with remote commands and file copy |
 | Container images | Built locally through the Docker API from our tarballs |
@@ -193,7 +193,7 @@ merge (the difference to `mariadb-shell-agent`).
   is not missed.
 - A sync is one pull request: port the reported changes, translate changed
   tests, move the pin.
-- Licence: the operator is MIT, which is compatible with this repo's GPLv2.
+- License: the operator is MIT, which is compatible with this repo's GPLv2.
   Ported files keep the upstream copyright notice, and the third-party
   notices list the operator.
 
@@ -222,7 +222,7 @@ per vendor, so Hetzner and UpCloud keep their code unchanged.
 ```python
 class NodeProvider:
     def plan(self, design, target) -> list[Change]      # what is missing or extra
-    def apply(self, changes, task) -> None              # create or delete, labelled
+    def apply(self, changes, task) -> None              # create or delete, labeled
     def nodes(self, deployment_id) -> list[Node]        # found by label
     def destroy(self, deployment_id, keep_volumes=True) -> None
 
@@ -455,13 +455,13 @@ names the cause and the fix.
 ### 6.3 Resources
 
 - One network per cluster, named volumes for data directories, stable node
-  names, all labelled as in 4.1.
+  names, all labeled as in 4.1.
 - **A node is a group of containers sharing one network namespace**, one
   container per component. Layout A is then a `mariadb` and a `rest_daemon`
   container on one address, as in a Kubernetes pod. No process supervisor is
   needed inside an image.
 - The server is the main process of its container, so engine logs and restart
-  behaviour work as users expect.
+  behavior work as users expect.
 - Only nginx publishes a port to the host by default; database ports are
   published on request.
 
@@ -730,7 +730,7 @@ these are test and development clusters too.
 ### 9.3 Raft-based Galera cluster
 
 This is a third topology kind next to async replication and Galera. It is not
-analysed yet: the operator has no support for it, and this report was written
+analyzed yet: the operator has no support for it, and this report was written
 without access to its documentation or packages. What is already clear:
 
 - It needs the Enterprise Server packages (9.4).
@@ -838,7 +838,7 @@ of the community sandbox packages of 6.5.
 | 9 | Translation drift from upstream | The port map, markers and check script (3.3) |
 | 10 | Shell tasks stop with the shell; a deploy interrupted that way is half done | Rerun completes it; the lock must expire. Operations keep no state in the process, so a host that runs without an open client can resume them (17.3) |
 | 11 | SCRAM stickiness and plain HTTP behind nginx depend on REST Daemon answers | Confirm with the daemon team before phase 6 |
-| 12 | The Raft-based Galera cluster is not analysed; its effort is unknown | Follow-up analysis once documentation and packages are available (9.3) |
+| 12 | The Raft-based Galera cluster is not analyzed; its effort is unknown | Follow-up analysis once documentation and packages are available (9.3) |
 | 13 | Two parties moving the primary: our engine and MaxScale's monitor | With MaxScale in the topology the engine only asks MaxScale (9.2) |
 | 14 | The download key leaking into images, nodes or logs | Download on the user's machine only (9.1) |
 | 15 | A test cluster on cloud VMs is used to carry production data | The scope is stated where users meet the feature: the documentation, the command help, the plan shown before a cloud deploy, and the Topology editor, each pointing to MariaDB Cloud for production |
@@ -850,14 +850,14 @@ of the community sandbox packages of 6.5.
 | 21 | No TLS setting for SQL clients or for replication and Galera traffic (15.2, item 6) | Decided: a `tls` setting per database set with the cluster-internal authority of 8 (contract 10.3) |
 | 22 | Multi-writer Galera is not supported (15.2, item 7) | Accepted; a later design option |
 | 23 | A topology is one database set in one location; sets linked by async replication, as in MySQL InnoDB ClusterSet, are not supported (15.2, item 8) | Out of scope for now. The file format, labels and tools carry the database set and reserve links (4.5, 5), so it can be added without a new interface |
-| 24 | Clients are not modelled (15.2, item 9) | A visual figure in the editor only, phase 7 |
+| 24 | Clients are not modeled (15.2, item 9) | A visual figure in the editor only, phase 7 |
 | 25 | The project file holds one layout; a logical and a physical view need one each (15.3) | One logical layout per design and one physical layout per target, in the file format of phase 2 |
 | 26 | The provisioner lists nodes only; the physical view also shows volumes, networks, firewalls and placement groups (15.3) | A resource listing by label on `NodeProvider`, phase 2 |
 | 27 | Status has one state per node and no id for a component on a node (15.3) | Status per component and the id "node name plus component" in the status contract, phase 2 |
 | 28 | Each new function adds to an already large number of MCP tools, and some harnesses limit the count | Four tools with `action` arguments and edit lists (4.5) |
 | 29 | ~~`garbd` needs a compiled Boost library (program options), which the Galera library build avoided~~ | Resolved: linked statically in its package (16.2) |
 | 30 | A management node on the same host as the database nodes adds no fault tolerance, as on containers | Accepted on containers; on VMs it goes into the same spread placement group as the database nodes (16.2) |
-| 31 | The monitoring agent is work outside this repository; its package, licence and control interface are not settled | Agree the control interface (16.3) before phase 6c |
+| 31 | The monitoring agent is work outside this repository; its package, license and control interface are not settled | Agree the control interface (16.3) before phase 6c |
 | 32 | The Workbench on the management node holds a shell with access to the nodes; its login is the deployment's front door | Login required, reachable only from the target's allowed sources (16.4) |
 | 33 | Enterprise Server packages may not exist for Debian 13 or for every version and architecture | Verify before phase 6b; the per-source description allows another OS image for `enterprise` sets if needed (9.4) |
 | 34 | Rules about who may do what get written into the tools, and a central host with stricter rules then needs a fork | One policy check on every tool call, with a permissive default here (17.2) |
@@ -873,7 +873,7 @@ of the community sandbox packages of 6.5.
 1. This analysis. **Stop for review.**
 2. Node access and provisioner interfaces, the fake access, the project file
    format with validation and its tools; Hetzner and UpCloud adapted without
-   behaviour changes. The MCP tools of 4.5 with their arguments and
+   behavior changes. The MCP tools of 4.5 with their arguments and
    answers. From 15.2: the named cluster states in the status
    contract, the node-level commands (stop, start, restart, kill, rebuild,
    remove by name), the operation history format, and the decision on TLS
@@ -946,7 +946,7 @@ top.
 | 6 | A TLS setting on the database set | No TLS setting for SQL clients or for replication and Galera traffic | A `tls` setting per database set with the cluster-internal authority of 8; decided in the contract, 10.3 |
 | 7 | A choice between one writer and several | The engine keeps one writer (4.3) | Single writer only for now; multi-writer Galera as a later design option |
 | 8 | A frame per location around all components | A target has one location; multi-cluster replication is not ported (3.2) | One frame per target. More than one location and linked database sets are out of scope for now; the interface is prepared for them (4.5, 5) |
-| 9 | A Clients figure | Clients are not modelled | A visual figure in the editor only, with no entry in the design |
+| 9 | A Clients figure | Clients are not modeled | A visual figure in the editor only, with no entry in the design |
 
 Items 3, 4 and 5 extend the status and command contract and belong in phase 2.
 Item 2 is the only one that touches the architecture.
@@ -969,7 +969,7 @@ What is missing:
 - **A layout per view.** The file stores one set of figure positions (5). It
   needs one logical layout per design and one physical layout per target.
 - **A listing of all resources.** `NodeProvider.nodes()` returns nodes only.
-  Volumes, networks, firewalls and placement groups are already labelled
+  Volumes, networks, firewalls and placement groups are already labeled
   (4.1), so one more method lists them.
 - **Status per component.** `Node` has one `state`. The logical view needs
   the state of each component, for example a running VM whose REST Daemon is
@@ -1039,7 +1039,7 @@ component, sharing one network namespace.
   it, since it has no position; it is started after the bootstrap node.
 - **Placement.** On VMs the management node goes into the same spread
   placement group as the database nodes (7). On containers all nodes share
-  one host, so `garbd` there shows the behaviour without adding tolerance.
+  one host, so `garbd` there shows the behavior without adding tolerance.
 - **Its package.** `garbd` is not in the server packages: an arbitrator's
   node should stay small, and `garbd` is versioned with Galera, not with the
   server. It is built in a repository of its own,
@@ -1109,7 +1109,7 @@ Here:
 - **Status stays live.** The engine's status (4.3) still reads the nodes.
   Monitoring adds history, graphs and alerts; nothing in the engine depends
   on it.
-- **Open (risk 31):** the agent's package and licence, and the settings
+- **Open (risk 31):** the agent's package and license, and the settings
   format and reload of the control path.
 
 ### 16.4 Workbench
@@ -1203,7 +1203,7 @@ costs little now and is expensive to add later.
   action class, and the labels of what the call touches (`dba_project`,
   `dba_deployment`, `dba_set`, `dba_group`). It answers allow, refuse with a
   message, or ask the user. The tools hold no rules of their own.
-- **Labels are the scope.** Because every resource is labelled (4.1), a
+- **Labels are the scope.** Because every resource is labeled (4.1), a
   policy can say "this role may operate deployments of project X" without
   the engine knowing about roles.
 - **The default policy here is permissive.** In the extension and the

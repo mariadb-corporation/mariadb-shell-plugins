@@ -118,7 +118,7 @@ class OnlineAlterError(Exception):
 
 
 class OnlineAlterCancelled(OnlineAlterError):
-    """The caller cancelled the change; the step that ran was rolled back by
+    """The caller canceled the change; the step that ran was rolled back by
     the server (an ALTER TABLE is atomic)."""
 
 
@@ -510,7 +510,7 @@ def alter_table(
             for the session (a temporary table among them); nothing ran.
         OnlineAlterError: For a Galera session on RSU, or a metadata lock
             not granted after max_retries.
-        OnlineAlterCancelled: When cancelled.
+        OnlineAlterCancelled: When canceled.
         Any other server error, unchanged (a syntax error, a duplicate key).
     """
     options = options if options is not None else Options()

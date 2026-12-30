@@ -17,7 +17,7 @@
 benchmark (:mod:`.benchmark`), the backup (:mod:`.backup`) and the restore
 (:mod:`.restore`): where a set takes writes and reads, the schemas a member
 holds, a stage waiting for a member, and a clean-up that runs also where the
-task was cancelled."""
+task was canceled."""
 
 # cSpell:ignore MariaDB
 
@@ -91,7 +91,7 @@ def wait_all(stages, accesses: list, name: str, until, what: str, seconds: float
 
 def try_clean_up(stages, name: str, clean_up) -> Optional[str]:
     """A stage running ``clean_up()``; why it could not, where it could not.
-    Also in a cancelled task, whose stages refuse to start: the clean-up is
+    Also in a canceled task, whose stages refuse to start: the clean-up is
     the run's own, so it is done all the same before the cancel goes on."""
     started = []
 

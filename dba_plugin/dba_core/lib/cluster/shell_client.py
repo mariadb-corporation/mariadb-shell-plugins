@@ -194,11 +194,11 @@ def create_account(access, user: str, password: str, privileges, grant_option: b
 def with_account(stages, access, user: str, privileges, work, what: str, *, grant_option: bool = False) -> tuple:
     """``work(password)`` with the account ``user`` made on ``access`` for
     it, with a random password, and dropped again - also where ``work``
-    failed or the task was cancelled.
+    failed or the task was canceled.
 
     Returns:
         tuple: What ``work`` returned, and a note where the account could
-        not be dropped afterwards or the task was cancelled once ``work``
+        not be dropped afterwards or the task was canceled once ``work``
         was done (None otherwise): ``work``'s result stands then.
 
     Raises:

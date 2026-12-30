@@ -171,7 +171,7 @@ def register_rest_tools(server, function_groups=()) -> None:
         """Returns the MRS script definitions of the files in a directory.
 
         Args:
-            path: The directory to analyse.
+            path: The directory to analyze.
             ignore_list: Comma-separated file patterns to ignore.
             language: The language the MRS scripts are written in. Detected
                 from the files if not given.
@@ -196,7 +196,7 @@ def register_rest_tools(server, function_groups=()) -> None:
         """Returns the MRS script modules defined in one file.
 
         Args:
-            path: The file to analyse.
+            path: The file to analyze.
             language: The language the MRS scripts are written in, the only
                 one supported being TypeScript.
 

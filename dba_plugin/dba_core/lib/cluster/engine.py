@@ -27,7 +27,7 @@ VMs and the scripted access of the tests are the same to it.
 * :func:`deploy` - the task's work after the provisioner's ``apply``:
   every database set brought to what the file asks for, in stages
   (:class:`Stages`), each safe to repeat - it compares what is there and
-  completes it, so a deploy that failed or was cancelled is completed by
+  completes it, so a deploy that failed or was canceled is completed by
   the next;
 * :func:`read` - the readings :func:`dba_plugin.dba_core.lib.topology.status.build`
   takes: each set's members and each component's state, read from the

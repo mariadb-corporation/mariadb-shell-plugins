@@ -85,7 +85,7 @@ options, diagram?)` -> `{extension, message, files, warnings, diagrams,
 result}`.
 
 The selection is the whole state, not a change (user decision 2026-12-17):
-the wizard pre-selects exactly `last_run.objects` (what the extension covers
+the wizard preselects exactly `last_run.objects` (what the extension covers
 now), `objects.default` only without a last run, and adds the item's object
 ticked when it was started from one the selection lacks. The user ticks new
 objects and unticks covered ones; the run sends the whole selection, and the
@@ -102,7 +102,7 @@ sends `diagram: {name, figures: [the ids of the figures selected]}`; msm
 checks the diagram exists, drops ids it lacks (with a warning) and hands the
 extension `{name, figures, objects}`, the objects those figures show. Only
 the diagram's name goes into `lastRun`. With `objects` too, the wizard
-pre-selects the last run's objects plus the selected figures' objects. The
+preselects the last run's objects plus the selected figures' objects. The
 extension changes diagrams only through `extension_api`'s `create_diagram`,
 `layout_diagram` and `edit_diagram`; the answer's `diagrams` names those
 changed, for the viewer to reload. A run's diagram changes are not undoable

@@ -184,7 +184,7 @@ certificate is not the trusted one, is refused and nothing is stored. `mcp setup
 privileges, by path.
 
 A cluster has no projects: one key serves every project, and what is created for a project
-is labelled `dba_project=<project>`. Store keys under different projects
+is labeled `dba_project=<project>`. Store keys under different projects
 (`--dbaProject`) to keep tokens with different privileges apart.
 
 ## Privileges

@@ -247,7 +247,7 @@ def get_bin_home() -> str:
 
     ``~/.local/bin``, the companion of :func:`get_data_home` and the path
     systemd and the XDG user-dirs convention put user-installed programs on.
-    There is no ``$XDG_BIN_HOME`` in the base directory specification to honour,
+    There is no ``$XDG_BIN_HOME`` in the base directory specification to honor,
     so unlike the data home this is not configurable.
 
     Note this directory is NOT always on PATH - whether it is depends on the
@@ -1124,7 +1124,7 @@ async def confirm(ctx, message: str, field: str, description: str) -> bool:
 
     Returns:
         True if the user accepted and ticked the field; False if the user
-        declined or cancelled, or if the client does not support elicitation.
+        declined or canceled, or if the client does not support elicitation.
     """
     if ctx is None:
         return False

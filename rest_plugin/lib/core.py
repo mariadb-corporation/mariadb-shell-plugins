@@ -193,7 +193,7 @@ def prompt_for_list_item(
 
     Returns:
         The selected item or the selected item list when allow_multi_select is
-        True or None when the user cancelled the selection
+        True or None when the user canceled the selection
     """
 
     # If a given_value was provided, check this first instead of prompting the

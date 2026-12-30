@@ -593,7 +593,7 @@ def semi_sync_master_enabled(access, **kwargs) -> Optional[bool]:
 # operator: pkg/sql/sql.go DisableSemiSyncMaster
 def set_semi_sync_master(access, enabled: bool, **kwargs) -> None:
     """Turns the primary side of semi-synchronous replication on or off.
-    Off also releases the sessions waiting for an acknowledgement.
+    Off also releases the sessions waiting for an acknowledgment.
 
     Args:
         access (NodeAccess): The node.

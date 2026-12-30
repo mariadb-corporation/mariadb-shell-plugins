@@ -33,7 +33,7 @@ two differences:
   the tip of its binary log: every member logs what it applies
   (:mod:`.async_topology`), so the new primary's log holds what they need.
 
-A switchover that fails, or is cancelled, before the new primary takes
+A switchover that fails, or is canceled, before the new primary takes
 the writes is undone: the old primary is made the primary again and takes
 the writes back (upstream's stale switchover). No member takes writes
 until then, so nothing is lost either way. Once the new primary takes the

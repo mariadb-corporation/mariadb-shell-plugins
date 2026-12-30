@@ -46,7 +46,7 @@ replication, a Galera set's members by its own. A run, each step a stage:
    the set has it, the server's certificate checked against the
    deployment's authority;
 3. the account dropped again, also where a step failed or the task was
-   cancelled;
+   canceled;
 4. the readers waited for until they dropped it too: then they applied the
    whole load. A reader still behind is a ``note``, not a failure.
 

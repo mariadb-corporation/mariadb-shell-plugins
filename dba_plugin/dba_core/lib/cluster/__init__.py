@@ -23,7 +23,7 @@ plain values and reach no node; the parts that act on the nodes are written
 against :class:`~dba_plugin.dba_core.lib.access.base.NodeAccess` only.
 ``operator/`` holds the upstream commit the translation matches
 (``UPSTREAM``), which Python module comes from which Go files and functions
-(``PORTMAP.json``) and the operator's licence; every ported function carries
+(``PORTMAP.json``) and the operator's license; every ported function carries
 an ``# operator: <file> <function>`` marker, and
 ``tools/operator_port/check.py`` shows what changed upstream since.
 """

@@ -223,7 +223,7 @@ def pack(directory: str, zip_path: str, task=None) -> tuple:
         tuple: The number of files, and the size of the zip.
 
     Raises:
-        RuntimeError: The task was cancelled.
+        RuntimeError: The task was canceled.
     """
     stage = "Packing the dump"
     files = []

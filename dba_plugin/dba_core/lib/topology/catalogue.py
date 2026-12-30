@@ -282,7 +282,7 @@ def is_managed(vendor) -> bool:
 
 def can_provision(vendor) -> bool:
     """Whether the provisioner creates a target's nodes at the vendor - VMs
-    or containers - from the image the catalogue names for it."""
+    or containers - from the image the catalog names for it."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
 
 

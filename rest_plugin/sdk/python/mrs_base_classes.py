@@ -1598,7 +1598,7 @@ class MrsBaseObjectRoutineCall(
         """Submit the request to the Router to invoke the corresponding
         MariaDB routine.
 
-        Reurns:
+        Returns:
             A dictionary, but the specific type definition shall be
             determined by the subclass itself.
         """
@@ -1654,7 +1654,7 @@ class MrsBaseObjectProcedureCall(
         """Submit the request to the Router to invoke the corresponding
         MariaDB procedure.
 
-        Reurns:
+        Returns:
             A dictionary which typing construct complies with the corresponding MariaDB
             procedure output interface declaration itself.
         """
@@ -1679,7 +1679,7 @@ class MrsBaseObjectFunctionCall(
         """Submit the request to the Router to invoke the corresponding
         MariaDB function.
 
-        Reurns:
+        Returns:
             A value which type complies with the corresponding MariaDB
             function declaration.
         """

@@ -691,7 +691,7 @@ def schema_sql(model: Model, schema: dict) -> statements_lib.Imported:
 
 
 def _figure_base(figure: dict, kind: str, name: str, color: str) -> dict:
-    """What every figure keeps: its id, type, name, place, size and colour,
+    """What every figure keeps: its id, type, name, place, size and color,
     and the flags Workbench has. The caller adds the layer."""
     result = {
         "id": figure["_id"],

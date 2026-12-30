@@ -29,7 +29,7 @@ node. Each finding is a dict:
 An error without ``targets`` keeps every target from being deployed; one
 with ``targets`` keeps only those (:func:`deployable`). Warnings keep none.
 
-Settings described as fields in the catalogue (components' and targets')
+Settings described as fields in the catalog (components' and targets')
 are checked by their description: first that the value has the JSON type
 the field's type asks for - a file is strict where a dialog is lenient, so
 ``"3"`` is no number here - and then by :func:`settings_fields.field_errors`.
@@ -718,9 +718,9 @@ def validate(document: dict, *, download_key: bool = False,
         document (dict): The document, as read from its file.
         download_key (bool): Whether a commercial download key is registered.
         available_kinds: The kinds this version can deploy;
-            catalogue.AVAILABLE_KINDS by default.
+            ``catalogue.AVAILABLE_KINDS`` by default.
         available_components: The components it can deploy;
-            catalogue.AVAILABLE_COMPONENTS by default.
+            ``catalogue.AVAILABLE_COMPONENTS`` by default.
         published: The ``major.minor.patch`` releases server packages are
             published for, which a set's ``version`` must name or be the
             series of. None (the default) checks nothing.

@@ -13,7 +13,7 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""The topology project file: its format, the catalogue of what it may name,
+"""The topology project file: its format, the catalog of what it may name,
 and its validation (dba_plugin/docs/topology-manager-contract.md, section 3).
 
 Nothing here reaches a vendor or a node, so every check runs anywhere and

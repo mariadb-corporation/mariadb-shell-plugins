@@ -189,7 +189,7 @@ def _fetch(url, sha256):
 def _dist_files(archive):
     """Swagger UI's own `dist` files, by name.
 
-    Only the top-level `dist` folder - the archive has a `dist` per flavour
+    Only the top-level `dist` folder - the archive has a `dist` per flavor
     too - and neither the source maps nor the ES module bundles, which the
     page does not load.
     """

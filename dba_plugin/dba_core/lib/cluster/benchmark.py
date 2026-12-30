@@ -256,7 +256,7 @@ def _load_seconds(sizes: Sizing) -> int:
 
 
 def _try_drop(stages, writer) -> Optional[str]:
-    """Drops the schema and the account, also in a cancelled task; why it
+    """Drops the schema and the account, also in a canceled task; why it
     could not, where it could not."""
     return client_run.try_clean_up(stages, f"Drop the schema `{SCHEMA}` and its account on {writer.node['name']}",
                                    lambda: _drop(writer))

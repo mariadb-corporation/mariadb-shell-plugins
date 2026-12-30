@@ -740,7 +740,7 @@ class EngineClient:
         return self.request("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json", allowed=(404,))
 
     def create_container(self, name: str, body: dict) -> str:
-        """Creates a container, labelled with the client's labels too.
+        """Creates a container, labeled with the client's labels too.
 
         Args:
             name (str): Its name.
@@ -1008,7 +1008,7 @@ class EngineClient:
         return self.request("GET", f"/volumes/{urllib.parse.quote(name, safe='')}", allowed=(404,))
 
     def create_volume(self, name: str, labels: Optional[dict] = None) -> dict:
-        """Creates a named local volume, labelled with the client's labels too."""
+        """Creates a named local volume, labeled with the client's labels too."""
         return self.request("POST", "/volumes/create",
                             json_body={"Name": name, "Driver": "local", "Labels": {**(labels or {}), **self.labels}})
 
@@ -1029,7 +1029,7 @@ class EngineClient:
         return self.request("GET", f"/networks/{urllib.parse.quote(name, safe='')}", allowed=(404,))
 
     def create_network(self, name: str, labels: Optional[dict] = None) -> str:
-        """Creates a bridge network, labelled with the client's labels too; returns its id."""
+        """Creates a bridge network, labeled with the client's labels too; returns its id."""
         answer = self.request("POST", "/networks/create", json_body={
             "Name": name, "Driver": "bridge", "Attachable": True, "CheckDuplicate": True,
             "Labels": {**(labels or {}), **self.labels}})
