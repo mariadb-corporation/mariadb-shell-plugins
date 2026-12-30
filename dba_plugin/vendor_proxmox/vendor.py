@@ -514,6 +514,12 @@ class Proxmox(v.Vendor):
         """The API path of a guest object."""
         return self._guest_path(_node_of(obj), (obj.get("properties") or {}).get("kind"), obj["id"])
 
+    @staticmethod
+    def _resource_of(obj: dict) -> dict:
+        """A guest object as the cluster's listing names it."""
+        return {"node": _node_of(obj), "type": (obj.get("properties") or {}).get("kind") or KIND_LXC,
+                "vmid": obj["id"]}
+
     # --- What the settings to create a guest with must be, before any request -----
 
     @staticmethod
@@ -621,7 +627,7 @@ class Proxmox(v.Vendor):
         if wanted:
             wanted = self._ipv4(wanted, "address", ", or dhcp.")
         subnet, gateway = self._subnet(node, bridge)
-        address = self._take_address(wanted, pool, subnet, pooled, bridge=None, kind=_ADDRESS, full=(
+        address = self._take_address(wanted, pool, subnet, pooled, bridge=None, full=(
             f"All {len(pool)} addresses of the range stored with the API key are taken. Delete a guest, store a "
             "larger range, or use dhcp."))
         return f"ip={address}/{subnet.prefixlen}" + (f",gw={gateway}" if gateway else "")
@@ -631,15 +637,14 @@ class Proxmox(v.Vendor):
         try:
             return str(ipaddress.IPv4Address(text))
         except ValueError:
-            raise SettingError(f"'{text}' is no IPv4 address: give one"
-                               + hint, key) from None
+            raise SettingError(f"'{text}' is no IPv4 address: give one{hint}", key) from None
 
-    def _take_address(self, wanted, offered, subnet, pooled: list, *, bridge, kind: str, full: str,
-                      reserved=()) -> str:
+    def _take_address(self, wanted, offered, subnet, pooled: list, *, bridge, full: str, reserved=()) -> str:
         """The address wanted, or the first free one of those offered, claimed: chosen and claimed under
         :data:`_CLAIM_LOCK`, with no request made under it. ``bridge`` limits the addresses that count as
         taken to one network's (None: every one); those ``reserved`` are given only where wanted."""
         configured = {address for _, config in pooled for address in _configured_addresses(config, bridge)}
+        kind = _address_on(bridge) if bridge else _ADDRESS
         with _CLAIM_LOCK:
             used = configured | _claimed(self.endpoint, kind)
             if wanted and wanted in used:
@@ -692,7 +697,9 @@ class Proxmox(v.Vendor):
         for attempt in range(_GATEWAY_ATTEMPTS):
             if attempt:
                 _sleep(TASK_POLL_INTERVAL)
-                pooled = self._pooled()
+                # a guest created a moment ago has no name in the listing yet
+                pooled = self._pooled([resource for resource in self._data("/cluster/resources", {"type": "vm"}) or []
+                                       if resource.get("name") in (gateway, None)])
             for resource, config in pooled:
                 if (config.get("hostname") or resource.get("name")) == gateway:
                     addresses = _configured_addresses(config, vnet)
@@ -710,20 +717,11 @@ class Proxmox(v.Vendor):
             return None
         named = _named_gateways(pooled, vnet, deployment)
         taken = {address for _, config in pooled for address in _configured_addresses(config, vnet)}
-        return next(iter(sorted(named - taken)), None)
-
-    def _networks(self, settings: dict, place: dict, pooled: list) -> dict:
-        """A guest's network devices, as the create's ``net0`` and ``net1``, their addresses claimed."""
-        devices = {}
-        try:
-            self._add_networks(devices, settings, place, pooled)
-        except Exception:
-            self._release_addresses(devices)
-            raise
-        return devices
+        return min(named - taken, default=None)
 
     def _add_networks(self, devices: dict, settings: dict, place: dict, pooled: list) -> None:
-        """Adds a guest's network devices to ``devices``, each once its address is claimed."""
+        """Adds a guest's network devices to ``devices``, as the create's ``net0`` and ``net1``, each once its
+        address is claimed: the caller releases them where the create fails."""
         own = settings["vendor_settings"]
         vnet, gateway = own.get("private_network"), own.get("gateway")
         if not gateway:
@@ -733,7 +731,7 @@ class Proxmox(v.Vendor):
             subnet, configured = self._vnet_subnet(vnet)
             # not for another guest: the network's own gateway, and those guests name, also while one is gone
             reserved = _named_gateways(pooled, vnet) | {configured}
-            wanted, route = None, ""
+            route = ""
             if gateway:
                 address = self._gateway_address(gateway, vnet, pooled)
                 reserved.add(address)
@@ -742,7 +740,7 @@ class Proxmox(v.Vendor):
             else:
                 wanted = self._expected_gateway(vnet, settings.get("labels"), pooled)
             address = self._take_address(wanted, map(str, subnet.hosts()), subnet, pooled, bridge=vnet,
-                                         kind=_address_on(vnet), reserved=reserved,
+                                         reserved=reserved,
                                          full=f"All addresses of the private network '{vnet}' ({subnet}) are taken.")
             key, name = ("net0", PUBLIC_DEVICE) if gateway else ("net1", PRIVATE_DEVICE)
             devices[key] = (f"name={name},bridge={vnet},ip={address}/{subnet.prefixlen}{route},"
@@ -763,7 +761,7 @@ class Proxmox(v.Vendor):
             raise
 
     def _info_vms(self) -> dict:
-        resources, pools = self._resources_and_pools()
+        (resources, pools), vnets = v.parallel(self._resources_and_pools, self._private_networks)
         nodes = [item for item in resources if item.get("type") == "node" and item.get("status") == "online"]
         storages = [item for item in resources if item.get("type") == "storage"
                     and item.get("status") == "available"]
@@ -799,7 +797,7 @@ class Proxmox(v.Vendor):
                           "content": item.get("content")} for item in storages],
             "bridges": [{"name": bridge, "node": name} for name, (_, bridges) in zip(names, per_node)
                         for bridge in bridges],
-            "private_networks": [{"name": vnet["vnet"], "zone": vnet.get("zone")} for vnet in self._private_networks()
+            "private_networks": [{"name": vnet["vnet"], "zone": vnet.get("zone")} for vnet in vnets
                                  if vnet.get("vnet")],
             "pools": [{"name": pool.get("poolid")} for pool in pools if pool.get("poolid")],
             "kinds": list(CREATABLE_KINDS),
@@ -913,9 +911,10 @@ class Proxmox(v.Vendor):
             "pool": place["pool"],
             **passed,
         }
-        devices = self._networks(settings, place, pooled)
-        body.update(devices)
+        devices = {}
         try:
+            self._add_networks(devices, settings, place, pooled)
+            body.update(devices)
             upid = self._post_guest(place["node"], body)
         except Exception:
             self._release_addresses(devices)
@@ -951,7 +950,7 @@ class Proxmox(v.Vendor):
                 failed = f"create_failed: {task.get('exitstatus') or 'unknown'}"
                 return {**obj, "status": failed, "state": v.state_of(failed)}
             self._tasks_done.add(upid)
-        resource = {"type": properties.get("kind") or KIND_LXC, "vmid": obj["id"], "node": _node_of(obj)}
+        resource = self._resource_of(obj)
         current = self._live(resource)
         if current is None:
             raise v.ObjectNotFound(f"There is no Proxmox VE guest {obj['id']}.")
@@ -980,9 +979,7 @@ class Proxmox(v.Vendor):
 
     def _update_vms(self, obj: dict, settings) -> dict:
         """Changes a guest's labels: the line of its notes that holds them, what else they say kept."""
-        resource = {"node": _node_of(obj), "type": (obj.get("properties") or {}).get("kind") or KIND_LXC,
-                    "vmid": obj["id"]}
-        config = self._config(resource)
+        config = self._config(self._resource_of(obj))
         if config is None:
             raise v.ObjectNotFound(f"There is no Proxmox VE guest {obj['id']}.")
         text = str(config.get("description") or "")
@@ -999,7 +996,7 @@ class Proxmox(v.Vendor):
         node = _node_of(obj)
         path = self._path_of(obj)
         gone = f"There is no Proxmox VE guest {obj['id']}."
-        resource = {"node": node, "type": (obj.get("properties") or {}).get("kind") or KIND_LXC, "vmid": obj["id"]}
+        resource = self._resource_of(obj)
         current = self._live(resource)
         config = self._config(resource) if current is not None else None
         if config is None:

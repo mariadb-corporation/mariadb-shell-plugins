@@ -41,6 +41,7 @@ from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.packages import settings as package_settings
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fixtures import task_ended
@@ -303,13 +304,13 @@ def test_a_galera_set_across_the_cluster(proxmox, tmp_path):
 class _GatewayPort:
     """A port of this machine that leads to the SSH port of a run's gateway
     through ``DBA_TEST_PROXMOX_JUMP``: each connection looks the gateway's
-    address up, which is known only once the deploy created it."""
+    address up, which is known only once the deploy created it, and may be
+    another one once a deploy made it again."""
 
     def __init__(self, vendor, gateway: str):
         self.vendor, self.gateway = vendor, gateway
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
-        self.address = None
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -322,13 +323,15 @@ class _GatewayPort:
 
     def _forward(self, connection):
         with connection:
-            if self.address is None:
+            try:
                 found = [vm for vm in self.vendor.list_objects("vms") if vm["name"] == self.gateway]
-                self.address = found and self.vendor.addresses(
-                    "vms", self.vendor.current_status("vms", found[0]))["public"] or None
-            if self.address is None:
+                address = found and self.vendor.addresses(
+                    "vms", self.vendor.current_status("vms", found[0]))["public"]
+            except DbaError:
+                return   # deleted meanwhile
+            if not address:
                 return
-            subprocess.run(["ssh", "-o", "BatchMode=yes", "-W", f"{self.address}:22",
+            subprocess.run(["ssh", "-o", "BatchMode=yes", "-W", f"{address}:22",
                             os.environ["DBA_TEST_PROXMOX_JUMP"]],
                            stdin=connection, stdout=connection, stderr=subprocess.DEVNULL, check=False)
 
@@ -411,16 +414,12 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         [found] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
         proxmox.delete_found("vms", found)
         assert set_state() != "ok"
-        if port:
-            port.address = None
         assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
 
         # a gateway made again is where the nodes behind it look for it
         document = doc_lib.load(path)
         document["targets"]["lab"]["groups"]["mgmt"]["size"] = "1c-2g"
         doc_lib.save(path, document)
-        if port:
-            port.address = None   # its address on the hosts' network may be another one
         assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
         [again] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
         assert again["properties"]["size"] == "1c-2g"

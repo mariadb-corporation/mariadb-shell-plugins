@@ -280,7 +280,8 @@ class SshAccess(NodeAccess):
             ``SHA256:<base64>``; the first contact accepts it without one.
         key_file (str): The private key; the SSH agent's keys without one.
         jump (dict): A jump host to connect through: ``host``, and
-            optionally ``port``, ``user``, ``key_file`` and ``host_key``.
+            optionally ``port``, ``user``, ``key_file`` and ``host_key``; and
+            ``node``, its name, where it is a node of the deployment.
         bootstrap_user (str): Where the VMs take no cloud-init user data:
             the vendor's login user, as whom the admin user is created when
             it cannot log in.
@@ -295,6 +296,9 @@ class SshAccess(NodeAccess):
             it. Without it the node's host keys are left alone.
         open_session: Opens a shell SSH session from its options;
             ``mysqlsh.open_ssh_session`` without one (tests give a fake).
+        unreachable (str): Why the node cannot be reached, where that is
+            known already: every call then says so, as for a node that does
+            not answer. One without an address is such a node.
 
     Attributes:
         host_key (str): The node's host key once a session was opened.
@@ -308,11 +312,12 @@ class SshAccess(NodeAccess):
     def __init__(self, node: dict, *, user: str, address: Optional[str] = None, port: int = 22,
                  host_key: Optional[str] = None, key_file: Optional[str] = None, jump: Optional[dict] = None,
                  bootstrap_user: Optional[str] = None, public_keys=(), on_host_key: Optional[Callable] = None,
-                 on_host_key_made: Optional[Callable] = None, open_session: Optional[Callable] = None):
+                 on_host_key_made: Optional[Callable] = None, open_session: Optional[Callable] = None,
+                 unreachable: Optional[str] = None):
         super().__init__(node)
         self.address = address or node.get("public_address") or node.get("private_address")
-        if not self.address:
-            raise NodeUnreachable(f"The node `{node.get('name')}` has no address yet.")
+        self.unreachable = unreachable or (
+            None if self.address else f"The node `{node.get('name')}` has no address yet.")
         self.user = user
         self.port = port
         self.host_key = host_key
@@ -359,10 +364,13 @@ class SshAccess(NodeAccess):
     def _connect(self, user: str, keep: bool = True):
         """A new session as ``user``; with ``keep`` False the node's own host
         key, where none is kept, is taken for this session only."""
+        if self.unreachable:
+            raise NodeUnreachable(self.unreachable)
         try:
             session = self._open_session(self._options(user))
         except Exception as e:  # noqa: BLE001 - mapped, or raised as it is
-            raise mapped_error(e, f"Connecting to the node `{self.name}` ({self.address}) as {user}") from e
+            through = f" through the node `{self.jump['node']}`" if self.jump and self.jump.get("node") else ""
+            raise mapped_error(e, f"Connecting to the node `{self.name}` ({self.address}){through} as {user}") from e
         try:
             if self.jump and not self.jump_host_key:
                 self._kept(jump_name(self.jump), session.jump_host_key)

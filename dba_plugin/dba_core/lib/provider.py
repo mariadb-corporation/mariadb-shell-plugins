@@ -59,7 +59,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Callable, Optional, TypedDict
 
-from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
+from dba_plugin.dba_core.lib import (gateway as gateway_lib, object_types as types, operations,
+                                     vendor as vendor_lib)
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import (AuthenticationFailed, HostKeyChanged, SshAccess, find_key_file,
@@ -558,29 +559,30 @@ class NodeProvider:
             jump (dict): A jump host to connect through: ``host``, and
                 optionally ``port``, ``user``, ``key_file`` and ``host_key``.
 
-        Raises:
-            NodeUnreachable: The node has no address yet.
+        A node without an address, or behind a gateway that is gone, is
+        unreachable from the first call on.
         """
         login = self.login or Login()
         public_keys = list(login.public_keys if public_keys is None else public_keys)
         jump = jump if jump is not None else login.jump
         keep = functools.partial(login.keep, node["name"]) if login.keep is not None else None
-        address = {}
+        address, port, unreachable = None, 22, None
         if _is_gateway(node["labels"]):
-            # a jump host given is where this machine reaches the gateway itself
-            address = {"address": jump["host"], "port": jump.get("port") or 22} if jump else {}
+            address, port = self._gateway_endpoint(node, jump)
             jump = None
         elif node["labels"].get(vendor_lib.GATEWAY_LABEL):
-            try:
-                jump, keep = self._through_gateway(node, jump, login)
-            except NodeUnreachable as e:
-                # said by the first call, as of any node that does not answer: a status still reads the
-                # others, and a deploy can make the gateway again
-                jump, unreachable = None, str(e)
-
-                def refuse(options):
-                    raise NodeUnreachable(unreachable)
-                address = {"open_session": refuse}
+            name = node["labels"][vendor_lib.GATEWAY_LABEL]
+            if self._gateways is None:
+                self.nodes()
+            gateway = self._gateways.get(name)
+            host, hop_port = self._gateway_endpoint(gateway, jump) if gateway else (None, None)
+            if not host:
+                unreachable = (f"The node `{node['name']}` is reached through the gateway `{name}`, which "
+                               + ("has no address yet." if gateway else "is not there."))
+            jump = {"node": name, "host": host, "port": hop_port, "user": ADMIN_USER,
+                    "host_key": login.host_keys.get(name)}
+            if login.keep is not None:
+                keep = functools.partial(self._keep_behind_gateway, login.keep, node["name"], name)
         elif jump is not None and not jump.get("host_key"):
             jump = {**jump, "host_key": login.jump_host_keys.get(jump_name(jump))}
         login_user = self.login_user()
@@ -590,31 +592,21 @@ class NodeProvider:
         made = functools.partial(login.made, node["name"]) if login.made is not None else None
         return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
                          key_file=find_key_file(public_keys), jump=jump, bootstrap_user=bootstrap_user,
-                         public_keys=public_keys, on_host_key=keep, on_host_key_made=made, **address)
+                         public_keys=public_keys, on_host_key=keep, on_host_key_made=made, address=address,
+                         port=port, unreachable=unreachable)
 
-    def _through_gateway(self, node: Node, jump: Optional[dict], login: Login) -> tuple:
-        """The jump host to a node on a private network only - its gateway,
-        at its own address or where ``jump`` says this machine reaches it -
-        and what keeps the host keys met: the gateway's is that of the node
-        it is, not a jump host's.
+    @staticmethod
+    def _gateway_endpoint(gateway: Node, jump: Optional[dict]) -> tuple:
+        """Where this machine reaches a gateway: at its own address, or where
+        the target's jump host says."""
+        return (jump["host"], jump.get("port") or 22) if jump else (gateway["public_address"], 22)
 
-        Raises:
-            NodeUnreachable: The deployment has no such gateway, or it has
-                no address yet.
-        """
-        name = node["labels"][vendor_lib.GATEWAY_LABEL]
-        if self._gateways is None:
-            self.nodes()
-        gateway = self._gateways.get(name)
-        host = (jump or {}).get("host") or (gateway or {}).get("public_address")
-        if gateway is None or not host:
-            raise NodeUnreachable(f"The node `{node['name']}` is reached through the gateway `{name}`, which "
-                                  + ("is not there." if gateway is None else "has no address yet."))
-
-        def keep(host, key):
-            login.keep(name if host else node["name"], None, key)
-        return ({"host": host, "port": (jump or {}).get("port") or 22, "user": (jump or {}).get("user") or ADMIN_USER,
-                 "host_key": login.host_keys.get(name)}, keep if login.keep is not None else None)
+    @staticmethod
+    def _keep_behind_gateway(keep, node: str, gateway: str, host: Optional[str], key: str) -> None:
+        """Keeps a host key met on the way to a node behind a gateway: the
+        gateway's (``host`` given) as that of the node it is, since it is
+        reached as one too."""
+        keep(gateway if host else node, None, key)
 
     # --- The engine's part on VMs -------------------------------------------------------
 
@@ -643,7 +635,7 @@ class NodeProvider:
         Raises:
             DbaError: A node does not let node access in, or a stage failed.
         """
-        from dba_plugin.dba_core.lib import gateway as gateway_lib, vm_install
+        from dba_plugin.dba_core.lib import vm_install
         from dba_plugin.dba_core.lib.cluster import engine
 
         not_applied, gone = [], set()
@@ -662,7 +654,10 @@ class NodeProvider:
         # - a private network's gateway first, which is the way to the others and theirs to the outside
         for node in sorted(nodes.nodes, key=lambda node: not _is_gateway(node["labels"])):
             access = nodes.access(node)
-            stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
+            if node["labels"].get(vendor_lib.GATEWAY_LABEL) in gone:
+                gone.add(node["name"])   # not waited for: the way to it does not answer
+            else:
+                stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
             if node["name"] in gone:
                 not_applied.append(_not_applied("node", node["name"], (
                     f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once it "
@@ -671,7 +666,7 @@ class NodeProvider:
             stages.run(f"Replace the host key {node['name']} got in its user data",
                        lambda access=access: self._replace_exposed_host_key(access))
             if node["labels"].get(vendor_lib.PRIVATE_NETWORK_LABEL):
-                self._set_up_network(stages, gateway_lib, node, access)
+                self._set_up_network(task, stages, node, access)
         for set_name, spec in sets.items():
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
@@ -692,7 +687,7 @@ class NodeProvider:
                 stages.run(f"Install the server on {node['name']}", install)
         return not_applied
 
-    def _set_up_network(self, stages, gateway_lib, node: Node, access) -> None:
+    def _set_up_network(self, task, stages, node: Node, access) -> None:
         """A node's part of its private network: the packet size the
         network carries, and on the gateway the way out for the others."""
         mtu = self.vendor.private_network_mtu
@@ -700,7 +695,7 @@ class NodeProvider:
                    lambda: gateway_lib.set_mtu(access, node["private_address"], mtu))
         if _is_gateway(node["labels"]):
             stages.run(f"Set up the gateway {node['name']}",
-                       lambda: gateway_lib.ensure_gateway(access, node["private_address"], mtu))
+                       lambda: gateway_lib.ensure_gateway(access, node["private_address"], mtu, task=task))
 
     def server_install(self) -> "ServerInstall":
         """How the nodes change the server release a member runs, for the
@@ -738,6 +733,8 @@ class NodeProvider:
                 access.connect()
                 return False
             except (NodeUnreachable, AuthenticationFailed) as e:
+                if getattr(access, "unreachable", None):
+                    raise   # known without asking: waiting changes nothing
                 if waited >= SSH_READY_SECONDS:
                     raise DbaError(f"`{access.node['name']}` did not let node access in within "
                                    f"{SSH_READY_SECONDS} seconds: {e}") from e
@@ -776,11 +773,15 @@ class NodeProvider:
         # nor on one reached through a gateway to avoid: the lock's session would end with it
         ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY and node["name"] not in avoid
                  and node["labels"].get(vendor_lib.GATEWAY_LABEL) not in avoid]
+        silent = set()
         for node in node_lock.lock_nodes(ready, list(sets), monitoring_groups(ready)):
+            if node["labels"].get(vendor_lib.GATEWAY_LABEL) in silent:
+                continue   # its gateway does not answer
             try:
                 access = self.access(node)
                 access.connect()
             except (NodeUnreachable, AuthenticationFailed, HostKeyChanged):
+                silent.add(node["name"])
                 continue
             return node_lock.NodeLock(access)
         return None
@@ -923,6 +924,14 @@ class NodeProvider:
             vm_common["ssh_keys"] = list(public_keys.values())
 
         existing_vms = existing.get(types.VMS, [])
+        # a file changed by hand may name another network, or none: the nodes stay on theirs, apart from new ones
+        networks = {vm["labels"].get(vendor_lib.PRIVATE_NETWORK_LABEL) or None for vm in existing_vms}
+        if networks - {spec.get("private_network") or None}:
+            there = quoted(sorted(networks - {None})) or "none"
+            raise DbaError(f"The `private_network` of `{prefix}`'s nodes is {there}, and the file names "
+                           f"{quoted([spec['private_network']]) if spec.get('private_network') else 'none'}: it "
+                           "cannot change while the target is deployed. Put it back in the file, or delete the "
+                           "deployment first.")
         # the design may move the default gateway (the group hosting monitoring), but the nodes' routes stay
         gateways = {vm["name"] if _is_gateway(vm["labels"]) else vm["labels"].get(vendor_lib.GATEWAY_LABEL)
                     for vm in existing_vms} - {None, ""}

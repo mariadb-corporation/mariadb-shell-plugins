@@ -800,7 +800,7 @@ def test_a_node_on_a_private_network_is_reached_through_its_gateway():
     provider, gateway, node, kept = _behind_gateway()
     access = provider.access(node)
     assert access.address == "10.240.0.2"
-    assert access.jump == {"host": "192.0.2.5", "port": 22, "user": "dba", "host_key": "SHA256:gw"}
+    assert access.jump == {"node": "gw-1", "host": "192.0.2.5", "port": 22, "user": "dba", "host_key": "SHA256:gw"}
     # the gateway's host key is kept as the node's it is, not as a jump host's
     access._on_host_key("192.0.2.5:22", "SHA256:a")
     access._on_host_key(None, "SHA256:b")
@@ -843,7 +843,7 @@ def test_the_lock_is_on_no_node_behind_a_gateway_to_avoid(monkeypatch):
         raise NodeUnreachable("no")
     monkeypatch.setattr(provider, "access", access)
     assert provider.node_lock([gateway, node], ["main"], avoid={"gw-1"}) is None and tried == []
-    assert provider.node_lock([gateway, node], ["main"]) is None and tried == ["gw-1", "db-1"]
+    assert provider.node_lock([gateway, node], ["main"]) is None and tried == ["gw-1"], "nor asked for behind a silent one"
 
 
 def test_the_gateway_is_created_before_and_deleted_after_the_nodes_behind_it(monkeypatch):
@@ -875,3 +875,46 @@ def test_the_gateway_is_created_before_and_deleted_after_the_nodes_behind_it(mon
         {"name": "db-2", "node": "db-2", "labels": behind}]})
     provider.destroy(FakeTask(), last="db-1")
     assert done == [("delete", "db-2"), ("delete", "db-1"), ("delete", "gw-1")]
+
+
+def test_a_changed_host_key_behind_a_gateway_names_both_nodes():
+    """Either may be the one to forget: forget_host_keys knows both by their node names."""
+    provider, _, node, _ = _behind_gateway()
+    access = provider.access(node)
+
+    def changed(options):
+        error = RuntimeError("the host key changed")
+        error.code = 54603
+        raise error
+    access._open_session = changed
+    with pytest.raises(HostKeyChanged, match="node `db-1` .*through the node `gw-1`"):
+        access.connect()
+
+
+def test_a_node_without_an_address_is_unreachable_from_the_first_call():
+    provider, _, node, _ = _behind_gateway()
+    access = provider.access({**node, "labels": {}, "private_address": None})
+    with pytest.raises(NodeUnreachable, match="`db-1` has no address yet"):
+        access.connect()
+
+
+def test_the_nodes_behind_a_silent_gateway_are_not_waited_for():
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    provider, gateway, node, _ = _behind_gateway()
+    tried = []
+
+    class Silent:
+        def __init__(self, node):
+            self.node = node
+
+        def connect(self):
+            tried.append(self.node["name"])
+            raise NodeUnreachable("no")
+
+        def close(self):
+            pass
+
+    with engine.Nodes([node, gateway], Silent) as nodes:
+        left = provider.prepare(FakeTask(), engine.Stages(FakeTask()), {}, nodes, new=set())
+    assert tried == ["gw-1"] and [entry["name"] for entry in left] == ["gw-1", "db-1"]

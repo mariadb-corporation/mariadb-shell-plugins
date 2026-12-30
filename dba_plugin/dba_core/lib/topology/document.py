@@ -106,6 +106,23 @@ def gateway_group(document: dict, target: str) -> Optional[str]:
     return hosting[0] if len(hosting) == 1 else None
 
 
+def changed_while_fixed(before: dict, after: dict, target: str) -> list:
+    """The settings of a target that differ between two documents and cannot
+    change while it is deployed (:func:`catalogue.fixed_while_deployed`).
+    The gateway counts as the group it is, named or by default, so a design
+    that makes another group the default one changes it; one left undecided
+    is validation's to report, and may be settled by a later change: a plan
+    refuses another gateway than the one the nodes have."""
+    old, new = (as_dict(as_dict(document.get("targets")).get(target)) for document in (before, after))
+    changed = {key for key in catalogue.fixed_while_deployed(old.get("vendor")) if old.get(key) != new.get(key)}
+    if old.get("private_network") and new.get("private_network"):
+        changed.discard("gateway")
+        was, gateway = gateway_group(before, target), gateway_group(after, target)
+        if was and gateway and gateway != was:
+            changed.add("gateway")
+    return sorted(changed)
+
+
 def new_deployment_uuid() -> str:
     """A new deployment id: a random UUID, as the project file holds it."""
     return str(uuid.uuid4())

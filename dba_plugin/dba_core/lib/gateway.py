@@ -77,12 +77,6 @@ outside=$(ip -o -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i =
 subnet=$(ip -o -4 route show dev "$device" proto kernel | awk '{ print $1; exit }')
 [ -n "$outside" ] && [ "$outside" != "$device" ] || { echo "no way out besides $device" >&2; exit 1; }
 [ -n "$subnet" ] || { echo "$device is on no network" >&2; exit 1; }
-if ! command -v nft >/dev/null 2>&1; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get -q -o DPkg::Lock::Timeout=300 update >/dev/null
-  apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null
-  changed=1
-fi
 put() {
   cat > "$1.dba"
   if cmp -s "$1.dba" "$1"; then rm -f "$1.dba"; else chmod 0644 "$1.dba"; mv -f "$1.dba" "$1"; changed=1; fi
@@ -124,11 +118,14 @@ fi
 """
 
 
-def _run(access, script: str, address, *arguments, what: str) -> bool:
+def _checked(access, address) -> str:
     try:
-        address = str(ipaddress.IPv4Interface(address or "").ip)
+        return str(ipaddress.IPv4Interface(address or "").ip)
     except ValueError:
         raise DbaError(f"The node `{access.node['name']}` has no address on the private network.") from None
+
+
+def _run(access, script: str, address: str, *arguments, what: str) -> bool:
     result = access.run(["sh", "-c", script, "sh", address, *map(str, arguments)], timeout=600, as_root=True)
     if result.exit_code != 0:
         output = (result.stderr or result.stdout or b"").decode("utf-8", "replace").strip()
@@ -143,10 +140,10 @@ def set_mtu(access, address: str, mtu: int) -> bool:
     Raises:
         DbaError: The node has no such device, or refused it.
     """
-    return _run(access, _MTU, address, int(mtu), what="Setting the packet size of the private network")
+    return _run(access, _MTU, _checked(access, address), int(mtu), what="Setting the packet size of the private network")
 
 
-def ensure_gateway(access, address: str, mtu: int) -> bool:
+def ensure_gateway(access, address: str, mtu: int, *, task=None) -> bool:
     """Makes a node the gateway of the private network its address is on:
     what comes from there is forwarded to the outside under the node's own
     address, and nothing from outside is let in; whether anything changed.
@@ -154,4 +151,8 @@ def ensure_gateway(access, address: str, mtu: int) -> bool:
     Raises:
         DbaError: The node has no way out itself, or a step failed.
     """
-    return _run(access, _GATEWAY, address, int(mtu) - _HEADERS, what="Setting up the gateway")
+    from dba_plugin.dba_core.lib import vm_install
+
+    address = _checked(access, address)
+    installed = vm_install.install_os_packages(access, ("nftables",), task=task)
+    return _run(access, _GATEWAY, address, int(mtu) - _HEADERS, what="Setting up the gateway") or installed

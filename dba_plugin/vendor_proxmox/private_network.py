@@ -69,16 +69,11 @@ def _addresses(values) -> list:
     return sorted((str(value).strip() for value in values if str(value).strip()), key=ipaddress.ip_address)
 
 
-def _pending(vendor, kind: str, key: str) -> dict:
-    """The cluster's zones or VNets by name, with the changes not applied yet in them (``state`` tells)."""
-    return {item[key]: {**item, **(item.get("pending") or {})}
-            for item in vendor._data(f"/cluster/sdn/{kind}", {"pending": 1}) or []}
-
-
-def _pending_subnets(vendor, vnet: str) -> list:
-    """A VNet's subnets, as :func:`_pending` reads the VNets."""
+def _pending(vendor, path: str) -> list:
+    """What the cluster's network configuration holds at a path, with the changes not applied yet in it
+    (``state`` tells)."""
     return [{**item, **(item.get("pending") or {})}
-            for item in vendor._data(f"/cluster/sdn/vnets/{vnet}/subnets", {"pending": 1}) or []]
+            for item in vendor._data(f"/cluster/sdn/{path}", {"pending": 1}) or []]
 
 
 def _peers(vendor) -> list:
@@ -123,17 +118,24 @@ def create(vendor, token: str, *, name: str = DEFAULT_NAME, zone: str = DEFAULT_
         raise SettingError(f"The subnet {wanted} holds the nodes' own addresses ({', '.join(inside)}): choose "
                            "another.", "subnet")
 
-    zones, vnets = _pending(vendor, "zones", "zone"), _pending(vendor, "vnets", "vnet")
+    zones = {item["zone"]: item for item in _pending(vendor, "zones")}
+    vnets = {item["vnet"]: item for item in _pending(vendor, "vnets")}
     # applying applies everything that waits: never what someone else is preparing
     others = sorted(f"{kind} {key}" for kind, found, own in (("zone", zones, zone), ("network", vnets, name))
                     for key, item in found.items()
                     if item.get("state") and (key != own or item["state"] != "new"))
-    subnets = {vnet: _pending_subnets(vendor, vnet) for vnet in vnets}
+    subnets = {vnet: _pending(vendor, f"vnets/{vnet}/subnets") for vnet in vnets}
     others += sorted(f"subnet {item.get('cidr')} of {vnet}" for vnet, found in subnets.items() for item in found
                      if item.get("state") and (vnet != name or item["state"] != "new"))
     if others:
         raise DbaError(f"The cluster has network changes that are not applied yet ({', '.join(others)}). Apply or "
                        "revert them first (Datacenter > SDN): creating this network would apply them too.")
+
+    # before the first change: a zone created for nothing would wait to be applied, and stop the next try
+    network = vnets.get(name)
+    if network is not None and network.get("zone") != zone:
+        raise SettingError(f"There is a network '{name}' already, in the zone '{network.get('zone')}': name another.",
+                           "name")
 
     mtu, changes = vendor.private_network_mtu, []
     found = zones.get(zone)
@@ -145,16 +147,12 @@ def create(vendor, token: str, *, name: str = DEFAULT_NAME, zone: str = DEFAULT_
         raise SettingError(f"There is a zone '{zone}' already, and it is no VXLAN zone between "
                            f"{', '.join(addresses)} with an MTU of {mtu}: name another.", "zone")
 
-    network = vnets.get(name)
     if network is None:
         used = {int(item["tag"]) for item in vnets.values() if item.get("tag")}
         tag = next(number for number in range(_FIRST_TAG, 2**24) if number not in used)
         vendor._post("/cluster/sdn/vnets", {"vnet": name, "zone": zone, "tag": tag,
                                             "alias": "MariaDB deployments"})
         changes.append(f"Created the network {name} in it.")
-    elif network.get("zone") != zone:
-        raise SettingError(f"There is a network '{name}' already, in the zone '{network.get('zone')}': name another.",
-                           "name")
 
     own_subnets = subnets.get(name, [])
     ranges = [str(item.get("cidr")) for item in own_subnets]
@@ -180,16 +178,13 @@ def _open(project: str, own_key: bool = False):
     """The vendor with a project's key: this user's own, else the one stored for the MCP server. Where
     neither has one, the default project's, as everywhere for this vendor - but with ``own_key`` none."""
     name = proxmox.Proxmox.name
-    for context in (api_keys.CONTEXT_GUI, api_keys.CONTEXT_MCP):
-        if api_keys.read_credentials(name, project, context).key:
-            return operations.open_vendor(name, project, context)
-    if own_key:
-        raise DbaError(f"No API key is stored for the project '{project}': store an administrator's API token as "
-                       "its key first (see the vendor's README).")
-    try:
-        return operations.open_vendor(name, project, api_keys.CONTEXT_GUI)
-    except DbaError:
-        return operations.open_vendor(name, project, api_keys.CONTEXT_MCP)
+    for candidate in (project,) if own_key else (project, api_keys.DEFAULT_PROJECT):
+        for context in api_keys.CONTEXTS:
+            if api_keys.read_api_key(name, candidate, context):
+                return operations.open_vendor(name, candidate, context)
+    raise DbaError(f"No API key is stored for the project '{project}': store "
+                   + ("an administrator's API token as its key" if own_key else "its API token")
+                   + " first (see the vendor's README).")
 
 
 def create_with_stored_keys(name: str = None, options: dict = None) -> dict:

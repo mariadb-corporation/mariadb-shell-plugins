@@ -49,14 +49,16 @@ class Access:
 
     def __init__(self, root):
         self.root = root
-        for name, text in (
-                ("ip", 'case "$*" in\n"-o -4 addr show") echo "2: eth0    inet 192.0.2.5/24 x"; '
-                       'echo "3: eth1    inet 10.240.0.1/24 x";;\n'
-                       '"link set dev eth1 mtu 1450") echo 1450 > ROOT/sys/eth1/mtu;;\n*) exit 9;; esac'),):
-            command = root / "bin" / name
-            command.parent.mkdir(exist_ok=True)
-            command.write_text("#!/bin/sh\n" + text.replace("ROOT", str(root)) + "\n")
-            command.chmod(0o755)
+        command = root / "bin" / "ip"
+        command.parent.mkdir(exist_ok=True)
+        command.write_text("""#!/bin/sh
+case "$*" in
+"-o -4 addr show") echo "2: eth0    inet 192.0.2.5/24 x"; echo "3: eth1    inet 10.240.0.1/24 x";;
+"link set dev eth1 mtu 1450") echo 1450 > ROOT/sys/eth1/mtu;;
+*) exit 9;;
+esac
+""".replace("ROOT", str(root)), encoding="utf-8")
+        command.chmod(0o755)
 
     def run(self, argv, *, timeout, as_root):
         assert as_root
@@ -69,14 +71,14 @@ class Access:
 
 @pytest.mark.skipif(not shutil.which("awk"), reason="needs awk")
 def test_the_packet_size_is_set_now_and_for_the_next_start(tmp_path):
-    (tmp_path / "interfaces").write_text(INTERFACES)
+    (tmp_path / "interfaces").write_text(INTERFACES, encoding="utf-8")
     (tmp_path / "sys" / "eth1").mkdir(parents=True)
-    (tmp_path / "sys" / "eth1" / "mtu").write_text("1500\n")
+    (tmp_path / "sys" / "eth1" / "mtu").write_text("1500\n", encoding="utf-8")
     access = Access(tmp_path)
     assert gateway.set_mtu(access, "10.240.0.1", 1450) is True
-    assert (tmp_path / "interfaces").read_text() == INTERFACES.replace(
+    assert (tmp_path / "interfaces").read_text(encoding="utf-8") == INTERFACES.replace(
         "iface eth1 inet static\n", "iface eth1 inet static\n\tmtu 1450\n")
-    assert (tmp_path / "sys" / "eth1" / "mtu").read_text() == "1450\n"
+    assert (tmp_path / "sys" / "eth1" / "mtu").read_text(encoding="utf-8") == "1450\n"
     assert gateway.set_mtu(access, "10.240.0.1", 1450) is False, "a second run changes nothing"
     with pytest.raises(DbaError, match="no network device has the address 10.240.0.9"):
         gateway.set_mtu(access, "10.240.0.9", 1450)

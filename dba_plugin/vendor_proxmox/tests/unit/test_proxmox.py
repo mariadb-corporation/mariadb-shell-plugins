@@ -17,13 +17,15 @@
 
 # cSpell:ignore mysqlsh MariaDB proxmox pveapitoken
 
+import re
+
 import pytest
 
 from dba_plugin.dba_core.lib import api_keys, operations
 from dba_plugin.dba_core.lib import vendor as v
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
 from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
-from dba_plugin.vendor_proxmox import vendor as proxmox
+from dba_plugin.vendor_proxmox import private_network, vendor as proxmox
 from dba_plugin.vendor_proxmox.vendor import Proxmox
 
 SECRET = "01234567-89ab-cdef-0123-456789abcdef"
@@ -355,7 +357,7 @@ def test_a_fixed_address_needs_a_subnet_on_the_bridge(mock_api, no_claims):
 def test_an_id_another_create_took_meanwhile_is_tried_again(mock_api, answer):
     _cluster(mock_api)
     _created_guest(mock_api)
-    mock_api.routes.insert(0, {"method": "POST", "path": __import__("re").compile(r"/api2/json/nodes/pve\d/lxc"),
+    mock_api.routes.insert(0, {"method": "POST", "path": re.compile(r"/api2/json/nodes/pve\d/lxc"),
                                "json": answer,
                                "status": 500, "headers": {}, "times": 1})
     _vendor().create_object("vms", _settings())
@@ -500,7 +502,7 @@ def test_nothing_a_guest_costs_needs_consent():
 
 def test_without_a_pool_to_put_it_in_no_guest_is_created(mock_api):
     _cluster(mock_api)
-    mock_api.routes.insert(0, {"method": "GET", "path": __import__("re").compile(r"/api2/json/pools"),
+    mock_api.routes.insert(0, {"method": "GET", "path": re.compile(r"/api2/json/pools"),
                                "json": {"data": []}, "status": 200, "headers": {}, "times": None})
     _created_guest(mock_api)
     with pytest.raises(DbaError, match="sees no resource pool"):
@@ -759,8 +761,6 @@ def _changed(mock_api):
 
 
 def test_the_private_network_is_created_applied_and_granted(mock_api):
-    from dba_plugin.vendor_proxmox import private_network
-
     _sdn(mock_api, vnets=[{"vnet": "other", "zone": "z", "tag": 10240}])
     mock_api.add("GET", r"/api2/json/cluster/sdn/vnets/other/subnets", {"data": []})
     answer = private_network.create(_vendor(), "dba@pve!limited")
@@ -776,16 +776,12 @@ def test_the_private_network_is_created_applied_and_granted(mock_api):
 
 
 def test_a_network_that_is_there_is_only_granted(mock_api):
-    from dba_plugin.vendor_proxmox import private_network
-
     _sdn(mock_api, [ZONE], [VNET], [SUBNET])
     private_network.create(_vendor(), "dba@pve!limited")
     assert [path for _, path, _ in _changed(mock_api)] == ["/access/acl"]
 
 
 def test_a_network_created_but_not_applied_is_applied(mock_api):
-    from dba_plugin.vendor_proxmox import private_network
-
     _sdn(mock_api, [{"zone": "dbavx", "state": "new", "pending": ZONE}], [{**VNET, "state": "new"}],
          [{**SUBNET, "state": "new"}])
     private_network.create(_vendor(), "dba@pve!limited")
@@ -797,14 +793,13 @@ def test_a_network_created_but_not_applied_is_applied(mock_api):
     ([{**ZONE, "state": "changed"}], [VNET], [SUBNET], {}, "not applied yet"),
     ([{**ZONE, "peers": "192.0.2.11"}], [], [], {}, "a zone 'dbavx' already"),
     ([ZONE], [{**VNET, "zone": "z"}], [], {}, "in the zone 'z'"),
+    ([], [{**VNET, "zone": "z"}], [], {}, "in the zone 'z'"),
     ([ZONE], [VNET], [{"cidr": "10.9.0.0/24"}], {}, "has the subnet 10.9.0.0/24 already"),
     ([], [], [], {"subnet": "192.0.2.0/24"}, "holds the nodes' own addresses"),
     ([], [], [], {"subnet": "8.8.8.0/24"}, "must be a private range"),
     ([], [], [], {"name": "Too-long-name"}, "is no name"),
 ])
 def test_nothing_is_changed_where_the_network_cannot_be_made(mock_api, zones, vnets, subnets, options, problem):
-    from dba_plugin.vendor_proxmox import private_network
-
     _sdn(mock_api, zones, vnets, subnets)
     with pytest.raises(DbaError, match=problem):
         private_network.create(_vendor(), "dba@pve!limited", **options)
@@ -862,7 +857,7 @@ def test_a_create_that_fails_leaves_its_addresses_free(mock_api, no_claims):
     behind = (9002, "db-2", {"dba_deployment": LABELS["dba_deployment"]},
               {"net0": "name=eth0,bridge=dbanet,ip=10.240.0.2/29,gw=10.240.0.4"})
     vendor = _private(mock_api, [behind])
-    mock_api.routes.insert(0, {"method": "POST", "path": __import__("re").compile(r"/api2/json/nodes/pve\d/lxc"),
+    mock_api.routes.insert(0, {"method": "POST", "path": re.compile(r"/api2/json/nodes/pve\d/lxc"),
                                "json": {"message": "no space left"}, "status": 500, "headers": {}, "times": 1})
     with pytest.raises(DbaError, match="no space left"):
         vendor.create_object("vms", _settings(private_network="dbanet"))
@@ -884,8 +879,6 @@ def test_a_gateways_address_goes_to_no_other_guest(mock_api, no_claims):
 
 @pytest.mark.parametrize("vnet, state", [("dbanet", "deleted"), ("other", "new")])
 def test_a_subnet_that_waits_to_be_applied_stops_the_creation(mock_api, vnet, state):
-    from dba_plugin.vendor_proxmox import private_network
-
     pending = {"cidr": "10.9.0.0/24" if vnet == "other" else SUBNET["cidr"], "state": state}
     mock_api.add("GET", rf"/api2/json/cluster/sdn/vnets/{vnet}/subnets", {"data": [pending]})
     _sdn(mock_api, [ZONE], [VNET, {"vnet": "other", "zone": "z", "tag": 7}], [SUBNET])
@@ -926,6 +919,21 @@ def test_the_default_gateway_cannot_move_while_there_are_nodes(mock_api):
         provider.plan(_shop(private_network="dbanet", gateway="proxy"), "test")
 
 
+@pytest.mark.parametrize("deployed, wanted", [(None, "dbanet"), ("dbanet", None), ("dbanet", "other")])
+def test_the_private_network_cannot_change_while_there_are_nodes(mock_api, deployed, wanted):
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    _cluster(mock_api)
+    provider = NodeProvider(_vendor(), "dp-1")
+    labels = {"dba_deployment": provider.label, "dba_group": "mgmt",
+              **({"dba_private_network": deployed} if deployed else {})}
+    provider._listing = lambda all_keys=False: (
+        {"vms": [{"id": "1", "name": "shop-test-mgmt-1", "labels": labels, "properties": {}}]}, [])
+    provider.plan(_shop(**({"private_network": deployed} if deployed else {})), "test")
+    with pytest.raises(DbaError, match="The `private_network` of .* cannot change while the target is deployed"):
+        provider.plan(_shop(**({"private_network": wanted} if wanted else {})), "test")
+
+
 def test_renaming_the_gateways_group_renames_it_in_the_target():
     from dba_plugin.dba_core.lib.topology.edits import apply_edits
 
@@ -944,8 +952,6 @@ def test_new_labels_keep_those_of_a_guests_networks(mock_api):
 
 
 def test_the_network_is_created_with_the_administrators_own_key(mock_api, clean_api_keys, monkeypatch):
-    from dba_plugin.vendor_proxmox import private_network
-
     _api(mock_api)
     admin = TOKEN.replace("dba@pve!automation", "root@pam!admin")
 
@@ -962,3 +968,48 @@ def test_the_network_is_created_with_the_administrators_own_key(mock_api, clean_
     store(admin, "admin", api_keys.CONTEXT_MCP)
     private_network.create_with_stored_keys()
     assert used == [("root@pam!admin", "dba@pve!automation")]
+
+
+@pytest.mark.parametrize("edits, refused", [
+    ([{"op": "set_target", "target": "test", "settings": {"gateway": "mgmt"}}], False),
+    ([{"op": "set_target", "target": "test", "settings": {"gateway": "proxy"}}], True),
+    # the design moves the default gateway
+    ([{"op": "set_group", "group": "proxy", "components": ["monitoring"]},
+      {"op": "set_group", "group": "mgmt", "components": ["garbd"]}], True),
+    # a second group hosting monitoring, with the gateway named
+    ([{"op": "set_group", "group": "proxy", "components": ["monitoring"]},
+      {"op": "set_target", "target": "test", "settings": {"gateway": "mgmt"}}], False),
+])
+def test_the_gateway_in_effect_is_what_cannot_change_while_deployed(edits, refused):
+    from dba_plugin.dba_core.lib import deployments
+    from dba_plugin.dba_core.lib.topology import edits as edits_lib
+
+    before = _shop(private_network="dbanet")
+    after = edits_lib.apply_edits(before, edits)
+    if not refused:
+        assert edits_lib.apply_edits(before, edits, {"test"}) == after
+        deployments._refuse_set_while_deployed(before, after, {"test"})
+        # and back again: leaving out the default changes nothing either
+        if len(edits) == 1:
+            deployments._refuse_set_while_deployed(after, before, {"test"})
+        return
+    with pytest.raises(DbaError, match="The `gateway` of the target `test` cannot change"):
+        edits_lib.apply_edits(before, edits, {"test"})
+    with pytest.raises(DbaError, match="The `gateway` of the target `test` cannot change"):
+        deployments._refuse_set_while_deployed(before, after, {"test"})
+
+
+@pytest.mark.parametrize("settled", [
+    {"op": "set_target", "target": "test", "settings": {"gateway": "mgmt"}},
+    {"op": "set_group", "group": "proxy", "components": ["maxscale"]},
+])
+def test_a_gateway_an_edit_left_undecided_can_be_settled_by_the_next(settled):
+    from dba_plugin.dba_core.lib import deployments
+    from dba_plugin.dba_core.lib.topology import document as doc_lib, edits as edits_lib
+
+    undecided = edits_lib.apply_edits(_shop(private_network="dbanet"), [
+        {"op": "set_group", "group": "proxy", "components": ["monitoring"]}], {"test"})
+    assert doc_lib.gateway_group(undecided, "test") is None
+    after = edits_lib.apply_edits(undecided, [settled], {"test"})
+    assert doc_lib.gateway_group(after, "test") == "mgmt"
+    deployments._refuse_set_while_deployed(undecided, after, {"test"})
