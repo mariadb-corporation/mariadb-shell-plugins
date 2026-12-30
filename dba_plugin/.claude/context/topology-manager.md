@@ -351,22 +351,19 @@ See [topology-live-tests.md](topology-live-tests.md).
    installed: the design's component is `missing`.
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
-12. Galera, open: garbd's package is built in the repository
-   `mariadb-shell-topology-components` (analysis 16.2), not published yet;
-   it needs its install on VMs and containers and its catalogue entry (see
-   "garbd gets a package of its own" in
-   [topology-galera.md](topology-galera.md), with the open placement
-   question); then run
-   `test_a_galera_set_with_an_arbitrator_node` again, which checks a
-   cluster size of 3. A recovery on VMs (`SshAccess.run_offline` runs
+12. Galera, open: garbd is installed from the package repository, but its
+   package is not published yet (built in `mariadb-shell-topology-components`,
+   analysis 16.2): once it is, `publishers` can fetch it. Also its upgrade
+   and its placement for several sets (see "garbd has a package of its own"
+   in [topology-galera.md](topology-galera.md)). A recovery on VMs (`SshAccess.run_offline` runs
    `--wsrep-recover` once the unit is stopped) is not yet run live on
    Proxmox, nor are the waits for a stale view and the repairs without a
    member that does not answer.
-13. Start at boot, not checked live: garbd's (its package comes first, item
-   12), and sets of several members on Hetzner, whose private address comes
-   late (`topology-nodes.md`, "Start at boot"). A replica whose first
-   connection fails waits for its `MASTER_CONNECT_RETRY` (60 s); a Galera
-   member should find its cluster within its default wait of about 30 s.
+13. Start at boot, not checked live: sets of several members on Hetzner, whose
+   private address comes late (`topology-nodes.md`, "Start at boot"). A
+   replica whose first connection fails waits for its `MASTER_CONNECT_RETRY`
+   (60 s); a Galera member should find its cluster within its default wait of
+   about 30 s.
 14. A node command `start` on a stopped Galera member whose option file a
    cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
    the file is put back after it (`galera_set.node_started`).

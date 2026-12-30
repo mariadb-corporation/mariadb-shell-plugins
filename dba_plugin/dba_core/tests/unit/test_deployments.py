@@ -70,7 +70,8 @@ class _Vms:
         if node["name"] not in self.accesses:
             self.accesses[node["name"]] = (
                 FakeAccess(node).stub("service", answer="missing").stub("get_file", raises=FileMissing("none"))
-                .stub("run", answer=Result(1, b"", b"ERROR 2002 (HY000): Can't connect to local server")))
+                .stub("run", answer=Result(1, b"", b"ERROR 2002 (HY000): Can't connect to local server"))
+                .stub("run", argv=["uname", "-m"], answer="x86_64\n"))
         return self.accesses[node["name"]]
 
     def prepare(self, provider, task, stages, sets, nodes, new=None):

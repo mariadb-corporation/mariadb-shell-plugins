@@ -19,7 +19,9 @@ provisioner, against the engine of :mod:`..fake_docker`."""
 
 # cSpell:ignore mysqlsh MariaDB
 
+import io
 import os
+import tarfile
 
 import pytest
 from mysqlsh import task_manager
@@ -30,9 +32,10 @@ from dba_plugin.dba_core.lib.container import provider as container_provider
 from dba_plugin.dba_core.lib.container.provider import ContainerProvider
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
 from dba_plugin.dba_core.tests.fake_server import serve
-from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended as ended
+from dba_plugin.dba_core.tests.fixtures import AN_AGENT, add_garbd, task_ended as ended
 from dba_plugin.vendor_container.vendor import ContainerEngine
 
 NODES = ["shop-local-db-1", "shop-local-db-2", "shop-local-db-3"]
@@ -104,16 +107,66 @@ def test_the_plan_builds_the_image_and_creates_network_volumes_and_nodes(engine,
     assert engine.containers == {} and engine.builds == [], "a plan changes nothing"
 
 
-def test_an_arbitrator_node_gets_a_tls_volume_but_no_data_volume(engine, project, files):
-    # garbd runs in a container of its own, which sees the node's TLS files only through the node's volumes
+def _with_arbiter(project):
     document = doc_lib.load(project)
     document["design"]["groups"]["db"]["count"] = 2
     document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
     doc_lib.save(project, document)
+
+
+def test_an_arbitrator_node_gets_a_tls_volume_but_no_data_volume(engine, project, files):
+    # garbd runs in a container of its own, which sees the node's TLS files only through the node's volumes
+    _with_arbiter(project)
     plan = deployments.get_deployment(project, "local", detail="plan", store=files)
     assert plan["blocked"] == [], plan["blocked"]
     volumes = [c["name"] for c in plan["changes"] if c["what"] == "volume"]
     assert "shop-local-arb-1-tls" in volumes and "shop-local-arb-1-data" not in volumes
+
+
+def test_an_arbitrators_node_runs_from_an_image_of_garbd_alone(engine, project, tmp_path):
+    _with_arbiter(project)
+    add_garbd(tmp_path)
+    provider = ContainerProvider(ContainerEngine(), "dp-1")
+    plan = provider.plan(doc_lib.load(project), "local")
+    assert plan.blocked == []
+    server_image, garbd_image = [c.name for c in plan.changes if c.object_type == "image"]
+    assert garbd_image.startswith("mariadb-dba-garbd:26.4.27.1-")
+    wanted = {c.name: c.settings["image"] for c in plan.changes if c.object_type == "containers"}
+    assert wanted == {"shop-local-db-1": server_image, "shop-local-db-2": server_image,
+                      "shop-local-arb-1": garbd_image}
+    provider.apply(plan.changes, FakeTask())
+    [_, build] = engine.builds
+    with tarfile.open(fileobj=io.BytesIO(build["context"])) as context:
+        assert sorted(context.getnames()) == ["Dockerfile", "garbd.tar.gz"]
+        dockerfile = context.extractfile("Dockerfile").read().decode()
+        assert context.extractfile("garbd.tar.gz").read() == b"26.4.27.1"
+    assert "/opt/garbd/bin/garbd --version" in dockerfile and "mariadbd" not in dockerfile
+    add_garbd(tmp_path, "26.4.28.1")
+    assert provider.plan(doc_lib.load(project), "local").changes == [], "a node keeps the garbd it has"
+
+
+def test_a_node_that_becomes_a_database_node_leaves_the_arbitrators_image(engine, project, tmp_path):
+    _with_arbiter(project)
+    add_garbd(tmp_path)
+    provider = ContainerProvider(ContainerEngine(), "dp-1")
+    provider.apply(provider.plan(doc_lib.load(project), "local").changes, FakeTask())
+    document = doc_lib.load(project)
+    document["design"]["groups"]["arb"]["components"] = ["mariadb"]
+    [node] = [c for c in provider.plan(document, "local").changes if c.name == "shop-local-arb-1"]
+    assert node.op == "replace" and node.settings["image"].startswith("mariadb-dba-node:")
+
+
+def test_an_arbitrators_node_made_without_garbd_is_made_again_once_there_is_a_package(engine, project, tmp_path):
+    _with_arbiter(project)
+    provider = ContainerProvider(ContainerEngine(), "dp-1")
+    plan = provider.plan(doc_lib.load(project), "local")
+    assert len([c for c in plan.changes if c.object_type == "image"]) == 1, "the server's image stands in"
+    provider.apply(plan.changes, FakeTask())
+    assert provider.plan(doc_lib.load(project), "local").changes == []
+    add_garbd(tmp_path)
+    image, node = provider.plan(doc_lib.load(project), "local").changes
+    assert image.name.startswith("mariadb-dba-garbd:") and (node.op, node.name) == ("replace", "shop-local-arb-1")
+    assert "The installed programs of shop-local-arb-1 differ" in node.reason
 
 
 def test_what_the_engine_cannot_host_blocks_the_plan(engine, project, files):

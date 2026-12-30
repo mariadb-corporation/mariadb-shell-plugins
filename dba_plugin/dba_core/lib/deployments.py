@@ -109,10 +109,18 @@ def _package_findings(document: dict, published) -> list:
     """The findings on the package repository: that it cannot be read, and
     for each set a server package without a checksum (an error where this
     machine's settings ask for one) or, with downloads off, one that is there
-    for a single architecture. Found here rather than by the installation,
+    for a single architecture; the same for an arbitrator's ``garbd``. Found here rather than by the installation,
     which runs once the nodes exist."""
     def finding(code, path, message, severity=validation.WARNING):
         return {"code": code, "path": path, "message": message, "severity": severity}
+
+    def bare(path, units) -> list:
+        paths = sorted({unit.path for unit in units.values() if unit and layout.NO_CHECKSUM in unit.findings})
+        return [finding(
+            "package_without_checksum", path,
+            f"{quoted(paths)} in the package repository has no checksum, so a damaged copy would not be noticed. "
+            "Check the package, then write one with the action `verify_packages`, option `write_checksums`.",
+            validation.ERROR if settings.require_checksums else validation.WARNING)] if paths else []
 
     try:
         settings = package_settings.read()
@@ -132,18 +140,27 @@ def _package_findings(document: dict, published) -> list:
             continue
         path = validation.pointer("design", "sets", name, "version")
         units = {key: repository.find(layout.SERVER, release, key) for key in server_packages.LINUX_PLATFORMS}
-        bare = sorted({unit.path for unit in units.values() if unit and layout.NO_CHECKSUM in unit.findings})
-        if bare:
-            found.append(finding(
-                "package_without_checksum", path,
-                f"{quoted(bare)} in the package repository has no checksum, so a damaged copy would not be noticed. "
-                "Check the package, then write one with the action `verify_packages`, option `write_checksums`.", validation.ERROR if settings.require_checksums else validation.WARNING))
+        found += bare(path, units)
         missing = [key for key, unit in units.items() if unit is None]
         if missing and not settings.downloads:
             found.append(finding(
                 "package_missing", path,
                 f"The package repository has no MariaDB {release} for {quoted(missing)}, and downloads are turned off: "
                 "a node of that architecture cannot be installed."))
+    groups = as_dict(as_dict(document.get("design")).get("groups"))
+    arbiters = [name for name, group in groups.items() if cat.GARBD in (as_dict(group).get("components") or ())]
+    if arbiters:
+        units = {key: server_packages.newest_unit(repository, layout.GARBD, key)
+                 for key in server_packages.LINUX_PLATFORMS}
+        missing = [key for key, unit in units.items() if unit is None]
+    for name in arbiters:
+        path = validation.pointer("design", "groups", name, "components")
+        found += bare(path, units)
+        if missing:   # whatever the settings say on downloads: it is published nowhere yet
+            found.append(finding(
+                "package_missing", path,
+                f"The package repository has no `garbd` for {quoted(missing)}: a new arbitrator on a node of that "
+                "architecture does not run. Add its package with the action `add_packages`."))
     return found
 
 

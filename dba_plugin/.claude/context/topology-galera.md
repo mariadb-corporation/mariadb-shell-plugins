@@ -115,15 +115,18 @@ unless they say otherwise.
   `-k test_recover_and_rebuild_on_a_galera_set` (recover after two kills,
   rebuild with a donor, stop and recover `full` from a confirmed member).
 - **The arbitrator** (`lib/cluster/galera_arbiter.py`): `garbd` at
-  `galera_arbiter.GARBD` (`/opt/mariadb/bin/garbd`, inside the server
-  package, which does not ship it) as the node's `garbd` service, `--address` the members' and arbitrators'
+  `galera_arbiter.GARBD` (`/opt/garbd/bin/garbd`, from its own package,
+  below) as the node's `garbd` service, `--address` the members' and arbitrators'
   addresses (also in every member's `wsrep_cluster_address`), `--group` the
   cluster name, `--options` from `galera_config.arbiter_options`
   (`gmcast.listen_addr`, the set's `socket.ssl*`). Deploy, after `_complete`
   and before the rolling restart (its vote counts in `_votes`): `test -x`
   (missing -> a `not_applied` entry, which deploy reports as a task
   warning; votes still count it as designed), define (marks a running one
-  whose command changed), start, and a marked running one restarted only
+  whose command changed), start - then `_arbiter_joined` waits up to
+  `ARBITER_SECONDS` until the primary component counts more votes than its
+  database members' (else a `not_applied` entry with the end of garbd's
+  log) -, and a marked running one restarted only
   where `_arbiter_restart_refusal` allows (its vote not in the primary
   component, or a majority left without it; else a `not_applied` entry and
   the mark kept), then `_arbiter_rejoined` waits until the primary
@@ -135,25 +138,46 @@ unless they say otherwise.
   new nodes hosting any `cat.SET_MEMBERS` component (`engine.is_set_node`;
   TLS plan over `Nodes.set_nodes`); `galera_set.plan` splits the garbd ones
   off to `galera_arbiter.plan`. Live:
-  `test_a_galera_set_with_an_arbitrator_node` (the not-applied path until
-  garbd ships).
-- **garbd gets a package of its own** (decided): not in the server or
+  `--containers -k test_a_galera_set_with_an_arbitrator_node` and
+  `--proxmox -k test_two_galera_members_and_an_arbitrator` (two members and
+  garbd: size 3, one member killed, the other stays writable; on Proxmox also
+  a reboot of the arbitrator's node). Both need
+  `DBA_TEST_GARBD_PACKAGES=<folder with the packages>`, such as `out` of
+  mariadb-shell-topology-components, once (kept in the tests' repository);
+  skipped without.
+- **The status sees an arbitrator** only in `WSREP_MEMBERSHIP`, so
+  `member_config` loads `wsrep_info` (`plugin_load_add`) in a set with one,
+  and only there. The option restarts a running member, so one that lacks it
+  gets it only once the arbitrator has its program
+  (`galera_arbiter.takes_part`): without that vote a set of two members
+  refuses the restart. Adding or removing the
+  arbitrator of a running set is therefore a rolling restart.
+- **garbd has a package of its own**: not in the server or
   sandbox packages. An arbitrator's node should stay small (often the
   management node, beside the Workbench), garbd is versioned with Galera
   rather than the server, and sandboxes never run it. It is built in the
   repository `mariadb-shell-topology-components` (never in mariadb-shell),
   as `garbd-<version>-linux-<x64|arm64>.tar.gz` with `bin/garbd` and its
   OpenSSL in `lib/`; version `26.4.27.1` is Galera's plus our own number.
-  Open on our side:
-  - the catalogue resolves a `garbd` package (version, SHA-256) beside the
-    server packages, once per set;
-  - VMs: `NodeProvider.prepare` installs the server only on
-    `nodes.members(set_name)` (mariadb), so a garbd-only VM gets nothing
-    and is always left out today; install the garbd package on each node
-    hosting `garbd`, like `vm_install.ensure_server` (own folder under
-    `/opt/mariadb-dba`, a `current` link);
-  - containers: the package (or a garbd image) instead of the node image;
-  - `GARBD` points at the package's path, which `shipped()` tests.
+  - Where from: `server_packages.component_package` takes the newest one
+    without `-dev.` from the package repository. It is published nowhere yet,
+    so it is added with `add_packages`; `fetch_packages` with a topology
+    leaves it out and says so (`not_fetched`), and the topology has a
+    `package_missing` finding without one.
+  - VMs: `NodeProvider.prepare` runs `vm_install.ensure_garbd` on each node
+    hosting `garbd`: `openssl`, the `mysql` user, the package in
+    `/opt/mariadb-dba/garbd/<version>-<sha12>`, `/opt/garbd` linked to it.
+    A VM whose group becomes a `mariadb` one is kept, so `prepare` stops its
+    garbd first (`vm_install.retire_garbd`): both listen on port 4567. Open:
+    the other way round, `mariadbd` keeps running and holds that port.
+  - Containers: the node runs from an image of its own
+    (`images.arbiter_image`, `mariadb-dba-garbd:<version>-<digest>`), without a
+    server. With no package the node image stands in, and the node container
+    is replaced once there is one.
+  - Without a package the arbitrator stays a `not_applied` entry
+    (`galera_arbiter._missing`), and the set runs on its members' votes.
+  - Open: a node keeps the garbd it has; nothing upgrades it. An upgrade
+    needs the same majority check as a restart (`_arbiter_restart_refusal`).
 - **Open: placing garbd.** garbd is a member component, so its node's
   group names the Galera set, and a group names one set: the management
   node can be the arbitrator of one Galera set only. A per-set setting

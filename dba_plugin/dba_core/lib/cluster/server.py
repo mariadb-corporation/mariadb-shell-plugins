@@ -525,7 +525,7 @@ def wait_ready(access, task, seconds: float = READY_SECONDS, *, until: Optional[
         if state in ("stopped", "failed", "missing") or waited >= seconds:
             why = (f"its server is {state}" if state != "running" else
                    f"its server did not {what} within {int(seconds)} seconds ({failure})")
-            raise DbaError(f"`{access.node['name']}` is not ready: {why}. {_log_tail(access)}".strip())
+            raise DbaError(f"`{access.node['name']}` is not ready: {why}. {log_tail(access)}".strip())
         task.sleep(_POLL_SECONDS)
         waited += _POLL_SECONDS
 
@@ -536,9 +536,10 @@ def tail(output: bytes, lines: int = 5) -> str:
     return " / ".join(text[-lines:]) or "no output"
 
 
-def _log_tail(access, lines: int = 8) -> str:
+def log_tail(access, component: str = cat.MARIADB, lines: int = 8) -> str:
+    """How a component's log ends, as a sentence; empty without one."""
     try:
-        log = access.logs(cat.MARIADB, lines=lines).strip()
+        log = access.logs(component, lines=lines).strip()
     except DbaError:
         return ""
     return f"Its log ends: {' / '.join(log.splitlines()[-lines:])}" if log else ""

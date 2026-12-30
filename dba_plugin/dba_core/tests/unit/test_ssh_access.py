@@ -35,6 +35,7 @@ from dba_plugin.dba_core.lib.access.ssh import (_KILL, _START, _STOP, STAGING_DI
                                                 SshAccess,
                                                 find_key_file, jump_name, service_state)
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.tests.fixtures import add_garbd
 from dba_plugin.dba_core.tests.fake_ssh import FakeShell, ShellError
 
 NODE = {"name": "shop-test-db-1", "public_address": "203.0.113.7", "private_address": "10.0.0.2"}
@@ -581,6 +582,9 @@ class _Task:
     def stage_finished(self, stage):
         self.events.append(("finished", stage))
 
+    def message(self, text):
+        pass
+
     def progress(self, done, total, stage=None):
         self.events.append(("progress", done, total))
 
@@ -630,8 +634,8 @@ SHA = "0123456789abcdef" * 4
 def test_unpack_select_user_and_unit(tmp_path):
     unit = vm_install.mariadbd_unit().encode()
     access = (FakeAccess()
-              .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-3:] == [
-                  "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA], as_root=True, answer="kept")
+              .expect("run", argv=lambda argv: argv[:2] == ["sh", "-c"] and argv[-4:] == [
+                  "/p.tar.gz", f"/opt/mariadb-dba/server/11.8.5-{SHA[:12]}", SHA, "bin/mariadbd"], as_root=True, answer="kept")
               .expect("run", argv=lambda argv: argv[4:] == ["/opt/mariadb-dba/server", f"11.8.5-{SHA[:12]}",
                                                             "/opt/mariadb", "mariadb", "mariadb-backup", "mbstream"]
                       and "/usr/local/bin/" in argv[2], as_root=True)
@@ -649,7 +653,7 @@ def test_unpack_select_user_and_unit(tmp_path):
     assert vm_install.install_unit(access)
     assert not vm_install.install_unit(access), "an unchanged unit is left alone"
     access.assert_done()
-    with pytest.raises(DbaError, match="no server version"):
+    with pytest.raises(DbaError, match="is no version"):
         vm_install.server_dir("../etc", SHA)
     with pytest.raises(DbaError, match="no SHA-256"):
         vm_install.server_dir("11.8.5", "abc")
@@ -742,7 +746,7 @@ def test_the_engines_install_step_on_a_new_node(published):
               .expect("run", argv=lambda argv: argv[0] == "install")
               .expect("put_local_file", path=remote)
               .expect("run", argv=["sha256sum", "--", remote], answer=f"{sha}  {remote}\n")
-              .expect("run", argv=lambda argv: argv[-1] == sha, as_root=True, answer="unpacked")
+              .expect("run", argv=lambda argv: argv[-2:] == [sha, "bin/mariadbd"], as_root=True, answer="unpacked")
               .expect("run", argv=lambda argv: argv[5] == folder, as_root=True)
               .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \nii \nii \nii \n")
               .expect("run", argv=lambda argv: argv[-2:] == ["mysql", "/var/lib/mysql"], as_root=True))
@@ -789,6 +793,46 @@ def test_a_set_installs_the_release_its_members_run_on_a_new_member(published):
     assert vm_install.set_release("11.8.3", [running]) == "11.8.3", "an exact version is what it says"
     with pytest.raises(DbaError, match="No member answers"):
         vm_install.set_release("11.8", [gone])
+
+
+@pytest.fixture
+def garbd_package(tmp_path):
+    """garbd in the package repository, for one platform: its SHA-256."""
+    return add_garbd(tmp_path)
+
+
+def test_the_install_step_of_an_arbitrators_node(garbd_package):
+    sha, folder = garbd_package, f"26.4.27.1-{garbd_package[:12]}"
+    remote = f"{vm_install.PACKAGES_DIR}/garbd-26.4.27.1-linux-arm64.tar.gz"
+    access = (FakeAccess()
+              .expect("run", argv=lambda argv: argv[0] == "dpkg-query" and argv[-1] == "openssl", answer="ii \n")
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", ""], as_root=True)
+              .expect("run", argv=["test", "-x", "/opt/garbd/bin/garbd"], answer=1)
+              .expect("run", argv=["uname", "-m"], answer="aarch64\n")
+              .expect("run", argv=["sha256sum", "--", remote], answer=1)
+              .expect("run", argv=lambda argv: argv[0] == "install")
+              .expect("put_local_file", path=remote)
+              .expect("run", argv=["sha256sum", "--", remote], answer=f"{sha}  {remote}\n")
+              .expect("run", argv=lambda argv: argv[4:] == [remote, f"/opt/mariadb-dba/garbd/{folder}", sha,
+                                                            "bin/garbd"], as_root=True, answer="unpacked")
+              .expect("run", argv=lambda argv: argv[4:] == ["/opt/mariadb-dba/garbd", folder, "/opt/garbd"],
+                      as_root=True))
+    task = _Task()
+    assert vm_install.ensure_garbd(access, task=task) is True
+    access.assert_done()
+    assert ("progress", 9, 9) in task.events
+
+
+@pytest.mark.parametrize("there, machine", [(0, None), (1, "x86_64\n")])
+def test_an_arbitrators_node_keeps_its_garbd_and_goes_without_where_there_is_no_package(garbd_package, there, machine):
+    access = (FakeAccess()
+              .expect("run", argv=lambda argv: argv[0] == "dpkg-query", answer="ii \n")
+              .expect("run", argv=lambda argv: argv[-2:] == ["mysql", ""], as_root=True)
+              .expect("run", argv=["test", "-x", "/opt/garbd/bin/garbd"], answer=there))
+    if machine:
+        access.expect("run", argv=["uname", "-m"], answer=machine)
+    assert vm_install.ensure_garbd(access) is False
+    access.assert_done()
 
 
 def test_a_node_of_another_architecture_is_refused(published):
@@ -839,7 +883,7 @@ def test_an_upgrade_unpacks_the_release_beside_the_running_server(published):
               .expect("run", argv=lambda argv: argv[0] == "install")
               .expect("put_local_file", path=remote)
               .expect("run", argv=["sha256sum", "--", remote], answer=f"{sha}  {remote}\n")
-              .expect("run", argv=lambda argv: argv[-1] == sha, as_root=True, answer="unpacked"))
+              .expect("run", argv=lambda argv: argv[-2:] == [sha, "bin/mariadbd"], as_root=True, answer="unpacked"))
     assert vm_install.stage_release(access, "11.8.5", task=_Task()) is True
     access.assert_done()
     assert published["fetched"] == [("11.8.5", "linux-arm64")], "current is not touched while the server runs"

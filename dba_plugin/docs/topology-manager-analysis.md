@@ -525,8 +525,8 @@ Consequences for this work:
   account and the state transfer account use `unix_socket` or
   `mysql_native_password`, which fits 4.2.
 - **No arbitrator in them.** `garbd` is a package of its own, built in
-  `mariadb-shell-topology-components` (12, 16.2). Until the engine installs
-  it, an arbitrator in the design is left out with a warning.
+  `mariadb-shell-topology-components` (12, 16.2). Without that package in the
+  package repository, an arbitrator in the design is left out with a warning.
 - **Not yet tested:** an encrypted state transfer, and the x86 package on a
   real host (its CI build and dependency check pass).
 - **Galera updates.** The release process checks for a newer Galera release
@@ -816,7 +816,7 @@ of the community sandbox packages of 6.5.
 |---|---|---|
 | `mariadb-shell` | Remote command and SFTP file copy on the existing libssh code, exposed to Python | Phase 2 (VM node access) |
 | `mariadb-shell` | ~~Cluster tools in the Linux sandbox tarballs (amd64, arm64): Galera, the Galera library, `mariadb-backup`, the client~~ Done in PR #252 (6.5); published with 26.12.2 | Phase 3 |
-| `mariadb-shell-topology-components` | `garbd` as a package of its own (16.2). Built and tested for x64 and arm64; not published yet | Phase 4 |
+| `mariadb-shell-topology-components` | `garbd` as a package of its own (16.2). Built and tested for x64 and arm64, and installed by the engine from the package repository; not published yet | Phase 4 |
 | `mariadb-shell-workbench` | A deployment for a management node without public DNS; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
 | Monitoring agent | The agent package: open-source exporters and a local OpenTelemetry Collector, configured with the collector address directly, collectors switched on and off and the collection interval changed at runtime (16.3) | Phase 6c |
 | `mariadb-server` | Release of the MDEV-40688 fix (`rsync` state transfer as root); not blocking, the engine uses `mariabackup` | — |
@@ -1049,6 +1049,11 @@ component, sharing one network namespace.
   or newer and `libstdc++`. Its version is Galera's and a number of our own,
   such as `26.4.27.1`. It is built from the same Galera release as the
   library in the server packages; a weekly check compares the two.
+- **Its install.** A deploy takes the newest `garbd` from the package
+  repository. A VM gets it in a folder of its own; a container runs from an
+  image with `garbd` and no server. Until the package is published it is added
+  by hand with `add_packages`. A node keeps the `garbd` it has: upgrading it
+  is not built yet.
 
 ### 16.3 Data collection
 

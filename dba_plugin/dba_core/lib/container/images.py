@@ -13,9 +13,11 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
-"""The node image (topology-manager-analysis.md, section 6.4).
+"""The node images (topology-manager-analysis.md, section 6.4).
 
-Every container of a container deployment runs one image, built on the
+Every container of a container deployment runs one image, but that of a
+Galera arbitrator's node, which has ``garbd`` and ``openssl`` in place of a
+server (:data:`ARBITER_DOCKERFILE`). The node image is built on the
 user's engine with ``POST /build``: ``debian:13-slim`` - the base of the
 shell's MCP server image; the server needs glibc 2.34 or later - with
 
@@ -50,18 +52,21 @@ from dataclasses import dataclass
 from typing import Optional
 
 from dba_plugin.dba_core.lib import provider as provider_lib, server_packages, vendor as vendor_lib
-from dba_plugin.dba_core.lib.cluster import server, tls
+from dba_plugin.dba_core.lib.cluster import galera_arbiter, server, tls
 from dba_plugin.dba_core.lib.container import engine as engine_lib, layout
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 BASE_IMAGE = "debian:13-slim"
 REPOSITORY = "mariadb-dba-node"
+ARBITER_REPOSITORY = "mariadb-dba-garbd"
 SERVER_HOME = server.SERVER_HOME
 # What a Galera state transfer calls that the server package does not ship.
 TOOLS = ("socat", "iproute2", "rsync", "openssl", "procps")
 
 LABEL_IMAGE = "dba_image"
 LABEL_SERVER_VERSION = "dba_server_version"
+LABEL_GARBD_VERSION = "dba_garbd_version"
 
 # The engine's architecture, as vendor_lib.architecture spells it, and the
 # platform key of the server packages built for it.
@@ -87,6 +92,23 @@ ENV PATH={SERVER_HOME}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sb
 CMD ["sleep", "infinity"]
 """
 
+# An arbitrator's node: no server, only garbd and what makes its certificate.
+_GARBD_PACKAGE_NAME = "garbd.tar.gz"
+ARBITER_DOCKERFILE = f"""FROM {BASE_IMAGE}
+RUN apt-get update \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssl \\
+ && rm -rf /var/lib/apt/lists/*
+COPY {_GARBD_PACKAGE_NAME} /tmp/{_GARBD_PACKAGE_NAME}
+RUN mkdir -p {galera_arbiter.GARBD_HOME} \\
+ && tar -xzf /tmp/{_GARBD_PACKAGE_NAME} -C {galera_arbiter.GARBD_HOME} --strip-components=1 --no-same-owner \\
+ && rm /tmp/{_GARBD_PACKAGE_NAME} \\
+ && {galera_arbiter.GARBD} --version
+RUN groupadd --system mysql \\
+ && useradd --system --gid mysql --home-dir /nonexistent --shell /usr/sbin/nologin mysql \\
+ && mkdir -p {tls.TLS_DIR}
+CMD ["sleep", "infinity"]
+"""
+
 
 @dataclass(frozen=True)
 class NodeImage:
@@ -102,6 +124,49 @@ class NodeImage:
     @property
     def labels(self) -> dict:
         return {LABEL_IMAGE: "node", LABEL_SERVER_VERSION: self.version}
+
+    @property
+    def what(self) -> str:
+        """What it holds, in words."""
+        return f"the MariaDB {self.version} server package"
+
+    def context(self, folder: str, log) -> str:
+        """Its build context, the package fetched, as a tar file in a folder."""
+        return _context(server_packages.fetch_package(self.version, self.platform, log=log), folder)
+
+
+@dataclass(frozen=True)
+class ArbiterImage(NodeImage):
+    """The image of a Galera arbitrator's node: ``version`` is garbd's."""
+
+    @property
+    def labels(self) -> dict:
+        return {LABEL_IMAGE: "garbd", LABEL_GARBD_VERSION: self.version}
+
+    @property
+    def what(self) -> str:
+        return f"the garbd {self.version} package"
+
+    def context(self, folder: str, log) -> str:
+        package = server_packages.component_package_file(cat.GARBD, self.version, self.platform, log=log)
+        return _context(package, folder, ARBITER_DOCKERFILE, _GARBD_PACKAGE_NAME)
+
+
+def is_arbiter(tag) -> bool:
+    """Whether an image's name is one of :func:`arbiter_image`."""
+    return str(tag or "").partition(":")[0] == ARBITER_REPOSITORY
+
+
+def arbiter_image(platform: str) -> Optional[ArbiterImage]:
+    """The image of an arbitrator's node on a platform, named before
+    anything is built; None where the package repository has no garbd for
+    it."""
+    package = server_packages.component_package(cat.GARBD, platform)
+    if package is None:
+        return None
+    digest = _digest(ARBITER_DOCKERFILE, package.sha256)
+    return ArbiterImage(package.version, platform, package.sha256,
+                        f"{ARBITER_REPOSITORY}:{package.version}-{digest}")
 
 
 def release_of(tag) -> Optional[str]:
@@ -192,7 +257,8 @@ def ensure(engine, image: NodeImage, log=None) -> bool:
 
     Args:
         engine (EngineClient): The engine.
-        image (NodeImage): The image, from :func:`node_image`.
+        image (NodeImage): The image, from :func:`node_image` or
+            :func:`arbiter_image`.
         log: Called with each line worth reporting.
 
     Returns:
@@ -209,10 +275,10 @@ def ensure(engine, image: NodeImage, log=None) -> bool:
         if log is not None:
             log(line)
 
-    package = server_packages.fetch_package(image.version, image.platform, log=say)
-    say(f"Building the image {image.tag} from {BASE_IMAGE} and the MariaDB {image.version} server package.")
     with tempfile.TemporaryDirectory(prefix="dba-image-") as folder:
-        engine.build(_chunks(_context(package, folder)), image.tag, labels=image.labels,
+        context = image.context(folder, say)
+        say(f"Building the image {image.tag} from {BASE_IMAGE} and {image.what}.")
+        engine.build(_chunks(context), image.tag, labels=image.labels,
                      on_line=lambda line: say(line) if line.startswith("Step ") else None)
     return True
 

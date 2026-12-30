@@ -839,6 +839,40 @@ def test_a_topology_names_what_to_copy(tmp_path):
         service.change_packages("copy_packages", {**options, "product": SERVER}, document)
 
 
+def test_a_topology_with_an_arbitrator_needs_garbd(tmp_path):
+    share = _share(tmp_path)
+    document = doc_lib.new_document("shop", "11.8")
+    assert "garbd" not in [need["product"] for need in service.get_packages(document=document)["needs"]]
+    document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
+
+    def missing():
+        return [f["path"] for f in deployments._package_findings(document, []) if "`garbd`" in f["message"]]
+
+    _by_hand(share, "garbd/26.4.27.1-dev.20261230/linux-x64/garbd-26.4.27.1.tar.gz")
+    assert missing() == ["/design/groups/arb/components"], "a build between releases is not taken by itself"
+    _by_hand(share, "garbd/26.4.27.1/linux-x64/garbd-26.4.27.1.tar.gz")
+    assert missing() == ["/design/groups/arb/components"], "none for arm64"
+    _by_hand(share, "garbd/26.4.27.1/linux-arm64/garbd-26.4.27.1.tar.gz")
+    assert missing() == []
+    assert "package_without_checksum" in [f["code"] for f in deployments._package_findings(document, [])]
+    assert {"product": "garbd", "wanted": None, "version": "26.4.27.1",
+            "missing_platforms": []} in service.get_packages(document=document)["needs"]
+
+
+def test_a_topologys_download_leaves_out_what_is_published_nowhere(tmp_path, monkeypatch):
+    _share(tmp_path, downloads=True)
+    asked = []
+    monkeypatch.setattr(service.publishers, "offers", lambda product, version=None: asked.append(product) or [
+        service.publishers.Offer(product, version if version and version.count(".") == 2 else "11.8.10", platform,
+                                 "x.tar.gz", "https://example.com/x", "0" * 64, 1)
+        for platform in ("linux-x64", "linux-arm64")])
+    document = doc_lib.new_document("shop", "11.8")
+    document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
+    planned = _change("fetch", {"dry_run": True}, document=document)
+    assert asked == [SERVER, "mariadb-shell"] and planned["not_fetched"] == ["garbd"]
+    assert "add it with `add_packages`" in planned["summary"]
+
+
 @pytest.mark.parametrize("place", ["folder", "s3"])
 def test_removing_always_asks_an_agent_and_names_who_uses_it(tmp_path, monkeypatch, bucket, place):
     from dba_plugin.dba_core.lib import store

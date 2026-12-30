@@ -48,7 +48,10 @@ The layout is the engine's (:mod:`.cluster.server`): the option file
 ``mariadbd --wsrep-recover`` beside a stopped server - are the same on a VM
 as in a container.
 
-:func:`install_server` runs them in order. Long stages report to a task
+:func:`install_server` runs these stages in order. :func:`ensure_garbd` is
+their counterpart for a Galera set's arbitrator, whose node has no server: its
+package (:func:`.server_packages.component_package`), unpacked to
+``/opt/mariadb-dba/garbd/<version>-<sha12>``. Long stages report to a task
 (``stage_started``, ``progress``, ``stage_finished``) and stop when it is
 cancelled: the copy and the OS package install are cancelled with it.
 """
@@ -62,14 +65,16 @@ from typing import Optional
 from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.ssh import WORK_DIR, unit_name
-from dba_plugin.dba_core.lib.cluster import server as engine_server
+from dba_plugin.dba_core.lib.cluster import galera_arbiter, server as engine_server
 from dba_plugin.dba_core.lib.container import images
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.server_packages import file_sha256
+from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 PACKAGES_DIR = f"{WORK_DIR}/packages"
 SERVER_ROOT = "/opt/mariadb-dba/server"
 CURRENT_SERVER = f"{SERVER_ROOT}/current"
+GARBD_ROOT = "/opt/mariadb-dba/garbd"
 CONFIG_PATH = engine_server.CONFIG_FILE
 PACKAGE_MARKER = ".dba-package-sha256"
 STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
@@ -79,13 +84,13 @@ PROGRAMS = ("mariadb", "mariadb-backup", "mbstream")
 OS_PACKAGES_TIMEOUT = 1800
 
 # Unpacks a package as root: $1 the package, $2 its folder (named by version
-# and checksum), $3 its checksum. Skipped where the folder holds that package
-# already; a folder of that name holding anything else is left alone and
-# refused (exit 3), since a server may run from it. Otherwise unpacked beside
+# and checksum), $3 its checksum, $4 the program it must hold. Skipped where
+# the folder holds that package already; a folder of that name holding
+# anything else is left alone and refused (exit 3), since a server may run from it. Otherwise unpacked beside
 # it (the build's top folder dropped, owned by root, no setuid or setgid
 # bits), marked, and moved into place.
 _UNPACK = r"""set -eu
-package=$1 target=$2 sha=$3
+package=$1 target=$2 sha=$3 program=$4
 if [ "$(cat -- "$target/.dba-package-sha256" 2>/dev/null)" = "$sha" ]; then echo kept; exit 0; fi
 if [ -e "$target" ]; then echo "$target holds another package" >&2; exit 3; fi
 parent=$(dirname -- "$target")
@@ -95,14 +100,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 tar -xf "$package" -C "$tmp" --strip-components=1 --no-same-owner
 find "$tmp" -perm /6000 -exec chmod ug-s {} +
 chmod 0755 "$tmp"
-test -x "$tmp/bin/mariadbd"
+test -x "$tmp/$program"
 printf '%s' "$sha" > "$tmp/.dba-package-sha256"
 mv -T -- "$tmp" "$target"
 echo unpacked
 """
 
-# Points current at a server folder, in one rename: $1 the server root, $2 the
-# folder's name; and $3, the engine's server home, at current.
+# Points current at a package's folder, in one rename: $1 its root, $2 the
+# folder's name; and $3, the home its program is run from, at current. Then
+# links the programs named after them into /usr/local/bin.
 _SELECT = r"""set -eu
 home=$3
 ln -sfnT -- "$2" "$1/.current.new"
@@ -129,6 +135,7 @@ apt-get -q -y -o DPkg::Lock::Timeout=600 install --no-install-recommends "$@"
 _SERVICE_USER = r"""set -eu
 id -u "$1" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --no-create-home \
   --shell /usr/sbin/nologin "$1"
+[ -n "$2" ] || exit 0
 [ -d "$2" ] || install -d -o "$1" -g "$1" -m 0750 -- "$2"
 [ "$(stat -c %U -- "$2")" = "$1" ] || chown -- "$1:$1" "$2"
 """
@@ -256,11 +263,11 @@ def _remote_sha256(access: NodeAccess, path: str) -> Optional[str]:
 
 
 def upload_package(access: NodeAccess, local_path: str, *, task=None, sha256: Optional[str] = None) -> str:
-    """Copies a server package to the node, unless it is there already.
+    """Copies a package to the node, unless it is there already.
 
     Args:
         access (NodeAccess): The node.
-        local_path (str): The package, as ``fetch_package`` keeps it.
+        local_path (str): The package on this machine.
         task: Told the stage and the bytes copied; its cancel stops the copy.
         sha256 (str): The package's checksum; read from the file without one.
 
@@ -290,36 +297,46 @@ def upload_package(access: NodeAccess, local_path: str, *, task=None, sha256: Op
     return remote
 
 
-def server_dir(version: str, sha256: str) -> str:
+def server_dir(version: str, sha256: str, root: str = SERVER_ROOT) -> str:
     """Where a package is unpacked: named by its version and the first 12
     hex digits of its SHA-256.
 
     Args:
-        version (str): The server version.
+        version (str): The version.
         sha256 (str): The package's SHA-256, in hex.
+        root (str): The folder of its product, the server's without one.
     """
     if not isinstance(version, str) or not version or "/" in version or version.startswith("."):
-        raise DbaError(f"{version!r} is no server version.")
+        raise DbaError(f"{version!r} is no version.")
     if not isinstance(sha256, str) or len(sha256) < 12 or any(c not in "0123456789abcdef" for c in sha256.lower()):
         raise DbaError(f"{sha256!r} is no SHA-256 of a package.")
-    return f"{SERVER_ROOT}/{version}-{sha256.lower()[:12]}"
+    return f"{root}/{version}-{sha256.lower()[:12]}"
 
 
-def unpack_server(access: NodeAccess, package: str, version: str, sha256: str) -> str:
+def _task_log(task):
+    """What passes lines worth reporting on to a task, where there is one."""
+    return task.message if task is not None else lambda line: None
+
+
+def unpack_server(access: NodeAccess, package: str, version: str, sha256: str, *, root: str = SERVER_ROOT,
+                  program: str = "bin/mariadbd", what: str = "MariaDB") -> str:
     """Unpacks a package copied to the node into its own folder
     (:func:`server_dir`), unless that holds it already.
 
     Args:
         access (NodeAccess): The node.
         package (str): The package's path on the node.
-        version (str): The server version.
+        version (str): Its version.
         sha256 (str): The package's SHA-256.
+        root (str): The folder of its product.
+        program (str): The program the package must hold.
+        what (str): The product, for messages.
 
     Returns:
         The folder.
     """
-    target = server_dir(version, sha256)
-    _root(access, ["sh", "-c", _UNPACK, "sh", package, target, sha256], f"Unpacking MariaDB {version}",
+    target = server_dir(version, sha256, root)
+    _root(access, ["sh", "-c", _UNPACK, "sh", package, target, sha256, program], f"Unpacking {what} {version}",
           timeout=600)
     return target
 
@@ -371,13 +388,14 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
     return True
 
 
-def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER) -> None:
+def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER, *,
+                        data_dir: Optional[str] = engine_server.DATA_DIR) -> None:
     """Creates the system user the server runs as, where there is none, and
-    the data directory, owned by it (the engine initializes it); one there
-    already is given to it, not what is in it. The user's home is none, so
-    that no ``~/.my.cnf`` the server could be made to write is read as
+    the data directory (none with ``data_dir`` None), owned by it (the engine
+    initializes it); one there already is given to it, not what is in it. The
+    user's home is none, so that no ``~/.my.cnf`` the server could be made to write is read as
     its options."""
-    _root(access, ["sh", "-c", _SERVICE_USER, "sh", user, engine_server.DATA_DIR], f"Creating the user {user}")
+    _root(access, ["sh", "-c", _SERVICE_USER, "sh", user, data_dir or ""], f"Creating the user {user}")
 
 
 def install_unit(access: NodeAccess, component: str = "mariadb", content: Optional[str] = None) -> bool:
@@ -531,11 +549,54 @@ def ensure_server(access: NodeAccess, version: str, *, task=None) -> tuple:
     return changed, None
 
 
+def ensure_garbd(access: NodeAccess, *, task=None) -> bool:
+    """The engine's install step on a node hosting a Galera set's
+    arbitrator: what its certificate and its service need, and the newest
+    ``garbd`` the package repository has for the node, copied, unpacked and
+    selected. A node that has one keeps it, and one there is no package for
+    stays without: the engine leaves its arbitrator out and says so.
+
+    Args:
+        access (NodeAccess): The node.
+        task: Told the stages and the bytes copied; its cancel stops the copy.
+
+    Returns:
+        bool: Whether anything was installed.
+    """
+    changed = install_os_packages(access, ("openssl",), task=task)
+    ensure_service_user(access, data_dir=None)
+    if galera_arbiter.installed(access):
+        return changed
+    platform = node_platform(access)
+    package = server_packages.component_package(cat.GARBD, platform)
+    if package is None:
+        return changed
+    local = server_packages.component_package_file(cat.GARBD, package.version, platform, log=_task_log(task))
+    remote = upload_package(access, local, task=task, sha256=package.sha256)
+    folder = unpack_server(access, remote, package.version, package.sha256, root=GARBD_ROOT, program="bin/garbd",
+                           what="garbd")
+    _root(access, ["sh", "-c", _SELECT, "sh", GARBD_ROOT, os.path.basename(folder), galera_arbiter.GARBD_HOME],
+          f"Selecting garbd {package.version}")
+    return True
+
+
+def retire_garbd(access: NodeAccess) -> bool:
+    """Stops the arbitrator a node ran before its group became one of
+    database members, also for its next boot: it holds the port the member's
+    Galera listens on. Whether there was anything to stop."""
+    state = access.service(cat.GARBD, "status")
+    if state == "missing":
+        return False
+    if state == "stopped":
+        return access.stay_down_at_boot(cat.GARBD)
+    access.service(cat.GARBD, "stop")
+    return True
+
+
 def _unpack(access: NodeAccess, release: str, platform: str, package: dict, task) -> None:
     """A release's package fetched on this machine where it is not kept
     yet, copied to the node and unpacked into its folder."""
-    log = (lambda line: task.message(line)) if task is not None else (lambda line: None)
-    local = server_packages.fetch_package(release, platform, log=log)
+    local = server_packages.fetch_package(release, platform, log=_task_log(task))
     remote = upload_package(access, local, task=task, sha256=package["sha256"])
     unpack_server(access, remote, package["version"], package["sha256"])
 

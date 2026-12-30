@@ -85,7 +85,7 @@ import urllib.request
 from typing import NamedTuple, Optional
 
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.packages import layout, repository as repository_lib, settings as package_settings
+from dba_plugin.dba_core.lib.packages import layout, publishers, repository as repository_lib, settings as package_settings
 
 # The published index of downloadable server packages, shipped beside this
 # module. See the module docstring for why it is a file and not a URL.
@@ -1111,6 +1111,14 @@ def _checked_unit(repository, settings, product: str, version: str, for_platform
     return unit
 
 
+def newest_unit(repository, product: str, for_platform: str):
+    """The unit of a product's newest version for a platform, a build of our
+    own between releases (``-dev.``) left out; None where there is none."""
+    version = publishers.newest([version for version, there in repository.versions(product).items()
+                                 if there & {for_platform, layout.ANY_PLATFORM}], None)
+    return repository.find(product, version, for_platform) if version else None
+
+
 def _not_in_repository(what: str, for_platform: str, repository) -> DbaError:
     return DbaError(f"{what} for {for_platform} is not in the package repository {repository.location}, and downloads "
                     "are turned off. Add the package to the repository first.")
@@ -1209,6 +1217,56 @@ def _fetch_into(repository, product: str, version: str, for_platform: str, name:
         return repository.file(unit, name, log=log)
 
 
+# --- Packages of other components --------------------------------------------------
+#
+# What a node hosts besides a server, such as the Galera arbitrator, comes from
+# the package repository alone, until its publisher is known here.
+
+
+class ComponentPackage(NamedTuple):
+    """A component's package in the package repository."""
+
+    version: str
+    sha256: str
+
+
+def component_package(product: str, for_platform: str) -> Optional[ComponentPackage]:
+    """The newest package of a component's product for a platform
+    (:func:`newest_unit`); None where the package repository has none.
+
+    Raises:
+        DbaError: The repository cannot be read, or its package has no
+            checksum and the settings ask for one.
+    """
+    settings = package_settings.read()
+    repository = package_settings.open_repository(settings)
+    unit = newest_unit(repository, product, for_platform)
+    if unit is None:
+        return None
+    _checked_unit(repository, settings, product, unit.version, for_platform)
+    return ComponentPackage(unit.version, repository.checksum(unit, unit.package))
+
+
+def has_component_package(product: str, for_platform: str) -> bool:
+    """Whether :func:`component_package` finds one, without its checksum."""
+    return newest_unit(package_settings.open_repository(package_settings.read()), product, for_platform) is not None
+
+
+def component_package_file(product: str, version: str, for_platform: str, log=_stderr_log) -> str:
+    """A component's package as a file here, checked against the checksum
+    the repository has of it.
+
+    Raises:
+        DbaError: It is gone, or does not match its checksum.
+    """
+    repository = package_settings.open_repository(package_settings.read())
+    unit = repository.find(product, version, for_platform)
+    if unit is None:
+        raise DbaError(f"{product} {version} for {for_platform} is no longer in the package "
+                       f"repository {repository.location}.")
+    return repository.file(unit, unit.package, log=log)
+
+
 # --- The shell's own Linux package -------------------------------------------------
 #
 # A client that runs apart from the servers (the backup action's dump) needs the
@@ -1243,13 +1301,11 @@ def shell_package(for_platform: str) -> ShellPackage:
     """
     settings = package_settings.read()
     repository = package_settings.open_repository(settings)
-    kept = [version for version, there in repository.versions(layout.SHELL).items()
-            if not layout.is_dev(version) and there & {for_platform, layout.ANY_PLATFORM}]
-    newest = max(kept, key=layout.version_key, default=None)
+    newest = newest_unit(repository, layout.SHELL, for_platform)
     published = _index_shell_package(for_platform) if settings.downloads else None
     if newest is not None and (published is None
-                               or layout.version_key(newest) >= layout.version_key(published.version)):
-        return ShellPackage(newest, repository.find(layout.SHELL, newest, for_platform).package, "", "")
+                               or layout.version_key(newest.version) >= layout.version_key(published.version)):
+        return ShellPackage(newest.version, newest.package, "", "")
     if published is not None:
         return published
     if not settings.downloads:
