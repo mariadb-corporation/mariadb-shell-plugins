@@ -343,12 +343,16 @@ See [topology-live-tests.md](topology-live-tests.md).
    backup and restore test passes (x64) with a shell built from main
    (`DBA_TEST_SHELL_VERSION`); users need a shell release with
    mariadb-shell#258.
-10. Proxmox VE private layout (analysis 7.1), with the management node
-   (phase 6c): an SDN VXLAN VNet set up once with the admin token, the
-   Workbench LXC template, the management node as NAT gateway and jump
-   host; first a live check that an unprivileged container can forward and
-   masquerade (risk 36). Open for review: an opt-in letting that node hold
-   the limited token (risk 38).
+10. Proxmox VE private layout (analysis 7.1; how it works:
+   `topology-nodes.md`, "Private network"): built, with the management
+   node as NAT gateway and jump host. Left: the Workbench LXC template, and
+   an opt-in letting that node hold the limited token (risk 38, open for
+   review). Its deployments read `degraded` until `monitoring` can be
+   installed: the design's component is `missing`.
+10b. A server is not started with its node: `dba-mariadb.service` is never
+   enabled, so a node that restarts keeps it down until `start` or a
+   deploy. What should happen at boot is undecided (a stopped node, a
+   former writer, a Galera set that restarted whole).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
 12. Galera, open: garbd's package is built in the repository

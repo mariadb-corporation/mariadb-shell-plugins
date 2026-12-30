@@ -41,6 +41,12 @@ from its pool may not set tags on a guest it creates, which is not in the
 pool yet when Proxmox checks.) Creating, starting and deleting are
 Proxmox tasks: a guest is ``creating`` until its creation task ended, and a
 running container ``starting`` until it has an IPv4 address.
+
+A guest is on the hosts' network, or on a private one: a virtual network
+(VNet) of the cluster's software-defined network, which
+:mod:`.private_network` sets up. A guest given a ``private_network`` alone is
+a gateway, with a device on each; one that names its ``gateway`` too is on the
+private network only, and reaches the outside through it.
 """
 
 # cSpell:ignore mysqlsh MariaDB proxmox pveapitoken vmid nextid rootdir rootfs vztmpl upid
@@ -80,6 +86,13 @@ TASK_TIMEOUT = 300.0
 TASK_POLL_INTERVAL = 2.0
 # How often a guest id taken meanwhile by another create is tried again.
 _ID_ATTEMPTS = 5
+# What a create answers then: the second for two creates of one id at the same moment, on different nodes.
+_ID_TAKEN = re.compile(r"already exists|\.conf' failed: File exists")
+# How often a gateway is looked for among the guests (TASK_POLL_INTERVAL apart).
+_GATEWAY_ATTEMPTS = 15
+# A container's network devices: the one its default route goes through, and a gateway's private one.
+PUBLIC_DEVICE = "eth0"
+PRIVATE_DEVICE = "eth1"
 _sleep = time.sleep
 # <user>@<realm>!<token id>=<secret>; Proxmox's token ids start with a letter.
 _TOKEN = re.compile(r"(?P<id>[^\s@!=]+@[^\s@!=]+![A-Za-z][A-Za-z0-9._-]*)=(?P<secret>[0-9A-Fa-f-]{36})")
@@ -147,9 +160,13 @@ def parse_size(size: str) -> tuple:
     return int(match["cores"]), int(match["memory"])
 
 
+def _labels_json(labels: dict) -> str:
+    return json.dumps(labels or {}, sort_keys=True, separators=(",", ":"))
+
+
 def notes(labels: dict) -> str:
     """A guest's notes, holding its labels."""
-    return _NOTES + "dba-labels: " + json.dumps(labels or {}, sort_keys=True, separators=(",", ":"))
+    return _NOTES + "dba-labels: " + _labels_json(labels)
 
 
 def labels_of(description):
@@ -185,11 +202,19 @@ def _status(status, lock=None) -> str:
 
 # The names and addresses given to guests the cluster's listing may not show
 # yet - it lags several seconds behind a create - per endpoint and kind:
-# {(url, "name" | "address"): {value: when}}. Checked and taken under
+# {(url, "name" | "address" | "address on <VNet>"): {value: when}}. Checked and taken under
 # _CLAIM_LOCK, so parallel creates never take the same one; a claim ends
 # after TASK_TIMEOUT, or when its create fails or its guest is deleted.
 _CLAIM_LOCK = threading.Lock()
 _CLAIMS: dict = {}
+
+
+# The kinds of claims on addresses: one on the hosts' network, and one on a private network.
+_ADDRESS = "address"
+
+
+def _address_on(vnet) -> str:
+    return f"address on {vnet}"
 
 
 def _claims(endpoint, kind: str) -> dict:
@@ -213,15 +238,25 @@ def _release(endpoint, kind: str, value) -> None:
         _claims(endpoint, kind).pop(value, None)
 
 
-def _configured_addresses(config: dict) -> list:
-    """The fixed IPv4 addresses of a guest's network devices (``net0`` ... ``ip=A/nn``)."""
-    found = []
-    for key, value in config.items():
-        if re.fullmatch(r"net\d+", key):
-            match = re.search(r"(?:^|,)ip=([0-9.]+)/", str(value))
-            if match:
-                found.append(match.group(1))
-    return found
+def _devices(config: dict) -> list:
+    """A guest's network devices (``net0`` ...), each its options as a dict (``bridge``, ``ip``, ``gw``, ...)."""
+    return [dict(part.split("=", 1) for part in str(value).split(",") if "=" in part)
+            for key, value in config.items() if re.fullmatch(r"net\d+", key)]
+
+
+def _configured_addresses(config: dict, bridge: str = None) -> list:
+    """The fixed IPv4 addresses of a guest's network devices, or of those on one bridge."""
+    addresses = [device["ip"].partition("/")[0] for device in _devices(config)
+                 if "/" in device.get("ip", "") and bridge in (None, device.get("bridge"))]
+    return [address for address in addresses if re.fullmatch(r"[0-9.]+", address)]
+
+
+def _named_gateways(pooled: list, vnet: str, deployment: str = None) -> set:
+    """The gateways that guests' devices on a VNet name, there or not: every guest's, or a deployment's."""
+    return {device["gw"] for _, config in pooled
+            if deployment is None
+            or (labels_of(config.get("description")) or {}).get("dba_deployment") == deployment
+            for device in _devices(config) if device.get("bridge") == vnet and device.get("gw")}
 
 
 def _unwrap(body):
@@ -319,6 +354,7 @@ class Proxmox(v.Vendor):
                       "(the newest matching one on the node), or its volume id."},
             "ssh_keys": {"description": "The public keys to install for root. Required: the guest is reached "
                          "over SSH."},
+            "labels": {"is_updatable": True},
             "kind": sf.field(
                 "Kind",
                 "What the guest is: lxc, an unprivileged system container (VMs follow).",
@@ -346,6 +382,18 @@ class Proxmox(v.Vendor):
                 "next free address of the range stored with the API key, or DHCP when none is stored.",
                 group="networking", strict=False,
             ),
+            "private_network": sf.field(
+                "Private network",
+                "The virtual network (VNet) the guest is on. Without a gateway the guest is one itself, with a "
+                "device on the bridge and one on this network; with a gateway it is on this network only.",
+                group="networking", choices_from={"info": "private_networks"}, strict=False,
+            ),
+            "gateway": sf.field(
+                "Gateway",
+                "The gateway of a guest on the private network only: the name of a guest that is one, or its "
+                "address there.",
+                group="networking", strict=False,
+            ),
             "pool": sf.field(
                 "Pool",
                 "The resource pool the guest goes in, as every guest of the plugin does; the token's only "
@@ -356,7 +404,7 @@ class Proxmox(v.Vendor):
     }
     settings_order = {
         types.VMS: ("name", "kind", "size", "location", "image", "disk_gb", "storage", "bridge", "address",
-                    "pool", "ssh_keys"),
+                    "private_network", "gateway", "pool", "ssh_keys"),
     }
     create_settings = {
         types.VMS: {"required": ("name", "size", "image", "ssh_keys"),
@@ -365,12 +413,15 @@ class Proxmox(v.Vendor):
 
     # The settings of this vendor's own that are no Proxmox parameters, kept
     # out of what vendor_settings passes through into a create.
-    _OWN_SETTINGS = ("kind", "disk_gb", "storage", "bridge", "address", "pool")
+    _OWN_SETTINGS = ("kind", "disk_gb", "storage", "bridge", "address", "private_network", "gateway", "pool")
 
     # a container takes no cloud-init: its ssh_keys are root's
     login_user = "root"
     # a location is one of the cluster's nodes
     locations_are_hosts = True
+    # what a VXLAN zone leaves of the hosts' 1500; Proxmox VE sets it on the
+    # host's side of a container's device only, so the node sets its own
+    private_network_mtu = 1450
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -463,12 +514,24 @@ class Proxmox(v.Vendor):
         """The API path of a guest object."""
         return self._guest_path(_node_of(obj), (obj.get("properties") or {}).get("kind"), obj["id"])
 
+    @staticmethod
+    def _resource_of(obj: dict) -> dict:
+        """A guest object as the cluster's listing names it."""
+        return {"node": _node_of(obj), "type": (obj.get("properties") or {}).get("kind") or KIND_LXC,
+                "vmid": obj["id"]}
+
     # --- What the settings to create a guest with must be, before any request -----
 
     @staticmethod
     def _check_vms(settings) -> None:
         # ssh_keys are required and the kind is one of its strict choices: the fields check both
         parse_size(settings["size"])
+        own = settings["vendor_settings"]
+        if own.get("gateway") and not own.get("private_network"):
+            raise SettingError("A gateway is one on a private network: name the private_network too.", "gateway")
+        if own.get("gateway") and own.get("bridge"):
+            raise SettingError("A guest with a gateway is on the private network only: leave the bridge out.",
+                               "bridge")
 
     @staticmethod
     def _free_to_create_vms(settings) -> bool:
@@ -562,34 +625,143 @@ class Proxmox(v.Vendor):
         if wanted == "dhcp" or (not wanted and not pool):
             return "ip=dhcp"
         if wanted:
-            try:
-                wanted = str(ipaddress.IPv4Address(wanted))
-            except ValueError:
-                raise SettingError(f"'{wanted}' is no IPv4 address: give one, or dhcp.", "address") from None
+            wanted = self._ipv4(wanted, "address", ", or dhcp.")
         subnet, gateway = self._subnet(node, bridge)
-        configured = {address for _, config in pooled for address in _configured_addresses(config)}
-        with _CLAIM_LOCK:
-            used = configured | _claimed(self.endpoint, "address")
-            if wanted:
-                if wanted in used:
-                    raise SettingError(f"A guest in a pool has the address {wanted} already.", "address")
-                address = wanted
-            else:
-                address = next((item for item in pool if item not in used), None)
-                if not address:
-                    raise SettingError(f"All {len(pool)} addresses of the range stored with the API key are "
-                                       "taken. Delete a guest, store a larger range, or use dhcp.", "address")
-            if ipaddress.IPv4Address(address) not in subnet:
-                raise SettingError(f"The address {address} is not on the bridge's subnet {subnet}.", "address")
-            _claim(self.endpoint, "address", address)
+        address = self._take_address(wanted, pool, subnet, pooled, bridge=None, full=(
+            f"All {len(pool)} addresses of the range stored with the API key are taken. Delete a guest, store a "
+            "larger range, or use dhcp."))
         return f"ip={address}/{subnet.prefixlen}" + (f",gw={gateway}" if gateway else "")
 
+    @staticmethod
+    def _ipv4(text: str, key: str, hint: str = ".") -> str:
+        try:
+            return str(ipaddress.IPv4Address(text))
+        except ValueError:
+            raise SettingError(f"'{text}' is no IPv4 address: give one{hint}", key) from None
+
+    def _take_address(self, wanted, offered, subnet, pooled: list, *, bridge, full: str, reserved=()) -> str:
+        """The address wanted, or the first free one of those offered, claimed: chosen and claimed under
+        :data:`_CLAIM_LOCK`, with no request made under it. ``bridge`` limits the addresses that count as
+        taken to one network's (None: every one); those ``reserved`` are given only where wanted."""
+        configured = {address for _, config in pooled for address in _configured_addresses(config, bridge)}
+        kind = _address_on(bridge) if bridge else _ADDRESS
+        with _CLAIM_LOCK:
+            used = configured | _claimed(self.endpoint, kind)
+            if wanted and wanted in used:
+                raise SettingError(f"A guest in a pool has the address {wanted} already.", "address")
+            address = wanted or next((item for item in offered if item not in used and item not in reserved), None)
+            if not address:
+                raise SettingError(full, "address")
+            if ipaddress.IPv4Address(address) not in subnet:
+                raise SettingError(f"The address {address} is not on the "
+                                   + ("private network's" if bridge else "bridge's") + f" subnet {subnet}.",
+                                   "address")
+            _claim(self.endpoint, kind, address)
+        return address
+
+    def _release_addresses(self, config: dict) -> None:
+        """Frees the addresses claimed for a guest's network devices."""
+        for device in _devices(config):
+            address = device.get("ip", "").partition("/")[0]
+            _release(self.endpoint, _ADDRESS, address)
+            _release(self.endpoint, _address_on(device.get("bridge")), address)
+
+    # --- The private network -------------------------------------------------------
+
+    def _vnet_subnet(self, vnet: str) -> tuple:
+        """The IPv4 subnet of a VNet, and the gateway Proxmox has configured for it (None without one).
+
+        Raises:
+            SettingError: The token does not see the VNet, or it has no IPv4 subnet.
+        """
+        try:
+            subnets = self._data(f"/cluster/sdn/vnets/{vnet}/subnets") or []
+        except rest_client.VendorApiError as e:
+            if e.status not in (400, 403, 404, 500):
+                raise
+            raise SettingError(f"This token sees no private network '{vnet}': an administrator creates it and "
+                               "lets the token use it (dba.vendor.proxmox.createPrivateNetwork).",
+                               "private_network") from e
+        for item in subnets:
+            try:
+                return ipaddress.IPv4Network(item.get("cidr") or ""), item.get("gateway")
+            except ValueError:
+                continue
+        raise SettingError(f"The private network '{vnet}' has no IPv4 subnet.", "private_network")
+
+    def _gateway_address(self, gateway: str, vnet: str, pooled: list) -> str:
+        """The address on a VNet of the gateway a guest names: by the gateway's name, or as given. A gateway
+        created a moment ago may not be listed yet, so it is looked for again for a while."""
+        if re.fullmatch(r"[0-9.]+", gateway):
+            return self._ipv4(gateway, "gateway")
+        for attempt in range(_GATEWAY_ATTEMPTS):
+            if attempt:
+                _sleep(TASK_POLL_INTERVAL)
+                # a guest created a moment ago has no name in the listing yet
+                pooled = self._pooled([resource for resource in self._data("/cluster/resources", {"type": "vm"}) or []
+                                       if resource.get("name") in (gateway, None)])
+            for resource, config in pooled:
+                if (config.get("hostname") or resource.get("name")) == gateway:
+                    addresses = _configured_addresses(config, vnet)
+                    if addresses:
+                        return addresses[0]
+        raise SettingError(f"No guest '{gateway}' with an address on the private network '{vnet}' was found.",
+                           "gateway")
+
+    @staticmethod
+    def _expected_gateway(vnet: str, labels, pooled: list):
+        """The gateway the deployment's guests on a VNet name already, where no guest has that address: a
+        gateway made again takes it, so that they find it where it was."""
+        deployment = (labels or {}).get("dba_deployment")
+        if not deployment:
+            return None
+        named = _named_gateways(pooled, vnet, deployment)
+        taken = {address for _, config in pooled for address in _configured_addresses(config, vnet)}
+        return min(named - taken, default=None)
+
+    def _add_networks(self, devices: dict, settings: dict, place: dict, pooled: list) -> None:
+        """Adds a guest's network devices to ``devices``, as the create's ``net0`` and ``net1``, each once its
+        address is claimed: the caller releases them where the create fails."""
+        own = settings["vendor_settings"]
+        vnet, gateway = own.get("private_network"), own.get("gateway")
+        if not gateway:
+            devices["net0"] = f"name={PUBLIC_DEVICE},bridge={place['bridge']}," + self._address(
+                own.get("address"), place["node"], place["bridge"], pooled)
+        if vnet:
+            subnet, configured = self._vnet_subnet(vnet)
+            # not for another guest: the network's own gateway, and those guests name, also while one is gone
+            reserved = _named_gateways(pooled, vnet) | {configured}
+            route = ""
+            if gateway:
+                address = self._gateway_address(gateway, vnet, pooled)
+                reserved.add(address)
+                route = f",gw={address}"
+                wanted = own.get("address") and self._ipv4(str(own["address"]).strip(), "address")
+            else:
+                wanted = self._expected_gateway(vnet, settings.get("labels"), pooled)
+            address = self._take_address(wanted, map(str, subnet.hosts()), subnet, pooled, bridge=vnet,
+                                         reserved=reserved,
+                                         full=f"All addresses of the private network '{vnet}' ({subnet}) are taken.")
+            key, name = ("net0", PUBLIC_DEVICE) if gateway else ("net1", PRIVATE_DEVICE)
+            devices[key] = (f"name={name},bridge={vnet},ip={address}/{subnet.prefixlen}{route},"
+                            f"mtu={self.private_network_mtu}")
+
     def _bridges(self, node: str) -> list:
+        """A node's bridges; the cluster's virtual networks, listed with them, are left out."""
         return [item.get("iface") for item in self._data(f"/nodes/{node}/network", {"type": "any_bridge"}) or []
-                if item.get("iface")]
+                if item.get("iface") and item.get("type") != "vnet"]
+
+    def _private_networks(self) -> list:
+        """The VNets the token sees; none where it may not list them."""
+        try:
+            return self._data("/cluster/sdn/vnets") or []
+        except rest_client.VendorApiError as e:
+            if e.status in (403, 404, 501):
+                return []
+            raise
 
     def _info_vms(self) -> dict:
-        resources, pools = self._resources_and_pools()
+        (resources, pools), vnets = v.parallel(self._resources_and_pools, self._private_networks)
         nodes = [item for item in resources if item.get("type") == "node" and item.get("status") == "online"]
         storages = [item for item in resources if item.get("type") == "storage"
                     and item.get("status") == "available"]
@@ -625,6 +797,8 @@ class Proxmox(v.Vendor):
                           "content": item.get("content")} for item in storages],
             "bridges": [{"name": bridge, "node": name} for name, (_, bridges) in zip(names, per_node)
                         for bridge in bridges],
+            "private_networks": [{"name": vnet["vnet"], "zone": vnet.get("zone")} for vnet in vnets
+                                 if vnet.get("vnet")],
             "pools": [{"name": pool.get("poolid")} for pool in pools if pool.get("poolid")],
             "kinds": list(CREATABLE_KINDS),
         }
@@ -656,7 +830,7 @@ class Proxmox(v.Vendor):
             if not disks:
                 raise SettingError(f"The node '{node}' has no storage for containers this token can use.", "storage")
             storage = disks[-1]["storage"]
-        bridge = own.get("bridge")
+        bridge = own.get("private_network") if own.get("gateway") else own.get("bridge")
         if not bridge:
             bridges = self._bridges(node)
             bridge = bridges[0] if len(bridges) == 1 else ("vmbr0" if "vmbr0" in bridges else None)
@@ -716,6 +890,10 @@ class Proxmox(v.Vendor):
         own = settings["vendor_settings"]
         passed = {key: value for key, value in own.items() if key not in self._OWN_SETTINGS}
         disk_gb = own.get("disk_gb") or DEFAULT_DISK_GB
+        # which of its networks a guest's address is on is read from its labels
+        labels = {**(settings.get("labels") or {}),
+                  **{label: own[key] for label, key in ((v.PRIVATE_NETWORK_LABEL, "private_network"),
+                                                        (v.GATEWAY_LABEL, "gateway")) if own.get(key)}}
         body = {
             "hostname": name,
             "ostemplate": place["template"],
@@ -729,26 +907,34 @@ class Proxmox(v.Vendor):
             "ssh-public-keys": "\n".join(str(key).strip() for key in v.as_list(settings["ssh_keys"])),
             "start": 1,
             "onboot": 1,
-            "description": notes(settings.get("labels")),
+            "description": notes(labels),
             "pool": place["pool"],
             **passed,
         }
-        body["net0"] = f"name=eth0,bridge={place['bridge']}," + self._address(own.get("address"), place["node"],
-                                                                                place["bridge"], pooled)
-        for attempt in range(_ID_ATTEMPTS):
-            body["vmid"] = int(self._data("/cluster/nextid"))
-            try:
-                upid = self._post(f"/nodes/{place['node']}/lxc", body)
-                break
-            except rest_client.VendorApiError as e:
-                # another create took the id meanwhile
-                if "already exists" not in str(e) or attempt == _ID_ATTEMPTS - 1:
-                    raise
+        devices = {}
+        try:
+            self._add_networks(devices, settings, place, pooled)
+            body.update(devices)
+            upid = self._post_guest(place["node"], body)
+        except Exception:
+            self._release_addresses(devices)
+            raise
         return guest({"type": KIND_LXC, "vmid": body["vmid"], "name": name, "node": place["node"],
                       "status": "creating", "maxcpu": place["cores"], "maxmem": place["memory_gb"] * 2**30,
                       "maxdisk": disk_gb * 2**30, "pool": place["pool"]},
-                     settings.get("labels"), task=upid, template=place["template"], storage=place["storage"],
+                     labels, task=upid, template=place["template"], storage=place["storage"],
                      bridge=place["bridge"])
+
+    def _post_guest(self, node: str, body: dict) -> str:
+        """Asks for a container under the next free id, put in ``body``; returns its creation task."""
+        for attempt in range(_ID_ATTEMPTS):
+            body["vmid"] = int(self._data("/cluster/nextid"))
+            try:
+                return self._post(f"/nodes/{node}/lxc", body)
+            except rest_client.VendorApiError as e:
+                # another create took the id meanwhile
+                if not _ID_TAKEN.search(str(e)) or attempt == _ID_ATTEMPTS - 1:
+                    raise
 
     def _status_vms(self, obj: dict) -> dict:
         properties = obj.get("properties") or {}
@@ -764,7 +950,7 @@ class Proxmox(v.Vendor):
                 failed = f"create_failed: {task.get('exitstatus') or 'unknown'}"
                 return {**obj, "status": failed, "state": v.state_of(failed)}
             self._tasks_done.add(upid)
-        resource = {"type": properties.get("kind") or KIND_LXC, "vmid": obj["id"], "node": _node_of(obj)}
+        resource = self._resource_of(obj)
         current = self._live(resource)
         if current is None:
             raise v.ObjectNotFound(f"There is no Proxmox VE guest {obj['id']}.")
@@ -772,26 +958,48 @@ class Proxmox(v.Vendor):
         if current.get("status") != "running" or resource["type"] != KIND_LXC:
             return guest(resource, obj.get("labels"), **known)
         addresses = ipv4_of(self._data(f"{path}/interfaces"))
-        found = guest(resource, obj.get("labels"), ipv4=addresses[0] if addresses else None,
-                      private_ips=addresses or None, **known)
-        if not addresses:
+        labels = obj.get("labels") or {}
+        public, private = (addresses or [None])[0], addresses
+        if labels.get(v.GATEWAY_LABEL):
+            public = None   # on the private network only
+        elif labels.get(v.PRIVATE_NETWORK_LABEL):
+            private = addresses[1:]   # a gateway: its first device is on the bridge
+        found = guest(resource, labels, ipv4=public, private_ips=private or None, **known)
+        if not private:
             # running, but no address yet: DHCP is not done
             found.update(status="starting", state=v.state_of("starting"))
         return found
 
     @staticmethod
     def _addresses_vms(obj: dict) -> dict:
-        # a guest is on the LAN: one address, reachable from the user's machine and from the other guests
+        # a guest on the LAN has one address, reachable from the user's machine and from the other guests; one
+        # on a private network has its address there, and a gateway both (_status_vms)
         properties = obj.get("properties") or {}
         return {"public": properties.get("ipv4"), "private": next(iter(properties.get("private_ips") or []), None)}
+
+    def _update_vms(self, obj: dict, settings) -> dict:
+        """Changes a guest's labels: the line of its notes that holds them, what else they say kept."""
+        config = self._config(self._resource_of(obj))
+        if config is None:
+            raise v.ObjectNotFound(f"There is no Proxmox VE guest {obj['id']}.")
+        text = str(config.get("description") or "")
+        # the networks it is on do not change with its labels, and are read from them
+        networks = {key: value for key, value in (labels_of(text) or {}).items()
+                    if key in (v.PRIVATE_NETWORK_LABEL, v.GATEWAY_LABEL)}
+        labels = {**(settings.get("labels") or {}), **networks}
+        found = _LABELS_LINE.search(text)
+        text = text[:found.start(1)] + _labels_json(labels) + text[found.end(1):] if found else notes(labels)
+        self.client.put(self._path_of(obj) + "/config", json={"description": text})
+        return {**obj, "labels": labels}
 
     def _delete_vms(self, obj: dict) -> dict:
         node = _node_of(obj)
         path = self._path_of(obj)
         gone = f"There is no Proxmox VE guest {obj['id']}."
-        current = self._live({"node": node, "type": (obj.get("properties") or {}).get("kind") or KIND_LXC,
-                              "vmid": obj["id"]})
-        if current is None:
+        resource = self._resource_of(obj)
+        current = self._live(resource)
+        config = self._config(resource) if current is not None else None
+        if config is None:
             raise v.ObjectNotFound(gone)
         if current.get("status") == "running":
             self._wait_task(node, self._post(f"{path}/status/stop"), f"stop the guest {obj['id']}")
@@ -803,6 +1011,8 @@ class Proxmox(v.Vendor):
             raise
         if upid:
             self._wait_task(node, upid, f"delete the guest {obj['id']}")
-        # its name is free again: a node replaced is created anew under it
+        # its name and addresses are free again: a node replaced is created anew under it, a gateway at the
+        # address its guests know
         _release(self.endpoint, "name", obj.get("name"))
+        self._release_addresses(config)
         return {"task": upid, "status": "deleted"}

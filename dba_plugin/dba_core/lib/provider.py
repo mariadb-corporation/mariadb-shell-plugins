@@ -59,7 +59,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Callable, Optional, TypedDict
 
-from dba_plugin.dba_core.lib import object_types as types, operations, vendor as vendor_lib
+from dba_plugin.dba_core.lib import (gateway as gateway_lib, object_types as types, operations,
+                                     vendor as vendor_lib)
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import (AuthenticationFailed, HostKeyChanged, SshAccess, find_key_file,
@@ -126,6 +127,9 @@ PUBLIC_PORTS = (("22", "SSH"), ("443", "HTTPS"))
 ALL_PORTS = "1-65535"
 
 DATA_VOLUME_SUFFIX = "-data"
+
+# The step of apply() that creates the VMs behind a gateway, after every other create.
+_BEHIND_GATEWAY = (1, 0)
 
 _INDEX = re.compile(r"-(\d+)$")
 
@@ -258,6 +262,12 @@ def node_index(name) -> Optional[int]:
 def monitoring_groups(nodes: list) -> list:
     """The groups whose nodes host ``monitoring``."""
     return sorted({str(node.get("group")) for node in nodes if cat.MONITORING in (node.get("components") or [])})
+
+
+def _is_gateway(labels: dict) -> bool:
+    """Whether a VM is its private network's gateway: it is on the network
+    and names none itself."""
+    return bool(labels.get(vendor_lib.PRIVATE_NETWORK_LABEL)) and not labels.get(vendor_lib.GATEWAY_LABEL)
 
 
 def singular(object_type: str) -> str:
@@ -411,6 +421,8 @@ class NodeProvider:
         self.deployment_id = deployment_id
         self.label = doc_lib.deployment_label(deployment_id)
         self.login = login
+        # the gateways of the deployment's private network, by name, as nodes() last found them
+        self._gateways = None
 
     # --- What the vendor can do -------------------------------------------------
 
@@ -491,6 +503,7 @@ class NodeProvider:
         details = dict(zip((vm["id"] for vm in lacking),
                            vendor_lib.parallel(*[functools.partial(self._details, vm) for vm in lacking])))
         nodes = [self._node(vm, details.get(vm["id"], vm)) for vm in vms]
+        self._gateways = {node["name"]: node for node in nodes if _is_gateway(node["labels"])}
         return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
 
     def _details(self, vm: dict) -> dict:
@@ -546,15 +559,32 @@ class NodeProvider:
             jump (dict): A jump host to connect through: ``host``, and
                 optionally ``port``, ``user``, ``key_file`` and ``host_key``.
 
-        Raises:
-            NodeUnreachable: The node has no address yet.
+        A node without an address, or behind a gateway that is gone, is
+        unreachable from the first call on.
         """
         login = self.login or Login()
         public_keys = list(login.public_keys if public_keys is None else public_keys)
         jump = jump if jump is not None else login.jump
-        if jump is not None and not jump.get("host_key"):
+        keep = functools.partial(login.keep, node["name"]) if login.keep is not None else None
+        address, port, unreachable = None, 22, None
+        if _is_gateway(node["labels"]):
+            address, port = self._gateway_endpoint(node, jump)
+            jump = None
+        elif node["labels"].get(vendor_lib.GATEWAY_LABEL):
+            name = node["labels"][vendor_lib.GATEWAY_LABEL]
+            if self._gateways is None:
+                self.nodes()
+            gateway = self._gateways.get(name)
+            host, hop_port = self._gateway_endpoint(gateway, jump) if gateway else (None, None)
+            if not host:
+                unreachable = (f"The node `{node['name']}` is reached through the gateway `{name}`, which "
+                               + ("has no address yet." if gateway else "is not there."))
+            jump = {"node": name, "host": host, "port": hop_port, "user": ADMIN_USER,
+                    "host_key": login.host_keys.get(name)}
+            if login.keep is not None:
+                keep = functools.partial(self._keep_behind_gateway, login.keep, node["name"], name)
+        elif jump is not None and not jump.get("host_key"):
             jump = {**jump, "host_key": login.jump_host_keys.get(jump_name(jump))}
-        on_host_key = functools.partial(login.keep, node["name"]) if login.keep is not None else None
         login_user = self.login_user()
         bootstrap_user = None if login_user == ADMIN_USER else login_user
         # the bootstrap makes the node's host key on a vendor without user data;
@@ -562,7 +592,21 @@ class NodeProvider:
         made = functools.partial(login.made, node["name"]) if login.made is not None else None
         return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
                          key_file=find_key_file(public_keys), jump=jump, bootstrap_user=bootstrap_user,
-                         public_keys=public_keys, on_host_key=on_host_key, on_host_key_made=made)
+                         public_keys=public_keys, on_host_key=keep, on_host_key_made=made, address=address,
+                         port=port, unreachable=unreachable)
+
+    @staticmethod
+    def _gateway_endpoint(gateway: Node, jump: Optional[dict]) -> tuple:
+        """Where this machine reaches a gateway: at its own address, or where
+        the target's jump host says."""
+        return (jump["host"], jump.get("port") or 22) if jump else (gateway["public_address"], 22)
+
+    @staticmethod
+    def _keep_behind_gateway(keep, node: str, gateway: str, host: Optional[str], key: str) -> None:
+        """Keeps a host key met on the way to a node behind a gateway: the
+        gateway's (``host`` given) as that of the node it is, since it is
+        reached as one too."""
+        keep(gateway if host else node, None, key)
 
     # --- The engine's part on VMs -------------------------------------------------------
 
@@ -607,9 +651,13 @@ class NodeProvider:
 
         # every node, also a management or proxy node whose components are not installed yet: its user data's
         # host key is replaced all the same
-        for node in nodes.nodes:
+        # - a private network's gateway first, which is the way to the others and theirs to the outside
+        for node in sorted(nodes.nodes, key=lambda node: not _is_gateway(node["labels"])):
             access = nodes.access(node)
-            stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
+            if node["labels"].get(vendor_lib.GATEWAY_LABEL) in gone:
+                gone.add(node["name"])   # not waited for: the way to it does not answer
+            else:
+                stages.run(f"Wait until {node['name']} lets node access in", lambda access=access: reach(access))
             if node["name"] in gone:
                 not_applied.append(_not_applied("node", node["name"], (
                     f"`{node['name']}` does not answer: nothing was installed on it. A later deploy does it once it "
@@ -617,6 +665,8 @@ class NodeProvider:
                 continue
             stages.run(f"Replace the host key {node['name']} got in its user data",
                        lambda access=access: self._replace_exposed_host_key(access))
+            if node["labels"].get(vendor_lib.PRIVATE_NETWORK_LABEL):
+                self._set_up_network(task, stages, node, access)
         for set_name, spec in sets.items():
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
@@ -636,6 +686,16 @@ class NodeProvider:
                     return changed
                 stages.run(f"Install the server on {node['name']}", install)
         return not_applied
+
+    def _set_up_network(self, task, stages, node: Node, access) -> None:
+        """A node's part of its private network: the packet size the
+        network carries, and on the gateway the way out for the others."""
+        mtu = self.vendor.private_network_mtu
+        stages.run(f"Set the packet size of the private network on {node['name']}",
+                   lambda: gateway_lib.set_mtu(access, node["private_address"], mtu))
+        if _is_gateway(node["labels"]):
+            stages.run(f"Set up the gateway {node['name']}",
+                       lambda: gateway_lib.ensure_gateway(access, node["private_address"], mtu, task=task))
 
     def server_install(self) -> "ServerInstall":
         """How the nodes change the server release a member runs, for the
@@ -673,6 +733,8 @@ class NodeProvider:
                 access.connect()
                 return False
             except (NodeUnreachable, AuthenticationFailed) as e:
+                if getattr(access, "unreachable", None):
+                    raise   # known without asking: waiting changes nothing
                 if waited >= SSH_READY_SECONDS:
                     raise DbaError(f"`{access.node['name']}` did not let node access in within "
                                    f"{SSH_READY_SECONDS} seconds: {e}") from e
@@ -708,12 +770,18 @@ class NodeProvider:
 
         if CAP_NODE_ACCESS not in self.capabilities():
             return None
-        ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY and node["name"] not in avoid]
+        # nor on one reached through a gateway to avoid: the lock's session would end with it
+        ready = [node for node in nodes if node.get("state") == vendor_lib.STATE_READY and node["name"] not in avoid
+                 and node["labels"].get(vendor_lib.GATEWAY_LABEL) not in avoid]
+        silent = set()
         for node in node_lock.lock_nodes(ready, list(sets), monitoring_groups(ready)):
+            if node["labels"].get(vendor_lib.GATEWAY_LABEL) in silent:
+                continue   # its gateway does not answer
             try:
                 access = self.access(node)
                 access.connect()
             except (NodeUnreachable, AuthenticationFailed, HostKeyChanged):
+                silent.add(node["name"])
                 continue
             return node_lock.NodeLock(access)
         return None
@@ -809,9 +877,16 @@ class NodeProvider:
                                  {"name": prefix, "ip_range": spec["network"], "location": spec["location"],
                                   "labels": labels}, "The deployment's private network."))
             vm_common["networks"] = [prefix]
+        elif spec.get("private_network"):
+            vm_common["private_network"] = spec["private_network"]
         else:
-            not_applied.append(_not_applied("network", prefix, f"{vendor} has no private network for the nodes: "
-                                            "they are on the network of its hosts, and so is their traffic."))
+            not_applied.append(_not_applied("network", prefix, (
+                "The nodes are on the network of the hosts, and so is their traffic: the target names no "
+                "`private_network`." if "private_network" in offer.vm_fields else
+                f"{vendor} has no private network for the nodes: they are on the network of its hosts, and so is "
+                "their traffic.")))
+        gateway_group = doc_lib.gateway_group(document, target)
+        gateway = f"{prefix}-{gateway_group}-1" if gateway_group else None
         if "user_data" in offer.vm_fields:
             vm_common["user_data"] = cloud_config(public_keys.values())
 
@@ -824,8 +899,11 @@ class NodeProvider:
         elif CAP_FIREWALLS in capabilities:
             vm_common["firewall_rules"] = rules
         else:
-            not_applied.append(_not_applied("firewall", prefix, f"{vendor} cannot filter the traffic to the nodes: "
-                                            "every port they listen on is reachable."))
+            not_applied.append(_not_applied("firewall", prefix, (
+                f"{vendor} cannot filter the traffic to the nodes: every port the gateway {gateway} listens on is "
+                "reachable from the hosts' network, and every port of the others from the private network, which "
+                "other deployments on it share." if gateway else
+                f"{vendor} cannot filter the traffic to the nodes: every port they listen on is reachable.")))
 
         spreading = CAP_HOST_SPREADING in capabilities
         hosts = self._hosts(spec) if offer.spread_by_location else []
@@ -846,6 +924,21 @@ class NodeProvider:
             vm_common["ssh_keys"] = list(public_keys.values())
 
         existing_vms = existing.get(types.VMS, [])
+        # a file changed by hand may name another network, or none: the nodes stay on theirs, apart from new ones
+        networks = {vm["labels"].get(vendor_lib.PRIVATE_NETWORK_LABEL) or None for vm in existing_vms}
+        if networks - {spec.get("private_network") or None}:
+            there = quoted(sorted(networks - {None})) or "none"
+            raise DbaError(f"The `private_network` of `{prefix}`'s nodes is {there}, and the file names "
+                           f"{quoted([spec['private_network']]) if spec.get('private_network') else 'none'}: it "
+                           "cannot change while the target is deployed. Put it back in the file, or delete the "
+                           "deployment first.")
+        # the design may move the default gateway (the group hosting monitoring), but the nodes' routes stay
+        gateways = {vm["name"] if _is_gateway(vm["labels"]) else vm["labels"].get(vendor_lib.GATEWAY_LABEL)
+                    for vm in existing_vms} - {None, ""}
+        if gateway and gateways - {gateway}:
+            raise DbaError(f"The gateway of `{prefix}` is {quoted(sorted(gateways))}, and the file makes it "
+                           f"`{gateway}`: it cannot change while the target is deployed. Name its group as the "
+                           "target's `gateway`, or delete the deployment first.")
         unknown = sorted(set(remove_nodes) - {vm["name"] for vm in existing_vms})
         if unknown:
             raise DbaError(f"`remove_nodes` names {quoted(unknown)}, which `{prefix}` does not have.")
@@ -899,6 +992,8 @@ class NodeProvider:
                 settings = {**vm_common, "name": node, "size": target_group["size"], "labels": node_labels}
                 settings.update((key, target_group[key]) for key in passed
                                 if key != "size" and target_group.get(key) is not None)
+                if gateway and node != gateway:
+                    settings["gateway"] = gateway
                 if spread and hosts:
                     host = located.get(node)
                     if not host:
@@ -1144,7 +1239,16 @@ class NodeProvider:
         names = {(t, obj["name"]) for t, objects in existing.items() for obj in objects}
         by_id = {(t, obj["id"]): obj for t, objects in existing.items() for obj in objects}
         created = []
-        for _, step in itertools.groupby(sorted(changes, key=self._step), key=self._step):
+
+        def wait_for_created():
+            while created:
+                obj = created.pop(0)
+                operations.wait_ready(task, self.vendor, types.VMS, f"The VM {obj['name']}", obj,
+                                      operations.CREATE_TIMEOUT)
+
+        for step_key, step in itertools.groupby(sorted(changes, key=self._step), key=self._step):
+            if step_key == _BEHIND_GATEWAY:
+                wait_for_created()   # the gateway: the VMs behind it are given its address
             # the changes of one object - a firewall's rules and its labels,
             # a volume's size and its labels - are made one after the other:
             # a vendor refuses a change to an object another one still works on
@@ -1165,9 +1269,7 @@ class NodeProvider:
                 per_object.setdefault(key, []).append((change, current))
             work = [functools.partial(self._apply_all, pending) for pending in per_object.values()]
             created += [obj for obj in vendor_lib.parallel(*work) if obj and obj["object_type"] == types.VMS]
-        for obj in created:
-            operations.wait_ready(task, self.vendor, types.VMS, f"The VM {obj['name']}", obj,
-                                  operations.CREATE_TIMEOUT)
+        wait_for_created()
 
     def _apply_all(self, pending: list) -> Optional[dict]:
         """Makes the changes of one object in turn; returns the object one created."""
@@ -1204,10 +1306,10 @@ class NodeProvider:
         """Where a change goes in the order :meth:`apply` makes them in."""
         position = ORDER.index(change.object_type) if change.object_type in ORDER else len(ORDER)
         if change.op == OP_DELETE:
-            return (2, -position)
+            return (3, -position)
         if change.op in _CHANGES_IN_PLACE:
-            return (1, position)
-        return (0, position)
+            return (2, position)
+        return _BEHIND_GATEWAY if change.settings.get("gateway") else (0, position)
 
     # --- Deleting a deployment -----------------------------------------------------------
 
@@ -1216,7 +1318,8 @@ class NodeProvider:
         first, the network last, the objects of one type side by side - but
         the VM of the node ``last``, the one holding the deployment's lock,
         after the other VMs, so that the lock outlasts their deletion and
-        no one else starts on the deployment meanwhile. Kept volumes keep
+        no one else starts on the deployment meanwhile; and a private
+        network's gateway after that one, whose session goes through it. Kept volumes keep
         their labels, so that a later deploy of the target takes them again
         and a later destroy without ``keep_volumes`` deletes them.
 
@@ -1231,9 +1334,14 @@ class NodeProvider:
             if object_type == types.VOLUMES and keep_volumes:
                 continue
             objects = existing.get(object_type, [])
-            held = object_type == types.VMS and last is not None
-            for batch in ([obj for obj in objects if not held or obj.get("node") != last],
-                          [obj for obj in objects if held and obj.get("node") == last]):
+
+            def turn(obj, vms=object_type == types.VMS):
+                if vms and _is_gateway(obj["labels"]):
+                    return 2
+                return 1 if vms and last is not None and obj.get("node") == last else 0
+
+            for _, group in itertools.groupby(sorted(objects, key=turn), key=turn):
+                batch = list(group)
                 for obj in batch:
                     task.message(f"Deleting the {singular(object_type)} {obj['name']}.")
                 vendor_lib.parallel(*[functools.partial(self._delete, object_type, obj) for obj in batch])

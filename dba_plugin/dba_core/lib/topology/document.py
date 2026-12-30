@@ -44,6 +44,7 @@ import json
 import os
 import tempfile
 import uuid
+from typing import Optional
 
 from dba_plugin.dba_core.lib.general import DbaError, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue
@@ -88,6 +89,38 @@ def group_counts(document: dict, target: str) -> dict:
     overrides = as_dict(as_dict(as_dict(document.get("targets")).get(target)).get("groups"))
     return {name: as_dict(overrides.get(name)).get("count", as_dict(group).get("count"))
             for name, group in as_dict(as_dict(document.get("design")).get("groups")).items()}
+
+
+def gateway_group(document: dict, target: str) -> Optional[str]:
+    """The group whose node is the gateway of a target's private network:
+    the one its ``gateway`` names, else the only one hosting ``monitoring``.
+    None where the target has no ``private_network``, or no such group."""
+    spec = as_dict(as_dict(document.get("targets")).get(target))
+    if not spec.get("private_network"):
+        return None
+    if spec.get("gateway"):
+        return spec["gateway"]
+    groups = as_dict(as_dict(document.get("design")).get("groups"))
+    hosting = [name for name, group in groups.items()
+               if catalogue.MONITORING in (as_dict(group).get("components") or [])]
+    return hosting[0] if len(hosting) == 1 else None
+
+
+def changed_while_fixed(before: dict, after: dict, target: str) -> list:
+    """The settings of a target that differ between two documents and cannot
+    change while it is deployed (:func:`catalogue.fixed_while_deployed`).
+    The gateway counts as the group it is, named or by default, so a design
+    that makes another group the default one changes it; one left undecided
+    is validation's to report, and may be settled by a later change: a plan
+    refuses another gateway than the one the nodes have."""
+    old, new = (as_dict(as_dict(document.get("targets")).get(target)) for document in (before, after))
+    changed = {key for key in catalogue.fixed_while_deployed(old.get("vendor")) if old.get(key) != new.get(key)}
+    if old.get("private_network") and new.get("private_network"):
+        changed.discard("gateway")
+        was, gateway = gateway_group(before, target), gateway_group(after, target)
+        if was and gateway and gateway != was:
+            changed.add("gateway")
+    return sorted(changed)
 
 
 def new_deployment_uuid() -> str:

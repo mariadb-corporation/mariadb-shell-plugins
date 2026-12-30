@@ -305,11 +305,9 @@ def _refuse_set_while_deployed(before: dict, after: dict, deployed: set) -> None
         if name not in targets_after:
             raise DbaError(f"The target `{name}` is deployed, so it cannot be renamed or removed. "
                            "Delete its deployment first. Nothing was written.")
-        current, new = as_dict(_targets(before).get(name)), as_dict(targets_after[name])
-        for key in sorted(cat.fixed_while_deployed(current.get("vendor"))):
-            if new.get(key) != current.get(key):
-                raise DbaError(f"The `{key}` of the target `{name}` cannot change while it is deployed. "
-                               "Delete the deployment first, or keep it. Nothing was written.")
+        for key in doc_lib.changed_while_fixed(before, after, name):
+            raise DbaError(f"The `{key}` of the target `{name}` cannot change while it is deployed. "
+                           "Delete the deployment first, or keep it. Nothing was written.")
 
 
 def edit_topology(action: str, topology_path, *, name=None, kind=None, nodes=None, version=None,

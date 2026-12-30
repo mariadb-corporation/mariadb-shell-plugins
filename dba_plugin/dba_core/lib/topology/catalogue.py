@@ -170,7 +170,15 @@ _PROXMOX_SETTINGS = {
     "locations": field("Hosts", "The cluster's nodes (hosts) the database and management nodes are spread "
                        "over - a new node goes to the one with the fewest; every online host without "
                        "them.", sf.LIST, min_length=1),
-    "jump_host": _JUMP_HOST,
+    "jump_host": {**_JUMP_HOST, "description": _JUMP_HOST["description"] + (
+        " With a `private_network` the gateway is the way to the other nodes: this is then where this machine "
+        "reaches the gateway, as `host[:port]`, such as a forwarded port, where that is not its own address.")},
+    "private_network": field("Private network", "The cluster's virtual network (VNet) the nodes are on. Only the "
+                             "gateway's node is on the hosts' network too: the others reach the outside, and are "
+                             "reached, through it. Without it every node is on the hosts' network.",
+                             min_length=1, fixed_while_deployed=True),
+    "gateway": field("Gateway", "The group whose one node is the private network's gateway; the group hosting "
+                     "`monitoring` without it.", min_length=1, fixed_while_deployed=True),
 }
 _PROXMOX_GROUP_SETTINGS = {
     "count": _COUNT,
