@@ -32,6 +32,8 @@ import builtins
 import os
 from types import SimpleNamespace
 
+import json
+
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -107,6 +109,35 @@ def test_the_listing_tool_answers_with_the_shipped_versions():
     versions = helpers.tool_payload(result)["available_versions"]
     assert versions == sandbox_servers.available_versions()
     assert versions, "the shipped index publishes nothing for this platform"
+
+
+def test_the_listing_tool_gives_the_maturity_of_a_preview_or_rc():
+    """Beside the list, the maturity of the versions of the series the index marks."""
+    result = helpers.call_tool(
+        function_groups=["sandbox"],
+        tool_name="sandbox.get_info",
+        arguments={"detail": "available_versions"},
+    )
+
+    assert result.is_error is False
+    payload = helpers.tool_payload(result)
+    assert payload["maturity"] == sandbox_servers.version_maturity(payload["available_versions"])
+
+
+def test_version_maturity_is_that_of_the_marked_series(monkeypatch):
+    """The tool server runs in its own process, so the marking is checked here."""
+    library = sandbox_servers._packages()
+    index = json.loads(json.dumps(library.load_index()))
+    newest = max(index["serverVersions"], key=lambda e: (e["major"], e["minor"]))
+    for entry in index["serverVersions"]:
+        entry.pop("maturity", None)
+    newest["maturity"] = "RC"
+    monkeypatch.setattr(library, "load_index", lambda: index)
+    series = f"{newest['major']}.{newest['minor']}"
+    older = min(index["serverVersions"], key=lambda e: (e["major"], e["minor"]))
+
+    versions = [f"{older['major']}.{older['minor']}.{older['latestPatch']}", f"{series}.{newest['latestPatch']}"]
+    assert sandbox_servers.version_maturity(versions) == {versions[1]: "RC"}
 
 
 @pytest.mark.parametrize("levels", [2, 1])

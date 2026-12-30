@@ -341,7 +341,8 @@ unless they say otherwise.
   reach them through the thin `mcp_plugin/lib/sandbox_servers.py` (ToolError,
   `log_event`, refusal without the dba plugin). Functions take platform keys
   (`LINUX_PLATFORMS` for nodes: a release counts only with packages for both
-  architectures): `published_versions`, `newest_series`, `package_info`,
+  architectures): `published_versions`, `newest_series` (never a series the
+  index marks with a `"maturity"`, Preview or RC), `package_info`,
   `fetch_package`, `shell_package`, all reading the package repository (next
   point) and downloading into it. The PATH and installed copies are the
   sandbox's (`resolve`), never a node's.

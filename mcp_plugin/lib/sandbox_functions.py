@@ -510,7 +510,11 @@ def register_sandbox_tools(server, function_groups=()) -> None:
                 sandbox.run_action can be asked for on this platform, oldest
                 first: the latest patch release of every series, or with
                 series every release below it. One that is not on this machine
-                yet is downloaded by the deploy.
+                yet is downloaded by the deploy. maturity gives, for those of
+                them that are a Preview or RC of MariaDB's next release, that
+                word ({"13.2.1": "RC"}); the others are GA. A bare major
+                version deploys a Preview or RC only when that major has
+                nothing else.
             port: instances, instance: the port of the one to report.
             sandbox_dir: instances, instance: the folder to look in. Leave
                 empty for the default sandbox path; an instance deployed with
@@ -529,7 +533,8 @@ def register_sandbox_tools(server, function_groups=()) -> None:
         check_arguments("detail", detail, _INFO_DETAILS, {
             "port": port, "sandbox_dir": sandbox_dir, "mariadbd_path": mariadbd_path, "series": series})
         if detail == "available_versions":
-            return {detail: sandbox_servers.available_versions(series)}
+            versions = sandbox_servers.available_versions(series)
+            return {detail: versions, "maturity": sandbox_servers.version_maturity(versions)}
 
         await general.require_allowed_path(ctx, sandbox_dir)
         await general.require_allowed_executable(ctx, mariadbd_path)

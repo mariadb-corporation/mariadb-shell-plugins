@@ -1364,3 +1364,115 @@ def test_package_info_names_a_package_without_fetching_it(monkeypatch, server_ro
     assert requested == []
     with pytest.raises(DbaError, match="not published for linux-x64"):
         server_packages.package_info("11.8.4", "linux-x64")
+
+
+# --------------------------------------------------------------------------
+# The Preview or RC series: listed, and taken when named, never picked by default
+# --------------------------------------------------------------------------
+
+
+def _mark_prerelease(index, series, maturity="RC"):
+    """Marks one series of a stub index with a maturity, as the release
+    tooling writes it for the Preview or RC series it ships."""
+    for entry in index["serverVersions"]:
+        if f"{entry['major']}.{entry['minor']}" == series:
+            entry["maturity"] = maturity
+
+
+def test_maturity_reads_the_series_entry(monkeypatch, platform_key):
+    index = _stub_index(monkeypatch, platform_key, {"13.1.2": b"ga", "13.2.1": b"rc"})
+    _mark_prerelease(index, "13.2")
+
+    assert server_packages.series_maturity() == {"13.2": "RC"}
+    assert server_packages.maturity("13.2.1") == "RC"
+    assert server_packages.maturity("13.1.2") is None
+    assert server_packages.maturity("13") is None
+    assert server_packages.is_prerelease("13.2.1")
+    assert server_packages.is_prerelease("13.2")
+    assert not server_packages.is_prerelease("13.1.2")
+    assert not server_packages.is_prerelease("13")
+
+
+def test_available_versions_lists_the_preview_or_rc_series(monkeypatch, platform_key):
+    """The listing keeps it; the caller labels it from series_maturity()."""
+    index = _stub_index(monkeypatch, platform_key, {"13.1.2": b"ga", "13.2.1": b"rc"})
+    _mark_prerelease(index, "13.2")
+
+    assert server_packages.available_versions() == ["13.1.2", "13.2.1"]
+
+
+def test_resolve_passes_over_the_rc_series_for_a_bare_major(
+    monkeypatch, platform_key, server_root
+):
+    """'13' fetches the GA 13.1.2, not the newer RC 13.2.1."""
+    ga = _package_bytes(_PACKAGE_ENTRIES)
+    index = _stub_index(monkeypatch, platform_key, {"13.1.2": ga, "13.2.1": b"rc"})
+    _mark_prerelease(index, "13.2")
+    monkeypatch.setattr(server_packages, "path_server_version", lambda: None)
+    requested = _stub_download(monkeypatch, {_url_of("13.1.2"): ga})
+
+    resolved = server_packages.resolve("13")
+
+    assert resolved.version == "13.1.2"
+    assert requested == [_url_of("13.1.2")]
+
+
+def test_resolve_passes_over_an_installed_rc_for_a_bare_major(
+    monkeypatch, platform_key, server_root
+):
+    """An RC installed earlier does not answer '13' while the GA series is published."""
+    ga = _package_bytes(_PACKAGE_ENTRIES)
+    index = _stub_index(monkeypatch, platform_key, {"13.1.2": ga, "13.2.1": b"rc"})
+    _mark_prerelease(index, "13.2")
+    monkeypatch.setattr(server_packages, "path_server_version", lambda: None)
+    _make_install(server_root, "13.2.1")
+    requested = _stub_download(monkeypatch, {_url_of("13.1.2"): ga})
+
+    resolved = server_packages.resolve("13")
+
+    assert resolved.version == "13.1.2"
+    assert requested == [_url_of("13.1.2")]
+
+
+def test_resolve_takes_the_rc_series_asked_for_by_name(
+    monkeypatch, platform_key, server_root
+):
+    rc = _package_bytes(_PACKAGE_ENTRIES)
+    index = _stub_index(monkeypatch, platform_key, {"13.1.2": b"ga", "13.2.1": rc})
+    _mark_prerelease(index, "13.2")
+    monkeypatch.setattr(server_packages, "path_server_version", lambda: None)
+    requested = _stub_download(monkeypatch, {_url_of("13.2.1"): rc})
+
+    resolved = server_packages.resolve("13.2")
+
+    assert resolved.version == "13.2.1"
+    assert requested == [_url_of("13.2.1")]
+
+
+def test_resolve_takes_an_rc_when_its_major_has_nothing_else(
+    monkeypatch, platform_key, server_root
+):
+    """A major whose only series is the pre-release still resolves to it."""
+    rc = _package_bytes(_PACKAGE_ENTRIES)
+    index = _stub_index(monkeypatch, platform_key, {"12.3.4": b"lts", "14.0.1": rc})
+    _mark_prerelease(index, "14.0")
+    monkeypatch.setattr(server_packages, "path_server_version", lambda: None)
+    requested = _stub_download(monkeypatch, {_url_of("14.0.1"): rc})
+
+    resolved = server_packages.resolve("14")
+
+    assert resolved.version == "14.0.1"
+    assert requested == [_url_of("14.0.1")]
+
+
+def test_newest_series_passes_over_the_rc_series(monkeypatch):
+    """A new topology's default series is the newest one that is not a pre-release."""
+    index = _stub_platforms(monkeypatch, {"12.3.4": _linux(), "13.1.2": _linux(), "13.2.1": _linux()})
+    _mark_prerelease(index, "13.2")
+
+    assert server_packages.newest_series() == "13.1"
+
+
+def test_the_shipped_index_marks_at_most_one_preview_or_rc_series():
+    assert len(server_packages.series_maturity()) <= 1
+    assert set(server_packages.series_maturity().values()) <= {"Preview", "RC"}
