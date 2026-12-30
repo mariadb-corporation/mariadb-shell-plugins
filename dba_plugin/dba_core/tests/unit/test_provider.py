@@ -751,6 +751,7 @@ def test_prepare_waits_for_the_members_it_made_and_passes_over_another_that_does
     def unreachable():
         raise NodeUnreachable("no route")
     nodes["shop-test-db-2"].connect = unreachable
+    nodes["shop-test-db-1"].stub("service", component="garbd", action="status", answer="missing")
     waited, installed = [], []
     monkeypatch.setattr(NodeProvider, "_wait_for_access",
                         staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
@@ -765,6 +766,34 @@ def test_prepare_waits_for_the_members_it_made_and_passes_over_another_that_does
     assert installed == [("shop-test-db-1", ["shop-test-db-1"])], "the release is chosen and installed without it"
     assert not_applied == [{"what": "node", "name": "shop-test-db-2", "message": (
         "`shop-test-db-2` does not answer: nothing was installed on it. A later deploy does it once it answers.")}]
+
+
+@pytest.mark.parametrize("state, at_boot, stopped", [("missing", True, None), ("running", True, True),
+                                                     ("failed", True, True), ("stopped", True, False),
+                                                     ("stopped", False, None)])
+def test_prepare_stops_the_arbitrator_of_a_node_that_became_a_database_member(monkeypatch, state, at_boot, stopped):
+    # both listen on Galera's port, so the member's server could not start beside it
+    from dba_plugin.dba_core.lib import vm_install
+    from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    nodes = FakeNodes([fake_node("shop-test-arb-1", group="arb", index=1, set="main")])
+    access, calls = nodes["shop-test-arb-1"], []
+    access.stub("service", component="garbd", answer=lambda call: calls.append(call["action"]) or state)
+    if not at_boot:
+        access.not_at_boot.add("garbd")
+    monkeypatch.setattr(NodeProvider, "_wait_for_access", staticmethod(lambda access, task: False))
+    monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key", staticmethod(lambda access: False))
+    monkeypatch.setattr(vm_install, "set_release", lambda version, accesses: version)
+    monkeypatch.setattr(vm_install, "ensure_server",
+                        lambda access, release, task=None: calls.append("install") or (True, None))
+    stages = engine.Stages(FakeTask())
+    NodeProvider(fake_vendor(), DEPLOYMENT).prepare(
+        FakeTask(), stages, {"main": {"kind": "galera", "version": "11.8"}}, engine.Nodes(nodes.nodes, nodes.access))
+    assert calls == ["status", *(["stop"] if stopped else []), "install"]
+    done = [s["name"] for s in stages.records if s["status"] == "succeeded"]
+    assert ("Stop the arbitrator shop-test-arb-1 ran before" in done) is (stopped is not None)
+    assert state == "missing" or "garbd" in access.not_at_boot
 
 
 def test_prepare_replaces_a_host_key_only_on_node_access_that_can():

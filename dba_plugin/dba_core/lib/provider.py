@@ -615,7 +615,8 @@ class NodeProvider:
         access once it lets one in and the host key its user data exposed
         replaced, on every node, and on each database member the server
         of its set's version (:func:`.vm_install.ensure_server`, run as a
-        stage per node). Containers have it in their image.
+        stage per node) and on each arbitrator's node ``garbd``
+        (:func:`.vm_install.ensure_garbd`). Containers have it in their image.
 
         Args:
             task: The task the work runs in: its cancel stops the copy.
@@ -684,7 +685,13 @@ class NodeProvider:
                     if note:
                         not_applied.append(_not_applied("server", access.node["name"], note))
                     return changed
+                stages.run(f"Stop the arbitrator {node['name']} ran before",
+                           lambda access=access: vm_install.retire_garbd(access))
                 stages.run(f"Install the server on {node['name']}", install)
+            for node in nodes.members(set_name, cat.GARBD):
+                if node["name"] not in gone:
+                    stages.run(f"Install the arbitrator on {node['name']}",
+                               lambda access=nodes.access(node): vm_install.ensure_garbd(access, task=task))
         return not_applied
 
     def _set_up_network(self, task, stages, node: Node, access) -> None:

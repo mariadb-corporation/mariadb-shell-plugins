@@ -188,20 +188,35 @@ class ContainerProvider(provider_lib.NodeProvider):
             other_nodes=sum(1 for n in nodes if cat.MARIADB not in n["components"]), ports=used,
             own={obj["id"] for obj in containers})
         blocked = list(engine.problems)
-        image = None
+        image = arbiter = None
         if engine.platform is not None:
             try:
                 image = images.node_image(self._release(document, containers, engine.platform), engine.platform)
             except DbaError as e:
                 blocked.append({"what": "server_package", "message": str(e)})
 
+        # an arbitrator's node keeps the garbd it has, whatever the package repository holds now
+        have = {obj["name"]: (obj.get("properties") or {}).get("image") for obj in node_containers}
+        arbiters = [n["node"] for n in nodes if cat.GARBD in n["components"]]
+        tags = {name: have[name] for name in arbiters
+                if images.is_arbiter(have.get(name)) and self.engine.image(have[name]) is not None}
+        without = [name for name in arbiters if name not in tags]
+        if without and engine.platform is not None:
+            try:
+                arbiter = images.arbiter_image(engine.platform)
+            except DbaError as e:
+                blocked.append({"what": "garbd_package", "message": str(e)})
+            if arbiter is not None:
+                tags.update(dict.fromkeys(without, arbiter.tag))
         changes = []
-        if image is not None and self.engine.image(image.tag) is None:
+        for item, title in ((image, "The node image"), (arbiter, "The image of the arbitrator's node")):
+            if item is None or self.engine.image(item.tag) is not None:
+                continue
             changes.append(ContainerChange(
-                provider_lib.OP_CREATE, IMAGE, image.tag, {"version": image.version, "platform": image.platform},
-                f"The node image: {images.BASE_IMAGE} with the MariaDB {image.version} server package for "
-                f"{image.platform}, built on the engine."))
-        wanted = self._wanted(document, target, prefix, nodes, ports, image)
+                provider_lib.OP_CREATE, IMAGE, item.tag,
+                {"version": item.version, "platform": item.platform},
+                f"{title}: {images.BASE_IMAGE} with {item.what} for {item.platform}, built on the engine."))
+        wanted = self._wanted(document, target, prefix, nodes, ports, image, tags)
         changes += self._diff_containers(wanted, existing, {n["node"] for n in nodes}, not_applied)
         return provider_lib.Plan(changes, not_applied, blocked)
 
@@ -248,8 +263,10 @@ class ContainerProvider(provider_lib.NodeProvider):
                               "existing": index in have})
         return nodes
 
-    def _wanted(self, document: dict, target: str, prefix: str, nodes: list, ports: dict, image) -> list:
-        """The vendor objects the file asks for, as the changes creating them."""
+    def _wanted(self, document: dict, target: str, prefix: str, nodes: list, ports: dict, image, tags: dict) -> list:
+        """The vendor objects the file asks for, as the changes creating them;
+        ``tags`` names the images of the nodes that have another than the
+        node image."""
         labels = {provider_lib.LABEL_DEPLOYMENT: self.label, provider_lib.LABEL_TOPOLOGY: document["name"],
                   provider_lib.LABEL_TARGET: target,
                   provider_lib.LABEL_DESIGN: doc_lib.design_revision(document, target)}
@@ -261,7 +278,8 @@ class ContainerProvider(provider_lib.NodeProvider):
                            provider_lib.LABEL_COMPONENTS: ".".join(node["components"])}
             if node["set"]:
                 node_labels[provider_lib.LABEL_SET] = node["set"]
-            settings = {"name": name, "image": image.tag if image is not None else None, "network": prefix,
+            settings = {"name": name, "image": tags.get(name) or (image.tag if image is not None else None),
+                        "network": prefix,
                         "labels": node_labels}
             # the TLS volume for every member component (mariadb, garbd): it reaches their own containers
             # only as a volume of the node container; the data volume for the database server only
@@ -300,6 +318,8 @@ class ContainerProvider(provider_lib.NodeProvider):
                 ("published ports", properties.get("ports") or {}, item.settings.get("ports") or {}),
                 ("volumes", sorted(properties.get("volumes") or []), sorted(item.settings.get("volumes") or [])),
             ) if have != want]
+            if images.is_arbiter(item.settings.get("image")) and not images.is_arbiter(properties.get("image")):
+                differs.append("installed programs")   # made before there was a garbd package
             if differs:
                 changes.append(ContainerChange(
                     provider_lib.OP_REPLACE, item.object_type, item.name, item.settings,
@@ -342,8 +362,9 @@ class ContainerProvider(provider_lib.NodeProvider):
         for change in changes:
             if change.object_type == IMAGE:
                 task.message(f"Preparing the node image {change.name}.")
-                images.ensure(self.engine, images.NodeImage(change.settings["version"], change.settings["platform"],
-                                                            "", change.name), log=task.message)
+                kind = images.ArbiterImage if images.is_arbiter(change.name) else images.NodeImage
+                images.ensure(self.engine, kind(change.settings["version"], change.settings["platform"], "",
+                                                change.name), log=task.message)
         super().apply([change for change in changes if change.object_type != IMAGE], task)
 
     # --- What exists ------------------------------------------------------------------
@@ -367,7 +388,7 @@ class ContainerProvider(provider_lib.NodeProvider):
             labels=labels)
 
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
-        """Nothing: the node image holds the server."""
+        """Nothing: the nodes' images hold the server and the arbitrator."""
         return []
 
     def server_install(self) -> provider_lib.ServerInstall:

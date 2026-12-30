@@ -28,7 +28,7 @@ import os
 import tempfile
 
 from dba_plugin.dba_core.lib import api_keys, policy as policy_lib
-from dba_plugin.dba_core.lib.general import DbaError, quoted
+from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
 from dba_plugin.dba_core.lib.packages import layout, publishers, settings as settings_lib
 
 DETAIL_PACKAGES, DETAIL_UPDATES, DETAIL_PRODUCTS = "packages", "package_updates", "products"
@@ -150,16 +150,18 @@ def get_packages(detail=None, product=None, version=None, platform=None, documen
 
 def needed(document: dict) -> list:
     """What the deployment of a topology takes, as ``(product, version or
-    series)``: the server of each set, and the shell, which its backups and
-    restores run."""
-    sets = (document.get("design") or {}).get("sets") if isinstance(document.get("design"), dict) else None
+    series)``: the server of each set, the arbitrator where a group hosts
+    one, and the shell, which its backups and restores run."""
+    design = as_dict(document.get("design"))
     found = []
-    for spec in (sets if isinstance(sets, dict) else {}).values():
-        version = spec.get("version") if isinstance(spec, dict) else None
+    for spec in as_dict(design.get("sets")).values():
+        version = as_dict(spec).get("version")
         if isinstance(version, str) and (layout.SERVER, version) not in found:
             found.append((layout.SERVER, version))
     if not found:
         raise DbaError("The topology has no database set with a version, so it needs no packages yet.")
+    if any(layout.GARBD in (as_dict(group).get("components") or []) for group in as_dict(design.get("groups")).values()):
+        found.append((layout.GARBD, None))
     return [*found, (layout.SHELL, None)]
 
 
@@ -323,7 +325,14 @@ def _fetch(options, document, check, context):
     _need_downloads(settings)
     if document is None and not options.get("product"):
         raise DbaError("`fetch_packages` needs the option `product`, or a topology file.")
-    wanted = needed(document) if document is not None else [(options["product"], options.get("version"))]
+    if document is None:
+        wanted, elsewhere = [(options["product"], options.get("version"))], []
+    else:   # what is published nowhere yet does not keep the rest from being fetched
+        needs = needed(document)
+        wanted = [need for need in needs if need[0] in publishers.FETCHABLE]
+        elsewhere = [product for product, _ in needs if product not in publishers.FETCHABLE]
+    left_out = (f" {quoted(elsewhere)}: not published where this version could fetch it, add it with `add_packages`."
+                if elsewhere else "")
     check(policy_lib.CLASS_CHANGE, "download of packages")   # before the publishers are asked
     repository = settings_lib.open_repository(settings)
     platforms, offers, present, different = options.get("platforms") or list(PLATFORMS), [], [], []
@@ -349,10 +358,10 @@ def _fetch(options, document, check, context):
                 different.append(unit.path)
     total = sum(offer.size or 0 for offer in offers)
     plan = {"fetch": [{"path": layout.unit_path(o.product, o.version, o.platform), "file": o.name, "size": o.size}
-                      for o in offers], "size": total, "present": present, "different": different}
+                      for o in offers], "size": total, "present": present, "different": different, "not_fetched": elsewhere}
     if options.get("dry_run"):
         return "Planning a download of packages", lambda task: {
-            **plan, "summary": f"Would download {_count(offers)}, {_size(total)}. Nothing was changed."}
+            **plan, "summary": f"Would download {_count(offers)}, {_size(total)}. Nothing was changed.{left_out}"}
     if total > FETCH_LIMIT:
         check(policy_lib.CLASS_CHANGE, f"download of {_size(total)} of packages into {repository.location}", True)
 
@@ -370,10 +379,10 @@ def _fetch(options, document, check, context):
                 repository.add(offer.product, offer.version, offer.platform, [target], replace=True,
                                checksums={offer.name: offer.sha256}, log=task.message)
             fetched.append(path)
-        return {"fetched": fetched, "present": present, "different": different, "size": total,
-                "summary": f"Downloaded {_count(fetched)}, {_size(total)}; {len(present)} were there already."
+        return {"fetched": fetched, "present": present, "different": different, "not_fetched": elsewhere,
+                "size": total, "summary": f"Downloaded {_count(fetched)}, {_size(total)}; {len(present)} were there already."
                 + (f" {quoted(different)}: the repository holds other content than is published now, and was left as "
-                   "it is." if different else "")}
+                   "it is." if different else "") + left_out}
     return f"Fetching packages into {repository.location}", work
 
 
@@ -411,7 +420,8 @@ def _copy(options, document, check, context):
             if not found:
                 missing.append(f"{product} {version}" if version else product)
         if missing:
-            raise DbaError(f"The package repository lacks {quoted(missing)}, which the topology needs. Fetch it first.")
+            raise DbaError(f"The package repository lacks {quoted(missing)}, which the topology needs. Fetch or add it "
+                           "first.")
     if not units:
         raise DbaError("The package repository holds nothing of what you asked to copy.")
     skipped, units = [u.path for u in units if not u.usable], [u for u in units if u.usable]

@@ -36,8 +36,9 @@ work offline. The last three rows are easy to miss.
 | `sudo`, `sysbench`, `ca-certificates` | Debian, `apt-get` | SSH bootstrap, benchmark, S3 client |
 | Debian 13 base image | Docker Hub | All container images |
 
-Phase 6 adds the REST Daemon, nginx, `garbd`, MaxScale, the monitoring
-components and the Workbench.
+A Galera arbitrator's node takes `garbd`, which is not published yet and is
+added with `add_packages`. Phase 6 adds the REST Daemon, nginx, MaxScale, the
+monitoring components and the Workbench.
 
 ## 3. Layout
 

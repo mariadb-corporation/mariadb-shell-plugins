@@ -147,7 +147,7 @@ def _crash(vendor, vm: dict) -> None:
 
 
 def _reboot(vendor, *vms: dict) -> None:
-    """Reboots guests at the same time, each from inside, and waits until
+    """Reboots guests at the same moment, each from inside, and waits until
     each answers after its boot."""
     def booted(vm):
         return _admin(vendor, vm, "stat", "-c", "%Y", "/proc/1").strip()
@@ -159,8 +159,12 @@ def _reboot(vendor, *vms: dict) -> None:
             return False   # down, or without its address yet
 
     before = {vm["name"]: booted(vm) for vm in vms}
+    # at one moment for all, not by a timer: systemd may let one elapse up to a minute late, and a Galera set
+    # survives where the first is back before the last goes down
+    moment = int(time.time()) + 5 + 5 * len(vms)
     for vm in vms:
-        _admin(vendor, vm, "systemd-run", "--on-active=2", "systemctl", "reboot")
+        _admin(vendor, vm, "systemd-run", "sh", "-c", f"until [ `date +%s` -ge {moment} ]; do sleep 0.1; done; systemctl reboot")
+    assert time.time() < moment, "the reboots were not all set up in time"
     deadline = time.monotonic() + 180
     for vm in vms:
         while not back(vm):
@@ -510,6 +514,41 @@ def test_an_async_sets_servers_start_with_their_nodes(proxmox, tmp_path):
         assert _state(path, files) != "ok"
         assert _ended(deployments.run_action("start", path, "lab", set_name="main", store=files))["state"] == "ok"
         assert (_read_only(proxmox, writer), _read_only(proxmox, replica)) == ("0", "1")
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+
+
+@pytest.mark.proxmox
+def test_two_galera_members_and_an_arbitrator(proxmox, tmp_path, garbd_packages):
+    """One member goes on alone with the arbitrator's vote, which comes back
+    by itself after a reboot of its node."""
+    name = f"dbatest-v{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "galera", 2)
+    document = doc_lib.load(path)
+    document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
+    document["targets"]["lab"]["groups"]["arb"] = {"size": "1c-1g", "disk_gb": 4}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        vms = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        first, second = f"{name}-lab-db-1", f"{name}-lab-db-2"
+
+        def sees():
+            return " ".join(_admin(proxmox, vms[first], "mariadb", "-N", "-B", "-e", (
+                "SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME IN "
+                "('wsrep_cluster_size', 'wsrep_cluster_status') ORDER BY VARIABLE_NAME")).split())
+
+        assert sees() == "3 Primary"
+        assert deployments.get_deployment(path, "lab", detail="plan", store=files)["changes"] == []
+        _reboot(proxmox, vms[f"{name}-lab-arb-1"])
+        assert _until(sees, "3 Primary", 90) == "3 Primary", "the arbitrator came back by itself"
+        assert _command(path, files, "kill", second)["state"] == "degraded"
+        assert _until(sees, "2 Primary", 60) == "2 Primary", "its vote keeps the other member writable"
+        _admin(proxmox, vms[first], "mariadb", "-e", "CREATE DATABASE alone")
+        assert _deploy(path, files)["state"] == "ok"
+        assert sees() == "3 Primary"
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)

@@ -134,7 +134,7 @@ write it.
 | Component | Hosted by | Settings in `design.components` | Needs |
 |---|---|---|---|
 | `mariadb` | A group with a `set` | None; a server is described by its set | — |
-| `garbd` | A group with a Galera `set` | — | The `garbd` binary (A 16.2) |
+| `garbd` | A group with a Galera `set` | — | The `garbd` package in the package repository (A 16.2) |
 | `maxscale` | Any group | `listeners` | The download key |
 | `rest_daemon` | Any group | `metadata_schema` | A `mariadb` or `maxscale` to connect to |
 | `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
@@ -1339,9 +1339,12 @@ without the engine comparing positions or cluster states. A rolling restart
 for a new configuration or a changed service keeps the majority and moves
 the writes first, as the set's `restart` does. A group hosting `garbd` gets
 an arbitrator, in the members' cluster address and started once the set has a
-primary component. `garbd` comes as a package of its own (A 16.2), which the
-engine does not install yet; until then it leaves the arbitrator out, as a
-warning.
+primary component. `garbd` comes as a package of its own (A 16.2), the
+newest in the package repository; a node that has one keeps it. Where the
+repository has none, deploy leaves the arbitrator out, as a warning, and a
+later deploy installs it. Until the package is published it is added with
+`add_packages`: `fetch_packages` with a topology file downloads the rest and
+names it in `not_fetched`.
 
 Node commands: `start`, `stop`, `restart` and `kill` of a node or a
 component, and `start`, `stop` and `restart` of a set or the deployment, as

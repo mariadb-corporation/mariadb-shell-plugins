@@ -285,6 +285,38 @@ def own_packages(request, monkeypatch, tmp_path_factory):
     yield folder
 
 
+def add_garbd(folder, version: str = "26.4.27.1") -> str:
+    """A stand-in for a garbd package in the package repository, for
+    linux-arm64, its content the version: its SHA-256."""
+    import hashlib
+
+    from dba_plugin.dba_core.lib.packages import settings
+
+    package = folder / f"garbd-{version}-linux-arm64.tar.gz"
+    package.write_bytes(version.encode())
+    settings.open_repository().add("garbd", version, "linux-arm64", [str(package)])
+    return hashlib.sha256(version.encode()).hexdigest()
+
+
+@pytest.fixture
+def garbd_packages(own_packages):
+    """The live tests' garbd: the packages in the folder
+    ``DBA_TEST_GARBD_PACKAGES`` names, such as ``out`` of
+    mariadb-shell-topology-components, added to the tests' package
+    repository; the test is skipped without one."""
+    import re
+
+    from dba_plugin.dba_core.lib.packages import settings
+
+    folder, repository = os.environ.get("DBA_TEST_GARBD_PACKAGES"), settings.open_repository()
+    for name in sorted(os.listdir(folder)) if folder else ():
+        match = re.fullmatch(r"garbd-([0-9.]+)-(linux-(?:x64|arm64))\.tar\.gz", name)
+        if match:
+            repository.add("garbd", match[1], match[2], [os.path.join(folder, name)], replace=True)
+    if not repository.versions("garbd"):
+        pytest.skip("no garbd package: DBA_TEST_GARBD_PACKAGES names no folder with one")
+
+
 @pytest.fixture
 def mock_api(monkeypatch):
     import httpx2

@@ -985,10 +985,10 @@ def test_recover_and_rebuild_on_a_galera_set(opened, run, tmp_path):
             _delete(path, name, files, deployment_id)
 
 
-def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path):
+def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path, garbd_packages):
     """Two Galera members and a node for `garbd`, with TLS: the members
-    count the arbitrator in their cluster address and form the set; while
-    the server package has no `garbd`, deploy says so and leaves it out."""
+    count the arbitrator in their cluster address, and one of them goes on
+    alone with its vote when the other is killed."""
     path, name, files = _set_topology(tmp_path, "a", "galera", tls="on")
     document = doc_lib.load(path)
     document["design"]["groups"]["db"]["count"] = 2
@@ -1004,17 +1004,25 @@ def test_a_galera_set_with_an_arbitrator_node(opened, run, tmp_path):
         provider = ContainerProvider(opened[-1], deployment_id)
         access = {n["name"]: provider.access(n) for n in provider.nodes()}
         arbiter = f"{name}-local-arb-1"
-        shipped = galera_arbiter.shipped(access[arbiter])
-        print("garbd shipped:", shipped)
+        assert images.is_arbiter(access[arbiter].image("garbd")) and access[arbiter].service("garbd", "status") == "running"
         for member in names:
             assert node_sql.global_status(access[member], ["wsrep_local_state_comment"]) == {
                 "wsrep_local_state_comment": "Synced"}
             assert f",{access[arbiter].node['private_address']}\"" in server.read_config(access[member]), \
                 "the arbitrator ends the cluster address"
-        if shipped:
-            assert node_sql.global_status(access[names[0]], ["wsrep_cluster_size"]) == {"wsrep_cluster_size": "3"}
-        else:
-            assert f"The server package on `{arbiter}` has no `garbd`" in repr(snapshot), "deploy said so"
+        assert node_sql.global_status(access[names[0]], ["wsrep_cluster_size"]) == {"wsrep_cluster_size": "3"}
+        assert snapshot["result"]["state"] == "ok", snapshot
+        plan = deployments.get_deployment(path, "local", detail="plan", store=files)
+        assert plan["changes"] == [], "and a second deploy has nothing to do"
+
+        killed = _action("kill", path, files, node=names[1])
+        assert killed["state"] == "degraded", killed
+        time.sleep(15)   # the others give the killed one up
+        node_sql.execute(access[names[0]], "CREATE DATABASE alone")
+        assert node_sql.global_status(access[names[0]], ["wsrep_cluster_size", "wsrep_cluster_status"]) == {
+            "wsrep_cluster_size": "2", "wsrep_cluster_status": "Primary"}
+        repaired = _deploy(path, files)
+        assert repaired["state"] == "ok", repaired
     finally:
         if deployment_id is not None:
             _delete(path, name, files, deployment_id)

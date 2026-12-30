@@ -86,6 +86,8 @@ GRASTATE_VERSION = "2.1"
 # How long a member may take to be synced after its start (a full state
 # transfer included), and its position's recovery.
 SYNC_SECONDS = 900
+# The same for an arbitrator's vote; it needs no state transfer.
+ARBITER_SECONDS = 60
 # evs.inactive_timeout's default (PT15S) and a margin: how long a running member may still count a killed one
 STALE_VIEW_SECONDS = 30
 RECOVER_SECONDS = 600
@@ -102,6 +104,19 @@ UNKNOWN_VARIABLE = 1193
 BOOT_ONLY = frozenset({"wsrep_cluster_address", "wsrep_new_cluster", "read_only"})
 
 
+# Loads the membership table, where the status sees an arbitrator.
+MEMBERSHIP_OPTION = "plugin_load_add=wsrep_info"
+
+
+def _membership(arbiters: list, takes_part: bool, current: Optional[str]) -> bool:
+    """Whether a member of a set with ``arbiters`` loads the membership
+    table: a new one always, one with an option file (``current``) that lacks
+    it only once an arbitrator takes part (:func:`.galera_arbiter.takes_part`).
+    Adding the option restarts the member, which the vote of an arbitrator
+    that is left out may be missing for."""
+    return bool(arbiters) and (current is None or takes_part or MEMBERSHIP_OPTION in current.splitlines())
+
+
 def cluster_name(set_name: str, node: dict) -> str:
     """``wsrep_cluster_name``: the set's name and its deployment's id, so
     that a member never joins another deployment's cluster."""
@@ -116,7 +131,8 @@ def _address(node: dict) -> str:
     return address
 
 
-def member_config(set_name: str, spec: dict, node: dict, server_id: int, members: list, container: bool) -> str:
+def member_config(set_name: str, spec: dict, node: dict, server_id: int, members: list, container: bool,
+                  membership: bool = False) -> str:
     """The whole option file of one member.
 
     Args:
@@ -124,7 +140,11 @@ def member_config(set_name: str, spec: dict, node: dict, server_id: int, members
         spec (dict): The set, as the design has it.
         node (dict): The member's node.
         server_id (int): Its ``server_id``.
-        members (list): The set's member nodes, this one included.
+        members (list): The set's member nodes, this one and the arbitrators
+            included.
+        membership (bool): Whether the member loads ``wsrep_info``, whose
+            membership table is where the status sees an arbitrator
+            (:func:`_membership`).
         container (bool): Whether the node is a container
             (:attr:`NodeAccess.is_container`): it listens where
             :meth:`NodeAccess.listen_address` says, with a small gcache.
@@ -137,6 +157,8 @@ def member_config(set_name: str, spec: dict, node: dict, server_id: int, members
         provider_options={"gcache.size": CONTAINER_GCACHE} if container else None,
         tls=tls, tls_files=tls_lib.FILES)
     member = (galera + f"\n[mariadb]\nserver_id={server_id}\nlog_basename={server.LOG_BASENAME}\nread_only=ON\n")
+    if membership:
+        member += f"{MEMBERSHIP_OPTION}\n"
     return server.config_file(bind_address=CONTAINER_BIND_ADDRESS if container else node.get("private_address"),
                               member_config=member, options=as_dict(spec.get("options")),
                               tls_lines=tls_lib.server_lines(tls))
@@ -856,10 +878,12 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
     survey, gone = _answering(stages, set_name, nodes, members,
                               [n for n in members if n["name"] not in unreachable])
     configs, fresh = {}, set()
+    takes_part = galera_arbiter.takes_part(arbiters, nodes)
     for member in survey:
         access, name = member.access, member.name
         content = configs[name] = member_config(set_name, spec, member.node, ids[name], members + arbiters,
-                                                access.is_container)
+                                                access.is_container,
+                                                _membership(arbiters, takes_part, server.read_config(access)))
         online = _online_options(access, content) if member.running else {}
         if online is None:
             server.mark_restart(access, True)   # before the write: a deploy that fails after it still restarts
@@ -892,8 +916,14 @@ def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> 
 
     not_applied = galera_arbiter.deploy(stages, set_name, arbiters, nodes, commands, refusal,
                                         lambda node: _arbiter_rejoined(set_name, nodes, stages.task,
-                                                                       before.get(node["name"], 0)))
-    _rolling_restart(stages, set_name, nodes, survey)
+                                                                       before.get(node["name"], 0)),
+                                        lambda: _arbiter_joined(set_name, nodes, stages.task))
+    try:
+        _rolling_restart(stages, set_name, nodes, survey)
+    except DbaError:
+        for entry in not_applied:   # the arbitrator's missing vote may be why a restart is refused
+            stages.task.message(entry["message"])
+        raise
     return _left_out(set_name, gone) + not_applied
 
 
@@ -999,6 +1029,7 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
     if not kept:
         return changes + arbiter_changes, not_applied
     everyone = members + arbiters + created
+    takes_part = galera_arbiter.takes_part(arbiters, nodes, [n for n in created if n in new_arbiters])
     ids = async_set.server_ids([n["name"] for n in kept], nodes, {})
     found = []
     for node in kept:
@@ -1006,7 +1037,8 @@ def plan(set_name: str, spec: dict, nodes, new: list) -> tuple:
         try:
             state = access.service(cat.MARIADB, "status")
             current = server.read_config(access)
-            wanted = member_config(set_name, spec, node, ids[node["name"]], everyone, access.is_container)
+            wanted = member_config(set_name, spec, node, ids[node["name"]], everyone, access.is_container,
+                                   _membership(arbiters + new_arbiters, takes_part, current))
         except (NodeUnreachable, NodeTimeout):
             found.append((node, "unreachable", None))
             continue
@@ -1133,6 +1165,22 @@ def _arbiter_restart_refusal(set_name: str, votes: _Votes) -> Optional[str]:
         return (f"restarting it now would leave the primary component of `{set_name}` with {left} of {votes.total} "
                 "votes, no majority.")
     return None
+
+
+def _arbiter_joined(set_name: str, nodes, task) -> bool:
+    """Waits until the primary component counts more votes than its database
+    members', so that the rolling restart after an arbitrator's first start
+    is checked against its vote too. False where it does not in time."""
+    votes = _votes(set_name, {"name": None}, nodes)
+    member = next((m for m in votes.online if m.primary), None)
+    if member is None:
+        return True   # no member to ask: the later checks read the votes as they are
+    try:
+        server.wait_ready(member.access, task, ARBITER_SECONDS,
+                          until=lambda a: (_wsrep(a).cluster_size or 0) > votes.members_in_primary)
+    except DbaError:
+        return False
+    return True
 
 
 def _arbiter_rejoined(set_name: str, nodes, task, before: int) -> bool:
