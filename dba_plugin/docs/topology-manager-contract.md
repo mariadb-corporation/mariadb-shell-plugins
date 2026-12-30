@@ -1312,9 +1312,10 @@ every member stopped (`full`); a member named in `from` and `confirm` wins
 without the engine comparing positions or cluster states. A rolling restart
 for a new configuration or a changed service keeps the majority and moves
 the writes first, as the set's `restart` does. A group hosting `garbd` gets
-the arbitrator of the server package, in the members' cluster address and
-started once the set has a primary component; a server package without it
-leaves the arbitrator out, as a warning.
+an arbitrator, in the members' cluster address and started once the set has a
+primary component. `garbd` comes as a package of its own (A 16.2), which the
+engine does not install yet; until then it leaves the arbitrator out, as a
+warning.
 
 Node commands: `start`, `stop`, `restart` and `kill` of a node or a
 component, and `start`, `stop` and `restart` of a set or the deployment, as

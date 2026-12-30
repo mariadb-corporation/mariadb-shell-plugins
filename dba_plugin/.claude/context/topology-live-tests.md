@@ -68,3 +68,13 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to
   made again, synced, with its rows.
   `test_container_access.py::test_a_cancelled_copy_leaves_nothing`
   is timing-dependent under load (the copy can finish before the cancel).
+- The container tests on another machine's engine: forward its socket
+  (`ssh -N -L <local>.sock:/var/run/docker.sock <host>`) and run with
+  `DOCKER_HOST=unix://<local>.sock`; the clients are then built for that
+  engine's architecture.
+- `DBA_TEST_SHELL_VERSION=<version>` makes the backup tests' clients run
+  that shell, copied from the user's package repository (default folder)
+  to the tests' own (`mariadb-packages-tests`), such as a build of our own
+  added with `add_packages` as `26.12.2-dev.20261230`; the actions
+  never pick a `-dev.` version themselves. Needed for the Galera backup
+  until a release carries mariadb-shell#258.

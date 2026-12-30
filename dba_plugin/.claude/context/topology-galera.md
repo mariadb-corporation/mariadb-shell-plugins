@@ -135,10 +135,11 @@ unless they say otherwise.
 - **garbd gets a package of its own** (decided): not in the server or
   sandbox packages. An arbitrator's node should stay small (often the
   management node, beside the Workbench), garbd is versioned with Galera
-  rather than the server, and sandboxes never run it. The build belongs in
-  mariadb-shell's Linux builder (Boost program_options linked statically,
-  risk 29; check that garbd needs no `libgalera_smm.so` at run time). On
-  our side, once it exists:
+  rather than the server, and sandboxes never run it. It is built in the
+  repository `mariadb-shell-topology-components` (never in mariadb-shell),
+  as `garbd-<version>-linux-<x64|arm64>.tar.gz` with `bin/garbd` and its
+  OpenSSL in `lib/`; version `26.4.27.1` is Galera's plus our own number.
+  Open on our side:
   - the catalogue resolves a `garbd` package (version, SHA-256) beside the
     server packages, once per set;
   - VMs: `NodeProvider.prepare` installs the server only on
