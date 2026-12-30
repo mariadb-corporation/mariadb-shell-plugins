@@ -40,9 +40,9 @@ files, commits or PRs.
     `fixed_while_deployed` places a deployment. `fixed_while_deployed(vendor)`,
     `is_managed(vendor)`, `has_projects(vendor)` are what the edits and tools
     read, so no code names a vendor. `AVAILABLE_KINDS` /
-    `AVAILABLE_COMPONENTS` gate what the engine can deploy yet;
-    `COMPONENT_VENDORS` limits a component to some vendors (monitoring:
-    containers).
+    `AVAILABLE_COMPONENTS` gate what the engine can deploy yet.
+    `installs_packages(vendor)`: the target's nodes are VMs that programs are
+    installed on from packages.
   - `validation.validate(document, download_key=, available_kinds=,
     available_components=)` never raises: findings `{code, path (JSON
     pointer), message, severity, targets?}`; an error without `targets`
@@ -349,8 +349,7 @@ See [topology-live-tests.md](topology-live-tests.md).
    `topology-nodes.md`, "Private network"): built, with the management
    node as NAT gateway and jump host. Left: the Workbench LXC template, and
    an opt-in letting that node hold the limited token (risk 38, open for
-   review). Its deployments read `degraded` until `monitoring` runs on
-   VMs too: the design's component is `missing`.
+   review).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
    gotchas): it costs nothing, unlike Hetzner and UpCloud.
 12. Galera, open: garbd is installed from the package repository, but its
@@ -370,6 +369,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
    the file is put back after it (`galera_set.node_started`).
 15. Monitoring, open (what is built: `topology-monitoring.md`):
-   VMs (the publishers' packages, which `fetch_packages` covers; access
-   through nginx),
-   alerts, more collectors.
+   access through nginx on VMs, alerts, more collectors. On VMs also:
+   having the management node pass the programs' packages on to the other
+   nodes (today each VM gets its own copy from the user's machine, which is
+   slow over a VPN), removing a program's old version folder after a deploy moved to a
+   new one, and fewer SSH calls per status and plan (one `systemctl show`
+   for all units).

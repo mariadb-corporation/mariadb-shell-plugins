@@ -857,7 +857,7 @@ of the community sandbox packages of 6.5.
 | 28 | Each new function adds to an already large number of MCP tools, and some harnesses limit the count | Four tools with `action` arguments and edit lists (4.5) |
 | 29 | ~~`garbd` needs a compiled Boost library (program options), which the Galera library build avoided~~ | Resolved: linked statically in its package (16.2) |
 | 30 | A management node on the same host as the database nodes adds no fault tolerance, as on containers | Accepted on containers; on VMs it goes into the same spread placement group as the database nodes (16.2) |
-| 31 | On VMs the monitoring agent needs a package of its open-source parts, which does not exist yet | Containers use the parts' official images and need none; make the package before monitoring on VMs (16.3) |
+| 31 | The monitoring programs come from other projects, in the versions a plugin release pins | A plugin release moves the versions of image and package together; the live tests ask every dashboard query (16.3) |
 | 32 | The Workbench on the management node holds a shell with access to the nodes; its login is the deployment's front door | Login required, reachable only from the target's allowed sources (16.4) |
 | 33 | Enterprise Server packages may not exist for Debian 13 or for every version and architecture | Verify before phase 6b; the per-source description allows another OS image for `enterprise` sets if needed (9.4) |
 | 34 | Rules about who may do what get written into the tools, and a central host with stricter rules then needs a fork | One policy check on every tool call, with a permissive default here (17.2) |
@@ -1068,16 +1068,19 @@ overview:
 
 Here:
 
-- **Built so far:** both components on containers, from the projects'
-  official images, and the collection rate at runtime. Open: VMs (which
-  need a package of the agent's parts), further collectors, alerts, and the
+- **Built so far:** both components on containers and VMs, and the
+  collection rate at runtime. Open: further collectors, alerts, and the
   access through nginx.
+- **One version for both.** Each program is published as an image and as a
+  package. A plugin version pins one version of each; a deploy brings the
+  nodes to it.
 - **`agent`** is made of these open-source parts, installed by the
   engine on every node that hosts `mariadb`, MaxScale or a REST
   Daemon. On containers each part is a container of its official image in the
-  node's network namespace (6.3). On VMs it will be a package, downloaded on
-  the user's machine, verified, cached
-  and copied to the node like the server tarball (7). It reads the server
+  node's network namespace (6.3). On VMs each is its publisher's package,
+  taken from the package repository or downloaded into it on the user's
+  machine, verified, and copied to the node like the server tarball (7); it
+  runs as a unit of its own, as the system user `mariadb-dba-monitor`. The agent reads the server
   through a local account the engine creates with the rights it needs and
   no more. Mysqld Exporter reports the `wsrep_*` and replication status, so
   Galera and async sets are covered.
@@ -1100,8 +1103,8 @@ Here:
   with the shorter interval runs beside it and is ended by the node itself,
   so a client that goes away cannot leave the rate raised. On containers it
   runs in the process namespace of a container that sleeps for the duration;
-  both are removed when that ends. On VMs it will be a unit with a maximal
-  run time.
+  both are removed when that ends. On VMs it is a transient unit
+  with a maximal run time.
 - **Control path.** The agent keeps listening on no port. The engine changes
   its settings through node access (4.2).
 - **`monitoring`** on the management node: the OpenTelemetry Collector on
@@ -1114,15 +1117,17 @@ Here:
 - **Access on containers.** Grafana is published on 127.0.0.1 of the user's
   machine, port 3300 by default: anyone who reaches it may look, no one may
   change or sign in. Prometheus is not published.
-- **Access on VMs.** Grafana and the Prometheus query interface are reached
+- **Access on VMs.** Grafana needs no login, so it listens on the
+  management node's loopback address and is reached through an SSH tunnel,
+  whose command the status names. A public port would show the figures to
+  everyone the firewall lets in for SSH, and some vendors have no firewall.
+- **Later, on VMs:** Grafana and the Prometheus query interface are reached
   through nginx on the management node, over HTTPS, from the target's
   allowed sources only. Charts inside the Workbench read the query
   interface (17.4); Grafana stays available next to them.
 - **Status stays live.** The engine's status (4.3) still reads the nodes.
   Monitoring adds history, graphs and alerts; nothing in the engine depends
   on it.
-- **Open (risk 31), for VMs:** the agent's package. The settings are those
-  of its parts, and the collector reads them again on a `SIGHUP`.
 - **Limits on containers:** Node Exporter reads the host of the container
   engine, so every node shows the same CPU, memory and load.
 

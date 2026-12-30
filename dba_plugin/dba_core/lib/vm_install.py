@@ -72,9 +72,10 @@ from dba_plugin.dba_core.lib.server_packages import file_sha256
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 PACKAGES_DIR = f"{WORK_DIR}/packages"
-SERVER_ROOT = "/opt/mariadb-dba/server"
+PROGRAMS_ROOT = "/opt/mariadb-dba"
+SERVER_ROOT = f"{PROGRAMS_ROOT}/server"
 CURRENT_SERVER = f"{SERVER_ROOT}/current"
-GARBD_ROOT = "/opt/mariadb-dba/garbd"
+GARBD_ROOT = f"{PROGRAMS_ROOT}/garbd"
 CONFIG_PATH = engine_server.CONFIG_FILE
 PACKAGE_MARKER = ".dba-package-sha256"
 STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
@@ -84,20 +85,21 @@ PROGRAMS = ("mariadb", "mariadb-backup", "mbstream")
 OS_PACKAGES_TIMEOUT = 1800
 
 # Unpacks a package as root: $1 the package, $2 its folder (named by version
-# and checksum), $3 its checksum, $4 the program it must hold. Skipped where
+# and checksum), $3 its checksum, $4 the program it must hold, $5 the top
+# folders dropped (the one it has, without it). Skipped where
 # the folder holds that package already; a folder of that name holding
 # anything else is left alone and refused (exit 3), since a server may run from it. Otherwise unpacked beside
 # it (the build's top folder dropped, owned by root, no setuid or setgid
 # bits), marked, and moved into place.
 _UNPACK = r"""set -eu
-package=$1 target=$2 sha=$3 program=$4
+package=$1 target=$2 sha=$3 program=$4 strip=${5:-1}
 if [ "$(cat -- "$target/.dba-package-sha256" 2>/dev/null)" = "$sha" ]; then echo kept; exit 0; fi
 if [ -e "$target" ]; then echo "$target holds another package" >&2; exit 3; fi
 parent=$(dirname -- "$target")
 mkdir -p -- "$parent"
 tmp=$(mktemp -d -- "$parent/.unpack.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
-tar -xf "$package" -C "$tmp" --strip-components=1 --no-same-owner
+tar -xf "$package" -C "$tmp" --strip-components="$strip" --no-same-owner
 find "$tmp" -perm /6000 -exec chmod ug-s {} +
 chmod 0755 "$tmp"
 test -x "$tmp/$program"
@@ -164,6 +166,8 @@ UMask=007
 PrivateTmp=false
 """,
 }
+# When systemd starts a service again; one not named here after a crash only.
+_RESTART = {name: "on-failure" for names in cat.SERVICES.values() for name in names}
 # An argument systemd takes as it is: no quotes, `%` specifiers or `$` variables.
 _PLAIN_ARGUMENT = re.compile(r"[A-Za-z0-9_./=:@+,-]+")
 
@@ -182,7 +186,9 @@ def service_unit(component: str, argv: list, user: Optional[str] = None) -> str:
     """The systemd unit of a component (:func:`~.access.ssh.unit_name`):
     its service runs ``argv`` as ``user`` (root without one), and systemd
     starts it again :data:`RESTART_SEC` after a crash (``Restart=on-abnormal``:
-    a signal, a core dump or a timeout, not a clean exit or a stop). A node
+    a signal, a core dump or a timeout, not a clean exit or a stop; a
+    monitoring program also after an error, such as an address that comes
+    late at boot). A node
     command ``kill`` - a failure on purpose - stops the unit right after the
     kill, which cancels that pending restart (:meth:`.access.ssh.SshAccess.service`).
     It starts at boot (``WantedBy``) only while the unit is enabled, which
@@ -211,7 +217,7 @@ Wants=network-online.target
 [Service]
 Type=exec
 {account}ExecStart={command}
-{extras}Restart=on-abnormal
+{extras}Restart={_RESTART.get(component, "on-abnormal")}
 RestartSec={RESTART_SEC}
 
 [Install]
@@ -398,6 +404,15 @@ def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER, *,
     _root(access, ["sh", "-c", _SERVICE_USER, "sh", user, data_dir or ""], f"Creating the user {user}")
 
 
+def _unit_path(component: str) -> str:
+    return f"/etc/systemd/system/{unit_name(component)}"
+
+
+def _unit_is(access: NodeAccess, component: str, content: str) -> bool:
+    current = access.run(["cat", "--", _unit_path(component)], as_root=True)
+    return current.ok and current.stdout == content.encode()
+
+
 def install_unit(access: NodeAccess, component: str = "mariadb", content: Optional[str] = None) -> bool:
     """Writes a component's systemd unit, :func:`mariadbd_unit` by default,
     and has systemd read it, unless it is there as it is. A service that
@@ -406,12 +421,10 @@ def install_unit(access: NodeAccess, component: str = "mariadb", content: Option
     Returns:
         Whether it was written.
     """
-    path = f"/etc/systemd/system/{unit_name(component)}"
-    data = (content or mariadbd_unit()).encode()
-    current = access.run(["cat", "--", path], as_root=True)
-    if current.ok and current.stdout == data:
+    content = content or mariadbd_unit()
+    if _unit_is(access, component, content):
         return False
-    access.put_file(path, data, mode=0o644, owner="root:root")
+    access.put_file(_unit_path(component), content.encode(), mode=0o644, owner="root:root")
     _root(access, ["systemctl", "daemon-reload"], "Reloading systemd")
     return True
 
@@ -424,6 +437,46 @@ def define_service(access: NodeAccess, component: str, argv: list, user: Optiona
         Whether it was written.
     """
     return install_unit(access, component, service_unit(component, argv, user))
+
+
+def service_defined(access: NodeAccess, component: str, argv: list, user: Optional[str] = None) -> bool:
+    """Whether :func:`define_service` would write nothing."""
+    return _unit_is(access, component, service_unit(component, argv, user))
+
+
+def program_dir(product: str, version: str) -> str:
+    """Where :func:`ensure_program` unpacks a publisher's package, by its
+    product in the package repository."""
+    return f"{PROGRAMS_ROOT}/{product}/{version}"
+
+
+def ensure_program(access: NodeAccess, product: str, version: str, program: str, *, nested: bool = True,
+                   task=None) -> bool:
+    """Unpacks a publisher's package of exactly one version on the node,
+    unless it is there: fetched on this machine where the package repository
+    lacks it (:func:`.server_packages.published_package`), copied and
+    unpacked; the copy does not stay.
+
+    Args:
+        access (NodeAccess): The node.
+        product (str): The product, as the package repository names it.
+        version (str): The version.
+        program (str): The program it must hold, by its path in the folder.
+        nested (bool): Whether the package has a top folder.
+        task: Told the stages and the bytes copied; its cancel stops the copy.
+
+    Returns:
+        bool: Whether it was installed.
+    """
+    folder = program_dir(product, version)
+    if access.run(["test", "-f", f"{folder}/{PACKAGE_MARKER}"]).ok:
+        return False
+    local, sha256 = server_packages.published_package(product, version, node_platform(access), log=_task_log(task))
+    remote = upload_package(access, local, task=task, sha256=sha256)
+    _root(access, ["sh", "-c", _UNPACK, "sh", remote, folder, sha256, program,
+                   "1" if nested else "0"], f"Unpacking {product} {version}", timeout=600)
+    _root(access, ["rm", "-f", "--", remote], f"Removing {remote}")
+    return True
 
 
 def install_server(access: NodeAccess, local_package: str, version: str, *, task=None) -> str:

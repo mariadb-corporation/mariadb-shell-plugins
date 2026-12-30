@@ -223,9 +223,6 @@ _PROXMOX_GROUP_SETTINGS = {
 # the topology hosts `monitoring`, from 3300 on.
 DEFAULT_PUBLISH = {"mariadb": 3310, "monitoring": 3300}
 
-# The components this version sets up on some vendors only.
-COMPONENT_VENDORS = {AGENT: (VENDOR_CONTAINER,), MONITORING: (VENDOR_CONTAINER,)}
-
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
@@ -308,6 +305,12 @@ def can_provision(vendor) -> bool:
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
 
 
+def installs_packages(vendor) -> bool:
+    """Whether a target's nodes are VMs the engine installs programs on from
+    their packages; containers run the publishers' images."""
+    return can_provision(vendor) and not is_local(vendor)
+
+
 def target_endpoint(vendor) -> bool:
     """Whether a target's ``endpoint`` setting is where its vendor is."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("target_endpoint"))
@@ -329,8 +332,3 @@ def monitoring_component(service) -> str | None:
     """The monitoring component a service belongs to - ``agent_node`` to
     ``agent`` -; None for any other component's."""
     return next((component for component, services in SERVICES.items() if service in services), None)
-
-
-def runs_on(component: str, vendor) -> bool:
-    """Whether this version sets a component up on a vendor's nodes."""
-    return vendor in COMPONENT_VENDORS.get(component, (vendor,))

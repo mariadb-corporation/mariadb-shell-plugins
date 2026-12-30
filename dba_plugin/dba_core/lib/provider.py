@@ -612,8 +612,18 @@ class NodeProvider:
 
     def endpoints(self, nodes: list) -> list:
         """What clients reach on the ``nodes`` besides the servers, as the
-        status's ``endpoints``; none on VMs yet."""
-        return []
+        status's ``endpoints``: Grafana, which needs no login and so listens
+        on its node's loopback address only, through the SSH ``tunnel``."""
+        from dba_plugin.dba_core.lib.cluster.monitoring import GRAFANA_PORT
+
+        found = []
+        for node in nodes:
+            command = self.access(node).tunnel(cat.DEFAULT_PUBLISH[cat.MONITORING], GRAFANA_PORT) \
+                if cat.MONITORING in node["components"] else None
+            if command:
+                found.append({"component": cat.MONITORING, "purpose": "dashboards", "tunnel": command,
+                              "url": f"http://127.0.0.1:{cat.DEFAULT_PUBLISH[cat.MONITORING]}/"})
+        return found
 
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """What a VM needs before the engine sets up its components: node

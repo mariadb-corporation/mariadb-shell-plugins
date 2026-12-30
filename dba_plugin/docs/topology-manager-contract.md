@@ -227,7 +227,7 @@ planned or deployed.
 | `target_incomplete` | A target without a setting its vendor requires: on a cloud vendor `location`, `network`, `ssh_sources` and a size for every group; on `mariadb_cloud` the `service` | error, on that target only |
 | `ssh_key` | A value that is no public key; no key at all with a cloud target | error |
 | `ssh_open` | `ssh_sources` contains `0.0.0.0/0` or `::/0` | warning |
-| `not_available` | A component or kind this version cannot deploy yet (section 11), or not on that target: `agent` and `monitoring` run on containers only | warning |
+| `not_available` | A component or kind this version cannot deploy yet (section 11) | warning |
 | `not_published` | A set's `version` names a series with no server package published for Linux on both architectures in the plugin's index; an exact version whose series is published at a later release only | error; warning for the exact version |
 
 `target_incomplete` and `target_setting` block only their own target; the
@@ -407,14 +407,17 @@ and the store.
   ],
   "endpoints": [
     {"component": "nginx", "url": "https://198.51.100.9/", "purpose": "rest"},
-    {"component": "monitoring", "url": "https://198.51.100.12/grafana/", "purpose": "dashboards"},
-    {"component": "monitoring", "url": "https://198.51.100.12/prometheus/", "purpose": "metrics"}
+    {"component": "monitoring", "url": "http://127.0.0.1:3300/", "purpose": "dashboards",
+     "tunnel": "ssh -N -L 3300:127.0.0.1:3000 dba@198.51.100.12"}
   ],
   "findings": [
     {"severity": "error", "node": "shop-test-db-2", "message": "The node does not answer over SSH."}
   ]
 }
 ```
+
+An endpoint with a `tunnel` listens on its node's loopback address only: its
+`url` answers on this machine while that command runs.
 
 States:
 
@@ -571,7 +574,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `benchmark` | set | change | all; VMs later | `workloads`, `seconds`, `threads`, `allow_data` | sysbench's OLTP workloads from a client apart from the servers, results kept in the history |
 | `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
 | `restore` | set | change; destroy with `replace` | all; VMs later | `s3_target`, `prefix`, `threads`, `replace`, `users` | The shell's `util.loadDump` of a dump in an S3 bucket into the set's writer, from a client apart from the servers |
-| `set_collection` | deployment, set, node | operate | all; VMs later | `interval`, `duration`; `collectors` | Has the agents collect more often for a time (A 16.3) |
+| `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Has the agents collect more often for a time (A 16.3) |
 | `delete` | deployment | destroy | all | `confirm_project`, `delete_data`, `confirm_delete_data` | Deletes the deployment, section 8 |
 
 - **One operation per deployment at a time.** A second is refused with who
@@ -1383,11 +1386,11 @@ The `upgrade` action is built for async and Galera sets, within a series
 (arbitrators keep their `garbd`). The `benchmark`, `backup` and `restore`
 actions are built for both kinds on containers.
 
-`agent` and `monitoring` are built on containers (A 16.3): a deploy sets
+`agent` and `monitoring` are built (A 16.3): a deploy sets
 them up after the sets, without restarting a server, and the status names
 Grafana's address in `endpoints` (`purpose` `dashboards`).
 
-Not yet: monitoring on VMs, and its `metrics` endpoint; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
+Not yet: the `metrics` endpoint of the monitoring; upgrades across series; the benchmark, the backup and the restore on VMs; the engine on VMs (`SshAccess`);
 finding or listing deployments at a vendor by label. No
 commercial download key can be registered yet, so `download_key` is
 `false`.

@@ -95,10 +95,10 @@ def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
 def test_a_vm_target_with_node_access_runs_what_a_container_target_runs(vendor):
     with_access = VM | {CAP_NODE_ACCESS}
     for kind in ("async", "galera"):
-        # but the benchmark and the backup, whose client a VM target lacks yet, and what is the agent's
+        # but the benchmark and the backup, whose client a VM target lacks yet
         assert _kinds(vendor, with_access, kind, options.ACTIONS) == {
             **_kinds("container", CONTAINERS, kind, options.ACTIONS), "benchmark": NOT_YET, "backup": NOT_YET,
-            "restore": NOT_YET, "set_collection": NOT_YET}
+            "restore": NOT_YET}
         assert _kinds(vendor, with_access, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
             "status": None, "plan": None, "resources": None, "history": None, "logs": None}
 
@@ -278,6 +278,7 @@ def test_the_deployment_stops_its_other_components_first_and_starts_them_last(mo
         access.stub("service", action="stop", answer="stopped")
         access.stub("service", action="start", answer="started")
     ran = []
+    nodes["shop-local-db-1"].stub("end_run", answer=False)
     FakeServer().stub_on(nodes["shop-local-db-1"])
     monkeypatch.setattr(async_set, "start_set", lambda stages, set_name, spec, nodes: stages.run(
         f"Start the set {set_name}", lambda: True) and "Started.")

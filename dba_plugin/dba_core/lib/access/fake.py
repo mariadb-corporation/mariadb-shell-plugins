@@ -65,7 +65,7 @@ from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.provider import Node
 
 METHODS = ("run", "run_offline", "put_file", "get_file", "service", "logs", "start", "put_local_file",
-           "define_service")
+           "define_service", "end_run")
 
 
 class UnexpectedCall(AssertionError):
@@ -264,6 +264,9 @@ class FakeAccess(NodeAccess):
 
     def _define_service(self, component, argv, *, user) -> bool:
         return self._take("define_service", {"component": component, "argv": argv, "user": user}, bool)
+
+    def _end_run(self, component) -> bool:
+        return self._take("end_run", {"component": component}, bool)
 
 
 class FakeCommand(RunningCommand):

@@ -161,6 +161,27 @@ def _package_findings(document: dict, published) -> list:
                 "package_missing", path,
                 f"The package repository has no `garbd` for {quoted(missing)}: a new arbitrator on a node of that "
                 "architecture does not run. Add its package with the action `add_packages`."))
+    on_vms = sorted(name for name, target in _targets(document).items()
+                    if cat.installs_packages(as_dict(target).get("vendor")))
+    if on_vms:
+        for component, programs in monitoring.PROGRAMS.items():
+            where = next((name for name, group in groups.items()
+                          if component in (as_dict(group).get("components") or ())), None)
+            if where is None:
+                continue
+            path = validation.pointer("design", "groups", where, "components")
+            lacking = []
+            for program in programs:
+                units = {key: repository.find(program.product, program.version, key)
+                         for key in server_packages.LINUX_PLATFORMS}
+                found += bare(path, units)
+                lacking += [layout.unit_path(program.product, program.version, key)
+                            for key, unit in units.items() if unit is None]
+            if lacking and not settings.downloads:
+                found.append({**finding(
+                    "package_missing", path,
+                    f"The package repository has no {quoted(lacking)}, and downloads are turned off: `{component}` "
+                    f"cannot be installed on nodes of that architecture on {quoted(on_vms)}."), "targets": on_vms})
     return found
 
 
@@ -863,10 +884,10 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
                 # members leave their sets before their nodes go (contract 6.2: `leave`, then `delete`)
                 engine_changes, blocked = commands_lib.plan_removal(sets, handles, removed)
-                design, engine_not_applied = _monitored(deployment)
+                design = as_dict(as_dict(deployment.document).get("design"))
                 found, skipped = engine_lib.plan(sets, handles, _planned_nodes(document, plan), removed, design=design)
                 engine_changes += found
-                engine_not_applied += skipped
+                engine_not_applied = list(skipped)
                 # a newer release the file asks for is the upgrade action's
                 engine_not_applied += upgrade_lib.plan(sets, handles, provider.server_install(), removed)
         else:
@@ -1402,15 +1423,6 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                        deployment.project, store, caller, owner, work, break_lock=break_lock, locks=locks)
 
 
-def _monitored(deployment: _Deployment) -> tuple:
-    """The design, for the engine to set up its monitoring - None on a vendor
-    whose nodes do not run it yet -, and the ``not_applied`` entries saying so."""
-    design = as_dict(as_dict(deployment.document).get("design"))
-    if cat.runs_on(cat.MONITORING, deployment.vendor):
-        return design, []
-    return None, monitoring.not_offered(design)
-
-
 def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, provider, made: set) -> list:
     """The engine's part of a deploy: what runs on the nodes, set up after
     the provisioner made them (``made``: the nodes this deploy created or
@@ -1427,8 +1439,7 @@ def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, pro
     prepared = engine_lib.Stages(task)
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
         not_applied = provider.prepare(task, prepared, deployment.sets(), handles, made)
-        design, skipped = _monitored(deployment)
-        not_applied += skipped
+        design = as_dict(as_dict(deployment.document).get("design"))
         outcome = engine_lib.deploy(task, deployment.sets(), handles,
                                     remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
                                     remember=remember, design=design, keep_trusted=keep_trusted)

@@ -27,6 +27,8 @@ Part of [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). Paths are relative to
   disabled unit is enabled by a deploy with the same PID, a rebooted writer
   is read-only until `start` of the set, and three Galera members rebooted
   together end `failed` until `start` of the set.
+- A Proxmox Debian LXC template runs its own mail server on port 25 of the
+  loopback addresses, IPv6 too: a check of open ports has to allow for it.
 - Tests in a git worktree: the shell loads the plugins of
   `MARIADB_SHELL_PLUGINS_PATH` first, so where that names the main checkout
   set it to the worktree for the run, else its code is tested. `--proxmox`

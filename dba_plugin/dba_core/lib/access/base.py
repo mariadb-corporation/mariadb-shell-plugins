@@ -346,11 +346,14 @@ class NodeAccess:
         if not self.is_container:
             raise NotOffered(f"Services with an image of their own are not offered on `{self.node.get('name')}`.")
 
-    def service_defined(self, component: str, argv, *, image: str) -> bool:
-        """Whether a service with an ``image`` of its own is there as
-        :meth:`define_service` would make it."""
-        self._offers_images()
-        return bool(self._service_defined(component, _check_argv(argv), image=image))
+    def service_defined(self, component: str, argv, *, user: Optional[str] = None,
+                        image: Optional[str] = None) -> bool:
+        """Whether a service is there as :meth:`define_service` would make
+        it: on containers one with an ``image`` of its own."""
+        self._offers(CAP_DEFINE_SERVICE)
+        if image is not None:
+            self._offers_images()
+        return bool(self._service_defined(component, _check_argv(argv), user=user, image=image))
 
     def ensure_image(self, image: str) -> bool:
         """Fetches an image for :meth:`define_service` where the engine
@@ -359,33 +362,38 @@ class NodeAccess:
         return bool(self._ensure_image(image))
 
     def remove_service(self, component: str) -> bool:
-        """Takes a service with an image of its own off the node, running or
-        not; whether there was one."""
-        self._offers_images()
+        """Takes a service off the node, running or not - on containers one
+        with an image of its own; whether there was one."""
+        self._offers(CAP_DEFINE_SERVICE)
         return bool(self._remove_service(component))
 
-    def run_for(self, component: str, argv, seconds: int, *, image: str, files: dict) -> None:
-        """Starts a program of an image beside the node's components, for a
-        time: after ``seconds`` it is ended, by the node itself, whatever
-        becomes of the caller. It does not start again, also not when the
-        node boots. One running under the name already is replaced.
+    def run_for(self, component: str, argv, seconds: int, *, files: dict, user: Optional[str] = None,
+                image: Optional[str] = None) -> None:
+        """Starts a program beside the node's components, for a time: after
+        ``seconds`` it is ended, by the node itself, whatever becomes of the
+        caller. It does not start again, also not when the node boots. One
+        running under the name already is replaced.
 
         Args:
             component (str): The name it runs under.
-            argv: The command, in place of the image's.
+            argv: The command, on containers in place of the image's.
             seconds (int): How long it runs at most.
-            image (str): The image, which is there (:meth:`ensure_image`).
             files (dict): Its settings files: path to content, readable by
-                every user.
+                every user. On a VM they stay, so no other program's are named.
+            user (str): The user it runs as, on a VM.
+            image (str): On containers, its image, which is there
+                (:meth:`ensure_image`).
         """
-        self._offers_images()
+        self._offers(CAP_DEFINE_SERVICE)
+        if self.is_container != (image is not None):
+            raise DbaError("A program runs from an image on containers, and only there.")
         if not is_int(seconds) or seconds < 1:
             raise DbaError("`seconds` is a positive number.")
-        self._run_for(component, _check_argv(argv), seconds, image=image, files=files)
+        self._run_for(component, _check_argv(argv), seconds, files=files, user=user, image=image)
 
     def end_run(self, component: str) -> bool:
         """Ends what :meth:`run_for` started before its time; whether it ran."""
-        self._offers_images()
+        self._offers(CAP_DEFINE_SERVICE)
         return bool(self._end_run(component))
 
     def logs(self, component: str, *, lines: int = 200) -> str:
@@ -458,6 +466,11 @@ class NodeAccess:
             raise DbaError("`on_progress` is a function taking the bytes done and the bytes in all.")
         return self._put_local_file(local_path, _check_path(path), mode=mode, owner=owner, component=component,
                                     exclusive=bool(exclusive), on_progress=on_progress)
+    def tunnel(self, local_port: int, port: int) -> Optional[str]:
+        """The command a user runs to reach a port of the node's loopback
+        address on this machine's ``local_port``; None where there is none."""
+        return None
+
     def listen_address(self) -> Optional[str]:
         """The address a server on the node listens on, the same for every
         kind of set: a VM's private address, which its set's members and
@@ -503,6 +516,19 @@ class NodeAccess:
 
     def _define_service(self, component: str, argv: list, *, user) -> bool:
         raise NotImplementedError
+
+    def _service_defined(self, component: str, argv: list, *, user, image) -> bool:
+        raise NotImplementedError
+
+    def _remove_service(self, component: str) -> bool:
+        raise NotImplementedError
+
+    def _run_for(self, component: str, argv: list, seconds: int, *, files: dict, user, image) -> None:
+        raise NotImplementedError
+
+    def _end_run(self, component: str) -> bool:
+        raise NotImplementedError
+
     def _start(self, argv: list, *, stdin, env, component, as_root, on_output) -> "RunningCommand":
         raise NotImplementedError
 
