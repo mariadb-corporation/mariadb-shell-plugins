@@ -56,8 +56,11 @@ from dba_plugin.dba_core.lib.container import layout
 FAKE_SOCKET = "/fake/docker.sock"
 
 
+_SHARED = (layout.TLS_MOUNT + "/", layout.MONITORING_DIR + "/")
+
+
 class SharedFiles(collections.abc.MutableMapping):
-    """The files of a container mounting a node's TLS volume, or taking it
+    """The files of a container mounting a node's TLS or monitoring volume, or taking it
     with ``VolumesFrom``: those under its mount point are the volume's, kept
     while the volume is, the rest the container's own. (The data volume is
     modelled by the fakes that read it.)"""
@@ -66,7 +69,7 @@ class SharedFiles(collections.abc.MutableMapping):
         self.own, self.source = {}, source
 
     def _of(self, path: str) -> dict:
-        return self.source if path.startswith(layout.TLS_MOUNT + "/") else self.own
+        return self.source if path.startswith(_SHARED) else self.own
 
     def __getitem__(self, path):
         return self._of(path)[path]
@@ -79,7 +82,7 @@ class SharedFiles(collections.abc.MutableMapping):
 
     def __iter__(self):
         yield from self.own
-        yield from (path for path in self.source if path.startswith(layout.TLS_MOUNT + "/"))
+        yield from (path for path in self.source if path.startswith(_SHARED))
 
     def __len__(self):
         return sum(1 for _ in self)
@@ -354,12 +357,13 @@ class FakeDocker:
             "Id": container_id, "Name": f"/{name}", "Created": "2026-12-23T10:00:00Z",
             "State": {"Status": "created", "Running": False, "ExitCode": 0},
             "Config": {"Image": body.get("Image"), "Labels": dict(body.get("Labels") or {}), "Cmd": body.get("Cmd"),
+                       "Entrypoint": body.get("Entrypoint"),
                        "Hostname": body.get("Hostname"), "User": body.get("User", ""),
                        "OpenStdin": body.get("OpenStdin", False), "WorkingDir": body.get("WorkingDir", "")},
             "Image": f"sha256:{container_id}", "HostConfig": host_config, "Mounts": mounts,
             "NetworkSettings": {"Networks": networks}, "files": {}, "logs": [],
         }
-        volume = next((m["Name"] for m in mounts if m["Destination"] == layout.TLS_MOUNT), None)
+        volume = next((m["Name"] for m in mounts if m["Destination"] in (layout.TLS_MOUNT, layout.MONITORING_DIR)), None)
         source = self._container((host_config.get("VolumesFrom") or [""])[0])
         if volume is not None:
             details["files"] = SharedFiles(self.volume_files.setdefault(volume, {}))
@@ -485,12 +489,19 @@ class FakeDocker:
                 return 1, b"", f"chown: invalid user: '{owner}'\n".encode()
             files[path]["owner"] = owner
             return 0, b"", b""
+        if name == "install" and argv[1] == "-d":
+            files[argv[-1] + "/."] = {"data": b"", "mode": 0o755}
+            return 0, b"", b""
+        if name == "test" and argv[1] == "-d":
+            return (0 if argv[2] + "/." in files else 1), b"", b""
         if name == "test" and argv[1] == "-e":
             return (0 if argv[2] in files else 1), b"", b""
         if name == "cat":
             if stdin is not None:
                 return 0, stdin, b""
             return 0, files[argv[1]]["data"], b""
+        if name == "bash" and "/dev/tcp/" in argv[2]:   # a component of the node listens
+            return 0, b"", b""
         if name in ("true", "sleep"):
             return 0, b"", b""
         if name == "false":

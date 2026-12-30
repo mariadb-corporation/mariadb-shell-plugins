@@ -857,7 +857,7 @@ of the community sandbox packages of 6.5.
 | 28 | Each new function adds to an already large number of MCP tools, and some harnesses limit the count | Four tools with `action` arguments and edit lists (4.5) |
 | 29 | ~~`garbd` needs a compiled Boost library (program options), which the Galera library build avoided~~ | Resolved: linked statically in its package (16.2) |
 | 30 | A management node on the same host as the database nodes adds no fault tolerance, as on containers | Accepted on containers; on VMs it goes into the same spread placement group as the database nodes (16.2) |
-| 31 | The monitoring agent is work outside this repository; its package, license and control interface are not settled | Agree the control interface (16.3) before phase 6c |
+| 31 | On VMs the monitoring agent needs a package of its open-source parts, which does not exist yet | Containers use the parts' official images and need none; make the package before monitoring on VMs (16.3) |
 | 32 | The Workbench on the management node holds a shell with access to the nodes; its login is the deployment's front door | Login required, reachable only from the target's allowed sources (16.4) |
 | 33 | Enterprise Server packages may not exist for Debian 13 or for every version and architecture | Verify before phase 6b; the per-source description allows another OS image for `enterprise` sets if needed (9.4) |
 | 34 | Rules about who may do what get written into the tools, and a central host with stricter rules then needs a fork | One policy check on every tool call, with a permissive default here (17.2) |
@@ -1068,11 +1068,16 @@ overview:
 
 Here:
 
-- **`agent`** is a package of these open-source parts, installed by the
+- **Built so far:** both components on containers, from the projects'
+  official images. Open: VMs (which need a package of the agent's parts),
+  the collection rate at runtime, further collectors, alerts, and the
+  access through nginx.
+- **`agent`** is made of these open-source parts, installed by the
   engine on every node that hosts `mariadb`, MaxScale or a REST
-  Daemon. The package is downloaded on the user's machine, verified, cached
-  and copied to the node like the server tarball (7); on containers it runs
-  as a container in the node's network namespace (6.3). It reads the server
+  Daemon. On containers each part is a container of its official image in the
+  node's network namespace (6.3). On VMs it will be a package, downloaded on
+  the user's machine, verified, cached
+  and copied to the node like the server tarball (7). It reads the server
   through a local account the engine creates with the rights it needs and
   no more. Mysqld Exporter reports the `wsrep_*` and replication status, so
   Galera and async sets are covered.
@@ -1102,15 +1107,20 @@ Here:
   dashboards for hosts, servers, replication and Galera.
 - **Firewall.** Agents push to the management node; the nodes open no
   monitoring port. Port 4318 is allowed only from the cluster's range.
-- **Access.** Grafana and the Prometheus query interface are reached
+- **Access on containers.** Grafana is published on 127.0.0.1 of the user's
+  machine, port 3300 by default: anyone who reaches it may look, no one may
+  change or sign in. Prometheus is not published.
+- **Access on VMs.** Grafana and the Prometheus query interface are reached
   through nginx on the management node, over HTTPS, from the target's
   allowed sources only. Charts inside the Workbench read the query
   interface (17.4); Grafana stays available next to them.
 - **Status stays live.** The engine's status (4.3) still reads the nodes.
   Monitoring adds history, graphs and alerts; nothing in the engine depends
   on it.
-- **Open (risk 31):** the agent's package and license, and the settings
-  format and reload of the control path.
+- **Open (risk 31), for VMs:** the agent's package. The settings are those
+  of its parts, and the collector reads them again on a `SIGHUP`.
+- **Limits on containers:** Node Exporter reads the host of the container
+  engine, so every node shows the same CPU, memory and load.
 
 ### 16.4 Workbench
 

@@ -610,6 +610,11 @@ class NodeProvider:
 
     # --- The engine's part on VMs -------------------------------------------------------
 
+    def endpoints(self, nodes: list) -> list:
+        """What clients reach on the ``nodes`` besides the servers, as the
+        status's ``endpoints``; none on VMs yet."""
+        return []
+
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """What a VM needs before the engine sets up its components: node
         access once it lets one in and the host key its user data exposed

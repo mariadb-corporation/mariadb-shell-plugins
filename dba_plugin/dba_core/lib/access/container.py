@@ -70,6 +70,9 @@ from dba_plugin.dba_core.lib.general import DbaError
 
 # How long a stopping container gets before it is killed.
 STOP_SECONDS = 30
+# How a stopped container's program ended: well, or by the SIGTERM a stop
+# sends, which the monitoring exporters do not handle.
+_STOPPED_CODES = (0, 143)
 # A running component whose definition changed keeps running as it is - as a
 # VM's service keeps its old unit until its next start - and the container
 # it is to be made as waits here, in its own file system, until its next
@@ -97,7 +100,8 @@ _KILL_GROUP = 'kill -9 "-$1"'
 def component_state(details: Optional[dict]) -> str:
     """A component's state, as section 6.1 words it, from its container's
     details: ``missing`` without a container, ``running``, ``stopped`` (one
-    never started, one that ended well, or one paused) or ``failed`` (it
+    never started, one that ended well or on the signal a stop sends, or one
+    paused) or ``failed`` (it
     ended with an error, is dead or keeps restarting)."""
     if details is None:
         return "missing"
@@ -105,7 +109,7 @@ def component_state(details: Optional[dict]) -> str:
     status = state.get("Status")
     if status == "running":
         return "running"
-    if status in ("created", "paused") or (status == "exited" and not state.get("ExitCode")):
+    if status in ("created", "paused") or (status == "exited" and (state.get("ExitCode") or 0) in _STOPPED_CODES):
         return "stopped"
     if status in ("exited", "dead", "restarting"):
         return "failed"
@@ -218,7 +222,7 @@ class ContainerAccess(NodeAccess):
                 files.append((posixpath.dirname(path), archive))
         return files
 
-    def _define_service(self, component, argv, *, user) -> bool:
+    def _define_service(self, component, argv, *, user, image=None) -> bool:
         """The component's container, in the node container's network
         namespace and with its volumes, running ``argv`` as its main
         process: a first one from the node container's image, one made again
@@ -234,22 +238,58 @@ class ContainerAccess(NodeAccess):
         if node is None:
             raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
         current = self._details(name)
-        image = ((current or node).get("Config") or {}).get("Image")
+        own_image, image = image, image or ((current or node).get("Config") or {}).get("Image")
         running = False
         if current is not None:
             config = current.get("Config") or {}
-            joined = (current.get("HostConfig") or {}).get("NetworkMode") in (f"container:{node['Id']}",
-                                                                               f"container:{node_name}")
+            joined = self._joined(current, node)
             running = joined and component_state(current) == "running"
-            if config.get("Cmd") == argv and (config.get("User") or None) == user and joined:
+            same = (self._runs(config, argv, own_image) if own_image is not None else
+                    config.get("Cmd") == argv and (config.get("User") or None) == user)
+            if same and joined:
                 if running and self._pending(name) is not None:
                     self._keep_pending(name, None)   # defined back as it runs
                 return False
         body = self._component_body(component, node, image, argv, user)
+        if own_image is not None:   # in place of the image's own entry point
+            body.update(Entrypoint=argv[:1], Cmd=argv[1:])
         if running:
             self._keep_pending(name, body)
         else:
             self._make(name, body, current is not None)
+        return True
+
+    def _joined(self, current: dict, node: dict) -> bool:
+        """Whether a component's container is in the network namespace of the node container there is now."""
+        return (current.get("HostConfig") or {}).get("NetworkMode") in (f"container:{node['Id']}",
+                                                                         f"container:{self.container()}")
+
+    @staticmethod
+    def _runs(config: dict, argv: list, image: str) -> bool:
+        return ((config.get("Entrypoint") or []) + (config.get("Cmd") or []) == argv and config.get("Image") == image)
+
+    def _service_defined(self, component, argv, *, image) -> bool:
+        current, node = self._details(self.container(component)), self._details(self.container())
+        return (current is not None and node is not None and self._joined(current, node)
+                and self._runs(current.get("Config") or {}, argv, image))
+
+    def _ensure_image(self, image) -> bool:
+        try:
+            if self.engine.image(image) is not None:
+                return False
+            self.engine.pull(image)
+        except engine_lib.EngineError as e:
+            raise self._failed(e, image) if isinstance(e, engine_lib.EngineUnreachable) else e
+        return True
+
+    def _remove_service(self, component) -> bool:
+        name = self.container(component)
+        if self._details(name) is None:
+            return False
+        try:
+            self.engine.remove_container(name, force=True)
+        except engine_lib.EngineError as e:
+            raise self._failed(e, name) from e
         return True
 
     def _component_body(self, component: str, node: dict, image: str, argv: list, user: Optional[str]) -> dict:

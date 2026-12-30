@@ -55,7 +55,7 @@ from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology.validation import ERROR
-from dba_plugin.dba_core.lib.cluster import tls
+from dba_plugin.dba_core.lib.cluster import monitoring, tls
 
 try:  # the shell's task manager; tests run without it too
     from mysqlsh.task_manager import COMPLETED as _COMPLETED, SKIPPED as _SKIPPED
@@ -210,7 +210,7 @@ def change(op: str, name: str, set_name: Optional[str], reason: str, what: str =
     return entry
 
 
-def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
+def plan(sets: dict, nodes: Nodes, planned: list, removed=(), design: Optional[dict] = None) -> tuple:
     """What ``deploy`` would do on the nodes.
 
     Args:
@@ -222,6 +222,9 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
         removed: The names of the nodes the provisioner's plan deletes:
             the sets are planned without them (their ``leave`` is
             :func:`.commands.plan_removal`'s).
+        design (dict): The design, for its monitoring components
+            (:mod:`.monitoring`); none are planned without it, as on a
+            vendor that does not run them.
 
     Returns:
         tuple: The changes (dicts as the plan reports them) and the
@@ -242,10 +245,13 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=()) -> tuple:
                               [n for n in new if not n.get("keeps_volumes")])
         changes += found
         not_applied += skipped
+    if design is not None:
+        changes += monitoring.plan(design, nodes, planned)
     return changes, not_applied
 
 
-def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, remember=None) -> Outcome:
+def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, remember=None,
+           design: Optional[dict] = None, keep_trusted=None) -> Outcome:
     """Brings every set to what the file asks for, in stages.
 
     Args:
@@ -256,6 +262,11 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
             those of nodes that do not answer are kept.
         remember: Called with the server ids, by set and node, as soon as
             they are given - before a server is configured with one.
+        design (dict): The design, for its monitoring components, set up
+            after the sets; they are left alone without it.
+        keep_trusted: Called with the certificates of the authorities the
+            nodes trust (:attr:`Outcome.trusted`) once the sets are set up,
+            so that a failure of the monitoring after them does not lose them.
 
     Raises:
         DbaError: A stage failed; what was done stays done, and the next
@@ -281,6 +292,10 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
     authority = nodes.cache.get("tls_authority")
     if authority is not None:
         outcome.trusted = authority.trusted_pem.decode()
+        if keep_trusted is not None:
+            keep_trusted(outcome.trusted)
+    if design is not None:
+        outcome.not_applied += monitoring.deploy(stages, design, nodes)
     return outcome
 
 
@@ -341,6 +356,10 @@ def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, options: 
     return Outcome(stages=stages.records, summary=summary)
 
 
+def _service_state(access, component: str) -> str:
+    return access.service(component, "status")
+
+
 def component_state(access, component: str) -> str:
     """A component's state on a node; ``unknown`` where it cannot be read."""
     try:
@@ -364,7 +383,8 @@ def read(sets: dict, nodes: Nodes) -> dict:
         access, states, changed = nodes.access(node), {}, None
         for c in node.get("components") or []:
             try:
-                states[c] = "unknown" if changed else access.service(c, "status")
+                state = monitoring.state if c in cat.MONITORING_COMPONENTS else _service_state
+                states[c] = "unknown" if changed else state(access, c)
             except HostKeyChanged as e:   # the next read is refused the same way: none is sent
                 states[c], changed = "unknown", str(e)
             except DbaError:

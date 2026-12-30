@@ -308,7 +308,8 @@ class NodeAccess:
         self._offers(CAP_SERVICE)
         return bool(self._stay_down_at_boot(component))
 
-    def define_service(self, component: str, argv, *, user: Optional[str] = None) -> bool:
+    def define_service(self, component: str, argv, *, user: Optional[str] = None,
+                       image: Optional[str] = None) -> bool:
         """Makes a component's service run a command, without starting it:
         on a VM a service unit, on containers the component's container,
         joining the node's network namespace and its volumes. A service
@@ -323,6 +324,10 @@ class NodeAccess:
             component (str): The component, such as ``mariadb``.
             argv: The command its service runs, never through a shell.
             user (str): The user it runs as; root without one.
+            image (str): On containers, an image of the service's own, in
+                place of the node's (:meth:`ensure_image`); ``argv`` then
+                replaces the image's command, and its user is kept without
+                ``user``.
 
         Returns:
             bool: Whether the service was made or made again.
@@ -332,7 +337,32 @@ class NodeAccess:
             raise DbaError(f"A component is named in lowercase letters, digits and `_`, not {component!r}.")
         if user is not None and not (isinstance(user, str) and _OWNER.fullmatch(user) and ":" not in user):
             raise DbaError(f"A service's user is a user name or number, not {user!r}.")
-        return bool(self._define_service(component, _check_argv(argv), user=user))
+        if image is None:
+            return bool(self._define_service(component, _check_argv(argv), user=user))
+        self._offers_images()
+        return bool(self._define_service(component, _check_argv(argv), user=user, image=image))
+
+    def _offers_images(self) -> None:
+        if not self.is_container:
+            raise NotOffered(f"Services with an image of their own are not offered on `{self.node.get('name')}`.")
+
+    def service_defined(self, component: str, argv, *, image: str) -> bool:
+        """Whether a service with an ``image`` of its own is there as
+        :meth:`define_service` would make it."""
+        self._offers_images()
+        return bool(self._service_defined(component, _check_argv(argv), image=image))
+
+    def ensure_image(self, image: str) -> bool:
+        """Fetches an image for :meth:`define_service` where the engine
+        lacks it; whether it did."""
+        self._offers_images()
+        return bool(self._ensure_image(image))
+
+    def remove_service(self, component: str) -> bool:
+        """Takes a service with an image of its own off the node, running or
+        not; whether there was one."""
+        self._offers_images()
+        return bool(self._remove_service(component))
 
     def logs(self, component: str, *, lines: int = 200) -> str:
         """The last lines of a component's log."""

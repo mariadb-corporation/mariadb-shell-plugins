@@ -57,7 +57,7 @@ from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
 from dba_plugin.dba_core.lib.cluster import backup as backup_lib, benchmark as benchmark_lib, client_run
 from dba_plugin.dba_core.lib.cluster import restore as restore_lib, shell_client
-from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib
+from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, monitoring
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
@@ -799,6 +799,8 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
                               doc_lib.group_counts(document, deployment.target))
                              if document is not None else (None, None))
     nodes = provider.nodes() if nodes is None else nodes
+    if document is not None and file_revision == design_revision:   # one that is gone altogether is `missing`
+        nodes = monitoring.designed(nodes, as_dict(document.get("design")).get("groups"))
     capabilities = _capabilities(provider)
     engine = provider_lib.CAP_NODE_ACCESS in capabilities
     readings = None
@@ -813,7 +815,7 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
     for name, entry in answer["sets"].items():
         if not engine or engine_lib.handler(entry["kind"]) is None:
             entry["summary"] = ENGINE_SET_SUMMARY
-    answer["endpoints"] += _endpoints(store, deployment_id)
+    answer["endpoints"] += _endpoints(store, deployment_id) + provider.endpoints(nodes)
     return answer
 
 
@@ -861,8 +863,10 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
                 # members leave their sets before their nodes go (contract 6.2: `leave`, then `delete`)
                 engine_changes, blocked = commands_lib.plan_removal(sets, handles, removed)
-                found, engine_not_applied = engine_lib.plan(sets, handles, _planned_nodes(document, plan), removed)
+                design, engine_not_applied = _monitored(deployment)
+                found, skipped = engine_lib.plan(sets, handles, _planned_nodes(document, plan), removed, design=design)
                 engine_changes += found
+                engine_not_applied += skipped
                 # a newer release the file asks for is the upgrade action's
                 engine_not_applied += upgrade_lib.plan(sets, handles, provider.server_install(), removed)
         else:
@@ -975,7 +979,10 @@ def _logs(deployment: _Deployment, component: str, lines: int, context, store) -
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
         node = handles.node(node_name)
         commands_lib.hosted(node, part)
-        text = handles.access(node).logs(part, lines=lines)
+        access = handles.access(node)
+        if part in cat.MONITORING_COMPONENTS:   # the last lines of each of its services
+            return {"component": component, "lines": monitoring.logs(access, part, lines).splitlines()}
+        text = access.logs(part, lines=lines)
     return {"component": component, "lines": text.splitlines()[-lines:]}
 
 
@@ -1395,6 +1402,15 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
                        deployment.project, store, caller, owner, work, break_lock=break_lock, locks=locks)
 
 
+def _monitored(deployment: _Deployment) -> tuple:
+    """The design, for the engine to set up its monitoring - None on a vendor
+    whose nodes do not run it yet -, and the ``not_applied`` entries saying so."""
+    design = as_dict(as_dict(deployment.document).get("design"))
+    if cat.runs_on(cat.MONITORING, deployment.vendor):
+        return design, []
+    return None, monitoring.not_offered(design)
+
+
 def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, provider, made: set) -> list:
     """The engine's part of a deploy: what runs on the nodes, set up after
     the provisioner made them (``made``: the nodes this deploy created or
@@ -1404,15 +1420,18 @@ def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, pro
     def remember(server_ids):
         store.put_record(deployment_id, {**store.get_record(deployment_id), "server_ids": server_ids})
 
+    def keep_trusted(certificates):
+        # public: the authorities' certificates, for clients (contract 10.3)
+        store.put_record(deployment_id, {**store.get_record(deployment_id), "ca_certificates": certificates})
+
     prepared = engine_lib.Stages(task)
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
         not_applied = provider.prepare(task, prepared, deployment.sets(), handles, made)
+        design, skipped = _monitored(deployment)
+        not_applied += skipped
         outcome = engine_lib.deploy(task, deployment.sets(), handles,
                                     remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
-                                    remember=remember)
-    if outcome.trusted:
-        # public: the authorities' certificates, for clients (contract 10.3)
-        store.put_record(deployment_id, {**store.get_record(deployment_id), "ca_certificates": outcome.trusted})
+                                    remember=remember, design=design, keep_trusted=keep_trusted)
     for entry in [*not_applied, *outcome.not_applied]:
         task.message(entry["message"], "warning")
     return prepared.records + outcome.stages

@@ -186,7 +186,9 @@ class ContainerProvider(provider_lib.NodeProvider):
         engine = preflight.check(
             self.engine, server_nodes=sum(1 for n in nodes if cat.MARIADB in n["components"]),
             other_nodes=sum(1 for n in nodes if cat.MARIADB not in n["components"]), ports=used,
-            own={obj["id"] for obj in containers})
+            own={obj["id"] for obj in containers},
+            monitoring_nodes=sum(1 for n in nodes if cat.MONITORING in n["components"]),
+            agent_nodes=sum(1 for n in nodes if cat.AGENT in n["components"]))
         blocked = list(engine.problems)
         image = arbiter = None
         if engine.platform is not None:
@@ -287,6 +289,8 @@ class ContainerProvider(provider_lib.NodeProvider):
                 if cat.MARIADB in node["components"] else []
             if set(cat.SET_MEMBERS) & set(node["components"]):
                 volumes.append((layout.tls_volume(name), layout.TLS_MOUNT, "TLS volume"))
+            if cat.MONITORING in node["components"]:
+                volumes.append((layout.monitoring_volume(name), layout.MONITORING_DIR, "monitoring volume"))
             if volumes:
                 settings["volumes"] = [f"{volume}:{mount}" for volume, mount, _ in volumes]
                 for volume, _, what in volumes:
@@ -373,19 +377,41 @@ class ContainerProvider(provider_lib.NodeProvider):
         """The deployment's nodes, by group and index: its node containers,
         as :class:`provider.Node`."""
         containers = self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.label})
-        nodes = [self._container_node(obj) for obj in containers if _is_node_container(obj)]
+        # a node container keeps the labels it was made with: whether its node hosts a monitoring component,
+        # which comes and goes without it, is told by that component's containers
+        hosting = {}
+        for obj in containers:
+            part = cat.monitoring_component(obj["labels"].get(layout.LABEL_COMPONENT))
+            if part is not None and not obj["labels"].get(layout.LABEL_OFFLINE):
+                hosting.setdefault(obj["labels"].get(provider_lib.LABEL_NODE), set()).add(part)
+        nodes = [self._container_node(obj, hosting) for obj in containers if _is_node_container(obj)]
         return sorted(nodes, key=lambda node: (str(node["group"]), node["index"] or 0))
 
-    def _container_node(self, obj: dict) -> provider_lib.Node:
+    def _container_node(self, obj: dict, hosting: dict) -> provider_lib.Node:
         labels = obj["labels"]
         name = labels.get(provider_lib.LABEL_NODE) or obj["name"]
         addresses = self.vendor.addresses(types.CONTAINERS, obj)
+        components = [c for c in str(labels.get(provider_lib.LABEL_COMPONENTS) or "").split(".")
+                      if c and c not in cat.MONITORING_COMPONENTS]
+        components += [c for c in cat.MONITORING_COMPONENTS if c in hosting.get(name, ())]
         return provider_lib.Node(
             name=name, id=obj["id"], group=labels.get(provider_lib.LABEL_GROUP),
             index=provider_lib.node_index(name), set=labels.get(provider_lib.LABEL_SET) or None,
-            components=[c for c in str(labels.get(provider_lib.LABEL_COMPONENTS) or "").split(".") if c],
+            components=components,
             private_address=addresses["private"], public_address=addresses["public"], state=obj["state"],
             labels=labels)
+
+    def endpoints(self, nodes: list) -> list:
+        """Where Grafana is reached: its published port on the engine's machine."""
+        found = []
+        if not any(cat.MONITORING in node["components"] for node in nodes):
+            return found
+        for obj in self.vendor.list_objects(types.CONTAINERS, {provider_lib.LABEL_DEPLOYMENT: self.label}):
+            port = as_dict((obj.get("properties") or {}).get("ports")).get(
+                str(layout.COMPONENT_PORTS[cat.MONITORING])) if _is_node_container(obj) else None
+            if port:
+                found.append({"component": cat.MONITORING, "url": f"http://127.0.0.1:{port}/", "purpose": "dashboards"})
+        return found
 
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:
         """Nothing: the nodes' images hold the server and the arbitrator."""

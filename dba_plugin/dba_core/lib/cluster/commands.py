@@ -65,7 +65,7 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib import vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
-from dba_plugin.dba_core.lib.cluster import engine as engine_lib, node_sql, server
+from dba_plugin.dba_core.lib.cluster import engine as engine_lib, monitoring, node_sql, server
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -179,20 +179,26 @@ def check(action: str, node: dict, component: Optional[str], sets: dict, nodes) 
 
 def _service_step(access, action: str, component: str):
     def step():
-        state = access.service(component, "status")
-        if state == "missing":
-            raise DbaError(f"`{component}` is not set up on `{access.node['name']}`: deploy sets it up.")
-        if state == _DONE.get(action) or (action == "kill" and state != "running"):
-            # nothing to do now, but its next boot does as the command says: a server
-            # that ended by itself is still enabled, one whose stop failed no longer
-            if action == "start":
-                return access.start_at_boot(component)
-            return access.stay_down_at_boot(component)
-        access.service(component, action)
-        if action in ("start", "restart"):
-            server.after_start(access, component)
-        return True
+        # a monitoring component is several services
+        names = monitoring.present(access, component) if component in cat.MONITORING_COMPONENTS else []
+        return any([_act(access, action, name) for name in names or [component]])
     return step
+
+
+def _act(access, action: str, component: str) -> bool:
+    state = access.service(component, "status")
+    if state == "missing":
+        raise DbaError(f"`{component}` is not set up on `{access.node['name']}`: deploy sets it up.")
+    if state == _DONE.get(action) or (action == "kill" and state != "running"):
+        # nothing to do now, but its next boot does as the command says: a server
+        # that ended by itself is still enabled, one whose stop failed no longer
+        if action == "start":
+            return access.start_at_boot(component)
+        return access.stay_down_at_boot(component)
+    access.service(component, action)
+    if action in ("start", "restart"):
+        server.after_start(access, component)
+    return True
 
 
 def run(stages, action: str, node: dict, component: Optional[str], nodes, sets: dict) -> list:

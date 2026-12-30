@@ -79,7 +79,7 @@ class _Vms:
         self.new.append(sorted(new or ()))
         return []
 
-    def deploy(self, task, sets, nodes, remembered=None, remember=None):
+    def deploy(self, task, sets, nodes, remembered=None, remember=None, design=None, keep_trusted=None):
         self.deployed.append(sorted(sets))
         return engine_lib.Outcome()
 

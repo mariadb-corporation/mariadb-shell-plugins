@@ -28,6 +28,8 @@ node access agree on.
 * A node hosting a database server has a named volume ``<node>-data``,
   mounted at :data:`DATA_DIR` by the node container and later by the
   server's.
+* The node hosting ``monitoring`` has one, ``<node>-monitoring``, with its
+  settings, its metrics and Grafana's data, mounted at :data:`MONITORING_DIR`.
 
 Every object carries the provisioner's labels (``dba_deployment`` and the
 others of the contract's section 9.2) and :data:`LABEL_MANAGED`, by which
@@ -36,7 +38,7 @@ the container vendor lists only what the dba plugin made.
 
 # cSpell:ignore MariaDB
 
-from dba_plugin.dba_core.lib.cluster import server, tls
+from dba_plugin.dba_core.lib.cluster import monitoring, server, tls
 
 # Every object the container vendor creates carries it; the vendor lists
 # nothing else, so no container, volume or network of another program is
@@ -67,11 +69,13 @@ DATA_VOLUME_SUFFIX = "-data"
 # the node container is made again.
 TLS_MOUNT = tls.BASE_DIR
 TLS_VOLUME_SUFFIX = "-tls"
+MONITORING_DIR = monitoring.DIR
+MONITORING_VOLUME_SUFFIX = "-monitoring"
 
 # The port each component listens on inside its node, for what the
 # target's ``publish`` maps a host port to. Components not listed are not
 # published yet.
-COMPONENT_PORTS = {"mariadb": 3306, "nginx": 443}
+COMPONENT_PORTS = {"mariadb": 3306, "nginx": 443, "monitoring": monitoring.GRAFANA_PORT}
 
 
 def data_volume(node: str) -> str:
@@ -82,6 +86,11 @@ def data_volume(node: str) -> str:
 def tls_volume(node: str) -> str:
     """The name of a node's TLS volume."""
     return node + TLS_VOLUME_SUFFIX
+
+
+def monitoring_volume(node: str) -> str:
+    """The name of the volume of a node hosting ``monitoring``."""
+    return node + MONITORING_VOLUME_SUFFIX
 
 
 def component_container(node: str, component) -> str:
