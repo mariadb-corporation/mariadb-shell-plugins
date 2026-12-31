@@ -57,6 +57,12 @@ their own message, and ``MCPError``, which MEANS "answer with a protocol error"
 - the SDK re-raises it ahead of its own generic handler for that reason, and
 converting it here would quietly downgrade it to a tool failure.
 
+One exception is no failure at all: ``user_input.InputNeeded``, a tool's
+question to the user on a 2026-07-28 connection, where a server may not send
+a client a request. The wrapper answers the call with the
+``InputRequiredResult`` that names the question; the client asks the user and
+calls the tool again with the answer (see :mod:`mcp_plugin.lib.user_input`).
+
 The wrapper is also where a multi-tenant server checks who is calling, because
 it is the one place every tool of every group passes through (see
 :func:`_check_caller`): a tool that forgot the check would otherwise be a tool
@@ -422,6 +428,8 @@ def tool_registrar(server):
             from mcp.server.mcpserver.exceptions import ResourceError, ToolError
             from mcp.shared.exceptions import MCPError
 
+            from mcp_plugin.lib import user_input
+
             # What the SDK already handles faithfully goes straight through; see
             # the module docstring for the buckets these mirror. All three names
             # have been importable from these two modules since 2.0.0, so naming
@@ -436,6 +444,10 @@ def tool_registrar(server):
                 try:
                     _check_caller(tool_name, signature, call_args, call_kwargs)
                     return await func(*call_args, **call_kwargs)
+                except user_input.InputNeeded as needed:
+                    # A question to the user on a 2026-07-28 connection: the
+                    # client asks it and calls the tool again with the answer.
+                    return needed.result()
                 except reported_as_is:
                     raise
                 except Exception as exc:
@@ -446,6 +458,8 @@ def tool_registrar(server):
                 try:
                     _check_caller(tool_name, signature, call_args, call_kwargs)
                     return func(*call_args, **call_kwargs)
+                except user_input.InputNeeded as needed:
+                    return needed.result()
                 except reported_as_is:
                     raise
                 except Exception as exc:

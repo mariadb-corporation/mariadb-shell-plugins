@@ -96,7 +96,14 @@ def test_stdio_creates_msm_project(allowed_temp_dir):
     assert os.listdir(project_path)
 
 
-def test_stdio_elicits_to_allow_new_path(clean_config, tmp_path):
+# The question travels as a request of the server's up to 2025-11-25 (None:
+# the client's handshake) and in the call's result from 2026-07-28 on, where
+# the client calls the tool again with the answer.
+_PROTOCOLS = [None, "2026-07-28"]
+
+
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+def test_stdio_elicits_to_allow_new_path(clean_config, tmp_path, protocol):
     """Creating a project on a not-yet-allowed path succeeds when the user
     accepts the elicitation, and the path is then persisted as allowed."""
     pytest.importorskip("mcp")
@@ -117,6 +124,7 @@ def test_stdio_elicits_to_allow_new_path(clean_config, tmp_path):
             "copyright_holder": COPYRIGHT_HOLDER,
         },
         elicitation_callback=_accept_trust_path_callback(),
+        protocol=protocol,
     )
 
     # The path was not allowed, but the accepted elicitation authorized it, so
@@ -133,7 +141,8 @@ def test_stdio_elicits_to_allow_new_path(clean_config, tmp_path):
     assert config.is_path_allowed(target_path) is True
 
 
-def test_stdio_elicits_and_declines_new_path(clean_config, tmp_path):
+@pytest.mark.parametrize("protocol", _PROTOCOLS)
+def test_stdio_elicits_and_declines_new_path(clean_config, tmp_path, protocol):
     """Creating a project on a not-yet-allowed path is refused when the user
     declines the elicitation, and the path is not persisted."""
     pytest.importorskip("mcp")
@@ -154,6 +163,7 @@ def test_stdio_elicits_and_declines_new_path(clean_config, tmp_path):
             "copyright_holder": COPYRIGHT_HOLDER,
         },
         elicitation_callback=_decline_trust_path_callback(),
+        protocol=protocol,
     )
 
     # Declining leaves the path disallowed, so the guard reports a tool error.

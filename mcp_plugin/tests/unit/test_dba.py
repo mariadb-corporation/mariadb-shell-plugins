@@ -926,6 +926,37 @@ def test_an_agents_delete_is_put_to_the_user(stub_vendor, clean_config, deployed
     assert asked == ["An agent asks to delete `shop/test` and everything in it. Allow it?"]
 
 
+def test_on_2026_07_28_an_agents_delete_is_put_to_the_user_in_the_calls_result(stub_vendor, clean_config,
+                                                                                deployed_shop, monkeypatch):
+    """The question is asked on a worker thread, deep in the plugin, before
+    anything is deleted: it is the call's result, and the next round - the
+    same call, with the user's answer - goes on, or is refused."""
+    import asyncio
+
+    from dba_plugin.dba_core.lib import deployments
+    from mcp.types import InputRequiredResult
+
+    from dba_plugin.dba_core.lib.general import DbaError
+
+    def delete(ctx):
+        return asyncio.run(_tools()["dba.run_action"](
+            ctx, action="delete", topology_path=deployed_shop, target="test", confirm="shop/test",
+            options={"confirm_project": "shop-test"}))
+
+    def past_the_question(*args, **kwargs):
+        raise DbaError("the delete goes on")
+
+    monkeypatch.setattr(deployments, "_open_vendor", past_the_question)
+    asked = delete(helpers.modern_context())
+    assert isinstance(asked, InputRequiredResult)
+    (request,) = asked.input_requests.values()
+    assert request.params.message == "An agent asks to delete `shop/test` and everything in it. Allow it?"
+    with pytest.raises(ToolError, match="The user did not confirm it"):
+        delete(helpers.answered(asked, "decline"))
+    with pytest.raises(ToolError, match="the delete goes on"):
+        delete(helpers.answered(asked, allow=True))
+
+
 def test_the_deployment_tools_use_the_agents_keys_and_own_their_tasks(stub_vendor, clean_config, deployed_shop,
                                                                       monkeypatch):
     from dba_plugin.dba_core.lib import deployments

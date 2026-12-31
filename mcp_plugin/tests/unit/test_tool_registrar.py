@@ -244,3 +244,31 @@ def test_published_name_takes_an_explicit_separator():
     """Without one it falls back to the separator of the server being built."""
     assert published_name("db.connect", "_") == "db_connect"
     assert published_name("db.connect", ".") == "db.connect"
+
+
+@pytest.mark.parametrize("is_async", [True, False])
+def test_a_question_to_the_user_is_the_calls_result_not_a_failure(is_async):
+    """On 2026-07-28 a tool's question leaves it as `user_input.InputNeeded`;
+    the client gets the `InputRequiredResult` that names it, asks the user and
+    calls the tool again (see mcp_plugin.lib.user_input)."""
+    pytest.importorskip("mcp")
+
+    from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+
+    from mcp_plugin.lib import user_input
+
+    request = ElicitRequest(params=ElicitRequestFormParams(message="Allow it?", requested_schema={}))
+    needed = user_input.InputNeeded("confirm-x", "allow", request, {"confirm-w": True})
+
+    async def asks():
+        raise needed
+
+    def asks_at_once():
+        raise needed
+
+    wrapper, _ = _register(asks if is_async else asks_at_once, name="dba.run_action")
+    result = asyncio.run(wrapper()) if is_async else wrapper()
+
+    assert isinstance(result, InputRequiredResult)
+    assert result.input_requests == {"confirm-x": request}
+    assert '"asked":{"confirm-x":"allow"}' in result.request_state

@@ -138,15 +138,24 @@ def _stdio_server_params(function_groups, gui=False):
 
 
 async def _acall_tool(
-    function_groups, tool_name, arguments, timeout, elicitation_callback, gui=False
+    function_groups, tool_name, arguments, timeout, elicitation_callback, gui=False, protocol=None
 ):
     """Opens a stdio MCP session, calls one tool and returns the result."""
-    from mcp import ClientSession
+    from mcp import Client, ClientSession
     from mcp.client.stdio import stdio_client
 
     params = _stdio_server_params(function_groups, gui)
 
     async def _run():
+        if protocol is not None:
+            # A client of that revision: from 2026-07-28 on there is no
+            # handshake, and it answers an InputRequiredResult by asking the
+            # callback and calling the tool again.
+            async with Client(
+                params, mode=protocol, elicitation_callback=elicitation_callback
+            ) as client:
+                return await client.call_tool(tool_name, arguments)
+
         async with stdio_client(params) as (read, write):
             # Passing an elicitation_callback also makes the client advertise
             # the elicitation capability, so the server will actually send
@@ -161,7 +170,8 @@ async def _acall_tool(
 
 
 def call_tool(
-    function_groups, tool_name, arguments=None, timeout=None, elicitation_callback=None, gui=False
+    function_groups, tool_name, arguments=None, timeout=None, elicitation_callback=None, gui=False,
+    protocol=None,
 ):
     """Calls an MCP tool over stdio and returns the CallToolResult.
 
@@ -175,6 +185,8 @@ def call_tool(
             to answer elicitation/create requests from the server. When omitted
             the client does not advertise the elicitation capability.
         gui (bool): Whether to start the server with --gui.
+        protocol (str): The protocol revision the client speaks, such as
+            "2026-07-28"; None for the handshake of the revisions before it.
 
     Returns:
         The CallToolResult returned by the MCP client.
@@ -187,6 +199,7 @@ def call_tool(
             timeout if timeout is not None else _MCP_TIMEOUT,
             elicitation_callback,
             gui,
+            protocol,
         )
     )
 
@@ -885,3 +898,41 @@ class OsNamed:
 
     def __getattr__(self, attribute):
         return getattr(os, attribute)
+
+
+# --- a tool's questions to the user, on a 2026-07-28 connection ----------------
+
+
+def modern_context(request_state=None, input_responses=None, forms=True):
+    """The request context of a client speaking 2026-07-28, where a tool's
+    question travels in the call's result (see mcp_plugin.lib.user_input).
+
+    Args:
+        request_state (str): What the round before put into its result.
+        input_responses (dict): The client's answers to that round's questions.
+        forms (bool): Whether the client declares that it shows forms.
+    """
+    from types import SimpleNamespace
+
+    from mcp.types import ClientCapabilities, ElicitationCapability
+
+    return SimpleNamespace(
+        request_context=SimpleNamespace(request=None),
+        protocol_version="2026-07-28",
+        client_capabilities=ClientCapabilities(elicitation=ElicitationCapability() if forms else None),
+        request_state=request_state,
+        input_responses=input_responses,
+    )
+
+
+def answered(asked, action="accept", **content):
+    """The context of the next round of a call that asked the user: the
+    client's answer to the question of ``asked``, which is what left the tool
+    (user_input.InputNeeded) or the result a registered tool gave for it."""
+    from mcp.types import ElicitResult
+
+    result = asked.result() if hasattr(asked, "result") else asked
+    (key,) = result.input_requests
+    return modern_context(
+        result.request_state, {key: ElicitResult(action=action, content=content or None)}
+    )
