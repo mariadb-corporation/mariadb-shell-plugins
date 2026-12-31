@@ -59,6 +59,7 @@ why; a person decides.
 
 # cSpell:ignore MariaDB mariadbd wsrep grastate seqno mariabackup gcache galera
 
+import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -91,6 +92,9 @@ ARBITER_SECONDS = 60
 # evs.inactive_timeout's default (PT15S) and a margin: how long a running member may still count a killed one
 STALE_VIEW_SECONDS = 30
 RECOVER_SECONDS = 600
+# How long a new writer may take to apply what the old one committed; no member takes writes meanwhile.
+APPLY_SECONDS = 30
+_APPLY_POLL_SECONDS = 0.2
 # The gcache of a member on a container: the containers share the user's machine.
 CONTAINER_GCACHE = "32M"
 # pc.bootstrap as the variable of the wsrep_provider plugin, and the error of
@@ -212,6 +216,11 @@ class Member:
         return self.state == "running"
 
     @property
+    def silent(self) -> bool:
+        """Its server runs, but does not answer."""
+        return self.running and self.wsrep is None
+
+    @property
     def primary(self) -> bool:
         return self.wsrep is not None and self.wsrep.view == "primary"
 
@@ -225,10 +234,12 @@ UNREACHABLE = "unreachable"
 
 def _survey(nodes, members: list, *, unreachable: bool = False) -> list:
     """Each member's :class:`Member`, side by side; with ``unreachable``,
-    one whose node does not answer is in the state :data:`UNREACHABLE`.
+    one whose node does not answer is in the state :data:`UNREACHABLE`, and
+    one whose server hangs is :attr:`Member.silent`.
 
     Raises:
         NodeUnreachable: A node does not answer, without ``unreachable``.
+        NodeTimeout: A node or server does not answer in time, without it.
     """
     def one(node):
         access = nodes.access(node)
@@ -241,9 +252,9 @@ def _survey(nodes, members: list, *, unreachable: bool = False) -> list:
         wsrep = None
         if state == "running":
             try:
-                wsrep = _wsrep(access)
-            except node_sql.SqlError as e:
-                if not e.server_down:
+                wsrep = _wsrep_if_up(access)
+            except NodeTimeout:
+                if not unreachable:
                     raise
         return Member(node, access, state, wsrep)
 
@@ -311,9 +322,19 @@ def _wsrep(access) -> node_sql.WsrepStatus:
     return node_sql.wsrep_status(access, info=False, timeout=30)
 
 
-def _reread(members: list) -> None:
+def _wsrep_if_up(access) -> Optional[node_sql.WsrepStatus]:
+    """A member's Galera state; None where its server is not there to answer."""
+    try:
+        return _wsrep(access)
+    except node_sql.SqlError as e:
+        if not e.server_down:
+            raise
+        return None
+
+
+def _reread(members: list, read: Callable = _wsrep) -> None:
     """Reads the Galera state of running ``members`` again, side by side."""
-    for member, wsrep in zip(members, vendor_lib.parallel(*[lambda m=m: _wsrep(m.access) for m in members])):
+    for member, wsrep in zip(members, vendor_lib.parallel(*[lambda m=m: read(m.access) for m in members])):
         member.wsrep = wsrep
 
 
@@ -542,6 +563,28 @@ def _read_only(members: list) -> list:
     return vendor_lib.parallel(*[lambda m=m: node_sql.read_only(m.access) for m in members])
 
 
+def _taking_writes(survey: list) -> list:
+    """The members whose server answers with ``read_only`` off, whether or
+    not they are in the primary component."""
+    answering = [m for m in survey if m.wsrep is not None]
+    return [m for m, read_only in zip(answering, _read_only(answering)) if read_only is False]
+
+
+def _one_writer(set_name: str, taking: list) -> Optional[Member]:
+    """The writer: the one of the members ``taking`` writes
+    (:func:`_taking_writes`) that is in the primary component; None where
+    none is.
+
+    Raises:
+        DbaError: Several are.
+    """
+    writers = [m for m in taking if m.primary]
+    if len(writers) > 1:
+        raise DbaError(f"{' and '.join(f'`{w.name}`' for w in writers)} of `{set_name}` all take writes. "
+                       f"{cat.SETTLE_SEVERAL_WRITERS}")
+    return writers[0] if writers else None
+
+
 def keep_writer(members: list, preferred: Optional[Member] = None) -> bool:
     """Keeps one writer: the member with ``read_only`` off; where none is,
     ``preferred`` (the writer before a rolling restart) or else the first
@@ -556,6 +599,58 @@ def keep_writer(members: list, preferred: Optional[Member] = None) -> bool:
             node_sql.set_read_only(member.access, wanted)
             changed = True
     return changed
+
+
+def _applied(access, position: Optional[int], task) -> None:
+    """Waits until a member is synced in the primary component and applied
+    the write sets up to ``position``: one that left it since may be at that
+    position too, but takes no writes.
+
+    Raises:
+        DbaError: It did not within :data:`APPLY_SECONDS`.
+    """
+    # not server.wait_ready: its polls are a second apart, and no member takes writes meanwhile
+    deadline = time.monotonic() + APPLY_SECONDS
+    while True:
+        wsrep = _wsrep(access)
+        behind = position is not None and (wsrep.last_committed or 0) < position
+        if wsrep.synced and not behind:
+            return
+        if time.monotonic() >= deadline:
+            if not behind:
+                raise DbaError(f"`{access.node['name']}` is no longer synced in the primary component, and was not "
+                               f"again within {APPLY_SECONDS} seconds.")
+            raise DbaError(f"`{access.node['name']}` did not apply the old writer's last transaction ({position}) "
+                           f"within {APPLY_SECONDS} seconds.")
+        task.sleep(_APPLY_POLL_SECONDS)
+
+
+def _move_writes(stages, set_name: str, old: Member, new: Member) -> None:
+    """Moves the writes between two synced members, as one stage: the old
+    writer read-only first, so that no two take writes, then the new one
+    once it applied everything the old one committed. Where that fails, or
+    is canceled, the old writer takes the writes back.
+
+    Raises:
+        DbaError: A step failed.
+    """
+    def move():
+        undo = [(old, False)]
+        try:
+            _applied(new.access, node_sql.stop_writes(old.access).last_committed, stages.task)
+            undo.insert(0, (new, True))   # from here on it may have the writes, whatever its answer
+            node_sql.set_read_only(new.access, False)
+        except BaseException:
+            # best effort, each on its own: what failed first is the error to report
+            for member, enabled in undo:
+                try:
+                    node_sql.set_read_only(member.access, enabled)
+                except DbaError:
+                    pass
+            raise
+        return True
+
+    stages.run(f"Move the writes of `{set_name}` from {old.name} to {new.name}", move)
 
 
 # --- Forming the primary component ------------------------------------------------------------
@@ -736,7 +831,7 @@ def _survivors(stages, set_name: str, survey: list) -> list:
             does not answer: it may be in a primary component of its own.
     """
     unknown = [m.name for m in survey if m.state not in ("running", "stopped", "failed", "missing")]
-    silent = [m.name for m in survey if m.running and m.wsrep is None]
+    silent = [m.name for m in survey if m.silent]
     if unknown or silent:
         raise DbaError(f"No member of `{set_name}` is in a primary component, and "
                        + (f"the state of {', '.join(unknown)} cannot be read" if unknown else
@@ -802,7 +897,13 @@ def _complete(stages, set_name: str, survey: list) -> None:
         member.state = "running"
 
 
-def _await_view(stages, set_name: str, nodes, survey: list) -> None:
+def _running_arbiters(set_name: str, nodes) -> int:
+    return sum(vendor_lib.parallel(*[
+        lambda n=n: engine_lib.component_state(nodes.access(n), cat.GARBD) == "running"
+        for n in nodes.members(set_name, cat.GARBD)]))
+
+
+def _await_view(stages, set_name: str, nodes, survey: list) -> bool:
     """Where members are stopped while a running member's primary
     component still counts more votes than run, waits until it drops them
     (or loses its primary component), up to :data:`STALE_VIEW_SECONDS`,
@@ -810,18 +911,16 @@ def _await_view(stages, set_name: str, nodes, survey: list) -> None:
     a survivor stays primary until ``evs.inactive_timeout`` passes, and
     joins started then fail when it leaves its primary component under
     them. Goes on as it is after that time: what the view still counts
-    then is in it (a member only the engine cannot reach)."""
+    then is in it (a member only the engine cannot reach). Whether it waited."""
     running = [m for m in survey if m.running]
     over = [m for m in running if m.primary and (m.wsrep.cluster_size or 0) > len(running)]
     if len(running) == len(survey) or not over:   # no member to start, or no view that counts more than run
-        return
+        return False
     # here a running arbitrator counts, unlike for _check_left_out: waiting for one that is in the view costs no safety
-    up = len(running) + sum(vendor_lib.parallel(*[
-        lambda n=n: engine_lib.component_state(nodes.access(n), cat.GARBD) == "running"
-        for n in nodes.members(set_name, cat.GARBD)]))
+    up = len(running) + _running_arbiters(set_name, nodes)
     stale = next((m for m in over if m.wsrep.cluster_size > up), None)
     if stale is None:
-        return
+        return False
 
     def dropped(access) -> bool:
         wsrep = _wsrep(access)
@@ -833,11 +932,18 @@ def _await_view(stages, set_name: str, nodes, survey: list) -> None:
                               what="drop the stopped members from its primary component")
         except DbaError:
             pass   # past evs.inactive_timeout, those it counts are in it: members the engine cannot reach, say
-        _reread(running)
+        def read(access):
+            try:
+                return _wsrep_if_up(access)
+            except NodeTimeout:
+                return None
+
+        _reread(running, read)   # one that runs may not answer, as in the survey
         return True
 
     stages.run(f"Wait until {stale.name} drops the stopped members of `{set_name}` from its primary component",
                wait)
+    return True
 
 
 def deploy(stages, set_name: str, spec: dict, nodes, remembered: dict, keep) -> list:
@@ -975,6 +1081,7 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, take_out: C
         DbaError: A restart would leave no majority, or a member did not
             come back; run again, it restarts the members still marked.
     """
+    # not _taking_writes: a member that did not answer the survey does by now, its Galera state not read again
     writer = next((m for m, ro in zip(survey, _read_only(survey)) if ro is False), None) if waiting else None
 
     def may_leave(member):
@@ -995,13 +1102,7 @@ def _roll(stages, set_name: str, nodes, survey: list, waiting: list, take_out: C
         may_leave(writer)   # before its writes move: a refused restart leaves them where they are
         new = next((m for m in survey if m is not writer), writer)
         if new is not writer:
-
-            def move():
-                node_sql.set_read_only(writer.access, True)
-                node_sql.set_read_only(new.access, False)
-                return True
-
-            stages.run(f"Move the writes of `{set_name}` from {writer.name} to {new.name}", move)
+            _move_writes(stages, set_name, writer, new)
             note = f"The writes of `{set_name}` moved from {writer.name} to {new.name}."
         restart(writer)
     stages.run(f"Keep one writer in `{set_name}`", lambda: keep_writer(survey, new))
@@ -1491,7 +1592,127 @@ def _quorum(stages, nodes, set_name: str, survey: list, survivors: list, forced:
     return _reform(stages, nodes, set_name, survivors, survey, best)
 
 
-ACTIONS = {"recover": recover}
+# --- The switchover and failover actions (contract 7.1, engine.act) ------------------------------
+
+
+def _writer_survey(set_name: str, nodes) -> list:
+    """Every member, those that do not answer included.
+
+    Raises:
+        DbaError: The set has one member only.
+    """
+    members = nodes.members(set_name)
+    if len(members) < 2:
+        raise DbaError(f"The set `{set_name}` has {len(members)} member{'s' if len(members) != 1 else ''}: there is "
+                       "no other member to move the writer to.")
+    return _survey(nodes, members, unreachable=True)
+
+
+def _counts_unread(set_name: str, nodes, survey: list, member: Member) -> bool:
+    """Whether ``member``'s primary component counts more votes than the
+    members read in it and the arbitrators its membership table names. An
+    arbitrator that only runs may be cut off, its vote then an unread
+    member's; without the table none is counted."""
+    size, seen = member.wsrep.cluster_size or 0, sum(m.primary for m in survey)
+    arbiters = {n["name"] for n in nodes.members(set_name, cat.GARBD)}
+    if arbiters and size > seen:
+        wsrep = node_sql.wsrep_status(member.access, timeout=30)
+        size = wsrep.cluster_size or 0
+        seen += sum(row.get("NAME") in arbiters for row in wsrep.membership or [])
+    return size > seen
+
+
+def _new_writer(set_name: str, survey: list, to: Optional[str], writer: Optional[Member] = None) -> Member:
+    """The member to give the writes to: ``to``, else the first synced one
+    that is not ``writer``. Synced members hold the same data, so none is a
+    better choice, and one that is not synced is none, confirmed or not.
+
+    Raises:
+        DbaError: ``to`` is no member, the writer or not synced, or no other
+            member is synced.
+    """
+    to = engine_lib.member(set_name, [m.name for m in survey], to, "to")
+    if writer is not None and to == writer.name:
+        raise DbaError(f"`{to}` is the writer of `{set_name}` already.")
+    synced = [m for m in survey if m.synced and m is not writer]
+    found = next((m for m in synced if to in (None, m.name)), None)
+    if found is not None:
+        return found
+    if to is not None and synced:
+        raise DbaError(f"`{to}` is not synced in the primary component of `{set_name}`, so it cannot take the writes: "
+                       f"choose {' or '.join(f'`{m.name}`' for m in synced)}, or bring it back first.")
+    if writer is not None:
+        raise DbaError(f"No other member of `{set_name}` is synced: start one, and wait until it is, before the "
+                       "writer moves.")
+    raise DbaError(f"No member of `{set_name}` is synced in a primary component, so none can take writes: `recover` "
+                   "or `start` the set, or deploy, which also names a writer.")
+
+
+def switchover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=None) -> str:
+    """Moves the writer to another synced member: ``to``, or the first. A
+    member that is down does not keep it from moving: the synced ones hold
+    every transaction.
+
+    Raises:
+        DbaError: Refused - no writer, or several, or no synced member to
+            move to - or the move failed; the old writer took the writes back.
+    """
+    survey = _writer_survey(set_name, nodes)
+    writer = _one_writer(set_name, _taking_writes(survey))
+    if writer is None:
+        raise DbaError(f"No member of `{set_name}` takes writes, so there is no writer to move: give a synced member "
+                       "the writes with the failover action.")
+    new = _new_writer(set_name, survey, as_dict(options).get("to"), writer)
+    _move_writes(stages, set_name, writer, new)
+    return f"The writer of `{set_name}` moved from {writer.name} to {new.name}."
+
+
+def failover(stages, set_name: str, spec: dict, nodes, *, options=None, confirm=None) -> str:
+    """Gives a synced member the writes once the writer is gone: ``to``, or
+    the first. Nothing is lost: a synced member has every transaction the
+    writer committed in the primary component. The survivors are given time
+    to drop the members that are gone (:func:`_await_view`), which shows
+    whether they keep the majority.
+
+    A writer that was cut off from the others keeps ``read_only`` off and
+    would take writes again as soon as it is back: where its server answers,
+    it is made read-only first. Where it does not and the primary component
+    still counts a member the engine cannot read, that one may be taking
+    writes unseen, so the choice needs ``confirm``.
+
+    Raises:
+        DbaError: Refused - a writer answers, no member is synced, or a
+            member that may be the writer runs on unseen.
+    """
+    to = as_dict(options).get("to")
+    survey = _writer_survey(set_name, nodes)
+    taking = _taking_writes(survey)
+    writer = _one_writer(set_name, taking)
+    if writer is None and _await_view(stages, set_name, nodes, survey):
+        taking = _taking_writes(survey)   # one may have come back meanwhile
+        writer = _one_writer(set_name, taking)
+    if writer is not None:
+        raise DbaError(f"`{writer.name}` is the writer of `{set_name}` and answers: move the writer with the "
+                       "switchover action.")
+    new = _new_writer(set_name, survey, to)
+    unread = [m for m in survey if m.state in (UNREACHABLE, "unknown") or m.silent]
+    if unread and (to is None or confirm != to) and _counts_unread(set_name, nodes, survey, new):
+        raise DbaError(f"{_not_answering([m.node for m in unread])}, but the primary component of `{set_name}` still "
+                       "counts a member that was not read: it may be the writer, and take writes unseen. Bring it "
+                       "back; or, to have another member take writes anyway, name it in `to` and pass it as "
+                       f"`confirm`, such as \"{new.name}\".")
+    for member in taking:   # none of them in the primary component
+        stages.run(f"Stop the writes on {member.name}, which runs outside the primary component",
+                   lambda member=member: node_sql.set_read_only(member.access, True) or True)
+    stages.run(f"Give {new.name} the writes", lambda: node_sql.set_read_only(new.access, False) or True)
+    summary = f"{new.name} is the writer of `{set_name}`."
+    if unread:
+        summary += (f" {_not_answering([m.node for m in unread])}: a server that was only cut off may take writes too "
+                    "once it is back; a deploy then keeps one writer.")
+    return summary
+
+
+ACTIONS = {"recover": recover, "switchover": switchover, "failover": failover}
 
 
 def restart_set(stages, set_name: str, spec: dict, nodes) -> Optional[str]:
@@ -1554,10 +1775,8 @@ def client_targets(set_name: str, spec: dict, nodes) -> tuple:
         DbaError: No synced member, or no single one, takes writes.
     """
     synced = [m for m in _survey(nodes, nodes.members(set_name), unreachable=True) if m.synced]
-    writers = [m.name for m, read_only in zip(synced, _read_only(synced)) if read_only is False]
-    if not writers:
-        raise DbaError(f"No synced member of `{set_name}` takes writes: start the set, or deploy, first.")
-    if len(writers) > 1:
-        raise DbaError(f"{' and '.join(f'`{w}`' for w in writers)} of `{set_name}` all take writes. "
-                       f"{cat.SETTLE_SEVERAL_WRITERS}")
-    return writers[0], [m.name for m in synced]
+    writer = _one_writer(set_name, _taking_writes(synced))
+    if writer is None:
+        raise DbaError(f"No synced member of `{set_name}` takes writes: give one the writes with the failover "
+                       "action, or deploy, first.")
+    return writer.name, [m.name for m in synced]

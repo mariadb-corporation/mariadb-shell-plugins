@@ -161,7 +161,7 @@ class FakeServer:
     def _answer(self, statement: str):
         text = statement.strip()
         upper = text.upper()
-        if upper.startswith("SET SESSION SQL_MODE"):
+        if upper.startswith(("SET SESSION SQL_MODE", "SET SESSION LOCK_WAIT_TIMEOUT")):
             return None
         if upper == "FLUSH SSL":
             self.ssl_reloads += 1

@@ -33,7 +33,7 @@ from dba_plugin.dba_core.lib.access.base import FileMissing, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess
 from dba_plugin.dba_core.lib.cluster import workbench
 from dba_plugin.dba_core.lib.cluster import engine as engine_lib
-from dba_plugin.dba_core.lib.general import DbaError, NotOffered
+from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib import policy as policy_lib
 from dba_plugin.dba_core.lib.policy import BilledRefusal, DefaultPolicy
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -409,10 +409,8 @@ def test_the_lock_is_renewed_while_an_operation_runs(files, monkeypatch):
 def test_a_vm_target_offers_the_node_commands_and_logs(cloud, project, files):
     deploy(project, files)
     status = deployments.get_deployment(project, "test", store=files)
-    assert status["sets"]["main"]["actions"] == ["deploy", "recover", "start", "stop", "restart", "kill", "rebuild",
-                                                 "upgrade", "set_collection", "delete"]
-    with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`: .*for `galera` sets yet"):
-        deployments.run_action("switchover", project, "test", store=files)
+    assert status["sets"]["main"]["actions"] == ["deploy", "switchover", "failover", "recover", "start", "stop",
+                                                 "restart", "kill", "rebuild", "upgrade", "set_collection", "delete"]
 
 
 def test_the_login_comes_from_the_file_else_from_the_record(cloud, project, files, vms):

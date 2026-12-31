@@ -939,6 +939,49 @@ def test_set_commands_on_a_galera_set(opened, run, tmp_path):
             _delete(path, name, files, deployment_id)
 
 
+def test_the_writer_of_a_galera_set_moves_and_fails_over(opened, run, tmp_path):
+    """A switchover moves the writes; the writer killed leaves none until a
+    failover names one, right after the kill; the killed one comes back as a
+    reader; a failover needs a majority."""
+    path, name, files = _set_topology(tmp_path, "s", "galera", tls="off")
+    names = [f"{name}-local-db-{i}" for i in (1, 2, 3)]
+    deployment_id = None
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        [record] = files.list_records()
+        deployment_id = record["deployment_id"]
+        provider = ContainerProvider(opened[-1], deployment_id)
+        access = {n["name"]: provider.access(n) for n in provider.nodes()}
+
+        def writers(among):
+            return [n for n in among if node_sql.read_only(access[n]) is False]
+
+        moved = _action("switchover", path, files, set_name="main", options={"to": names[2]})
+        print("switchover:", moved["summary"], moved["stages"])
+        assert moved["state"] == "ok" and moved["sets"]["main"]["writer"] == names[2] and writers(names) == [names[2]]
+        node_sql.execute(access[names[2]], ["CREATE DATABASE live", "CREATE TABLE live.t (id INT PRIMARY KEY)",
+                                            "INSERT INTO live.t VALUES (1)"])
+
+        killed = _action("kill", path, files, node=names[2])
+        assert killed["sets"]["main"]["writer"] is None and not writers(names[:2])
+        named = _action("failover", path, files, set_name="main")
+        print("failover:", named["summary"], named["stages"])
+        assert named["sets"]["main"]["writer"] == names[0] and writers(names[:2]) == [names[0]]
+        node_sql.execute(access[names[0]], "INSERT INTO live.t VALUES (2)")
+        back = _action("start", path, files, node=names[2])
+        assert back["state"] == "ok" and writers(names) == [names[0]], _roles(back)
+        assert all([r["id"] for r in node_sql.query(access[n], "SELECT id FROM live.t ORDER BY id")] == ["1", "2"]
+                   for n in names)
+
+        for member in names[:2]:
+            _action("kill", path, files, node=member)
+        refused = ended(deployments.run_action("failover", path, "local", store=files, set_name="main"), timeout=300)
+        assert refused["status"] == task_manager.FAILED and "is synced in a primary component" in refused["error"]
+    finally:
+        if deployment_id is not None:
+            _delete(path, name, files, deployment_id)
+
+
 def test_recover_and_rebuild_on_a_galera_set(opened, run, tmp_path):
     """Two of three Galera members killed: recover re-forms the quorum on
     the survivor and brings them back; a member rebuilt from a donor named;

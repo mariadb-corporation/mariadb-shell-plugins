@@ -28,6 +28,7 @@ import sys
 import pytest
 
 from dba_plugin.dba_core.lib import deployments, policy as policy_lib, server_packages, store as store_lib
+from dba_plugin.dba_core.lib.cluster import galera_set
 from dba_plugin.dba_core.lib.deployments import NotOffered
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.policy import Caller, DefaultPolicy, PolicyRefusal, PolicyRequest
@@ -166,7 +167,7 @@ def test_the_options_say_what_is_offered_yet():
     assert answer["actions"]["switchover"]["available"] is True
     assert answer["actions"]["set_collection"]["available_scopes"] == ["deployment", "set", "node"]
     assert answer["actions"]["upgrade"]["available"] is True
-    assert answer["actions"]["failover"]["kinds"] == ["async"]
+    assert answer["actions"]["failover"]["kinds"] == ["async", "galera"]
     assert "break_lock" in answer["actions"]["deploy"]["options"]
     assert answer["edits"]["add_set"] == {"reserved": True}
     location = answer["vendors"]["hetzner"]["settings"]["location"]
@@ -585,7 +586,6 @@ def deployed(project, files):
 @pytest.mark.parametrize("arguments, message", [
     ({"action": "explode"}, "`explode` is no action"),
     ({"action": "restart", "options": {"to": "x"}}, "takes the options `break_lock`, not `to`"),
-    ({"action": "failover"}, "`failover` applies to `async` sets, and `main` is `galera`"),
     ({"action": "kill"}, "`kill` applies to a node or a component; name it"),
     ({"action": "switchover", "node": "shop-test-db-1"}, "applies to a set, not to a node"),
     ({"action": "restart", "node": "other-db-1"}, "are named `shop-test-<group>-<index>`"),
@@ -604,7 +604,8 @@ def test_run_action_checks_its_arguments(deployed, files, arguments, message):
                                store=files)
 
 
-def test_an_action_on_a_deployment_is_not_offered_yet(deployed, files):
+def test_an_action_the_engine_lacks_for_the_sets_kind_is_not_offered_yet(deployed, files, monkeypatch):
+    monkeypatch.delitem(galera_set.ACTIONS, "switchover")
     with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`: it is not available in "
                                          "this version yet: the engine does not do it for `galera` sets yet"):
         deployments.run_action("switchover", deployed, "test", store=files)

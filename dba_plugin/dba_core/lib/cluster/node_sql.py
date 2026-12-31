@@ -1488,6 +1488,27 @@ def wsrep_status(access, *, info: bool = True, **kwargs) -> WsrepStatus:
     return _wsrep_of(_execute_wsrep(access, _WSREP if info else _WSREP[:-len(_WSREP_INFO)], **kwargs))
 
 
+# It takes two locks, each waited for this long at most: together less than DEFAULT_TIMEOUT.
+STOP_WRITES_SECONDS = 20
+
+
+def stop_writes(access, **kwargs) -> WsrepStatus:
+    """Turns ``read_only`` on at a Galera node, which waits for the commits
+    under way, and answers its state right after: its position is then the
+    last it committed for a client. One call, since no member takes writes
+    until another is given them. The server itself gives up the wait after
+    :data:`STOP_WRITES_SECONDS`: one that went on after the call timed out
+    would turn ``read_only`` on later, unseen.
+
+    Args:
+        access (NodeAccess): The node.
+        **kwargs: ``client``, ``timeout`` as for :func:`execute`.
+    """
+    return _wsrep_of(execute(access, [f"SET SESSION lock_wait_timeout = {STOP_WRITES_SECONDS}",
+                                      f"SET GLOBAL read_only = {_onoff(True)}", *_WSREP[:-len(_WSREP_INFO)]],
+                             **kwargs))
+
+
 def _execute_wsrep(access, statements: list, **kwargs) -> list:
     """:func:`execute` for statements ending in :data:`_WSREP`: without the
     ``wsrep_info`` plugin (error 1109) the call keeps what was read before

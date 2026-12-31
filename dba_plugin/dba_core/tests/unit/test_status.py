@@ -63,6 +63,19 @@ def test_galera_summaries_match_the_contract():
         "All 3 members are online. It keeps accepting writes after losing 1.")
 
 
+def test_a_galera_summary_says_where_none_or_several_take_writes():
+    members = galera("unreachable", "online", "online")
+    assert status.set_state(cat.KIND_GALERA, members) == ("no_tolerance", 0, (
+        "2 of 3 members are online. None takes writes now: give a synced member the writes with the failover action."))
+    members = galera("online", "online", "online")
+    members[2]["role"] = "writer"
+    assert status.set_state(cat.KIND_GALERA, members) == ("ok", 1, (
+        "All 3 members are online. `db-1` and `db-3` all take writes: the next deploy keeps one of them."))
+    members = galera("donor", "online", "online")
+    members[0]["view"] = "primary"
+    assert "None takes writes" not in status.set_state(cat.KIND_GALERA, members)[2], "a donor takes writes"
+
+
 def test_a_galera_member_outside_the_primary_view_does_not_vote():
     members = galera("online", "online", "online")
     for m in members[1:]:
@@ -143,8 +156,9 @@ def test_without_readings_sets_and_components_are_unknown():
     assert answer["state"] == "unknown" and answer["findings"] == []
     main = answer["sets"]["main"]
     assert (main["state"], main["tolerates"], main["version"]) == ("unknown", None, "11.8")
-    assert main["actions"] == ["deploy", "recover", "start", "stop", "restart", "kill", "rebuild",
-                               "upgrade", "benchmark", "backup", "restore", "set_collection", "delete"], "what a galera set offers"
+    assert main["actions"] == ["deploy", "switchover", "failover", "recover", "start", "stop", "restart", "kill",
+                               "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection",
+                               "delete"], "what a galera set offers"
     assert {c["state"] for n in answer["nodes"] for c in n["components"]} == {"unknown"}
 
 

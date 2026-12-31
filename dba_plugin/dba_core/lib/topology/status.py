@@ -55,6 +55,8 @@ _UP = frozenset({"online", "joining", "donor", "error"})
 _DOWN = frozenset({"no_quorum", "unavailable"})
 _DEGRADED = frozenset({"partial", "no_tolerance"})
 _COMPONENT_DEGRADED = frozenset({"stopped", "failed", "missing"})
+# A Galera set whose writer is gone: every member the engine started is read-only until one is given the writes.
+_NO_WRITER = "None takes writes now: give a synced member the writes with the failover action."
 _NOT_READ = "The state of the set could not be read."
 
 
@@ -71,7 +73,8 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     primary component; the set accepts writes while an online database
     member is in it, and
     tolerates ``floor((votes - 1) / 2)`` failures; its summary counts a
-    member as online only inside the primary view. Async: the set accepts
+    member as online only inside the primary view, and says where none
+    of them takes writes, or several do. Async: the set accepts
     writes while its writer is online, and tolerates one failure per replica
     that passes the failover candidate check - ``failover_candidates``. An
     async set with several members taking writes is ``no_tolerance``: its
@@ -110,10 +113,18 @@ def set_state(kind: str, members: list, failover_candidates=None) -> tuple:
     else:
         return "unknown", None, "The failover candidates of the set could not be read."
     counted = f"{online} of {_members(total)} are online." if online < total else f"All {_members(total)} are online."
+    state = "no_tolerance" if tolerates == 0 else "ok" if complete else "partial"
+    if kind == cat.KIND_GALERA:
+        taking = [m["node"] for m in votes if m["role"] == "writer"]   # a donor writes too
+        if not taking:
+            return state, tolerates, f"{counted} {_NO_WRITER}"
+        if len(taking) > 1:
+            return state, tolerates, (f"{counted} {' and '.join(f'`{n}`' for n in taking)} all take writes: the next "
+                                      "deploy keeps one of them.")
     if tolerates == 0:
-        return "no_tolerance", 0, f"{counted} Losing one {'more ' if online < total else ''}stops the set."
+        return state, 0, f"{counted} Losing one {'more ' if online < total else ''}stops the set."
     lose = f"{tolerates} more" if online < total else str(tolerates)
-    return ("ok" if complete else "partial"), tolerates, f"{counted} It keeps accepting writes after losing {lose}."
+    return state, tolerates, f"{counted} It keeps accepting writes after losing {lose}."
 
 
 def _writers(members: list) -> list:

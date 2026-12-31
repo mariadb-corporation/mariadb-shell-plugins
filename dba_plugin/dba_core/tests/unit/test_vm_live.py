@@ -830,6 +830,48 @@ def test_a_galera_sets_servers_start_with_their_nodes(proxmox, tmp_path):
         _sweep(proxmox, name)
 
 
+@pytest.mark.proxmox
+def test_a_galera_sets_writer_moves_and_fails_over(proxmox, tmp_path):
+    name = f"dbatest-w{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "galera", 3)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    names = [f"{name}-lab-db-{index}" for index in (1, 2, 3)]
+
+    def act(action, **kwargs):
+        result = _ended(deployments.run_action(action, path, "lab", set_name="main", store=files, **kwargs))
+        print(f"{action}:", result["summary"], result["stages"])
+        return result
+
+    def writers(among):
+        return [n for n in among if _read_only(proxmox, vms[n]) == "0"]
+
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        vms = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        assert act("switchover")["sets"]["main"]["writer"] == names[1] and writers(names) == [names[1]]
+
+        # the engine does not reach the writer, which runs on: another gets the writes only where confirmed
+        _cut_ssh(proxmox, vms[names[1]], 60)
+        time.sleep(3)
+        refused = task_ended(deployments.run_action("failover", path, "lab", set_name="main", store=files), timeout=300)
+        assert refused["status"] == task_manager.FAILED and "still counts a member that was not read" in refused["error"]
+        assert writers([names[0], names[2]]) == []
+        assert _until_state(path, files, "ok", 120) == "ok", "the engine reaches it again"
+
+        # its network is cut: the others drop it, and it still means to be the writer once it is back
+        _admin(proxmox, vms[names[1]], "systemd-run", "sh", "-c",
+               "sleep 2; ip link set eth0 down; sleep 90; ip link set eth0 up")
+        time.sleep(4)
+        assert "does not answer" in act("failover")["summary"]
+        assert writers([names[0], names[2]]) == [names[0]]
+        assert _until_state(path, files, "ok", 240) == "ok", "it joined again by itself"
+        assert writers(names) == names[:2], "the summary warns of it"
+        assert _deploy(path, files)["state"] == "ok" and len(writers(names)) == 1
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+
+
 @pytest.fixture
 def hetzner(monkeypatch):
     module = pytest.importorskip("dba_plugin.vendor_hetzner.vendor")

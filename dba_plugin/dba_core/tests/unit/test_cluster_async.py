@@ -206,6 +206,6 @@ def test_a_primary_counts_its_binary_log_as_applied():
 
 def test_the_offered_actions_are_those_the_kind_carries_out():
     from dba_plugin.dba_core.lib.topology import catalogue as cat, options
-    offered = options.offered_actions(cat.KIND_ASYNC)
-    assert set(engine.actions(cat.KIND_ASYNC)) == {"switchover", "failover"} <= set(offered)
-    assert "switchover" not in options.offered_actions(cat.KIND_GALERA), "galera has no switchover yet"
+    assert set(engine.actions(cat.KIND_ASYNC)) == {"switchover", "failover"}
+    for kind in cat.KINDS:
+        assert set(engine.actions(kind)) <= set(options.offered_actions(kind))
