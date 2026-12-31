@@ -122,6 +122,8 @@ describe("MRS SDK API", () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         FetchMock.clear();
+        // the tests share one session: none starts with the GTID of another one's write
+        service.session.gtid = undefined;
     });
 
     describe("when authenticating a user", () => {
@@ -1093,6 +1095,38 @@ describe("MRS SDK API", () => {
                 const query = new MrsBaseObjectCreate<ITableMetadata1, unknown>(schema, "/baz", { data: {
                     str: "qux" }});
                 await query.fetch();
+            });
+
+            it("a later write that is answered without a GTID does not make the session forget it", async () => {
+                // a delete that matches no row
+                const remove = new MrsBaseObjectDelete<ITableMetadata1>(schema, "/baz", { where: { id: 2 } });
+                FetchMock.push({ response: JSON.stringify({ itemsDeleted: 0 }) });
+                await remove.fetch();
+
+                // a function that only reads
+                const call = new MrsBaseObjectFunctionCall<{ name: string }, string>(schema, "/baz", { name: "foo" });
+                FetchMock.push({ response: JSON.stringify({ result: "foo" }) });
+                await call.fetch();
+
+                // a document without a GTID
+                const document = { id: 2, str: "quux", _metadata: { etag: "XYZ" }, links: [] };
+                const create = new MrsBaseObjectCreate<ITableMetadata1, unknown>(schema, "/baz", { data: {
+                    str: "quux" }});
+                FetchMock.push({ response: JSON.stringify(document) });
+                await create.fetch();
+
+                const update = new MrsBaseObjectUpdate<ITableMetadata1, unknown, ["id"]>(schema, "/baz",
+                    { data: { id: 2, str: "quux" } }, { identifierKeys: ["id"] });
+                FetchMock.push({ response: JSON.stringify(document) });
+                await update.fetch();
+
+                const query = new MrsBaseObjectQuery<ITableMetadata1, Pick<ITableMetadata1, "id">>(
+                    schema, "/baz", { where: { id: 1 }, readOwnWrites: true });
+                await query.fetch();
+
+                const searchParams = new URLSearchParams({ q: '{"id":1,"$asof":"ABC"}' });
+                expect(fetch).toHaveBeenLastCalledWith(`/foo/bar/baz?${searchParams.toString()}`,
+                    expect.anything());
             });
 
             it("subsequent GET requests include the GTID if the application wants read consistency", async () => {

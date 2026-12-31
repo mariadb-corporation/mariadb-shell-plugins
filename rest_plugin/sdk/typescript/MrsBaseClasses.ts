@@ -127,6 +127,20 @@ export class MrsBaseSession {
     }
 
     /**
+     * Remembers the GTID of a write, for the reads that ask for "readOwnWrites".
+     *
+     * A write that changed nothing (a delete that matched no row, a routine that only reads) is answered without a
+     * GTID: the one of the last write that did change something stays.
+     *
+     * @param gtid The GTID in the answer to a write, if it has one.
+     */
+    public trackGtid(gtid?: string): void {
+        if (gtid !== undefined) {
+            this.gtid = gtid;
+        }
+    }
+
+    /**
      * A small wrapper around fetch() that uses the active JWT accessToken to the MRS and throws
      * an exception if the response was not OK
      *
@@ -1439,7 +1453,7 @@ export class MrsBaseObjectCreate<Input, Output, PrimaryKeyFieldNames extends str
         const responseBody = await response.text();
         const json = MrsJSON.parse<MrsDownstreamDocumentData<Output>, BigIntFieldNames, FixedPointFieldNames>(
             responseBody, this.options);
-        this.schema.service.session.gtid = json._metadata.gtid;
+        this.schema.service.session.trackGtid(json._metadata.gtid);
 
         const resource = new MrsDocument(
             json, this.schema, this.requestPath, this.options);
@@ -1476,7 +1490,7 @@ export class MrsBaseObjectDelete<Filterable> {
 
         const responseBody = await response.json() as IMrsDeleteResult;
         // _metadata is only available if a GTID is being tracked in the server
-        this.schema.service.session.gtid = responseBody._metadata?.gtid;
+        this.schema.service.session.trackGtid(responseBody._metadata?.gtid);
 
         return responseBody;
     };
@@ -1519,7 +1533,7 @@ export class MrsBaseObjectUpdate<InputType, OutputType, PrimaryKeyFieldNames ext
         const responseBody = await response.text();
         const json = MrsJSON.parse<MrsDownstreamDocumentData<OutputType>, BigIntFieldNames, FixedPointFieldNames>(
             responseBody, this.options);
-        this.schema.service.session.gtid = json._metadata.gtid;
+        this.schema.service.session.trackGtid(json._metadata.gtid);
 
         const resource = new MrsDocument(
             json, this.schema, this.requestPath, this.options);
@@ -1552,7 +1566,7 @@ class MrsBaseObjectCall<Input, Output extends IMrsCommonRoutineResponse, BigIntP
 
         const responseBody = await response.text();
         const json = MrsJSON.parse<Output, BigIntParameterNames, FixedPointParameterNames>(responseBody, this.options);
-        this.schema.service.session.gtid = json._metadata?.gtid;
+        this.schema.service.session.trackGtid(json._metadata?.gtid);
 
         const resource = new MrsDocument(
             json, this.schema, this.requestPath);
