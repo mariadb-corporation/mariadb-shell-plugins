@@ -49,7 +49,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from dba_plugin.dba_core.lib import api_keys, operations, policy as policy_lib
+from dba_plugin.dba_core.lib import api_keys, manager_client, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib import s3_targets, server_packages
 from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
@@ -57,10 +57,11 @@ from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
 from dba_plugin.dba_core.lib.cluster import backup as backup_lib, benchmark as benchmark_lib, client_run
 from dba_plugin.dba_core.lib.cluster import restore as restore_lib, shell_client
-from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, monitoring
+from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, management, monitoring
 from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
+from dba_plugin.dba_core.lib.manager_service import NodeContext
 from dba_plugin.dba_core.lib.packages import layout, service as package_service, settings as package_settings
 from dba_plugin.dba_core.lib.policy import Caller
 from dba_plugin.dba_core.lib.topology import catalogue as cat
@@ -504,6 +505,14 @@ def record_by_id(store, deployment_id) -> dict | None:
         (r for r in store.list_records() if doc_lib.deployment_label(r.get("deployment_id")) == deployment_id), None)
 
 
+def _is_the_nodes(store, topology_path, deployment_id) -> bool:
+    """Whether a call is for the deployment of the management node this runs
+    on, which that node's service answers (:mod:`.manager_client`): one named
+    by an id this user has no record of."""
+    return (topology_path is None and deployment_id is not None and manager_client.available()
+            and record_by_id(store, deployment_id) is None)
+
+
 def _find(store, topology_path=None, target=None, deployment_id=None, vendor=None, project=None) -> _Deployment:
     if topology_path is not None:
         if target is None:
@@ -528,7 +537,10 @@ def _find(store, topology_path=None, target=None, deployment_id=None, vendor=Non
 
 def _open_vendor(deployment: _Deployment, context, shared: bool = False):
     """The vendor of a deployment's target, opened with its project and the
-    target settings it takes; with ``shared`` the one the reads share."""
+    target settings it takes; with ``shared`` the one the reads share. On a
+    management node, which has no API key, the context stands in for it."""
+    if isinstance(context, NodeContext):
+        return context.open_vendor(deployment)
     opened = operations.shared_vendor if shared else operations.open_vendor
     endpoint = deployment.vendor_endpoint
     return opened(deployment.vendor, deployment.project, context, **({"endpoint": endpoint} if endpoint else {}))
@@ -851,8 +863,19 @@ def _engine_design(deployment: _Deployment) -> dict:
     host = as_dict(as_dict(document.get("targets")).get(deployment.target)).get("workbench_host")
     components = as_dict(design.get("components"))
     settings = {**as_dict(components.get(cat.WORKBENCH)), "host": host,
-                "offered": cat.component_image(deployment.vendor, (cat.WORKBENCH,)) is not None}
+                "offered": _has_workbench(deployment)}
     return {**design, "components": {**components, cat.WORKBENCH: settings}}
+
+
+def _has_workbench(deployment: _Deployment) -> bool:
+    """Whether the target's vendor has a template of the Workbench, from which managers can drive the deployment."""
+    return cat.component_image(deployment.vendor, (cat.WORKBENCH,)) is not None
+
+
+def _managed(deployment: _Deployment, provider, store) -> management.Wanted:
+    """What the management node is to know of the deployment."""
+    return management.Wanted(deployment.document, deployment.target, provider.deployment_id,
+                             store.get_record(provider.deployment_id) or {}, dict(provider.login.host_keys))
 
 
 def _planned_nodes(document: dict, plan) -> list:
@@ -900,11 +923,18 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
                 # members leave their sets before their nodes go (contract 6.2: `leave`, then `delete`)
                 engine_changes, blocked = commands_lib.plan_removal(sets, handles, removed)
                 design = _engine_design(deployment)
-                found, skipped = engine_lib.plan(sets, handles, _planned_nodes(document, plan), removed, design=design)
+                planned = _planned_nodes(document, plan)
+                found, skipped = engine_lib.plan(sets, handles, planned, removed, design=design)
                 engine_changes += found
                 engine_not_applied = list(skipped)
                 # a newer release the file asks for is the upgrade action's
                 engine_not_applied += upgrade_lib.plan(sets, handles, provider.server_install(), removed)
+                if _has_workbench(deployment):
+                    stay = handles.without([*removed, *(node["name"] for node in planned)])
+                    found, skipped = management.plan(design, stay,
+                                                     _managed(deployment, provider, store))
+                    engine_changes += found
+                    engine_not_applied += skipped
         else:
             engine_not_applied = [{"what": "components", "name": deployment.name, "message": ENGINE_NOTE}]
     deployed = (deployment.record or {}).get("design_revision")
@@ -961,8 +991,17 @@ def get_deployment(topology_path=None, target=None, deployment_id=None, *, vendo
         if vendor or project:
             raise NotOffered("Listing the deployments at a vendor is not available in this version yet. "
                              "Leave out `vendor` and `project` to list those of this machine.")
-        return {"deployments": [{**r, "name": f"{r.get('topology')}/{r.get('target')}"}
-                                for r in store.list_records()]}
+        records, notes = store.list_records(), []
+        if manager_client.available():
+            try:
+                records += manager_client.deployments(caller)
+            except DbaError as e:   # the user's own are listed all the same
+                notes.append(str(e))
+        return {"deployments": [{**r, "name": f"{r.get('topology')}/{r.get('target')}"} for r in records],
+                **({"notes": notes} if notes else {})}
+    if _is_the_nodes(store, topology_path, deployment_id):
+        return manager_client.get_deployment({"deployment_id": deployment_id, "detail": detail, "component": component,
+                                              "lines": lines, "limit": limit, "before": before}, caller)
 
     deployment = _find(store, topology_path, target, deployment_id, vendor, project)
     base = {"deployment_id": deployment.deployment_id, "name": deployment.name}
@@ -1424,6 +1463,8 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         if not cat.is_local(deployment.vendor):
             _edit_file_entry(deployment.topology_path, deployment.target,
                              lambda current: {**current, **entry, "design_revision": revision})
+        if engine and _has_workbench(deployment):   # last: it is told what the deploy made
+            stages += _deploy_management(task, store, deployment, provider)
         status = _status(deployment, deployment_id, provider, None, revision, store=store)
         nodes = len(status["nodes"])
         summary = f"`{deployment.name}` has {nodes} node{'s' if nodes != 1 else ''} at {vendor.display_name}"
@@ -1462,6 +1503,24 @@ def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, pro
     for entry in [*not_applied, *outcome.not_applied]:
         task.message(entry["message"], "warning")
     return prepared.records + outcome.stages
+
+
+def _deploy_management(task, store, deployment: _Deployment, provider) -> list:
+    """Has the management node drive the deployment for its managers, as it
+    is now, or no longer (:mod:`.cluster.management`); the stages it ran."""
+    # the design as deployed, whatever became of the file meanwhile, with the host keys the deploy made: the record's
+    # copy of what it wrote into the file
+    record = store.get_record(provider.deployment_id) or {}
+    entry = {**_entry(deployment.document, deployment.target), "deployment_id": provider.deployment_id,
+             "vendor": deployment.vendor, "project": deployment.project,
+             "design_revision": record.get("design_revision"), "host_keys": as_dict(record.get("made_host_keys"))}
+    document = {**deployment.document, "deployments": {deployment.target: entry}}
+    now = _Deployment(document, deployment.target, deployment.record, deployment.topology_path)
+    stages = engine_lib.Stages(task)
+    with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
+        for entry in management.deploy(stages, _engine_design(now), handles, _managed(now, provider, store)):
+            task.message(entry["message"], "warning")
+    return stages.records
 
 
 def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: dict, confirm, caller, policy,
@@ -1925,10 +1984,14 @@ def run_action(action: str, topology_path=None, target=None, deployment_id=None,
         raise DbaError(f"`{action}` takes the options {quoted(allowed)}, not {quoted(unknown)}.")
     if confirm is not None and not isinstance(confirm, str):
         raise DbaError("`confirm` is a text: the name of the node chosen, or of the deployment to delete.")
+    store = store or store_lib.FileStore()
+    if _is_the_nodes(store, topology_path, deployment_id):
+        return manager_client.run_action({"action": action, "deployment_id": deployment_id, "set_name": set_name,
+                                          "node": node, "component": component, "options": options,
+                                          "confirm": confirm}, caller, ask, owner)
     if row.file and topology_path is None:
         raise DbaError(f"`{action}` works from the project file; name it with `topology_path` and `target`.")
 
-    store = store or store_lib.FileStore()
     deployment = _find(store, topology_path, target, deployment_id)
     scope = _scope(deployment, action, set_name, node, component)
     if action == "delete":

@@ -564,7 +564,8 @@ def get_deployment(
     Args:
         topology_path (str): The project file, with target.
         target (str): The target whose deployment is meant.
-        deployment_id (str): Or the deployment's id.
+        deployment_id (str): Or the deployment's id; the only way to name
+            the one a management node drives, on that node.
         vendor (str): With project: where to look for a deployment by id.
         project (str): The vendor project.
         detail (str): status (the default), plan, resources, history or

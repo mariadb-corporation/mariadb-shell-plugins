@@ -21,6 +21,8 @@ The design's key is this machine's ``~/.ssh/id_rsa.pub`` (or
 ``DBA_TEST_PROXMOX_KEY``), so node access and the jump host log in with
 it; ``DBA_TEST_PROXMOX_JUMP`` (``user@host[:port]``) is the target's
 ``jump_host`` where this machine does not reach the guests' addresses.
+``DBA_TEST_SHELL_PACKAGE`` is a Linux package of the MariaDB Shell that the test
+of the managers puts on its management node.
 Every guest is labelled with the run's topology name and deleted at the
 end, whatever happened.
 """
@@ -45,6 +47,7 @@ from dba_plugin.dba_core.lib import deployments, operations, server_packages, st
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.cluster import dashboards
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.manager_client import SOCKET
 from dba_plugin.dba_core.lib.packages import settings as package_settings
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fixtures import task_ended
@@ -129,9 +132,9 @@ def _until_state(path, files, wanted: str, seconds: float) -> str:
     return _until(lambda: _state(path, files), wanted, seconds)
 
 
-def _admin(vendor, vm: dict, *argv) -> str:
+def _admin(vendor, vm: dict, *argv, stdin=None, seconds: float = 60) -> str:
     """Runs a command as root over plain SSH as the admin user, through the
-    jump host where one is set; its output."""
+    jump host where one is set, with an open file as its input; its output."""
     addresses = vendor.addresses("vms", vendor.current_status("vms", vm))
     address = addresses["public"] or addresses["private"]
     assert address, f"no address of {vm}"
@@ -139,9 +142,12 @@ def _admin(vendor, vm: dict, *argv) -> str:
     jump = ["-J", jump_host] if jump_host else []
     options = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
     # ssh joins its arguments into one command line for the remote shell: each is quoted for it
-    return subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n",
+    done = subprocess.run(["ssh", *options, *jump, f"dba@{address.split('/')[0]}", "sudo", "-n",
                            *map(shlex.quote, argv)],
-                          check=True, timeout=60, capture_output=True, text=True).stdout
+                          check=False, timeout=seconds, capture_output=True, text=True,
+                          stdin=stdin or subprocess.DEVNULL)
+    assert done.returncode == 0, (done.returncode, argv[:3], done.stderr[-800:], done.stdout[-400:])
+    return done.stdout
 
 
 def _crash(vendor, vm: dict) -> None:
@@ -788,6 +794,131 @@ def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_temp
         doc_lib.save(path, document)
         assert _deploy(path, files)["state"] == "ok" and changes() == []
         assert answers(vm, other)[1] == "200" and _workbench_login(proxmox, vm, other) == "200"
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+
+
+# What a user of the management node runs there: a call of the library, or the end of the task it starts.
+_USERS_CALL = """
+import json
+from mysqlsh import task_manager
+from dba_plugin.dba_core.lib import deployments
+from dba_plugin.dba_core.lib.general import DbaError
+call, args = json.loads(%r)
+try:
+    answer = getattr(deployments, call)(**args)
+    if "task_id" in answer:
+        task = task_manager.get(answer["task_id"])
+        while task.status not in task_manager.FINISHED_STATES:
+            task.wait_for_change(task.version, 1)
+        answer = task.snapshot()
+except DbaError as e:
+    answer = {"error": str(e)}
+print("ANSWER" + json.dumps(answer))
+"""
+
+
+def _as_user(vendor, vm: dict, user: str, call: str, **args) -> dict:
+    code = _USERS_CALL % json.dumps([call, args])
+    said = _admin(vendor, vm, "runuser", "-u", user, "--", "env", "-C", f"/home/{user}", f"HOME=/home/{user}",
+                  "/usr/local/bin/mariadb-shell", "--py", "-e", code, seconds=300)
+    [line] = [line for line in said.splitlines() if line.startswith("ANSWER")]
+    return json.loads(line.removeprefix("ANSWER"))
+
+
+def _give_shell(vendor, vm: dict, package: str, tmp_path) -> None:
+    """Puts another MariaDB Shell on a management node, with these plugins."""
+    plugins = str(tmp_path / "plugins.tar.gz")
+    here = os.path.realpath(deployments.__file__).removesuffix("/dba_plugin/dba_core/lib/deployments.py")
+    folders = [name for name in ("dba_plugin", "mcp_plugin") if os.path.isdir(os.path.join(here, name))]
+    subprocess.run(["tar", "--exclude=__pycache__", "--exclude=.*", "--exclude=tests", "-chzf", plugins, "-C", here,
+                    *folders], check=True, env={**os.environ, "COPYFILE_DISABLE": "1"})
+    for path, name in ((package, "shell.tar.gz"), (plugins, "plugins.tar.gz")):
+        with open(path, "rb") as f:
+            _admin(vendor, vm, "sh", "-c", f"cat > /root/{name}", stdin=f, seconds=600)
+    _admin(vendor, vm, "sh", "-euc", """home=$(dirname "$(dirname "$(readlink -f /usr/local/bin/mariadb-shell)")")
+rm -rf "$home"; mkdir "$home"
+tar -xzf /root/shell.tar.gz -C "$home" --strip-components=1 --no-same-owner
+cd "$home/lib/mariadb-shell/plugins"
+for name in "$@"; do rm -rf "$name"; done
+tar -xzf /root/plugins.tar.gz --no-same-owner
+chmod -R a+rX "$home"; rm /root/shell.tar.gz /root/plugins.tar.gz""", "sh", *folders, seconds=120)
+
+
+@pytest.mark.proxmox
+def test_the_managers_drive_the_deployment_from_its_workbench(proxmox, tmp_path, workbench_template):
+    package = os.environ.get("DBA_TEST_SHELL_PACKAGE")
+    if not package:
+        pytest.skip("DBA_TEST_SHELL_PACKAGE names no Linux package (.tar.gz) of a MariaDB Shell with SSH sessions")
+    name = f"dbatest-m{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 2)
+    document = doc_lib.load(path)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
+    document["design"]["components"] = {"workbench": {"users": ["alice", "bob"], "managers": ["alice"]}}
+    document["targets"]["lab"]["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    mgmt, first, second = (f"{name}-lab-{node}" for node in ("mgmt-1", "db-1", "db-2"))
+
+    def plan() -> dict:
+        return deployments.get_deployment(path, "lab", detail="plan", store=files)
+
+    def keys(vm) -> int:
+        return int(_admin(proxmox, vm, "sh", "-c", "grep -c ' dba-manager$' /home/dba/.ssh/authorized_keys || true"))
+
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        vms = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        node = vms[mgmt]
+        for user in ("alice", "bob"):   # as the spawner makes them
+            _admin(proxmox, node, "useradd", "--create-home", "--groups", "workbench", "-K", "UID_MIN=10000", user)
+        _give_shell(proxmox, node, package, tmp_path)
+        assert [(c["op"], c["name"]) for c in plan()["changes"]] == [("create", f"{mgmt}/manager")]
+        assert _deploy(path, files)["state"] == "ok"
+        assert plan()["changes"] == [] and [keys(vm) for vm in vms.values()] == [1] * 3
+
+        def alice(call, **args):
+            return _as_user(proxmox, node, "alice", call, **args)
+
+        [listed] = alice("get_deployment")["deployments"]
+        its = {"deployment_id": listed["deployment_id"]}
+        status = alice("get_deployment", **its)
+        assert status["state"] == "ok" and len(status["nodes"]) == 3, status
+        for action in ("deploy", "delete", "upgrade"):
+            assert "where the project file is kept" in alice("run_action", action=action, **its)["error"]
+
+        moved = alice("run_action", action="switchover", set_name="main", options={"to": second}, **its)
+        assert moved.get("status") == "completed" and moved["result"]["state"] == "ok", moved
+        assert [_read_only(proxmox, vms[n]) for n in (first, second)] == ["1", "0"]
+        restarted = alice("run_action", action="restart", node=first, **its)
+        assert restarted.get("status") == "completed", restarted
+        assert alice("get_deployment", detail="logs", component=f"{first}/mariadb", **its)["lines"]
+        assert "alice" in json.dumps(alice("get_deployment", detail="history", **its))
+        assert plan()["changes"] == [], "what a manager did is no difference for the project file's owner"
+
+        # nobody else, by the socket or past it
+        assert _as_user(proxmox, node, "bob", "get_deployment") == {"deployments": []}
+        for call, args in (("get_deployment", {}), ("run_action", {"action": "stop", "node": first})):
+            assert "none of this deployment's managers" in _as_user(proxmox, node, "bob", call, **its, **args)["error"]
+        for user, what in (("alice", "ls /var/lib/mariadb-dba-manager"), ("nobody", "test -w " + SOCKET)):
+            assert "no" in _admin(proxmox, node, "runuser", "-u", user, "--", "sh", "-c", f"{what} || echo no")
+
+        _reboot(proxmox, node)
+        assert _until(lambda: "ok" if "state" in alice("get_deployment", **its) else "", "ok", 180) == "ok"
+
+        # taken out of Keycloak's group: refused at the next call
+        _admin(proxmox, node, "/opt/mariadb-shell-workbench/deploy/Debian/set-users.sh", "--managers", "")
+        assert "none of this deployment's managers" in alice("get_deployment", **its)["error"]
+
+        document = doc_lib.load(path)
+        document["design"]["components"]["workbench"]["managers"] = []
+        doc_lib.save(path, document)
+        assert ("delete", f"{mgmt}/manager") in [(c["op"], c["name"]) for c in plan()["changes"]]
+        assert _deploy(path, files)["state"] == "ok" and plan()["changes"] == []
+        assert [keys(vm) for vm in vms.values()] == [0] * 3
+        gone = _admin(proxmox, node, "sh", "-c", f"ls -d {SOCKET} /var/lib/mariadb-dba-manager 2>/dev/null || true")
+        assert gone == "" and alice("get_deployment") == {"deployments": []}
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)

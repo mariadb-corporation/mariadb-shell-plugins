@@ -349,10 +349,9 @@ See [topology-live-tests.md](topology-live-tests.md).
 10. Proxmox VE private layout (analysis 7.1; how it works:
    `topology-nodes.md`, "Private network"): built, with the management
    node as NAT gateway and jump host. The `workbench` component makes it from the Workbench's
-   LXC template ([topology-workbench.md](topology-workbench.md)). Left: the
-   Workbench driving its own deployment for the users the design names as
-   `managers` (the project file and an SSH key of its own, held by a service of
-   the node, out of reach of every user's shell), publishing the template, and
+   LXC template ([topology-workbench.md](topology-workbench.md)) and has it drive the deployment for the
+   design's `managers`. Left: publishing the template, upgrades from that node (it has no packages),
+   the node's history beside that of the user's machine, reading the project file from the node, and
    an opt-in letting that node hold the limited token (risk 38, open for
    review).
 11. Run engine work live on the Proxmox VE cluster first (see the index's

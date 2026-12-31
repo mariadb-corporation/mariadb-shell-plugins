@@ -140,7 +140,7 @@ write it.
 | `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
 | `agent` | Any group | `collectors` (list of `node` and `mariadb`, both by default), `interval` (seconds, default 15) | A `monitoring` in the topology |
 | `monitoring` | One group of count 1 | `retention_days` (default 15) | — |
-| `workbench` | The group hosting `monitoring`; on `proxmox` targets only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed), `managers` (those of the `users` who may manage the deployment from it; nobody without it) | The Workbench's template on a host (A 16.4) |
+| `workbench` | The group hosting `monitoring`; on `proxmox` targets only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed), `managers` (those of the `users` who may manage the deployment from it, by its `deployment_id`: every action but `deploy`, `delete` and `upgrade`, and the details `status`, `history` and `logs`; nobody without it) | The Workbench's template on a host (A 16.4) |
 
 A group's `components` list is what its nodes host. The same component may
 be in several groups.
