@@ -59,6 +59,16 @@ silently runs against whatever `mariadb-shell` is on PATH.
   fallback. `stdio_client`, `StdioServerParameters`, `ClientSession`,
   `server.tool(name=...)`, `stdio_server(stdout=)` and `ctx.elicit(message=, schema=)` are
   unchanged, as is `types.ElicitResult(action=, content=)`.
+- **MCP 2026-07-28 forbids requests of the server's**, and the SDK refuses one before it is
+  sent (`NoBackChannelError`), so `ctx.elicit` fails there - Claude Code speaks this revision.
+  A tool's question goes through `general.confirm` (`lib/user_input.py`), never `ctx.elicit`
+  directly: on 2026-07-28 it leaves the tool as `user_input.InputNeeded`, the registrar's
+  wrapper answers the call with an `InputRequiredResult`, and the client calls the tool again
+  with the answer. So a tool changes nothing before it asks, and nothing between the question
+  and the wrapper may catch `Exception`. `helpers.call_tool(protocol="2026-07-28")` runs a
+  client of that revision; `helpers.modern_context` and `helpers.answered` fake its rounds.
+  The client's roots are not read on 2026-07-28 (`session_paths.refresh_roots`): a path in
+  the project folder is asked about like any other.
 
 ## Current state
 

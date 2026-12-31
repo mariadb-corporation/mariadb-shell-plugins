@@ -1077,7 +1077,10 @@ class Policy:
   (`tool_registrar._check_caller`); the scope check there stays as it is
   and runs first.
 - **`ask`** is put to the user through MCP elicitation, as the path check
-  does today. A client that cannot ask gets a refusal that says so.
+  does today. A client that cannot ask gets a refusal that says so. A client
+  speaking MCP 2026-07-28 gets the question in the call's result and calls
+  the tool again with the answer, so every question is asked before the
+  action's task starts and before anything is changed.
 - **The policy is chosen by the host** through one setting. This plan ships
   the default.
 

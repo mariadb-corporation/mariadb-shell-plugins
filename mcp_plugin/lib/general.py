@@ -1114,7 +1114,13 @@ async def _confirm_trust_path(ctx, path) -> bool:
 
 
 async def confirm(ctx, message: str, field: str, description: str) -> bool:
-    """Asks the user a yes/no question via MCP elicitation.
+    """Asks the user a yes/no question.
+
+    Through MCP elicitation, as the protocol revision the client speaks
+    carries it: see :mod:`mcp_plugin.lib.user_input`. On 2026-07-28 the
+    question leaves the tool as ``user_input.InputNeeded`` and the tool runs
+    again with the answer, so a tool must have changed nothing before it
+    asks.
 
     Args:
         ctx: The MCP request context, or ``None``.
@@ -1124,20 +1130,8 @@ async def confirm(ctx, message: str, field: str, description: str) -> bool:
 
     Returns:
         True if the user accepted and ticked the field; False if the user
-        declined or canceled, or if the client does not support elicitation.
+        declined or canceled, or if the client cannot ask - which is logged.
     """
-    if ctx is None:
-        return False
+    from mcp_plugin.lib import user_input
 
-    from pydantic import Field, create_model
-
-    schema = create_model(
-        "Confirm", **{field: (bool, Field(default=False, description=description))}
-    )
-
-    try:
-        result = await ctx.elicit(message=message, schema=schema)
-    except Exception:  # noqa: BLE001 - client may not support elicitation
-        return False
-
-    return result.action == "accept" and getattr(result.data, field, False)
+    return await user_input.confirm(ctx, message, field, description, log=log_event)
