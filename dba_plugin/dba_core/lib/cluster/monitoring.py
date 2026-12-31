@@ -98,6 +98,10 @@ SYSTEM_USER = "mariadb-dba-monitor"
 OTLP_PORT = 4318
 PROMETHEUS_PORT = 9090
 GRAFANA_PORT = 3000
+#: On a VM: the users of its Workbench have a shell there, and none of them can listen below 1024 in its place.
+VM_GRAFANA_PORT = 845
+#: Below which path it is there, as the Workbench's nginx hands it on.
+VM_GRAFANA_PATH = "/grafana/"
 NODE_EXPORTER_PORT = 9100
 SERVER_EXPORTER_PORT = 9104
 
@@ -169,6 +173,10 @@ class Place:
     def account_host(self) -> str:
         """Where the server exporter logs in from, as the server sees it."""
         return "localhost" if self.on_vm else HOST   # the first is who comes through the socket
+
+    @property
+    def grafana_port(self) -> int:
+        return VM_GRAFANA_PORT if self.on_vm else GRAFANA_PORT
 
     def folder(self, program: Program) -> str:
         """The folder with what a program's package holds."""
@@ -315,7 +323,9 @@ def _monitoring(settings: dict, agent: dict, address: str, place: Place) -> list
                   # the names stay the exporters' own: no "_total" or unit added
                   "otlp": {"translation_strategy": "UnderscoreEscapingWithoutSuffixes"}}
     grafana = "\n".join((
-        "[server]", *([f"http_addr = {HOST}"] if place.on_vm else []), f"http_port = {GRAFANA_PORT}",
+        "[server]", f"http_port = {place.grafana_port}",
+        *([f"http_addr = {HOST}", "serve_from_sub_path = true",
+           f"root_url = %(protocol)s://%(domain)s:%(http_port)s{VM_GRAFANA_PATH}"] if place.on_vm else []),
         "[auth]", "disable_login_form = true", "[auth.basic]", "enabled = false",
         "[auth.anonymous]", "enabled = true", "org_role = Viewer",
         "[analytics]", "reporting_enabled = false", "check_for_updates = false", "check_for_plugin_updates = false",
@@ -423,7 +433,20 @@ def _apply(access, service: Service) -> bool:
 
 
 def _answers(access) -> bool:
-    return access.run(["bash", "-c", 'exec 3<>"/dev/tcp/$0/$1"', HOST, str(GRAFANA_PORT)], timeout=10).ok
+    return access.run(["bash", "-c", 'exec 3<>"/dev/tcp/$0/$1"', HOST, str(_place(access).grafana_port)], timeout=10).ok
+
+
+def vm_endpoint(access, workbench: Optional[dict]) -> Optional[dict]:
+    """How Grafana on a VM is reached, as the status's ``endpoints`` have
+    it: by the name of the ``workbench`` (its endpoint) running there, or
+    through a tunnel; None without an address."""
+    entry = {"component": cat.MONITORING, "purpose": "dashboards"}
+    if workbench:
+        return {**entry, "url": workbench["url"].rstrip("/") + VM_GRAFANA_PATH, "names": workbench["names"][:1],
+                **{key: workbench[key] for key in ("node", "address", "ca_certificate")}}
+    port = cat.DEFAULT_PUBLISH[cat.MONITORING]
+    command = access.tunnel(port, VM_GRAFANA_PORT)
+    return {**entry, "url": f"http://{HOST}:{port}{VM_GRAFANA_PATH}", "tunnel": command} if command else None
 
 
 def _wait_answering(access, task) -> bool:

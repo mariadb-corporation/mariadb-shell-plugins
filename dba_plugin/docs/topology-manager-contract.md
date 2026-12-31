@@ -140,7 +140,7 @@ write it.
 | `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
 | `agent` | Any group | `collectors` (list of `node` and `mariadb`, both by default), `interval` (seconds, default 15) | A `monitoring` in the topology |
 | `monitoring` | One group of count 1 | `retention_days` (default 15) | — |
-| `workbench` | The group hosting `monitoring`; on `proxmox` targets only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed) | The Workbench's template on a host (A 16.4) |
+| `workbench` | The group hosting `monitoring`; on `proxmox` targets only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed), `managers` (those of the `users` who may manage the deployment from it; nobody without it) | The Workbench's template on a host (A 16.4) |
 
 A group's `components` list is what its nodes host. The same component may
 be in several groups.
@@ -409,8 +409,8 @@ and the store.
   ],
   "endpoints": [
     {"component": "nginx", "url": "https://198.51.100.9/", "purpose": "rest"},
-    {"component": "monitoring", "url": "http://127.0.0.1:3300/", "purpose": "dashboards",
-     "tunnel": "ssh -N -L 3300:127.0.0.1:3000 dba@198.51.100.12"},
+    {"component": "monitoring", "url": "http://127.0.0.1:3300/grafana/", "purpose": "dashboards",
+     "tunnel": "ssh -N -L 3300:127.0.0.1:845 dba@198.51.100.12"},
     {"component": "workbench", "url": "https://shop.example.lan/", "purpose": "workbench",
      "node": "shop-test-mgmt-1", "address": "198.51.100.12",
      "names": ["shop.example.lan", "webview.shop.example.lan"],
@@ -424,7 +424,10 @@ and the store.
 ```
 
 An endpoint with a `tunnel` listens on its node's loopback address only: its
-`url` answers on this machine while that command runs.
+`url` answers on this machine while that command runs. Where the Workbench runs
+next to `monitoring`, that endpoint has no `tunnel`: its `url` is Grafana below
+the Workbench's name, behind the same login, with the Workbench's `node`,
+`address` and `ca_certificate`, and in `names` the one name it needs.
 
 The Workbench's `names` have to lead to its `address` on each user's machine,
 through DNS or the hosts file, and its authority has to be trusted there once.

@@ -165,6 +165,8 @@ KillMode=process
 UMask=007
 PrivateTmp=false
 """,
+    # its port is below 1024 (cluster.monitoring.VM_GRAFANA_PORT)
+    "monitoring_grafana": "AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
 }
 # When systemd starts a service again; one not named here after a crash only.
 _RESTART = {name: "on-failure" for names in cat.SERVICES.values() for name in names}

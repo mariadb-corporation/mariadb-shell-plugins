@@ -132,8 +132,15 @@ mariadb-shell-workbench builds it and puts it in the template storage of one hos
 to a host that has it. Give the group at least `2c-4g` and a disk of 16 GB.
 
 ```json
-"components": {"workbench": {"users": ["alice", "bob"]}}
+"components": {"workbench": {"users": ["alice", "bob"], "managers": ["alice"]}}
 ```
+
+`managers`, some of the `users`, are those meant to manage the deployment from the Workbench; so
+far that is a group in its Keycloak (`workbench-managers`) and allows nothing yet. A user taken out
+of `users` is signed out at the next deploy, and what runs for them on the node is stopped, their
+sandboxes included; their files stay. Named again, they sign in as before.
+
+Grafana is at `https://<name>/grafana/`, behind the same login.
 
 The target's `workbench_host` is the name users open it by, `<node>.internal` without it. That
 name and `webview.<name>` have to lead to the node's address on each user's machine, and each

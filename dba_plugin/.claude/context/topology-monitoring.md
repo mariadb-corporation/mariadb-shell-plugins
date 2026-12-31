@@ -23,7 +23,8 @@ their publishers' packages on VMs, with no package of our own.
   `SshAccess` reports as `failed` for these services only.
 - On VMs the collector listens on the private address (4318), Grafana and
   Prometheus on the loopback address: Grafana needs no login. The status's
-  endpoint names the SSH `tunnel` (`SshAccess.tunnel`): through a jump host
+  endpoint is the Workbench's `/grafana/` where that runs ([topology-workbench.md](topology-workbench.md)),
+  else names the SSH `tunnel` (`SshAccess.tunnel`): through a jump host
   with a key as a `ProxyCommand`, since `ssh -J` does not use the `-i` key there.
 - On VMs the server listens on its private address only, so the exporter logs in
   through the socket, as `@localhost`.

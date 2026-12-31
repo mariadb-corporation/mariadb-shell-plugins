@@ -1123,7 +1123,11 @@ Here:
   management node's loopback address and is reached through an SSH tunnel,
   whose command the status names. A public port would show the figures to
   everyone the firewall lets in for SSH, and some vendors have no firewall.
-- **Later, on VMs:** Grafana and the Prometheus query interface are reached
+  Next to the Workbench it is at `https://<host>/grafana/`, behind the same
+  login (16.4), and needs no tunnel. Its port is below 1024: a user of the
+  Workbench has a shell on the node, and could otherwise serve pages in
+  Grafana's place while it is stopped.
+- **Later, on VMs:** the Prometheus query interface too is reached
   through nginx on the management node, over HTTPS, from the target's
   allowed sources only. Charts inside the Workbench read the query
   interface (17.4); Grafana stays available next to them.
@@ -1155,8 +1159,12 @@ charts, and the shell, all next to the deployment, in the browser.
   it, and configures it: the target's `workbench_host` as its name (the
   node's name below `.internal` without one), a certificate of its own
   authority, and the users the design names. Their first passwords stay on
-  the node. A user taken out of the file keeps the account, which the deploy
-  says. A management node made before without the template is not converted: it
+  the node. A user taken out of the file is kept out at once: disabled in
+  Keycloak, refused at the next request, and what ran for them on the node
+  stopped; their files stay, and naming them again lets them back in. The
+  design's `managers`, some of the users, are a group in Keycloak
+  (`workbench-managers`): only they are to drive the deployment (below). A
+  management node made before without the template is not converted: it
   is left out until its `size` changes, which makes it again.
 - **Open:** driving its own deployment (below), other certificates than its
   own authority's, cloud targets, which have no such template, charts inside the Workbench,
@@ -1175,6 +1183,10 @@ charts, and the shell, all next to the deployment, in the browser.
   machine (on Proxmox VE a target may opt out of this, 7.1); `dba.run_action` refuses them there with a message saying
   so. No vendor API key and no download key leaves the user's machine. The
   rule is a policy of that node (17.2), not code in the tools.
+- **Who may drive it (decided).** Only the users the design names as
+  `managers`. Every user has a shell on the node, so the SSH key and the
+  project file are out of reach of all of them, managers too: a service of
+  the node holds both, checks who asks, and does the work.
 - **Open: upgrades from the management node.** An upgrade needs the new
   server packages, and the management node has neither the download key nor
   the user's package cache. Proposal: the user's machine copies the packages

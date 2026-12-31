@@ -612,9 +612,10 @@ class NodeProvider:
 
     def endpoints(self, nodes: list, access, states: dict) -> list:
         """What clients reach on the ``nodes`` besides the servers, as the
-        status's ``endpoints``: Grafana, which needs no login and so listens
-        on its node's loopback address only, through the SSH ``tunnel``, and
-        the Workbench, by the name it was configured with.
+        status's ``endpoints``: the Workbench, by the name it was configured
+        with, and Grafana. That has no login of its own and so listens on its
+        node's loopback address only: it is behind the Workbench's login
+        where that runs, else reached through the SSH ``tunnel``.
 
         Args:
             nodes (list): The nodes.
@@ -622,21 +623,17 @@ class NodeProvider:
             states (dict): The components' states, by ``<node>/<component>``:
                 one that is not set up, or does not answer, is not asked again.
         """
-        from dba_plugin.dba_core.lib.cluster import workbench
-        from dba_plugin.dba_core.lib.cluster.monitoring import GRAFANA_PORT
+        from dba_plugin.dba_core.lib.cluster import monitoring, workbench
 
         found = []
         for node in nodes:
-            if states.get(f"{node['name']}/{cat.WORKBENCH}", "unknown") not in ("missing", "unknown"):
+            state, reached = states.get(f"{node['name']}/{cat.WORKBENCH}", "unknown"), None
+            if state not in ("missing", "unknown"):
                 address = node.get("public_address") or node.get("private_address")
                 reached = workbench.endpoint(access(node), node, address)
-                if reached:
-                    found.append(reached)
-            command = access(node).tunnel(cat.DEFAULT_PUBLISH[cat.MONITORING], GRAFANA_PORT) \
+            grafana = monitoring.vm_endpoint(access(node), reached if state == "running" else None) \
                 if cat.MONITORING in node["components"] else None
-            if command:
-                found.append({"component": cat.MONITORING, "purpose": "dashboards", "tunnel": command,
-                              "url": f"http://127.0.0.1:{cat.DEFAULT_PUBLISH[cat.MONITORING]}/"})
+            found += [endpoint for endpoint in (reached, grafana) if endpoint]
         return found
 
     def prepare(self, task, stages, sets: dict, nodes, new=None) -> list:

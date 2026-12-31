@@ -25,7 +25,7 @@ import pytest
 
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, fake_node
-from dba_plugin.dba_core.lib.cluster import commands, engine as engine_lib, workbench
+from dba_plugin.dba_core.lib.cluster import commands, engine as engine_lib, monitoring, workbench
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib, validation
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask, ssh_key
@@ -85,12 +85,21 @@ def run(vm, design) -> tuple:
     return [c["op"] for c in changes], done, [e["message"] for e in skipped]
 
 
+def set_users(disabled, managers, *users) -> list:
+    return [workbench._SET_USERS, "--disable", " ".join(disabled), "--managers", " ".join(managers), *users]
+
+
+def record(*users, managers=()) -> dict:
+    return {"host": "wb.example.lan", "users": list(users), "managers": list(managers)}
+
+
 def test_a_deploy_configures_it_once(design):
     vm = Vm()
     assert workbench.state(vm) == "missing"
     assert run(vm, design) == (["create"], [f"Configure the Workbench on {MGMT}"], [])
-    assert vm.ran[1] == ([workbench._CONFIGURE, "wb.example.lan", "alice"], {"CERTIFICATE": "own"})
-    assert vm.record == {"host": "wb.example.lan", "users": ["alice"]} and workbench.state(vm) == "running"
+    assert vm.ran[1] == ([workbench._CONFIGURE, "wb.example.lan"], {"CERTIFICATE": "own"})
+    assert vm.ran[2][0] == set_users([], [], "alice")
+    assert vm.record == record("alice") and workbench.state(vm) == "running"
     vm.looks = 0
     assert run(vm, design) == ([], [], []) and vm.looks == 3, "a plan or deploy with nothing to do reads a node once"
 
@@ -109,16 +118,78 @@ def test_the_name_is_the_nodes_where_the_target_names_none(design):
     assert vm.record["host"] == f"{MGMT}.internal"
 
 
-def test_new_users_are_added_and_one_gone_from_the_file_is_told(design):
+def test_new_users_are_added_and_one_gone_from_the_file_is_kept_out(design):
     vm = Vm()
     run(vm, design)
     vm.ran.clear()
     design["components"]["workbench"]["users"] = ["bob"]
-    changes, _, told = run(vm, design)
-    assert changes == ["configure"] and [argv for argv, _ in vm.ran] == [
-        [workbench._ADD_USERS, "wb.example.lan", "bob"]]
-    assert "`alice`, who can still sign in" in told[0]
-    assert "`alice`" in run(vm, design)[2][0], "it is told until the user is named again"
+    with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
+        [change] = workbench.plan(design, handles, [])[0]
+    assert "`bob` may sign in now. `alice` may not sign in any more" in change["reason"]
+    assert run(vm, design)[0] == ["configure"] and [argv for argv, _ in vm.ran] == [
+        set_users(["alice"], [], "bob")]
+    assert vm.record == record("bob") and run(vm, design) == ([], [], [])
+    vm.ran.clear()
+    design["components"]["workbench"]["users"] = ["bob", "alice"]
+    assert run(vm, design)[0] == ["configure"] and vm.ran[-1][0] == set_users([], [], "bob", "alice")
+    assert vm.record == record("bob", "alice")
+
+
+def test_space_around_a_name_is_not_part_of_it(design):
+    vm = Vm()
+    design["components"]["workbench"].update(users=["alice ", " bob"], managers=["alice"])
+    run(vm, design)
+    assert vm.ran[2][0] == set_users([], ["alice"], "alice", "bob")
+    assert vm.record == record("alice", "bob", managers=["alice"])
+
+
+def test_the_managers_are_those_the_file_names(design):
+    vm, settings = Vm(), design["components"]["workbench"]
+    settings.update(users=["alice", "bob"], managers=["alice"])
+    run(vm, design)
+    assert vm.ran[2][0] == set_users([], ["alice"], "alice", "bob") and vm.record["managers"] == ["alice"]
+    vm.ran.clear()
+    del settings["managers"]
+    assert run(vm, design)[0] == ["configure"] and [argv for argv, _ in vm.ran] == [set_users([], [], "alice", "bob")]
+
+
+def test_users_a_failed_deploy_did_not_keep_out_are_by_the_next(design):
+    vm = Vm()
+    run(vm, design)
+    design["components"]["workbench"].update(users=["bob"], host="other.example.lan")
+    wanted = set_users(["alice"], [], "bob")
+    vm.stub("run", argv=wanted, answer=Result(1, b"", b"no\n", 0))
+    with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
+        with pytest.raises(DbaError):
+            workbench.deploy(engine_lib.Stages(FakeTask()), design, handles)
+    assert vm.record["unfinished"] and "alice" in vm.record["users"]
+    vm.stub("run", argv=wanted, answer="")
+    run(vm, design)
+    assert vm.record["users"] == ["bob"]
+    assert [call.get("argv") for _, call in vm.calls].count(wanted) == 2
+
+
+def test_a_user_a_failed_change_may_have_let_in_is_kept_out_once_the_file_drops_them(design):
+    vm = Vm()
+    run(vm, design)
+    design["components"]["workbench"]["users"] = ["alice", "bob"]
+    vm.stub("run", argv=set_users([], [], "alice", "bob"), answer=Result(1, b"", b"no\n", 0))
+    with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
+        with pytest.raises(DbaError):
+            workbench.deploy(engine_lib.Stages(FakeTask()), design, handles)
+    design["components"]["workbench"]["users"] = ["alice"]
+    vm.ran.clear()
+    assert run(vm, design)[0] == ["configure"]
+    assert set_users(["bob"], [], "alice") in [argv for argv, _ in vm.ran] and vm.record == record("alice")
+
+
+def test_the_plan_of_another_host_name_tells_who_is_kept_out(design):
+    vm = Vm()
+    run(vm, design)
+    design["components"]["workbench"].update(users=["bob"], host="other.example.lan")
+    with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
+        [change] = workbench.plan(design, handles, [])[0]
+    assert "host name" in change["reason"] and "`alice` may not sign in any more" in change["reason"]
 
 
 def test_another_host_name_configures_it_again(design):
@@ -127,14 +198,15 @@ def test_another_host_name_configures_it_again(design):
     vm.ran.clear()
     design["components"]["workbench"]["host"] = "other.example.lan"
     assert run(vm, design)[0] == ["configure"]
-    assert [workbench._CONFIGURE, "other.example.lan", "alice"] in [argv for argv, _ in vm.ran]
+    assert [workbench._CONFIGURE, "other.example.lan"] in [argv for argv, _ in vm.ran]
 
 
 def test_one_the_design_drops_is_stopped_and_comes_back(design):
     vm = Vm()
     run(vm, design)
     design["groups"]["mgmt"]["components"] = ["monitoring"]
-    assert run(vm, design)[0] == ["delete"] and not vm.active and vm.record == {"users": ["alice"]}
+    assert run(vm, design)[0] == ["delete"] and not vm.active
+    assert vm.record == {"users": ["alice"]}
     assert workbench.state(vm) == "missing"
     assert run(vm, design) == ([], [], [])
     design["groups"]["mgmt"]["components"] = ["monitoring", "workbench"]
@@ -153,7 +225,7 @@ def test_a_failed_configuration_is_not_taken_for_done(design):
 
 def test_one_whose_first_configuration_failed_is_stopped_when_the_design_drops_it(design):
     vm = Vm()
-    vm.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan", "alice"], answer=Result(1, b"", b"no\n", 0))
+    vm.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=Result(1, b"", b"no\n", 0))
     with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
         with pytest.raises(DbaError):
             workbench.deploy(engine_lib.Stages(FakeTask()), design, handles)
@@ -167,7 +239,7 @@ def test_one_whose_first_configuration_failed_is_stopped_when_the_design_drops_i
 def test_a_node_made_from_another_template_is_left_out(design):
     vm = Vm(installed=False)
     changes, done, told = run(vm, design)
-    assert changes == done == [] and "was not made from the Workbench's template" in told[0]
+    assert changes == done == [] and "was not made from the Workbench's present template" in told[0]
 
 
 def test_the_actions_work_on_all_its_units_and_only_where_needed(design):
@@ -181,6 +253,12 @@ def test_the_actions_work_on_all_its_units_and_only_where_needed(design):
     assert act("start") == (False, 0)
     assert act("stop") == (True, 1) and workbench.state(vm) == "stopped" and act("kill") == (False, 0)
     assert act("start") == (True, 1) and act("restart") == (True, 1)
+    # systemd would start one killed again, right into the stop
+    assert act("kill") == (True, 1)
+    script = vm.ran[0][0][-1]
+    assert script.index("mask --quiet") < script.index("signal=KILL") < script.index("systemctl stop") < script.index(
+        "podman rm")
+    act("start")
     with pytest.raises(DbaError, match="deploy sets it up"):
         workbench.act(Vm(), "workbench", "start")
 
@@ -198,12 +276,12 @@ def test_a_failed_change_of_the_host_name_is_completed_also_for_the_name_before(
     vm = Vm()
     run(vm, design)
     design["components"]["workbench"]["host"] = "other.example.lan"
-    vm.stub("run", argv=[workbench._CONFIGURE, "other.example.lan", "alice"], answer=Result(1, b"", b"no\n", 0))
+    vm.stub("run", argv=[workbench._CONFIGURE, "other.example.lan"], answer=Result(1, b"", b"no\n", 0))
     with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
         with pytest.raises(DbaError):
             workbench.deploy(engine_lib.Stages(FakeTask()), design, handles)
     design["components"]["workbench"]["host"] = "wb.example.lan"
-    assert run(vm, design)[0] == ["configure"] and vm.record == {"host": "wb.example.lan", "users": ["alice"]}
+    assert run(vm, design)[0] == ["configure"] and vm.record == record("alice")
 
 
 def test_one_stopped_has_nginx_run_before_it_is_configured_again(design):
@@ -223,7 +301,7 @@ def test_users_are_added_to_one_stopped_once_keycloak_is_ready(design):
     vm.ran.clear()
     design["components"]["workbench"]["users"] = ["alice", "bob"]
     run(vm, design)
-    assert [argv[0] for argv, _ in vm.ran] == ["sh", workbench._AWAIT_KEYCLOAK, workbench._ADD_USERS]
+    assert [argv[0] for argv, _ in vm.ran] == ["sh", workbench._AWAIT_KEYCLOAK, workbench._SET_USERS]
 
 
 def test_a_vendor_without_the_template_is_promised_nothing(design):
@@ -272,10 +350,29 @@ def test_what_a_topology_with_the_workbench_needs():
         lab["workbench_host"] = host
         assert ("target_setting", "error", "lab") in found(), host
     del lab["workbench_host"]
-    for user in ("root", "dba", "workbench"):
+    for user in ("root", "dba", "workbench", " root "):
         document["design"]["components"]["workbench"]["users"] = ["alice", user]
         assert ("component_needs", "error", "lab") in found(), user
+    document["design"]["components"]["workbench"].update(users=["alice"], managers=["alice"])
+    assert found() == {("not_available", "warning", "local")}
+    document["design"]["components"]["workbench"]["managers"] = ["bob"]
+    assert ("component_needs", "error", "lab") in found(), "a manager has to be a user"
+    del document["design"]["components"]["workbench"]["managers"]
     document["design"]["components"]["workbench"]["users"] = ["al"]
     assert any(f["code"] == "format" and f["severity"] == "error" for f in validation.validate(document))
     document["design"]["components"]["workbench"]["users"] = ["al ice; rm"]
     assert any(f["code"] == "format" and f["severity"] == "error" for f in validation.validate(document))
+
+
+def test_grafana_is_behind_the_workbench_where_that_runs(design):
+    vm = Vm()
+    run(vm, design)
+    vm.tunnel = lambda local, port: f"ssh -L {local}:127.0.0.1:{port} node"
+    reached = workbench.endpoint(vm, vm.node, "10.0.0.9")
+    found = monitoring.vm_endpoint(vm, reached)
+    assert found["url"] == "https://wb.example.lan/grafana/" and found["names"] == ["wb.example.lan"]
+    assert found["address"] == "10.0.0.9" and "tunnel" not in found and "initial_passwords" not in found
+    found = monitoring.vm_endpoint(vm, None)
+    assert found["url"] == "http://127.0.0.1:3300/grafana/" and found["tunnel"].endswith("3300:127.0.0.1:845 node")
+    vm.tunnel = lambda local, port: None
+    assert monitoring.vm_endpoint(vm, None) is None
