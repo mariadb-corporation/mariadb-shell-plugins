@@ -385,13 +385,24 @@ def test_an_exclusive_local_file_is_created_once(docker, node, tmp_path):
 def test_a_cancelled_copy_leaves_nothing(docker, node, tmp_path, monkeypatch):
     local = tmp_path / "big"
     local.write_bytes(b"y" * 5000)
-    monkeypatch.setattr(engine_lib, "streamed_file_tar", _small_pieces(engine_lib.streamed_file_tar))
-    docker.archive_gate = threading.Event()
+    streamed, midway, cancelled = engine_lib.streamed_file_tar, threading.Event(), threading.Event()
+
+    def held(name, path, mode, on_chunk):
+        # held where the file is read: the mock transport reads all of a request before the fake engine sees it
+        def chunk_read(done):
+            if done == 2000:
+                midway.set()
+                cancelled.wait(10)
+            on_chunk(done)
+        return streamed(name, path, mode, chunk_read, chunk_size=1000)
+
+    monkeypatch.setattr(engine_lib, "streamed_file_tar", held)
     transfer = node.put_local_file(str(local), "/opt/big")
+    assert midway.wait(5)
     transfer.cancel()
-    docker.archive_gate.set()
+    cancelled.set()
     state = transfer.wait(5)
-    assert state["state"] == "cancelled" and state["bytes_done"] < 5000
+    assert state["state"] == "cancelled" and state["bytes_done"] == 1000
     assert docker.files("shop-local-db-1") == {}
 
 
@@ -410,12 +421,6 @@ def test_a_local_file_needs_the_container_running(docker, node, tmp_path):
     docker.by_name("shop-local-db-1")["State"]["Status"] = "exited"
     with pytest.raises(DbaError, match="does not run on `shop-local-db-1`: start it"):
         node.put_local_file(str(local), "/etc/x")
-
-
-def _small_pieces(streamed):
-    def small(name, path, mode, on_chunk, chunk_size=1024 * 1024):
-        return streamed(name, path, mode, on_chunk, chunk_size=1000)
-    return small
 
 
 def test_a_cancel_that_cannot_kill_says_so(node, monkeypatch):

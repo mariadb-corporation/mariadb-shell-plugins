@@ -185,7 +185,6 @@ class FakeDocker:
         self.commands = None
         self.refuse_start = set()
         self.processes = {}
-        self.archive_gate = None
         self.held_ports = set()
         self._ids = itertools.count(1)
         self._pids = itertools.count(100)
@@ -592,12 +591,7 @@ class FakeDocker:
         folder = params["path"]
         if folder.startswith("/missing"):
             return self._error(404, f"Could not find the file {folder} in container {name}")
-        received = bytearray()
-        for chunk in request.stream:
-            received.extend(chunk)
-            if self.archive_gate is not None:
-                self.archive_gate.wait(10)
-        with tarfile.open(fileobj=io.BytesIO(bytes(received))) as archive:
+        with tarfile.open(fileobj=io.BytesIO(request.content)) as archive:
             for member in archive:
                 details["files"][f"{folder.rstrip('/')}/{member.name}"] = {
                     "data": archive.extractfile(member).read(), "mode": member.mode, "uid": member.uid,
