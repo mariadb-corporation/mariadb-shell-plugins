@@ -610,15 +610,29 @@ class NodeProvider:
 
     # --- The engine's part on VMs -------------------------------------------------------
 
-    def endpoints(self, nodes: list) -> list:
+    def endpoints(self, nodes: list, access, states: dict) -> list:
         """What clients reach on the ``nodes`` besides the servers, as the
         status's ``endpoints``: Grafana, which needs no login and so listens
-        on its node's loopback address only, through the SSH ``tunnel``."""
+        on its node's loopback address only, through the SSH ``tunnel``, and
+        the Workbench, by the name it was configured with.
+
+        Args:
+            nodes (list): The nodes.
+            access: ``access(node)``, the access to a node.
+            states (dict): The components' states, by ``<node>/<component>``:
+                one that is not set up, or does not answer, is not asked again.
+        """
+        from dba_plugin.dba_core.lib.cluster import workbench
         from dba_plugin.dba_core.lib.cluster.monitoring import GRAFANA_PORT
 
         found = []
         for node in nodes:
-            command = self.access(node).tunnel(cat.DEFAULT_PUBLISH[cat.MONITORING], GRAFANA_PORT) \
+            if states.get(f"{node['name']}/{cat.WORKBENCH}", "unknown") not in ("missing", "unknown"):
+                address = node.get("public_address") or node.get("private_address")
+                reached = workbench.endpoint(access(node), node, address)
+                if reached:
+                    found.append(reached)
+            command = access(node).tunnel(cat.DEFAULT_PUBLISH[cat.MONITORING], GRAFANA_PORT) \
                 if cat.MONITORING in node["components"] else None
             if command:
                 found.append({"component": cat.MONITORING, "purpose": "dashboards", "tunnel": command,
@@ -928,7 +942,8 @@ class NodeProvider:
                 f"{vendor} cannot filter the traffic to the nodes: every port they listen on is reachable.")))
 
         spreading = CAP_HOST_SPREADING in capabilities
-        hosts = self._hosts(spec) if offer.spread_by_location else []
+        offered = functools.cache(lambda: self.vendor.object_info(types.VMS))   # slow, and not always needed
+        hosts = self._hosts(spec, offered) if offer.spread_by_location else []
         # the placement groups go here, once the nodes they spread are known
         spread_at, grouped = len(wanted), []
         if not spreading:
@@ -983,6 +998,7 @@ class NodeProvider:
         # so every one kept is counted before the first new one is placed
         on_host = dict.fromkeys(hosts, 0)
         located = {vm["name"]: vm.get("location") for vm in existing_vms}
+        sizes = {vm["name"]: vendor_lib.current_value(vm, "size") for vm in existing_vms}
         for group, details in design["groups"].items():
             if spread_group(details):
                 for index in set(indexes[group][0]) & set(indexes[group][1]):
@@ -996,6 +1012,15 @@ class NodeProvider:
             have, kept = indexes[group]
             components = list(details.get("components") or [])
             spread = spread_group(details)
+            image = cat.component_image(self.vendor.name, components)
+            holding = self._hosts_with(image, hosts, offered) if image and hosts else []
+            # the nodes made by this plan: new ones, and those another size makes again (_diff)
+            made = {index for index in kept if index not in have
+                    or sizes.get(f"{prefix}-{group}-{index}") not in (None, target_group["size"])}
+            if image and hosts and not holding and made:
+                raise DbaError(f"No host of the target has the template `{image}`, which the node with the Workbench "
+                               "is made from. An administrator puts it in the template storage of one of them: "
+                               "`deploy/Proxmox` of mariadb-shell-workbench builds it.")
             volume = target_group.get("volume")
             if volume and CAP_VOLUMES not in capabilities:
                 not_applied.append(_not_applied("volume", f"{prefix}-{group}", (
@@ -1014,12 +1039,19 @@ class NodeProvider:
                 settings = {**vm_common, "name": node, "size": target_group["size"], "labels": node_labels}
                 settings.update((key, target_group[key]) for key in passed
                                 if key != "size" and target_group.get(key) is not None)
+                if image:
+                    settings["image"] = image
                 if gateway and node != gateway:
                     settings["gateway"] = gateway
                 if spread and hosts:
                     host = located.get(node)
+                    # one made again leaves a host without its template
+                    if index in made and host and holding and host not in holding:
+                        if host in on_host:
+                            on_host[host] -= 1
+                        host = None
                     if not host:
-                        host = min(hosts, key=lambda name: on_host[name])
+                        host = min(holding or hosts, key=lambda name: on_host[name])
                         on_host[host] += 1
                     settings["location"] = host
                     spread_nodes += 1
@@ -1041,12 +1073,18 @@ class NodeProvider:
                                                                  not_applied)
         return wanted
 
-    def _hosts(self, spec: dict) -> list:
+    def _hosts_with(self, image: str, hosts: list, offered) -> list:
+        """Those of the ``hosts`` that have a template of an ``image`` a component comes in."""
+        found = {place for template in offered().get("images") or []
+                 if str(template.get("name")).startswith(image) for place in template.get("locations") or []}
+        return [host for host in hosts if host in found]
+
+    def _hosts(self, spec: dict, offered) -> list:
         """The locations - each a host - the target spreads its nodes over:
         its ``locations``, or every one the vendor offers."""
         if spec.get("locations"):
             return list(spec["locations"])
-        return sorted(location["name"] for location in self.vendor.object_info(types.VMS).get("locations") or []
+        return sorted(location["name"] for location in offered().get("locations") or []
                       if location.get("name"))
 
     def _placement_groups(self, offer, prefix: str, labels: dict, nodes: list, existing: dict,

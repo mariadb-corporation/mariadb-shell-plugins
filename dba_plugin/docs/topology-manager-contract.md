@@ -140,7 +140,7 @@ write it.
 | `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
 | `agent` | Any group | `collectors` (list of `node` and `mariadb`, both by default), `interval` (seconds, default 15) | A `monitoring` in the topology |
 | `monitoring` | One group of count 1 | `retention_days` (default 15) | — |
-| `workbench` | The group hosting `monitoring` | — | — |
+| `workbench` | The group hosting `monitoring`; on `proxmox` targets only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed) | The Workbench's template on a host (A 16.4) |
 
 A group's `components` list is what its nodes host. The same component may
 be in several groups.
@@ -168,6 +168,7 @@ A target holds only what differs per place.
 | `jump_host` | An SSH host to reach the nodes through, `[user@]host[:port]`, where this machine does not reach their addresses itself; logged in with the design's keys. It may change while deployed. With a `private_network`: where this machine reaches the gateway, when not at its own address | cloud, `proxmox` |
 | `private_network` | The cluster's virtual network (VNet) the nodes are on (A 7.1); only the gateway's node is on the hosts' network too, and the others are reached over SSH through it. Cannot change while deployed | `proxmox` |
 | `gateway` | The group whose one node is the private network's gateway, not one hosting `mariadb`; the only group hosting `monitoring` without it. Cannot change while deployed | `proxmox` |
+| `workbench_host` | The name users reach the `workbench` by, of two parts or more; the node's name below `.internal` without it | `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
 
@@ -227,7 +228,8 @@ planned or deployed.
 | `target_incomplete` | A target without a setting its vendor requires: on a cloud vendor `location`, `network`, `ssh_sources` and a size for every group; on `mariadb_cloud` the `service` | error, on that target only |
 | `ssh_key` | A value that is no public key; no key at all with a cloud target | error |
 | `ssh_open` | `ssh_sources` contains `0.0.0.0/0` or `::/0` | warning |
-| `not_available` | A component or kind this version cannot deploy yet (section 11) | warning |
+| `workbench_size` | A node with the `workbench` of less than 4 GB of memory or 16 GB of disk | warning |
+| `not_available` | A component or kind this version cannot deploy yet (section 11), or not on that target | warning |
 | `not_published` | A set's `version` names a series with no server package published for Linux on both architectures in the plugin's index; an exact version whose series is published at a later release only | error; warning for the exact version |
 
 `target_incomplete` and `target_setting` block only their own target; the
@@ -408,7 +410,12 @@ and the store.
   "endpoints": [
     {"component": "nginx", "url": "https://198.51.100.9/", "purpose": "rest"},
     {"component": "monitoring", "url": "http://127.0.0.1:3300/", "purpose": "dashboards",
-     "tunnel": "ssh -N -L 3300:127.0.0.1:3000 dba@198.51.100.12"}
+     "tunnel": "ssh -N -L 3300:127.0.0.1:3000 dba@198.51.100.12"},
+    {"component": "workbench", "url": "https://shop.example.lan/", "purpose": "workbench",
+     "node": "shop-test-mgmt-1", "address": "198.51.100.12",
+     "names": ["shop.example.lan", "webview.shop.example.lan"],
+     "ca_certificate": "/etc/mariadb-shell-workbench/own-ca/ca.crt",
+     "initial_passwords": "/etc/mariadb-shell-workbench/initial-passwords"}
   ],
   "findings": [
     {"severity": "error", "node": "shop-test-db-2", "message": "The node does not answer over SSH."}
@@ -418,6 +425,11 @@ and the store.
 
 An endpoint with a `tunnel` listens on its node's loopback address only: its
 `url` answers on this machine while that command runs.
+
+The Workbench's `names` have to lead to its `address` on each user's machine,
+through DNS or the hosts file, and its authority has to be trusted there once.
+`ca_certificate` and `initial_passwords` are files on the `node`, for an
+administrator to read over SSH; the passwords are never read or shown by a tool.
 
 States:
 

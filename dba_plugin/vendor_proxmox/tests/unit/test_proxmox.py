@@ -550,6 +550,55 @@ def test_the_provisioner_spreads_the_set_over_the_hosts_with_no_network_or_firew
     _vendor().check_create_settings("vms", db)
 
 
+def test_a_node_with_the_workbench_goes_where_its_template_is(mock_api):
+    from dba_plugin.dba_core.lib.general import DbaError
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    template = "debian-13-mariadb-shell-workbench"
+    document = _shop()
+    document["design"]["groups"]["mgmt"]["components"].append("workbench")
+    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    _cluster(mock_api)
+    with pytest.raises(DbaError, match=f"No host of the target has the template `{template}`"):
+        NodeProvider(_vendor(), "dp-1").plan(document, "test")
+    vendor = _vendor()
+    info = vendor.object_info("vms")
+    info["images"].append({"name": f"{template}_26.12.2_amd64.tar.zst", "locations": ["pve2"]})
+    vendor.object_info = lambda object_type: info
+    vms = {c.name: c.settings for c in NodeProvider(vendor, "dp-1").plan(document, "test").changes}
+    assert vms["shop-test-mgmt-1"]["image"] == template and vms["shop-test-mgmt-1"]["location"] == "pve2"
+    assert vms["shop-test-db-1"]["image"] == "debian-13-standard"
+
+
+def test_a_management_node_is_made_again_only_where_the_workbenchs_template_is(mock_api):
+    from dba_plugin.dba_core.lib.general import DbaError
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    template = "debian-13-mariadb-shell-workbench"
+    document = _shop()
+    document["design"]["groups"]["mgmt"]["components"].append("workbench")
+    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    _cluster(mock_api)
+    vendor = _vendor()
+    info = vendor.object_info("vms")
+    vendor.object_info = lambda object_type: info
+    provider = NodeProvider(vendor, "dp-1")
+    node = {"id": "9001", "name": "shop-test-mgmt-1", "object_type": "vms", "size": "1c-2g", "location": "pve1",
+            "state": "ready", "labels": {"dba_deployment": "dp-1", "dba_group": "mgmt", "dba_node": "shop-test-mgmt-1"}}
+    provider._listing = lambda all_keys=False: ({"vms": [node]}, [])
+
+    def planned() -> dict:
+        return {c.name: c for c in provider.plan(document, "test").changes if c.object_type == "vms"}
+
+    assert planned()["shop-test-mgmt-1"].op == "relabel", "one not made again needs no template"
+    document["targets"]["test"]["groups"]["mgmt"]["size"] = "2c-4g"
+    with pytest.raises(DbaError, match="No host of the target has the template"):
+        planned()
+    info["images"].append({"name": f"{template}_26.12.2_amd64.tar.zst", "locations": ["pve2"]})
+    again = planned()["shop-test-mgmt-1"]
+    assert again.op == "replace" and again.settings["location"] == "pve2"
+
+
 def test_the_target_names_the_hosts_to_spread_over(mock_api):
     from dba_plugin.dba_core.lib.provider import NodeProvider
 

@@ -179,6 +179,9 @@ def check(action: str, node: dict, component: Optional[str], sets: dict, nodes) 
 
 def _service_step(access, action: str, component: str):
     def step():
+        act = getattr(engine_lib.component_handler(component), "act", None)
+        if act:
+            return act(access, component, action)
         # a monitoring component is several services
         names = monitoring.present(access, component) if component in cat.MONITORING_COMPONENTS else []
         if component == cat.AGENT and action in ("stop", "kill"):

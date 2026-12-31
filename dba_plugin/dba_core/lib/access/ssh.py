@@ -723,8 +723,13 @@ class SshAccess(NodeAccess):
         return True
 
     def _logs(self, component, *, lines) -> str:
-        result = self._root(["journalctl", "--unit", unit_name(component), "--lines", str(lines), "--no-pager",
-                             "--output", "short-iso"], "Reading the journal")
+        return self.journal([unit_name(component)], lines)
+
+    def journal(self, units, lines: int) -> str:
+        """The last lines systemd kept of the units' output, together."""
+        names = [word for unit in units for word in ("--unit", unit)]
+        result = self._root(["journalctl", *names, "--lines", str(lines), "--no-pager", "--output", "short-iso"],
+                            "Reading the journal")
         return _text(result.stdout)
 
 

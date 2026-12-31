@@ -28,6 +28,7 @@ both the GUI and agents (see the context file below).
 | [context/topology-nodes.md](context/topology-nodes.md) | The topology manager's nodes: node access over SSH (host keys made, kept and replaced, the node lock, the `jump_host` setting), the provisioner, the VM install step and which servers start at boot, the package repository and the server packages (also the sandbox's) |
 | [context/topology-engine.md](context/topology-engine.md) | The topology manager's engine (`lib/cluster/`): the part ported from mariadb-operator, the container backend, SQL on a node (`node_sql.py`), the engine for single and async sets (deploy, status, switchover, failover, rebuild, scaling, the start script), TLS with a deployment-internal authority |
 | [context/topology-monitoring.md](context/topology-monitoring.md) | Monitoring: the agent and the management node (Prometheus, Grafana), the dashboards, collecting more often for a time (`set_collection`) |
+| [context/topology-workbench.md](context/topology-workbench.md) | The Workbench on the management node: template, configuration, units, users |
 | [context/topology-galera.md](context/topology-galera.md) | The Galera engine: deploy, the primary component's re-forming and recovery, the `recover` action, the shared rolling restart, the node and set hooks, the arbitrator (`garbd`) |
 
 ## Files that matter
