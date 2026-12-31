@@ -924,3 +924,44 @@ def test_settings_change_one_by_one(tmp_path):
     share = _share(tmp_path, downloads=False)
     assert settings.change(require_checksums=True) == settings.Settings(share, False, True)
     assert settings.change(location="") == settings.Settings(None, False, True)
+
+
+def test_a_closed_network_lacks_the_monitoring_programs_on_vms_only(tmp_path, offline):
+    _share(tmp_path)
+    document = doc_lib.new_document("shop", "11.8", "async", 3)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring"], "count": 1}
+
+    def lacking():
+        return [f for f in deployments._validate(document) if f["code"] == "package_missing" and "grafana" in f["message"]]
+
+    assert lacking() == [], "containers run the publishers' images"
+    document["targets"]["lab"] = {"vendor": "proxmox"}
+    [found] = lacking()
+    assert found["path"] == "/design/groups/mgmt/components" and found["targets"] == ["lab"]
+    _share(tmp_path, downloads=True)
+    assert lacking() == []
+
+
+def test_a_damaged_program_package_is_fetched_again(tmp_path, monkeypatch):
+    data, name = b"the program", "node_exporter-1.13.1.linux-amd64.tar.gz"
+    offer = publishers.Offer("node-exporter", "1.13.1", "linux-x64", name, f"https://example.com/{name}",
+                             hashlib.sha256(data).hexdigest(), None)
+    fetched = []
+
+    def download(url, path, expected):
+        fetched.append(url)
+        pathlib.Path(path).write_bytes(data)
+
+    monkeypatch.setattr(publishers, "offers", lambda product, version=None: [offer])
+    monkeypatch.setattr(server_packages, "_download_package", download)
+    share = _share(tmp_path, downloads=True)
+    package = ("node-exporter", "1.13.1", "linux-x64")
+    path, sha256 = server_packages.published_package(*package)
+    assert pathlib.Path(path).read_bytes() == data and sha256 == offer.sha256
+    assert server_packages.published_package(*package)[1] == sha256 and len(fetched) == 1, "it is kept"
+    _by_hand(share, f"node-exporter/1.13.1/linux-x64/{name}", b"damaged!")
+    assert pathlib.Path(server_packages.published_package(*package)[0]).read_bytes() == data and len(fetched) == 2
+    _by_hand(share, f"node-exporter/1.13.1/linux-x64/{name}", b"damaged!")
+    _share(tmp_path, downloads=False)
+    with pytest.raises(DbaError):
+        server_packages.published_package(*package)

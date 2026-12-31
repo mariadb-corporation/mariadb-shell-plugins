@@ -280,7 +280,7 @@ class ContainerAccess(NodeAccess):
     def _runs(config: dict, argv: list, image: str) -> bool:
         return ((config.get("Entrypoint") or []) + (config.get("Cmd") or []) == argv and config.get("Image") == image)
 
-    def _service_defined(self, component, argv, *, image) -> bool:
+    def _service_defined(self, component, argv, *, user, image) -> bool:
         current, node = self._details(self.container(component)), self._details(self.container())
         return (current is not None and node is not None and self._joined(current, node)
                 and self._runs(current.get("Config") or {}, argv, image))
@@ -304,7 +304,7 @@ class ContainerAccess(NodeAccess):
             raise self._failed(e, name) from e
         return True
 
-    def _run_for(self, component, argv, seconds, *, image, files) -> None:
+    def _run_for(self, component, argv, seconds, *, files, user, image) -> None:
         """Two containers the engine removes once they ended: a timer that
         sleeps in the node's image, and the program in the timer's process
         namespace, which the kernel ends with the timer."""

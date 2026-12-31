@@ -151,13 +151,12 @@ class _Checker:
     """Collects the findings of one document."""
 
     def __init__(self, document: dict, download_key: bool, available_kinds, available_components,
-                 published=None, component_vendors=None):
+                 published=None):
         self.document = document
         self.download_key = download_key
         self.published = None if published is None else frozenset(published)
         self.available_kinds = available_kinds
         self.available_components = available_components
-        self.component_vendors = component_vendors or {}
         self.findings = []
         # Every set the design names, well-formed or not, so that a group
         # naming a set with a broken entry is not told the set is missing;
@@ -704,14 +703,6 @@ class _Checker:
                 reported.add(component)
                 self.add("not_available", path, f"`{component}` cannot be deployed by this version yet.",
                          WARNING)
-            elif component in self.component_vendors and component not in reported:
-                reported.add(component)
-                others = [name for name, target in self.targets.items()
-                          if target["vendor"] not in self.component_vendors[component]]
-                if others:
-                    self.add("not_available", path, f"`{component}` is set up on containers only by this version: "
-                             f"on {quoted(others)} its nodes are made, and it does not run on them.", WARNING,
-                             targets=others)
 
 
 def is_version(value) -> bool:
@@ -729,8 +720,7 @@ def validate(document: dict, *, download_key: bool = False,
         available_kinds: The kinds this version can deploy;
             ``catalogue.AVAILABLE_KINDS`` by default.
         available_components: The components it can deploy;
-            ``catalogue.AVAILABLE_COMPONENTS`` by default, some of them on the
-            vendors of ``catalogue.COMPONENT_VENDORS`` only.
+            ``catalogue.AVAILABLE_COMPONENTS`` by default.
         published: The ``major.minor.patch`` releases server packages are
             published for, which a set's ``version`` must name or be the
             series of. None (the default) checks nothing.
@@ -747,7 +737,6 @@ def validate(document: dict, *, download_key: bool = False,
         cat.AVAILABLE_KINDS if available_kinds is None else frozenset(available_kinds),
         cat.AVAILABLE_COMPONENTS if available_components is None else frozenset(available_components),
         published,
-        cat.COMPONENT_VENDORS if available_components is None else None,
     ).run()
 
 

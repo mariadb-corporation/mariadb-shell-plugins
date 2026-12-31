@@ -175,8 +175,8 @@ def test_deploy_creates_the_nodes_and_records_the_deployment(cloud, project, fil
 
     assert deployments.get_topology(project, store=files)["targets"]["test"]["in_sync"] is True
     plan = deployments.get_deployment(project, "test", detail="plan", store=files)
-    assert [c["what"] for c in plan["changes"]] == ["component", "component"] and plan["action_class"] == "change", \
-        "the vendor objects are there; the fake nodes still say their servers are missing"
+    assert [c["what"] for c in plan["changes"]] == ["component"] * 3 and plan["action_class"] == "change", \
+        "the vendor objects are there; the fake nodes still say their servers and the monitoring are missing"
 
 
 def test_the_status_and_resources_of_a_deployment_are_read_by_id_too(cloud, project, files):
@@ -408,7 +408,7 @@ def test_a_vm_target_offers_the_node_commands_and_logs(cloud, project, files):
     deploy(project, files)
     status = deployments.get_deployment(project, "test", store=files)
     assert status["sets"]["main"]["actions"] == ["deploy", "recover", "start", "stop", "restart", "kill", "rebuild",
-                                                 "upgrade", "delete"]
+                                                 "upgrade", "set_collection", "delete"]
     with pytest.raises(NotOffered, match="`switchover` is not offered for `shop/test`: .*for `galera` sets yet"):
         deployments.run_action("switchover", project, "test", store=files)
 

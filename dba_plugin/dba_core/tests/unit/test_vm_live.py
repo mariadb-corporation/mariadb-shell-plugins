@@ -35,12 +35,15 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 import pytest
 from mysqlsh import task_manager
 
 from dba_plugin.dba_core.lib import deployments, operations, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.access import host_keys
+from dba_plugin.dba_core.lib.cluster import dashboards
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.packages import settings as package_settings
 from dba_plugin.dba_core.lib.topology import document as doc_lib
@@ -401,7 +404,7 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
     document["design"]["groups"]["mgmt"] = {"components": ["monitoring"], "count": 1}
     target = document["targets"]["lab"]
     target.update(private_network=network)
-    target["groups"]["mgmt"] = {"size": "1c-1g", "disk_gb": 4}
+    target["groups"]["mgmt"] = {"size": "1c-1g", "disk_gb": 10}
     target.pop("jump_host", None)
     if port:
         target["jump_host"] = f"127.0.0.1:{port.port}"
@@ -419,7 +422,6 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
             access.close()
 
     def set_state():
-        # the deployment's own state stays degraded: this version does not install the design's monitoring
         return deployments.get_deployment(path, "lab", store=files)["sets"]["main"]["state"]
 
     try:
@@ -516,6 +518,104 @@ def test_an_async_sets_servers_start_with_their_nodes(proxmox, tmp_path):
         assert (_read_only(proxmox, writer), _read_only(proxmox, replica)) == ("0", "1")
         _delete(path, files, name)
     finally:
+        _sweep(proxmox, name)
+
+
+class _Grafana:
+    """A node's Grafana through the tunnel the status names, on a free port."""
+
+    def __init__(self, endpoint: dict):
+        self.port = _free_port()
+        words = shlex.split(endpoint["tunnel"])
+        at = words.index("-L") + 1
+        words[at] = f"{self.port}:{words[at].partition(':')[2]}"
+        self.process = subprocess.Popen([words[0], "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o",
+                                         "UserKnownHostsFile=/dev/null", *words[1:]], stderr=subprocess.DEVNULL)
+
+    def query(self, query: str, until=bool, seconds: float = 60) -> dict:
+        """What a query answers by node, once ``until`` says it is there."""
+        url = (f"http://127.0.0.1:{self.port}/api/datasources/proxy/uid/{dashboards.DATASOURCE}/api/v1/query?"
+               + urllib.parse.urlencode({"query": query}))
+        deadline, found = time.monotonic() + seconds, {}
+        while True:
+            try:
+                with urllib.request.urlopen(url, timeout=20) as answer:
+                    found = {r["metric"].get("instance"): float(r["value"][1])
+                             for r in json.loads(answer.read())["data"]["result"]}
+            except OSError:
+                pass   # the tunnel, or Grafana, is not there yet
+            if until(found) or time.monotonic() > deadline:
+                return found
+            time.sleep(2)
+
+    def close(self) -> None:
+        self.process.terminate()
+        self.process.wait(timeout=10)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.proxmox
+def test_the_management_node_monitors_a_set_of_vms(proxmox, tmp_path):
+    name = f"dbatest-m{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 2)
+    document = doc_lib.load(path)
+    document["design"]["groups"]["db"]["components"] = ["mariadb", "agent"]
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring"], "count": 1}
+    document["design"]["components"] = {"agent": {"interval": 5}}
+    document["targets"]["lab"]["groups"]["mgmt"] = {"size": "1c-2g", "disk_gb": 10}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    db, mgmt, grafana = [f"{name}-lab-db-{i}" for i in (1, 2)], f"{name}-lab-mgmt-1", None
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        assert deployments.get_deployment(path, "lab", detail="plan", store=files)["changes"] == []
+        vms = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
+        [endpoint] = [e for e in result["endpoints"] if e["component"] == "monitoring"]
+        grafana = _Grafana(endpoint)
+        up = grafana.query("mysql_up", lambda found: len(found) == 2 and all(found.values()))
+        assert up == dict.fromkeys(db, 1.0), up
+        time.sleep(15)   # rates need a few samples
+        unanswered = [(board, title) for board, title, query in dashboards.queries() if board != "galera" and not
+                      grafana.query(query.replace("$node", ".*").replace("$__rate_interval", "1m"), seconds=20)]
+        assert unanswered == []
+        listening = _admin(proxmox, vms[mgmt], "ss", "-Hltn")
+        addresses = [line.split()[3].rpartition(":") for line in listening.splitlines()]
+        open_to_others = {port for host, _, port in addresses if not host.startswith(("127.", "[::1]"))}
+        assert open_to_others - {"22", "53", "5355"} == {"4318"}, listening
+
+        agent = _admin(proxmox, vms[db[0]], "systemctl", "show", "--property=MainPID", "--", "dba-agent.service")
+        _ended(deployments.run_action("set_collection", path, "lab", node=db[0], store=files,
+                                      options={"interval": 1, "duration": 25}))
+        samples = grafana.query("count_over_time(mysql_up[12s])", lambda found: found.get(db[0], 0) >= 9, 20)
+        assert samples.get(db[0], 0) >= 9 and samples.get(db[1], 0) <= 4, samples
+        time.sleep(15)
+        shown = _admin(proxmox, vms[db[0]], "systemctl", "show", "--property=LoadState", "--", "dba-agent_fast.service")
+        assert shown.strip() == "LoadState=not-found", "it ended by itself"
+        assert agent == _admin(proxmox, vms[db[0]], "systemctl", "show", "--property=MainPID", "--",
+                               "dba-agent.service")
+
+        grafana.close()
+        _reboot(proxmox, vms[mgmt], vms[db[1]])
+        assert _until_state(path, files, "ok", 90) == "ok", "everything started with its node"
+        grafana = _Grafana(endpoint)
+        assert set(grafana.query("mysql_up", lambda found: len(found) == 2)) == set(db)
+
+        document = doc_lib.load(path)
+        document["design"]["groups"]["db"]["components"] = ["mariadb"]
+        del document["design"]["components"]
+        doc_lib.save(path, document)
+        assert _deploy(path, files)["state"] == "ok"
+        assert "dba-agent" not in _admin(proxmox, vms[db[0]], "systemctl", "list-units", "--all", "--no-legend", "dba-*")
+        _delete(path, files, name)
+    finally:
+        if grafana:
+            grafana.close()
         _sweep(proxmox, name)
 
 

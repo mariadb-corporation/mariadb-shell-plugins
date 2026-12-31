@@ -463,9 +463,7 @@ def test_not_available_by_default():
     assert all(f["severity"] == "warning" for f in reported)
     kinds = {s["kind"] for s in document["design"]["sets"].values()} - cat.AVAILABLE_KINDS
     components = {c for g in document["design"]["groups"].values() for c in g["components"]} - cat.AVAILABLE_COMPONENTS
-    elsewhere = [f for f in reported if "on containers only" in f["message"]]   # agent and monitoring
-    assert len(elsewhere) == 2 and all(f["targets"] == ["test"] for f in elsewhere)
-    assert len(reported) == len(kinds) + len(components) + len(elsewhere)
+    assert len(reported) == len(kinds) + len(components)
     assert deployable(findings, "local")
 
 

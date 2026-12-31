@@ -53,6 +53,7 @@ import glob
 import os
 import re
 import secrets
+import shlex
 import threading
 import time
 from typing import Callable, Optional
@@ -61,6 +62,7 @@ from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import (CAPABILITIES, FileExists, FileMissing, NodeAccess, NodeTimeout,
                                                  NodeUnreachable, Result, RunningCommand, Transfer)
 from dba_plugin.dba_core.lib.general import DbaError, key_material
+from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 # The shell's SSH error codes (mysqlsh.Error.code).
 SSH_UNREACHABLE = 54600
@@ -211,6 +213,14 @@ _KILL = ('systemctl kill --signal=SIGKILL -- "$1" && systemctl stop -- "$1" && '
 _STOP = ('systemctl disable --quiet -- "$1" && systemctl stop -- "$1" && '
          '{ systemctl reset-failed -- "$1" 2>/dev/null || true; }')
 
+# Takes a unit ($1) off the node, running or not.
+_REMOVE = r"""set -eu
+systemctl disable --now --quiet -- "$1"
+rm -f -- "/etc/systemd/system/$1"
+systemctl daemon-reload
+systemctl reset-failed --quiet -- "$1" 2>/dev/null || true
+"""
+
 # Starts or restarts a unit, as root: $1 the unit, $2 which. Enabled once it
 # started, so that it starts when the node boots.
 _START = 'systemctl "$2" -- "$1" && systemctl enable --quiet -- "$1"'
@@ -350,6 +360,26 @@ class SshAccess(NodeAccess):
     @property
     def name(self) -> str:
         return str(self.node.get("name") or self.address)
+
+    def tunnel(self, local_port: int, port: int) -> Optional[str]:
+        """The command that brings a port of the node's loopback address to
+        this machine's; None for a node without an address."""
+        if self.unreachable:
+            return None
+        words = ["ssh", "-N", "-L", f"{local_port}:127.0.0.1:{port}"]
+        if self.key_file:
+            words += ["-i", self.key_file]
+        if self.jump:
+            user, key_file = self.jump.get("user") or self.user, self.jump.get("key_file") or self.key_file
+            if key_file:   # `-J` would not use the key given with `-i` for the jump host
+                hop = shlex.join(["ssh", "-i", key_file, "-p", str(self.jump.get("port") or 22), "-W", "[%h]:%p",
+                                  f"{user}@{self.jump['host']}"])
+                words += ["-o", f"ProxyCommand={hop}"]
+            else:
+                words += ["-J", f"{user}@{jump_name(self.jump)}"]
+        if self.port != 22:
+            words += ["-p", str(self.port)]
+        return shlex.join([*words, f"{self.user}@{self.address}"])
 
     # --- The session ------------------------------------------------------------------
 
@@ -625,8 +655,15 @@ class SshAccess(NodeAccess):
         unit = unit_name(component)
         if action == "status":
             # as root: without D-Bus only root reaches systemd
-            answer = self.run(["systemctl", "show", "--property=LoadState,ActiveState", "--", unit], as_root=True)
-            return service_state(_text(answer.stdout)) if answer.ok else "unknown"
+            answer = self.run(["systemctl", "show", "--property=LoadState,ActiveState,SubState", "--", unit],
+                              as_root=True)
+            if not answer.ok:
+                return "unknown"
+            show = _text(answer.stdout)
+            # one started again after each error would else never read `failed`, as its container does
+            if cat.monitoring_component(component) and "SubState=auto-restart" in show:
+                return "failed"
+            return service_state(show)
         # a kill stops the unit at once: its Restart=on-abnormal would start the server again
         script = {"kill": _KILL, "stop": _STOP}.get(action, _START if at_boot else None)
         argv = ["sh", "-c", script, "sh", unit, action] if script else ["systemctl", action, "--", unit]
@@ -653,6 +690,37 @@ class SshAccess(NodeAccess):
         from dba_plugin.dba_core.lib import vm_install
 
         return vm_install.define_service(self, component, argv, user)
+
+    def _service_defined(self, component, argv, *, user, image) -> bool:
+        from dba_plugin.dba_core.lib import vm_install
+
+        return vm_install.service_defined(self, component, argv, user)
+
+    def _remove_service(self, component) -> bool:
+        if self._service(component, "status") == "missing":
+            return False
+        unit = unit_name(component)
+        self._root(["sh", "-c", _REMOVE, "sh", unit], f"Removing {unit}")
+        return True
+
+    def _run_for(self, component, argv, seconds, *, files, user, image) -> None:
+        """A transient unit, which systemd ends after its time and, with
+        ``--collect``, forgets however it ended; its log stays in the journal."""
+        self._end_run(component)
+        for path, data in files.items():
+            self.put_file(path, data, mode=0o644, owner="root:root")
+        unit = unit_name(component)
+        self._root(["systemd-run", f"--unit={unit}", "--collect", "--quiet", "--service-type=exec",
+                    f"--property=RuntimeMaxSec={seconds}", *([f"--uid={user}"] if user else []), "--", *argv],
+                   f"Starting {unit}")
+
+    def _end_run(self, component) -> bool:
+        if self._service(component, "status") == "missing":
+            return False
+        unit = unit_name(component)
+        # 5: not loaded, as one that ended by itself since is gone
+        self._root(["systemctl", "stop", "--", unit], f"`systemctl stop` of {unit}", ok=(0, 5))
+        return True
 
     def _logs(self, component, *, lines) -> str:
         result = self._root(["journalctl", "--unit", unit_name(component), "--lines", str(lines), "--no-pager",

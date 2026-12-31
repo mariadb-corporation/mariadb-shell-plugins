@@ -278,7 +278,9 @@ set the repository or turn downloads on (section 6).
 `fetch_packages` covers MariaDB Server, Shell and REST Daemon, Prometheus and
 its two exporters, the OpenTelemetry Collector (its `contrib` distribution,
 which can read a MariaDB server) and Grafana. Their publishers list a SHA-256
-for each file; a file without one is not offered. GitHub answers 60 listings
+for each file; a file without one is not offered. For a topology with
+`agent` or `monitoring` on VMs, the monitoring programs are among the packages
+needed, in the versions this plugin sets up. GitHub answers 60 listings
 an hour without a login, and a listing is reused for ten minutes.
 
 For scripts, the shell functions `dba.get.packages` and `dba.change.packages`

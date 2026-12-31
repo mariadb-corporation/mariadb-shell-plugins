@@ -80,6 +80,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import urllib.parse
 import urllib.request
 from typing import NamedTuple, Optional
@@ -1261,8 +1262,12 @@ def _fetch_into(repository, product: str, version: str, for_platform: str, name:
 
 # --- Packages of other components --------------------------------------------------
 #
-# What a node hosts besides a server, such as the Galera arbitrator, comes from
-# the package repository alone, until its publisher is known here.
+# What a node hosts besides a server: the Galera arbitrator comes from the
+# package repository alone, until its publisher is known here; the programs of
+# the monitoring from there or from their publishers.
+
+# Two deploys of this process that miss the same package download it once.
+_FETCHING = threading.Lock()
 
 
 class ComponentPackage(NamedTuple):
@@ -1307,6 +1312,41 @@ def component_package_file(product: str, version: str, for_platform: str, log=_s
         raise DbaError(f"{product} {version} for {for_platform} is no longer in the package "
                        f"repository {repository.location}.")
     return repository.file(unit, unit.package, log=log)
+
+
+def published_package(product: str, version: str, for_platform: str, log=_stderr_log) -> tuple:
+    """A component's package of exactly one version, as a file here: of the
+    package repository or, where it is not there and downloads are on, from
+    its publisher, checked against the checksum published with it and added
+    to the repository.
+
+    Returns:
+        tuple: The path, and its SHA-256.
+
+    Raises:
+        DbaError: It is neither there nor published, or does not match its
+            checksum.
+    """
+    what = f"{layout.PRODUCTS[product].title} {version}"
+    with _FETCHING:
+        settings = package_settings.read()
+        repository = package_settings.open_repository(settings)
+        unit = _checked_unit(repository, settings, product, version, for_platform)
+        if unit is not None:
+            try:
+                return repository.file(unit, unit.package, log=log), repository.checksum(unit, unit.package)
+            except DbaError as e:
+                if not settings.downloads:
+                    raise
+                log(f"{e} Fetching it again.")
+        if not settings.downloads:
+            raise _not_in_repository(what, for_platform, repository)
+        offer = next((o for o in publishers.offers(product, version)
+                      if o.version == version and o.platform == for_platform), None)
+        if offer is None:
+            raise DbaError(f"{what} is not published for {for_platform}.")
+        return _fetch_into(repository, product, version, for_platform, offer.name, offer.url, offer.sha256, what,
+                           log), offer.sha256
 
 
 # --- The shell's own Linux package -------------------------------------------------

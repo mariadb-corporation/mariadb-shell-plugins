@@ -15,19 +15,26 @@
 
 """Tests for the monitoring components on containers - ``agent`` and
 ``monitoring`` (:mod:`dba_core.lib.cluster.monitoring`) - through the
-topology tools, against the engine of :mod:`..fake_docker`."""
+topology tools, against the engine of :mod:`..fake_docker`, and on simulated VMs."""
 
 # cSpell:ignore mysqlsh MariaDB otelcol
 
 import json
+import shlex
 
 import pytest
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import deployments
-from dba_plugin.dba_core.lib.cluster import dashboards, monitoring
+from dba_plugin.dba_core.lib import deployments, vm_install
+from dba_plugin.dba_core.lib.access import ssh
+from dba_plugin.dba_core.lib.access.base import FileMissing, NodeUnreachable, Result
+from dba_plugin.dba_core.lib.access.fake import fake_node
+from dba_plugin.dba_core.lib.access.ssh import SshAccess
+from dba_plugin.dba_core.lib.cluster import dashboards, engine as engine_lib, monitoring
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.topology import catalogue as cat, document as doc_lib, validation
+from dba_plugin.dba_core.lib.packages import service
+from dba_plugin.dba_core.lib.topology import catalogue as cat, document as doc_lib
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
 from dba_plugin.dba_core.tests.fixtures import task_ended as ended
 from dba_plugin.dba_core.tests.unit.test_container_deployments import engine, files  # noqa: F401 - the fixtures
@@ -261,9 +268,9 @@ def test_a_deploy_that_changes_the_agent_ends_its_faster_collector(engine, proje
 
 def test_set_collection_fetches_the_collectors_image_where_the_engine_lacks_it(engine, project, files):
     act("deploy", project, files)
-    del engine.images[monitoring.COLLECTOR_IMAGE]   # the agents run another version's
+    del engine.images[monitoring.COLLECTOR.image]   # the agents run another version's
     act("set_collection", project, files, options={"interval": 1})
-    assert monitoring.COLLECTOR_IMAGE in engine.images and None not in fast(engine, DB[0])
+    assert monitoring.COLLECTOR.image in engine.images and None not in fast(engine, DB[0])
 
 
 def test_a_faster_collector_that_ends_at_once_fails_the_action(engine, project, files, monkeypatch):
@@ -341,7 +348,7 @@ def test_a_failed_image_fetch_fails_the_deploy_after_the_sets_and_the_next_compl
 
     monkeypatch.setattr(engine_lib.EngineClient, "pull", refused)
     snapshot = ended(deployments.run_action("deploy", project, "local", store=files))
-    assert snapshot["status"] == task_manager.FAILED and "prom/prometheus" in str(snapshot["error"])
+    assert snapshot["status"] == task_manager.FAILED and "Pulling the image" in str(snapshot["error"])
     assert engine.by_name(f"{DB[0]}-mariadb")["State"]["Status"] == "running"
     assert files.list_records()[0]["ca_certificates"], "clients can check the servers all the same"
     monkeypatch.setattr(engine_lib.EngineClient, "pull", pull)
@@ -350,8 +357,6 @@ def test_a_failed_image_fetch_fails_the_deploy_after_the_sets_and_the_next_compl
 
 def test_a_node_that_does_not_answer_is_passed_over_and_the_next_deploy_completes_it(engine, project, files,
                                                                                     monkeypatch):
-    from dba_plugin.dba_core.lib.access.base import NodeUnreachable
-
     apply = monitoring._apply
 
     def refused(access, service):
@@ -381,24 +386,225 @@ def test_an_engine_too_small_for_the_monitoring_too_is_refused(engine, project, 
 
 def test_an_agent_with_nothing_to_read_still_gets_settings_its_collector_starts_with():
     node = {"name": "n", "group": "proxy", "components": ["nginx"]}
-    [service] = monitoring._agent(node, {"collectors": ["mariadb"]}, MGMT, None, False)
+    [service] = monitoring._agent(node, {"collectors": ["mariadb"]}, MGMT, None, False, monitoring.Place(on_vm=False))
     config = json.loads(service.files[monitoring.COLLECTOR_CONFIG].data)
     assert config["receivers"] == {"nop": {}} and config["service"]["pipelines"]["metrics"]["receivers"] == ["nop"]
 
 
-def test_on_vms_it_is_said_to_come_later():
+class Vm(SshAccess):
+    """A VM with systemd, simulated: its files, units and which run."""
+
+    def __init__(self, node):
+        super().__init__(node, user="dba", key_file="/home/me/.ssh/lab")
+        self.files, self.folders, self.running, self.installed, self.runs = {}, {}, set(), {}, []
+
+    def ensure_work_dir(self):
+        pass
+
+    def _put_file(self, path, data, *, mode, owner, component, exclusive):
+        self.files[path] = (data, mode, owner)
+
+    def _get_file(self, path, *, component):
+        if path not in self.files:
+            raise FileMissing(path)
+        return self.files[path][0]
+
+    def _run(self, argv, *, stdin, env, timeout, component, as_root):
+        def answer(ok=True, out=b""):
+            return Result(0 if ok else 1, out, b"")
+
+        unit = lambda name: f"/etc/systemd/system/{name}"   # noqa: E731
+        if argv[:2] == ["systemctl", "show"]:
+            there = unit(argv[-1]) in self.files or argv[-1] in self.running
+            return answer(out=f"LoadState={'loaded' if there else 'not-found'}\nActiveState="
+                              f"{'active' if argv[-1] in self.running else 'inactive'}\n".encode())
+        if argv[0] == "cat":
+            return answer(argv[-1] in self.files, self.files.get(argv[-1], (b"",))[0])
+        if argv[:2] == ["test", "-d"]:
+            return answer(argv[2] in self.folders)
+        if argv[0] == "install":
+            self.folders[argv[-1]] = argv[argv.index("-o") + 1]
+        elif argv[0] == "systemd-run":
+            self.runs.append(argv)
+            self.running.add(argv[1].partition("=")[2])
+        elif argv[:2] == ["systemctl", "stop"]:
+            self.running.discard(argv[-1])
+        elif argv[:2] == ["sh", "-c"] and argv[2] in (ssh._START, ssh._STOP, ssh._REMOVE):
+            (self.running.add if argv[2] == ssh._START else self.running.discard)(argv[4])
+            if argv[2] == ssh._REMOVE:
+                self.files.pop(unit(argv[4]))
+        return answer()
+
+
+@pytest.fixture
+def vms(monkeypatch):
+    """Two database VMs with an agent and a management node, with their design."""
+    access = {n: Vm(fake_node(n, group="db", index=i, set="main", components=["mariadb", "agent"],
+                              private_address=f"10.0.0.{i}")) for i, n in enumerate(DB, 1)}
+    access[MGMT] = Vm(fake_node(MGMT, group="mgmt", index=1, components=["monitoring"], private_address="10.0.0.9"))
+
+    def program(node, product, version, path, *, nested, task):
+        new = (product, version) not in node.installed
+        node.installed[(product, version)] = (path, nested)
+        return new
+
+    monkeypatch.setattr(vm_install, "ensure_program", program)
+    monkeypatch.setattr(monitoring, "_passwords", lambda stages, design, nodes, exporting: ({"main": "secret"}, []))
+    design = {"sets": {"main": {"kind": "async"}},
+              "groups": {"db": {"components": ["mariadb", "agent"], "set": "main"},
+                         "mgmt": {"components": ["monitoring"]}}}
+    return access, design
+
+
+def set_up(access, design) -> list:
+    stages = engine_lib.Stages(FakeTask())
+    with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
+        assert monitoring.deploy(stages, design, handles) == []
+        assert monitoring.plan(design, handles, []) == []
+    return [s["name"] for s in stages.records if s["status"] != "skipped"]
+
+
+def test_on_vms_the_programs_run_from_their_packages_as_units(vms):
+    access, design = vms
+    assert set_up(access, design)
+    db, mgmt = access[DB[0]], access[MGMT]
+    assert set(db.installed) == {(p.product, p.version) for p in monitoring.PROGRAMS["agent"]}
+    assert set(mgmt.installed) == {(p.product, p.version) for p in monitoring.PROGRAMS["monitoring"]}
+    assert db.running == {f"dba-{s}.service" for s in cat.SERVICES["agent"]}
+    unit = db.files["/etc/systemd/system/dba-agent.service"][0].decode()
+    assert "User=mariadb-dba-monitor\n" in unit
+    assert "ExecStart=/opt/mariadb-dba/otel-collector/0.167.0/otelcol-contrib --config=/etc/mariadb-dba-agent/agent.yaml" in unit
+    # the collector listens on the private address, Grafana and Prometheus on the loopback address only
+    config = json.loads(db.files["/etc/mariadb-dba-agent/agent.yaml"][0])
+    assert config["exporters"]["otlp_http"]["endpoint"] == "http://10.0.0.9:4318"
+    assert b'"10.0.0.9:4318"' in mgmt.files[f"{monitoring.CONFIG_DIR}/collector.yaml"][0]
+    assert b"http_addr = 127.0.0.1" in mgmt.files[f"{monitoring.CONFIG_DIR}/grafana.ini"][0]
+    assert "--homepath=/opt/mariadb-dba/grafana/13.4.1" in mgmt.files[
+        "/etc/systemd/system/dba-monitoring_grafana.service"][0].decode()
+    assert mgmt.folders[f"{monitoring.DIR}/grafana"] == "mariadb-dba-monitor"
+    data, mode, owner = db.files["/etc/mariadb-dba-agent/agent_mariadb.cnf"]
+    assert b"password=secret\nsocket=/run/mysqld/mysqld.sock" in data and mode == 0o600 and owner == "mariadb-dba-monitor:mariadb-dba-monitor"
+    assert set_up(access, design) == [], "a second deploy has nothing to do"
+    design["groups"]["db"]["components"] = ["mariadb"]
+    del design["groups"]["mgmt"]
+    set_up(access, design)
+    assert not any(a.running or [p for p in a.files if "/systemd/" in p] for a in access.values())
+
+
+def test_on_vms_a_faster_collector_is_a_unit_with_a_maximal_run_time(vms):
+    access, design = vms
+    set_up(access, design)
+    stages, db = engine_lib.Stages(FakeTask()), access[DB[0]]
+    agent = db.files["/etc/mariadb-dba-agent/agent.yaml"]
+    with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
+        settings = monitoring.fast_settings(handles, monitoring.agents(handles, node=DB[0]), 1, ["node"])
+        monitoring.collect_faster(stages, handles, settings, 60)
+        [run] = db.runs
+        assert {"--unit=dba-agent_fast.service", "--property=RuntimeMaxSec=60", "--collect",
+                "--uid=mariadb-dba-monitor"} <= set(run)
+        assert run[-1] == "--config=/etc/mariadb-dba-agent/agent_fast.yaml"
+        assert db.files["/etc/mariadb-dba-agent/agent.yaml"] == agent, "the agent's own settings stay"
+        assert monitoring.collect_as_designed(stages, handles, monitoring.agents(handles))
+    assert "dba-agent_fast.service" not in db.running and not access[DB[1]].runs
+
+
+def test_a_vm_that_does_not_answer_for_the_install_keeps_its_agent(vms, monkeypatch):
+    access, design = vms
+    set_up(access, design)
+    before, program = set(access[DB[1]].running), vm_install.ensure_program
+
+    def refused(node, *args, **kwargs):
+        if node is access[DB[1]]:   # it answers again right after
+            raise NodeUnreachable("It does not answer.")
+        return program(node, *args, **kwargs)
+
+    monkeypatch.setattr(vm_install, "ensure_program", refused)
+    with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
+        [entry] = monitoring.deploy(engine_lib.Stages(FakeTask()), design, handles)
+    assert entry["name"] == f"{DB[1]}/agent" and access[DB[1]].running == before
+
+
+def test_what_the_design_no_longer_has_goes_from_a_vm_whose_labels_say_so_already(vms):
+    access, design = vms
+    set_up(access, design)
+    design["groups"] = {"db": {"components": ["mariadb"], "set": "main"}, "mgmt": {"components": []}}
+    for vm in access.values():   # as the provisioner labels them, before the engine's part
+        vm.node["components"] = design["groups"][vm.node["group"]]["components"]
+    with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
+        assert {(c["op"], c["name"]) for c in monitoring.plan(design, handles, [])} == {
+            ("delete", f"{MGMT}/monitoring"), *(("delete", f"{n}/agent") for n in DB)}
+    set_up(access, design)
+    assert not any(vm.running for vm in access.values())
+
+
+def test_a_faster_collector_that_cannot_be_started_leaves_none_and_a_silent_vm_is_passed_over(vms, monkeypatch):
+    access, design = vms
+    set_up(access, design)
+    run_for = Vm._run_for
+
+    def refused(self, *args, **kwargs):
+        if self is access[DB[1]]:
+            raise DbaError("No space left.")
+        run_for(self, *args, **kwargs)
+
+    monkeypatch.setattr(Vm, "_run_for", refused)
+    with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
+        chosen = monitoring.agents(handles)
+        settings = monitoring.fast_settings(handles, chosen, 1, ["node"])
+        with pytest.raises(DbaError, match="No space left"):
+            monitoring.collect_faster(engine_lib.Stages(FakeTask()), handles, settings, 60)
+        assert access[DB[0]].runs and "dba-agent_fast.service" not in access[DB[0]].running
+
+        def silent(*args, **kwargs):
+            raise NodeUnreachable("It does not answer.")
+
+        monkeypatch.setattr(access[DB[1]], "_run", silent)
+        assert list(monitoring.fast_settings(handles, chosen, 1, ["node"])) == [DB[0]]
+
+
+def test_a_vm_gets_only_the_programs_it_runs(vms):
+    access, design = vms
+    design["groups"]["mgmt"]["components"] = access[MGMT].node["components"] = ["agent", "monitoring"]
+    set_up(access, design)
+    on_mgmt = [product for product, _ in access[MGMT].installed]
+    assert "node-exporter" in on_mgmt and "mysqld-exporter" not in on_mgmt
+    # an agent left by another version of the plugin lacks this one's collector
+    access[DB[0]].installed.clear()
+    with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
+        settings = monitoring.fast_settings(handles, monitoring.agents(handles, node=DB[0]), 1, ["node"])
+        monitoring.collect_faster(engine_lib.Stages(FakeTask()), handles, settings, 60)
+    assert [product for product, _ in access[DB[0]].installed] == ["otel-collector"]
+
+
+def test_grafana_on_a_vm_is_reached_through_a_tunnel(vms):
+    access, _ = vms
+    node = access[MGMT]
+    node.address = "203.0.113.9"
+    assert node.tunnel(3300, 3000) == "ssh -N -L 3300:127.0.0.1:3000 -i /home/me/.ssh/lab dba@203.0.113.9"
+    node.jump = {"host": "198.51.100.1", "user": "me"}
+    # `-J` would leave the key out for the jump host
+    words = shlex.split(node.tunnel(3300, 3000))
+    assert words[-2:] == ["ProxyCommand=ssh -i /home/me/.ssh/lab -p 22 -W '[%h]:%p' me@198.51.100.1", "dba@203.0.113.9"]
+    node.key_file = None
+    assert "-J me@198.51.100.1:22 dba@" in node.tunnel(3300, 3000)
+    node.unreachable = "It has no address yet."
+    assert node.tunnel(3300, 3000) is None
+
+
+def test_a_topology_on_vms_needs_the_programs_packages():
     document = doc_lib.new_document("shop", "11.8")
     document["design"]["groups"]["db"]["components"] = ["mariadb", "agent"]
-    document["design"]["groups"]["mgmt"] = {"components": ["monitoring"], "count": 1}
-    assert not [f for f in validation.validate(document) if f["code"] == "not_available"]
-    document["targets"]["lab"] = {"vendor": "proxmox", "groups": {"db": {"size": "2c-4g"}, "mgmt": {"size": "1c-1g"}}}
-    found = [f for f in validation.validate(document) if f["code"] == "not_available"]
-    assert len(found) == 2 and all(f["targets"] == ["lab"] and f["severity"] == "warning" for f in found)
+    assert "otel-collector" not in dict(service.needed(document)), "containers run the publishers' images"
+    document["targets"]["lab"] = {"vendor": "proxmox"}
+    assert {(p.product, p.version) for p in monitoring.PROGRAMS["agent"]} <= set(service.needed(document))
+    assert "grafana" not in dict(service.needed(document))
+    document["targets"]["lab"] = {"vendor": "mariadb_cloud"}
+    assert "otel-collector" not in dict(service.needed(document)), "nothing is installed there"
 
 
 def test_tls_required_has_the_exporter_log_in_over_tls():
-    assert b"tls=" not in monitoring._exporter_config("x", False)
-    assert b"tls=skip-verify\n" in monitoring._exporter_config("x", True)
+    assert b"tls=" not in monitoring.Place(on_vm=False).exporter_config("x", False)
+    assert b"tls=skip-verify\n" in monitoring.Place(on_vm=False).exporter_config("x", True)
 
 
 def test_every_dashboard_has_its_panels_and_the_home_page_is_one():

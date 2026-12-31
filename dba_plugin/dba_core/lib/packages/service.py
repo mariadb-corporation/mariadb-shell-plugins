@@ -151,7 +151,11 @@ def get_packages(detail=None, product=None, version=None, platform=None, documen
 def needed(document: dict) -> list:
     """What the deployment of a topology takes, as ``(product, version or
     series)``: the server of each set, the arbitrator where a group hosts
-    one, and the shell, which its backups and restores run."""
+    one, the monitoring programs where a target's nodes are VMs, and the
+    shell, which its backups and restores run."""
+    from dba_plugin.dba_core.lib.cluster import monitoring
+    from dba_plugin.dba_core.lib.topology import catalogue as cat
+
     design = as_dict(document.get("design"))
     found = []
     for spec in as_dict(design.get("sets")).values():
@@ -160,8 +164,12 @@ def needed(document: dict) -> list:
             found.append((layout.SERVER, version))
     if not found:
         raise DbaError("The topology has no database set with a version, so it needs no packages yet.")
-    if any(layout.GARBD in (as_dict(group).get("components") or []) for group in as_dict(design.get("groups")).values()):
+    hosted = {c for group in as_dict(design.get("groups")).values() for c in as_dict(group).get("components") or []}
+    if layout.GARBD in hosted:
         found.append((layout.GARBD, None))
+    if any(cat.installs_packages(as_dict(target).get("vendor")) for target in as_dict(document.get("targets")).values()):
+        found += dict.fromkeys((program.product, program.version) for component, programs in monitoring.PROGRAMS.items()
+                               if component in hosted for program in programs)
     return [*found, (layout.SHELL, None)]
 
 

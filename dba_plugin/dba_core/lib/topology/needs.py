@@ -35,8 +35,6 @@ A row (:class:`Need`) says:
   its plan creates or deletes billed objects);
 * ``confirm`` - what ``confirm`` must name: :data:`CONFIRM_NODE`, the node
   it acts on, or :data:`CONFIRM_DEPLOYMENT`, the deployment;
-* ``component`` - the component it is about, which this version must set up
-  on the target's vendor (:func:`catalogue.runs_on`);
 * ``scopes`` - the scopes this version carries it out for; none where it
   does not yet.
 
@@ -104,7 +102,6 @@ class Need:
     file: bool = False
     confirm: Optional[str] = None
     deployed: bool = True
-    component: Optional[str] = None
 
 
 NEEDS = {
@@ -126,8 +123,7 @@ NEEDS = {
     (ACTION, "backup"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_OPERATE, _SETS),
     # with `replace` it drops what the set holds of the dump: destroy, for that run (deployments._restore)
     (ACTION, "restore"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE, _SETS),
-    (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE, (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE),
-                                     component=cat.AGENT),
+    (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE, (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE)),
     (ACTION, "delete"): Need(_PROVISIONED, None, CLASS_DESTROY, _BUILT, confirm=CONFIRM_DEPLOYMENT),
     (DETAIL, "status"): Need(_PROVISIONED, scopes=_BUILT),
     (DETAIL, "plan"): Need(_PROVISIONED, scopes=_BUILT, file=True),
@@ -188,8 +184,6 @@ def refusal(name: str, what: str = ACTION, *, vendor=None, kind=None, capabiliti
             return Refusal(NOT_SUPPORTED, "it is a service its vendor runs; read and change it there, in the "
                                           "vendor's console or with the dba vendor tools")
         return Refusal(NOT_SUPPORTED, f"its nodes are not made by this plugin on `{vendor}`")
-    if vendor is not None and row.component is not None and not cat.runs_on(row.component, vendor):
-        return Refusal(NOT_YET, f"a later version sets the `{row.component}` up on this target")
     if not row.scopes:
         return Refusal(NOT_YET, "a later version brings it")
     if capabilities is not None:

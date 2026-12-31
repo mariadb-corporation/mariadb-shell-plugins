@@ -292,6 +292,13 @@ def test_start_streams_and_converts_the_state(tmp_path):
     assert started.cancelled
 
 
+def test_a_monitoring_program_started_again_after_each_error_reads_failed(tmp_path):
+    show = b"LoadState=loaded\nActiveState=activating\nSubState=auto-restart\n"
+    access, _ = _access(tmp_path, {"systemctl show": (0, show, b"")})
+    assert access.service("agent_mariadb", "status") == "failed"
+    assert access.service("mariadb", "status") == "unknown", "a crashed server comes back"
+
+
 def test_run_offline_refuses_while_the_component_runs(tmp_path):
     states = iter([b"LoadState=loaded\nActiveState=active\n", b"LoadState=loaded\nActiveState=inactive\n"])
     access, shell = _access(tmp_path, {"systemctl show": lambda argv, options: (0, next(states), b""),
@@ -698,9 +705,10 @@ def test_the_unit_runs_the_engines_server_command():
 
 
 def test_a_units_command_is_quoted_for_systemd():
-    unit = vm_install.service_unit("agent", ["/usr/bin/agent", "--name=a b", "100%", "$HOME", 'say "hi"'])
+    unit = vm_install.service_unit("proxy", ["/usr/bin/agent", "--name=a b", "100%", "$HOME", 'say "hi"'])
     assert 'ExecStart=/usr/bin/agent "--name=a b" "100%%" "$$HOME" "say \\"hi\\""\n' in unit
     assert "User=" not in unit and "Restart=on-abnormal" in unit and "RuntimeDirectory" not in unit
+    assert "Restart=on-failure" in vm_install.service_unit("agent", ["/usr/bin/agent"]), "its address may come late"
     for argv in (["agent"], ["/usr/bin/a b"], ["/usr/bin/agent", "two\nlines"]):
         with pytest.raises(DbaError):
             vm_install.service_unit("agent", argv)
