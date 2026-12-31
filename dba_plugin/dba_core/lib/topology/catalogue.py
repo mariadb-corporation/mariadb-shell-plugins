@@ -77,6 +77,9 @@ COLLECTOR_NODE = "node"
 COLLECTOR_MARIADB = "mariadb"
 COLLECTORS = (COLLECTOR_NODE, COLLECTOR_MARIADB)
 
+# A user of the Workbench: Keycloak takes no name under 3 characters.
+_WORKBENCH_USER = r"[a-z][a-z0-9_-]{2,31}"
+
 COMPONENTS = {
     MARIADB: {"member": True},
     GARBD: {"member": True, "set_kinds": (KIND_GALERA,)},
@@ -122,7 +125,9 @@ COMPONENTS = {
         "settings": {
             "users": field("Users", "Who may sign in to the Workbench, by user name. Each gets a first password and "
                            "sets up an authenticator app at the first sign-in. Needed where it is deployed.",
-                           sf.LIST, min_length=1, pattern=r"[a-z][a-z0-9_-]{2,31}"),   # Keycloak takes none shorter
+                           sf.LIST, min_length=1, pattern=_WORKBENCH_USER),
+            "managers": field("Managers", "Those of its `users` who may manage the deployment from the Workbench; "
+                              "nobody without it.", sf.LIST, min_length=1, pattern=_WORKBENCH_USER),
         },
     },
 }

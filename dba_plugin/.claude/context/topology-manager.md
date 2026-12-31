@@ -350,8 +350,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    `topology-nodes.md`, "Private network"): built, with the management
    node as NAT gateway and jump host. The `workbench` component makes it from the Workbench's
    LXC template ([topology-workbench.md](topology-workbench.md)). Left: the
-   Workbench driving its own deployment (the project file, an SSH key of its
-   own, and who of its users may use them), publishing the template, and
+   Workbench driving its own deployment for the users the design names as
+   `managers` (the project file and an SSH key of its own, held by a service of
+   the node, out of reach of every user's shell), publishing the template, and
    an opt-in letting that node hold the limited token (risk 38, open for
    review).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
@@ -373,7 +374,7 @@ See [topology-live-tests.md](topology-live-tests.md).
    cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
    the file is put back after it (`galera_set.node_started`).
 15. Monitoring, open (what is built: `topology-monitoring.md`):
-   access through nginx on VMs, alerts, more collectors. On VMs also:
+   HTTPS and a login for Grafana on VMs without the Workbench, alerts, more collectors. On VMs also:
    having the management node pass the programs' packages on to the other
    nodes (today each VM gets its own copy from the user's machine, which is
    slow over a VPN), removing a program's old version folder after a deploy moved to a

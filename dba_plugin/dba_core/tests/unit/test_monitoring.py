@@ -580,15 +580,15 @@ def test_grafana_on_a_vm_is_reached_through_a_tunnel(vms):
     access, _ = vms
     node = access[MGMT]
     node.address = "203.0.113.9"
-    assert node.tunnel(3300, 3000) == "ssh -N -L 3300:127.0.0.1:3000 -i /home/me/.ssh/lab dba@203.0.113.9"
+    assert node.tunnel(3300, 845) == "ssh -N -L 3300:127.0.0.1:845 -i /home/me/.ssh/lab dba@203.0.113.9"
     node.jump = {"host": "198.51.100.1", "user": "me"}
     # `-J` would leave the key out for the jump host
-    words = shlex.split(node.tunnel(3300, 3000))
+    words = shlex.split(node.tunnel(3300, 845))
     assert words[-2:] == ["ProxyCommand=ssh -i /home/me/.ssh/lab -p 22 -W '[%h]:%p' me@198.51.100.1", "dba@203.0.113.9"]
     node.key_file = None
-    assert "-J me@198.51.100.1:22 dba@" in node.tunnel(3300, 3000)
+    assert "-J me@198.51.100.1:22 dba@" in node.tunnel(3300, 845)
     node.unreachable = "It has no address yet."
-    assert node.tunnel(3300, 3000) is None
+    assert node.tunnel(3300, 845) is None
 
 
 def test_a_topology_on_vms_needs_the_programs_packages():

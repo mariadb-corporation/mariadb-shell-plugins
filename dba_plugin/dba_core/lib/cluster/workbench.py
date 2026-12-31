@@ -28,6 +28,8 @@ It is several units of the template's, not made here: nginx, the login
 the spawner of the users' IDEs.
 
 The first passwords of its users stay on the node: nothing here reads them.
+Who the file no longer names is kept out at once, by the template's script; those
+it names as ``managers`` are a group of the login's.
 """
 
 # cSpell:ignore MariaDB nginx keycloak oauth podman
@@ -42,14 +44,15 @@ from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 CONF = "/etc/mariadb-shell-workbench"
-#: What a deploy configured it with: ``host``, which one taken off has no more, and ``users``.
+#: What a deploy configured it with: ``host``, which one taken off has no more, ``users``, and those of them who
+#: are ``managers``.
 RECORD = f"{CONF}/deployment.json"
 CA_CERTIFICATE = f"{CONF}/own-ca/ca.crt"
 INITIAL_PASSWORDS = f"{CONF}/initial-passwords"
 
 _DEPLOY = "/opt/mariadb-shell-workbench/deploy"
 _CONFIGURE = f"{_DEPLOY}/Proxmox/configure-workbench.sh"
-_ADD_USERS = f"{_DEPLOY}/Debian/setup-keycloak-realm.sh"
+_SET_USERS = f"{_DEPLOY}/Debian/set-users.sh"
 _AWAIT_KEYCLOAK = f"{_DEPLOY}/Debian/install-keycloak.sh"   # changes nothing where it is installed, and waits for it
 # Keycloak makes its database at the first start; a small node takes minutes.
 CONFIGURE_SECONDS = 1200
@@ -59,12 +62,14 @@ _ACTION_SECONDS = 400   # Keycloak's own start limit is 300
 UNITS = ("nginx.service", "workbench-spawner.service", "keycloak.service", "oauth2-proxy.service")
 _IDES = "mariadb-shell-workbench@*.service"
 
-# A generated unit cannot be disabled, only masked. The users' IDEs end with the Workbench. The `failed` of a
-# unit that had failed, or was killed, is cleared, which a stop alone leaves.
+# A generated unit cannot be disabled, only masked: once it stopped, as a masked one has lost how to stop. The
+# users' IDEs end with the Workbench. The `failed` of a unit that had failed, or was killed, is cleared, which a stop
+# alone leaves.
 _STOP = f"""set -eu
 systemctl disable --quiet --now nginx.service workbench-spawner.service
 systemctl stop '{_IDES}'
-systemctl mask --quiet --now oauth2-proxy.service keycloak.service
+systemctl stop oauth2-proxy.service keycloak.service
+systemctl mask --quiet oauth2-proxy.service keycloak.service
 systemctl reset-failed {' '.join(UNITS)} '{_IDES}' 2>/dev/null || true
 """
 # The same for one whose first configuration failed, which may lack some of the units: each by itself, as systemctl
@@ -74,7 +79,8 @@ _STOP_ANY = f"""for unit in nginx.service workbench-spawner.service; do
 done
 systemctl stop '{_IDES}' || true
 for unit in oauth2-proxy.service keycloak.service; do
-  systemctl mask --quiet --now "$unit" || true
+  systemctl stop "$unit" || true
+  systemctl mask --quiet "$unit" || true
 done
 systemctl reset-failed {' '.join(UNITS)} '{_IDES}' 2>/dev/null || true
 """
@@ -93,11 +99,18 @@ systemctl enable --quiet --now workbench-spawner.service nginx.service
 systemctl start oauth2-proxy.service
 """
 _START = _UNMASK + _UP
+# Masked before the kill, or systemd starts them again at once, right into the stop. That leaves their containers to
+# podman, which may take one whose monitor was killed for running: its removal then fails once, which settles that.
+_KILL = f"""systemctl mask --quiet oauth2-proxy.service keycloak.service
+systemctl kill --signal=KILL {' '.join(UNITS)} '{_IDES}' 2>/dev/null || true
+{_STOP}podman rm --force --ignore keycloak oauth2-proxy >/dev/null 2>&1 ||
+  podman rm --force --ignore keycloak oauth2-proxy >/dev/null
+"""
 _SCRIPTS = {
     "start": _START,
     "stop": _STOP,
     "restart": _UNMASK + f"systemctl stop '{_IDES}' {' '.join(UNITS)}\n" + _UP,
-    "kill": f"systemctl kill --signal=KILL {' '.join(UNITS)} '{_IDES}' 2>/dev/null || true\n" + _STOP,
+    "kill": _KILL,
 }
 
 
@@ -133,8 +146,12 @@ class Found(NamedTuple):
 
     @property
     def users(self) -> list:
-        """Those with an account, also once it was taken off."""
+        """Those who may sign in, also once it was taken off."""
         return (self.record or {}).get("users") or []
+
+    @property
+    def managers(self) -> list:
+        return (self.record or {}).get("managers") or []
 
     @property
     def state(self) -> str:
@@ -148,7 +165,7 @@ if [ -e "$2" ]; then echo kept; cat -- "$2"; fi
 echo ---
 shift 2
 systemctl show --property=LoadState,ActiveState -- "$@" || true
-""", "sh", _CONFIGURE, RECORD, *UNITS]
+""", "sh", _SET_USERS, RECORD, *UNITS]   # an earlier template lacks this script
 
 
 def _look(access) -> Found:
@@ -175,8 +192,25 @@ def _look(access) -> Found:
                  set(found) <= {"stopped", "missing"})
 
 
-def _users(settings: dict) -> list:
-    return list(dict.fromkeys(settings.get("users") or []))
+def _named(settings: dict, setting: str = "users") -> list:
+    """The names a setting has, each once, without the space around them that validation allows."""
+    return list(dict.fromkeys(user.strip() for user in settings.get(setting) or []))
+
+
+def _gone(found: Found, settings: dict) -> list:
+    """Those who may sign in and the file no longer names."""
+    return [user for user in found.users if user not in _named(settings)]
+
+
+def _changed_users(found: Found, settings: dict) -> list:
+    """What a deploy changes about who may sign in and manage, a sentence each."""
+    managers, gone = _named(settings, "managers"), _gone(found, settings)
+    new = [user for user in _named(settings) if user not in found.users]
+    return [text for names, text in (
+        (new, f"{quoted(new)} may sign in now."),
+        (gone, f"{quoted(gone)} may not sign in any more: what runs for them on the node is stopped, their files stay."),
+        (set(managers) ^ set(found.managers), f"Its managers are {quoted(managers) if managers else 'nobody'}."),
+    ) if names]
 
 
 def _pending(found: Found, node: dict, settings: dict) -> Optional[str]:
@@ -188,7 +222,7 @@ def _pending(found: Found, node: dict, settings: dict) -> Optional[str]:
         return "create" if found.record["unfinished"] == "create" else "configure"
     if found.host != host_of(node, settings):
         return "configure"
-    if set(_users(settings)) - set(found.users):
+    if _changed_users(found, settings):
         return "users"
     return None if found.state == "running" else "start"
 
@@ -206,16 +240,9 @@ def _not_installed(node: dict, offered: bool) -> dict:
     if not offered:
         return _left_out(node, "The Workbench runs on nodes made from its template, which only a `proxmox` target "
                                "has: it is left out.")
-    return _left_out(node, f"`{node['name']}` was not made from the Workbench's template, so the Workbench is left "
-                           "out. Another `size` for its group makes the node again, from that template; the figures "
-                           "kept by `monitoring` are lost then.")
-
-
-def _removed_users(node: dict, found: Found, settings: dict) -> list:
-    """The ``not_applied`` entry of the users the file no longer names, whose accounts a deploy leaves alone."""
-    gone = [user for user in found.users if user not in _users(settings)]
-    return [_left_out(node, f"The file no longer names {quoted(gone)}, who can still sign in to the Workbench: "
-                            "disable them in its Keycloak.")] if gone else []
+    return _left_out(node, f"`{node['name']}` was not made from the Workbench's present template, so the Workbench is "
+                           "left out. Another `size` for its group makes the node again, from that template; the "
+                           "figures kept by `monitoring` are lost then.")
 
 
 # --- State and actions (engine.component_handler) ----------------------------------------
@@ -279,7 +306,6 @@ def endpoint(access, node: dict, address: str) -> Optional[dict]:
 
 _REASONS = {"create": "The Workbench, the deployment's management in the browser.",
             "configure": "It is not configured for the file's host name.",
-            "users": "The file names users it does not have.",
             "start": "It does not run."}
 
 
@@ -314,8 +340,12 @@ def plan(design: dict, nodes, planned: list) -> tuple:
         if not found.installed:
             return [], [_not_installed(node, offered and not access.is_container)]
         pending = _pending(found, node, settings)
-        return ([entry("create" if pending == "create" else "configure", node, _REASONS[pending])] if pending
-                else []), _removed_users(node, found, settings)
+        if pending is None:
+            return [], []
+        # a new host name comes with the changes of the users, who may lose what runs for them
+        reason = " ".join(([] if pending == "users" else [_REASONS[pending]])
+                          + (_changed_users(found, settings) if pending in ("users", "configure") else []))
+        return [entry("create" if pending == "create" else "configure", node, reason)], []
 
     made = [n for n in planned if _wanted(n, groups)]
     changes = [entry("create", n, _REASONS["create"]) for n in made] if offered else []
@@ -337,25 +367,28 @@ def _apply(access, node: dict, settings: dict, found: Found) -> bool:
         return False
     if pending == "start":
         return act(access, cat.WORKBENCH, "start")
-    host, users = host_of(node, settings), _users(settings)
-    # those the file no longer names still have their accounts, and stay known for it
-    known = list(dict.fromkeys([*found.users, *users]))
+    host, users, managers = host_of(node, settings), _named(settings), _named(settings, "managers")
+    # Should this fail, the next deploy configures it again, also for the host name it had before, or stops it.
+    # Whoever may have got in by then is named, to be kept out should the file no longer name them.
+    unfinished = {"host": host, "users": list(dict.fromkeys([*found.users, *users])),
+                  "unfinished": "create" if pending == "create" else "configure"}
     if pending == "users":
         if act(access, cat.WORKBENCH, "start"):   # Keycloak takes no user until it is ready
             _run(access, [_AWAIT_KEYCLOAK], "Waiting for the Workbench's login", CONFIGURE_SECONDS)
-        _run(access, [_ADD_USERS, host, *(user for user in users if user not in found.users)],
-             "Adding the Workbench's users", CONFIGURE_SECONDS)
+        _keep(access, unfinished)
     else:
-        # should this fail, the next deploy configures it again, also for the host name it had before, or stops it
         _run(access, ["install", "-d", "-m", "700", CONF], "Making the Workbench's folder")
-        _keep(access, {"host": host, "users": known, "unfinished": pending})
+        _keep(access, unfinished)
         if found.record is not None:
             # one stopped, or taken off, before: its units would not start
             _run(access, ["sh", "-c", _PREPARE], "Preparing the Workbench", _ACTION_SECONDS)
-        _run(access, [_CONFIGURE, host, *users], "Configuring the Workbench", CONFIGURE_SECONDS,
+        _run(access, [_CONFIGURE, host], "Configuring the Workbench", CONFIGURE_SECONDS,
              env={"CERTIFICATE": "own"})
+    _run(access, [_SET_USERS, "--disable", " ".join(_gone(found, settings)), "--managers", " ".join(managers), *users],
+         "Setting who may use the Workbench", CONFIGURE_SECONDS)
+    if pending != "users":
         _run(access, ["sh", "-c", _START], "Starting the Workbench", _ACTION_SECONDS)
-    _keep(access, {"host": host, "users": known})
+    _keep(access, {"host": host, "users": users, "managers": managers})
     return True
 
 
@@ -404,7 +437,6 @@ def deploy(stages, design: dict, nodes) -> list:
             elif wanted:
                 stages.run(f"Configure the Workbench on {name}",
                            lambda access=access, node=node, found=found: _apply(access, node, settings, found))
-                not_applied += _removed_users(node, found, settings)
             elif found.host:
                 stages.run(f"Stop the Workbench on {name}", lambda access=access, found=found: _take_off(access, found))
         except (NodeUnreachable, NodeTimeout) as e:

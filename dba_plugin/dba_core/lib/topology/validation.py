@@ -709,6 +709,11 @@ class _Checker:
     def check_workbench(self, group, path) -> None:
         """The Workbench needs a target with a template of it, users, and a node large enough."""
         settings = as_dict(as_dict(as_dict(self.document.get("design")).get("components")).get(cat.WORKBENCH))
+
+        def named(setting) -> list:
+            value = settings.get(setting)
+            return [user.strip() for user in value if isinstance(user, str)] if isinstance(value, list) else []
+
         for target, value in self.targets.items():
             if not cat.component_image(value["vendor"], (cat.WORKBENCH,)):
                 self.add("not_available", path, f"`{cat.WORKBENCH}` runs on `proxmox` targets only: `{target}` is "
@@ -717,13 +722,16 @@ class _Checker:
             if not settings.get("users"):
                 self.add("component_needs", path, f"`{cat.WORKBENCH}` needs the setting `users`: who may sign in.",
                          targets=[target])
-            users = settings.get("users")
-            reserved = [user for user in (users if isinstance(users, list) else [])
-                        if isinstance(user, str) and user in cat.WORKBENCH_RESERVED_USERS]
+            reserved = [user for user in named("users") if user in cat.WORKBENCH_RESERVED_USERS]
             if reserved:
                 self.add("component_needs", pointer("design", "components", cat.WORKBENCH, "users"),
                          f"The Workbench's node has accounts or groups named {quoted(reserved)} of its own: such a "
                          "user could not sign in. Choose another name.", targets=[target])
+            strangers = [user for user in named("managers") if user not in named("users")]
+            if strangers:
+                self.add("component_needs", pointer("design", "components", cat.WORKBENCH, "managers"),
+                         f"{quoted(strangers)} cannot manage from the Workbench without signing in to it: name them "
+                         "in `users` too.", targets=[target])
             entry = as_dict(as_dict(value.get("groups")).get(group))
             memory = re.fullmatch(r"\d+c-(\d+)g", str(entry.get("size")))
             if memory and int(memory[1]) < cat.WORKBENCH_MEMORY_GB:

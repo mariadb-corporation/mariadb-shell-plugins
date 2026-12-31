@@ -526,6 +526,7 @@ class _Grafana:
 
     def __init__(self, endpoint: dict):
         self.port = _free_port()
+        self.path = urllib.parse.urlsplit(endpoint["url"]).path
         words = shlex.split(endpoint["tunnel"])
         at = words.index("-L") + 1
         words[at] = f"{self.port}:{words[at].partition(':')[2]}"
@@ -534,7 +535,7 @@ class _Grafana:
 
     def query(self, query: str, until=bool, seconds: float = 60) -> dict:
         """What a query answers by node, once ``until`` says it is there."""
-        url = (f"http://127.0.0.1:{self.port}/api/datasources/proxy/uid/{dashboards.DATASOURCE}/api/v1/query?"
+        url = (f"http://127.0.0.1:{self.port}{self.path}api/datasources/proxy/uid/{dashboards.DATASOURCE}/api/v1/query?"
                + urllib.parse.urlencode({"query": query}))
         deadline, found = time.monotonic() + seconds, {}
         while True:
@@ -644,6 +645,16 @@ def _workbench_login(proxmox, vm, host) -> str:
     return _workbench_get(proxmox, vm, host, "/oauth2/start", "-L")
 
 
+def _workbench_logins(proxmox, vm) -> dict:
+    """The users the Workbench's Keycloak lets in, and its managers."""
+    said = _admin(proxmox, vm, "bash", "-c", """cd /opt/mariadb-shell-workbench/deploy/Debian
+. ./keycloak-login.sh 2>/dev/null
+kc get users -r "$REALM" | jq -c '[.[] | select(.enabled) | .username] | sort'
+kc get "groups/$(group_id workbench-managers)/members" -r "$REALM" | jq -c '[.[].username] | sort'""")
+    users, managers = [json.loads(line) for line in said.splitlines() if line.startswith("[")]
+    return {"users": users, "managers": managers}
+
+
 @pytest.mark.proxmox
 def test_the_workbench_on_the_gateway_of_a_private_network(proxmox, tmp_path, workbench_template):
     network = os.environ.get("DBA_TEST_PROXMOX_NETWORK") or "dbanet"
@@ -687,7 +698,7 @@ def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_temp
     path = _project(tmp_path, name, "async", 1)
     document = doc_lib.load(path)
     document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
-    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    document["design"]["components"] = {"workbench": {"users": ["alice"], "managers": ["alice"]}}
     document["targets"]["lab"]["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
     doc_lib.save(path, document)
     files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
@@ -720,13 +731,26 @@ def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_temp
         front, login = answers(vm)
         assert front in ("302", "401", "403") and login == "200", (front, login)
         assert users(vm) == ["alice"] and _workbench_login(proxmox, vm, host) == "200"
+        assert _workbench_logins(proxmox, vm) == {"users": ["alice"], "managers": ["alice"]}
 
-        edit(lambda design: design["components"]["workbench"].update(users=["bob"]))
+        # Grafana is behind the same login; it runs as no user of the node could, below port 1024
+        [grafana] = [e for e in result["endpoints"] if e["component"] == "monitoring"]
+        assert grafana["url"] == f"https://{host}/grafana/" and "tunnel" not in grafana
+        assert _workbench_get(proxmox, vm, host, "/grafana/") == "302"
+        assert "/grafana/" in _admin(proxmox, vm, "curl", "-s", "http://127.0.0.1:845/grafana/")
+
+        # an account as the spawner makes it, with something running that outlives the IDE
+        _admin(proxmox, vm, "useradd", "--create-home", "--groups", "workbench", "-K", "UID_MIN=10000", "alice")
+        _admin(proxmox, vm, "systemd-run", "--uid=alice", "--unit=left-by-alice", "sleep", "3600")
+        edit(lambda design: design["components"]["workbench"].update(users=["bob"], managers=["bob"]))
         assert changes() == [("configure", f"{mgmt}/workbench")]
         result = _deploy(path, files)
         assert result["state"] == "ok" and users(vm) == ["alice", "bob"]
         plan = deployments.get_deployment(path, "lab", detail="plan", store=files)
-        assert plan["changes"] == [] and any("`alice`" in e["message"] for e in plan["not_applied"]), plan
+        assert plan["changes"] == [], plan
+        assert _workbench_logins(proxmox, vm) == {"users": ["bob"], "managers": ["bob"]}
+        assert _admin(proxmox, vm, "sh", "-c", "pgrep -u alice | wc -l").strip() == "0"
+        assert _admin(proxmox, vm, "cat", "/etc/mariadb-shell-workbench/disabled-users").split() == ["alice"]
 
         _ended(deployments.run_action("stop", path, "lab", component=f"{mgmt}/workbench", store=files))
         assert _state(path, files) == "degraded" and answers(vm) == ["000", "000"]
@@ -734,8 +758,10 @@ def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_temp
         time.sleep(20)
         assert answers(vm) == ["000", "000"], "one stopped stays down"
         # Keycloak has to be ready before it takes a user
-        edit(lambda design: design["components"]["workbench"].update(users=["bob", "carol"]))
+        edit(lambda design: design["components"]["workbench"].update(users=["bob", "carol", "alice"]))
         assert _deploy(path, files)["state"] == "ok" and users(vm) == ["alice", "bob", "carol"]
+        assert _workbench_logins(proxmox, vm) == {"users": ["alice", "bob", "carol"], "managers": ["bob"]}
+        assert _admin(proxmox, vm, "cat", "/etc/mariadb-shell-workbench/disabled-users") == ""
         _ended(deployments.run_action("kill", path, "lab", component=f"{mgmt}/workbench", store=files))
         status = deployments.get_deployment(path, "lab", store=files)
         assert [c["state"] for n in status["nodes"] for c in n["components"] if c["component"] == "workbench"] == [
