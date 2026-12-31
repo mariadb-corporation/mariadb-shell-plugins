@@ -231,44 +231,8 @@ to `dba_core/` unless they say otherwise.
   (publishes 3310, or the next free port where a server of the user's
   holds it).
 
-- **Monitoring** (phase 6c, containers only, `lib/cluster/monitoring.py`,
-  `dashboards.py`; analysis 16.3; user decision 2026-12-30: the agent is
-  built from the projects' official images, no package of our own):
-  - A component is several services, its main one named as it is
-    (`cat.SERVICES`): `agent` (OpenTelemetry Collector), `agent_node`,
-    `agent_mariadb` (exporters on 127.0.0.1); `monitoring` (Prometheus),
-    `monitoring_collector`, `monitoring_grafana`. `NodeAccess.define_service`
-    takes an `image=`; status, logs and the start/stop actions go over all
-    services of a component.
-  - Data path: exporters -> the agent's collector -> OTLP/HTTP 4318 on the
-    management node -> Prometheus (127.0.0.1:9090) -> Grafana 3000.
-    `translation_strategy` keeps the exporters' metric names (without it
-    Prometheus adds `_total` to typed counters only, e.g. `queries`).
-  - The management node's settings and data are in its volume
-    `<node>-monitoring`; settings files are JSON, which YAML readers read.
-    Grafana's folders are `cfg:` arguments: the image's `GF_PATHS_*`
-    variables win over `grafana.ini`, and provisioning was silently ignored.
-  - Deploy compares each service with the node and makes again only what
-    differs; it runs after the sets and restarts no server. The agents are
-    set up side by side in one stage; a node that does not answer is passed
-    over (`not_applied`). `deployments._monitored` decides from the target's
-    vendor (`cat.runs_on`) whether the engine gets the design at all. The nodes a
-    deploy looks at get the components of the design (`designed`): labels
-    cannot change on a running container.
-  - Account `mariadb_dba_monitor`@`127.0.0.1` with `PROCESS, SLAVE MONITOR`,
-    one per set, made on the writer; its password is only in the exporters'
-    settings. Removing the agent leaves the account.
-    A restore never loads it (`restore.OWN_ACCOUNTS`).
-  - The agents' interval also sets Grafana's `timeInterval` and Prometheus'
-    lookback: a rate over less than two samples is empty. A collector with
-    nothing to scrape gets the `nop` receiver, without which it exits. The
-    exporters end with 143 on a stop, which reads `stopped`.
-  - The memory check adds rough figures: 384 MiB for `monitoring`, 64 per
-    agent (`preflight.py`).
-  - Limits: host figures are those of the container engine's host; the
-    dashboards are our own (PMM's are AGPL: take ideas, no code).
-  - Tests: `test_monitoring.py`; live: `run_tests.py --containers -k
-    monitors_a_set`, which asks Grafana every query of the dashboards.
+- **Monitoring** (`lib/cluster/monitoring.py`, `dashboards.py`): see
+  [topology-monitoring.md](topology-monitoring.md).
 
 - **Async sets on the engine** (phase 3, `async_set.py` with the group B
   ports `async_topology.py`, `async_switchover.py`, `async_provision.py`;

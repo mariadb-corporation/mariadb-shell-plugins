@@ -136,7 +136,8 @@ def _panel(number: int, kind: str, title: str, unit: str, queries: list, mapping
                                      **({"custom": {"axisSoftMin": 0, "axisSoftMax": 1}} if unit == "percentunit"
                                         else {})}, "overrides": []},
         "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "textMode": "value_and_name"} if kind == _STAT else {},
-        "targets": [{"refId": chr(ord("A") + i), "expr": expression, "legendFormat": legend, "datasource": _SOURCE}
+        "targets": [{"refId": chr(ord("A") + i), "expr": expression, "legendFormat": legend, "datasource": _SOURCE,
+                     "interval": "$resolution"}
                     for i, (expression, legend) in enumerate(queries)],
     }
 
@@ -147,8 +148,11 @@ def queries() -> list:
             for panel in panels for query, _ in panel[3]]
 
 
-def build() -> dict:
-    """The dashboards as Grafana reads them, by file name."""
+def build(interval: int) -> dict:
+    """The dashboards as Grafana reads them, by file name, for agents that
+    collect every ``interval`` seconds: the finest their graphs show, but for
+    a finer ``Resolution`` picked while the agents collect more often."""
+    steps = [f"{interval}s", *(f"{step}s" for step in (10, 5, 2, 1) if step < interval)]
     links = [{"type": "dashboards", "tags": ["mariadb"], "title": "Dashboards", "asDropdown": False,
               "keepTime": True, "includeVars": True}]
     return {name: {
@@ -157,6 +161,9 @@ def build() -> dict:
         "templating": {"list": [{
             "name": "node", "label": "Node", "type": "query", "datasource": _SOURCE, "refresh": 2, "sort": 1,
             "multi": True, "includeAll": True, "allValue": ".*", "current": {"text": "All", "value": "$__all"},
-            "query": {"query": f"label_values({metric}, instance)", "refId": "node"}}]},
+            "query": {"query": f"label_values({metric}, instance)", "refId": "node"}}, {
+            "name": "resolution", "label": "Resolution", "type": "custom", "query": ",".join(steps),
+            "current": {"text": steps[0], "value": steps[0]},
+            "options": [{"text": step, "value": step, "selected": step == steps[0]} for step in steps]}]},
         "panels": [_panel(i, *panel) for i, panel in enumerate(panels)],
     } for name, (title, metric, panels) in _DASHBOARDS.items()}

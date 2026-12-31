@@ -115,6 +115,9 @@ def component_state(details: Optional[dict]) -> str:
         return "failed"
     return "unknown"
 
+# What the timer of a program run for a time is named by, after the program.
+_TIMER = "_timer"
+
 
 class ContainerAccess(NodeAccess):
     """Commands and files on one container node.
@@ -233,10 +236,8 @@ class ContainerAccess(NodeAccess):
         next start or restart, which makes it again
         (:data:`PENDING_DEFINITION`) - one joined to a node container
         replaced since has lost its network, and is made again now."""
-        name, node_name = self.container(component), self.container()
-        node = self._details(node_name)
-        if node is None:
-            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
+        name = self.container(component)
+        node = self._node_details()
         current = self._details(name)
         own_image, image = image, image or ((current or node).get("Config") or {}).get("Image")
         running = False
@@ -258,6 +259,17 @@ class ContainerAccess(NodeAccess):
         else:
             self._make(name, body, current is not None)
         return True
+
+    def _node_details(self) -> dict:
+        """The node container's details.
+
+        Raises:
+            NodeUnreachable: There is none.
+        """
+        node = self._details(self.container())
+        if node is None:
+            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
+        return node
 
     def _joined(self, current: dict, node: dict) -> bool:
         """Whether a component's container is in the network namespace of the node container there is now."""
@@ -291,6 +303,40 @@ class ContainerAccess(NodeAccess):
         except engine_lib.EngineError as e:
             raise self._failed(e, name) from e
         return True
+
+    def _run_for(self, component, argv, seconds, *, image, files) -> None:
+        """Two containers the engine removes once they ended: a timer that
+        sleeps in the node's image, and the program in the timer's process
+        namespace, which the kernel ends with the timer."""
+        node = self._node_details()
+        self._end_run(component)
+        name, timer = self.container(component), self.container(component + _TIMER)
+
+        def body(part, image, argv, **host_config):
+            made = self._component_body(part, node, image, argv[1:], None)
+            made["HostConfig"].update(AutoRemove=True, RestartPolicy={"Name": "no"}, **host_config)
+            return {**made, "Entrypoint": argv[:1]}
+
+        try:
+            self._make(timer, body(component + _TIMER, node["Config"]["Image"], ["sleep", str(seconds)]), False)
+            self._start_container(timer)
+            self._make(name, body(component, image, argv, PidMode=f"container:{timer}", Init=False), False,
+                       [(posixpath.dirname(path), engine_lib.single_file_tar(posixpath.basename(path), data, 0o644))
+                        for path, data in files.items()])
+            self._start_container(name)
+        except DbaError:
+            self._end_run(component)
+            raise
+
+    def _start_container(self, name: str) -> None:
+        try:
+            self.engine.start(name)
+        except engine_lib.EngineError as e:
+            raise self._failed(e, name) from e
+
+    def _end_run(self, component) -> bool:
+        # the program first: the timer's end would have the engine remove it meanwhile
+        return any([self._remove_service(component), self._remove_service(component + _TIMER)])
 
     def _component_body(self, component: str, node: dict, image: str, argv: list, user: Optional[str]) -> dict:
         """What a component's container is made from."""
@@ -327,9 +373,7 @@ class ContainerAccess(NodeAccess):
         config, pending = current.get("Config") or {}, self._pending(name)
         if (pending or config).get("Image") == image:
             return False
-        node = self._details(self.container())
-        if node is None:
-            raise NodeUnreachable(f"The node `{self.node['name']}` has no container.")
+        node = self._node_details()
         body = pending or self._component_body(component, node, image, config.get("Cmd") or [],
                                                config.get("User") or None)
         self._keep_pending(name, {**body, "Image": image})

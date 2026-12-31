@@ -786,9 +786,19 @@ class EngineClient:
     def remove_container(self, name: str, force: bool = True) -> None:
         """Removes a container - running or not, with ``force`` - leaving its
         named volumes; the unnamed ones its image asks for go with it. One
-        that is gone already is no error."""
-        self.request("DELETE", f"/containers/{urllib.parse.quote(name, safe='')}",
-                     params={"force": "1" if force else None, "v": "1"}, allowed=(404,))
+        that is gone already is no error, and one the engine is removing by
+        itself (``AutoRemove``) is waited for."""
+        try:
+            self.request("DELETE", f"/containers/{urllib.parse.quote(name, safe='')}",
+                         params={"force": "1" if force else None, "v": "1"}, allowed=(404,))
+        except EngineError as e:
+            if e.status != 409 or "already in progress" not in str(e):
+                raise
+            deadline = time.monotonic() + self.timeout
+            while self.container(name) is not None:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
 
     def logs(self, name: str, lines: int = 200) -> tuple:
         """The last lines a container wrote: its stdout and its stderr."""

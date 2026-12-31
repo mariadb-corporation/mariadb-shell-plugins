@@ -1069,8 +1069,8 @@ overview:
 Here:
 
 - **Built so far:** both components on containers, from the projects'
-  official images. Open: VMs (which need a package of the agent's parts),
-  the collection rate at runtime, further collectors, alerts, and the
+  official images, and the collection rate at runtime. Open: VMs (which
+  need a package of the agent's parts), further collectors, alerts, and the
   access through nginx.
 - **`agent`** is made of these open-source parts, installed by the
   engine on every node that hosts `mariadb`, MaxScale or a REST
@@ -1091,15 +1091,19 @@ Here:
   options it reads from (`slow_query_log`, `performance_schema`), the
   second of which needs a restart. The design holds the set of collectors and the default
   collection interval; deploy applies them.
-- **Collection rate at runtime.** The interval can be raised for a time, for
-  example while a test runs, and falls back to the design's value when that
-  time ends. This is not a design change, so it is a `dba.run_action`
-  action with a duration, on the deployment, a set or a node.
+- **Collection rate at runtime.** The figures can be collected more often
+  for a time, for example while a test runs, after which the design's value
+  applies again. This is not a design change, so it is a `dba.run_action`
+  action with a duration, on the deployment, a set or a node
+  (`set_collection`).
+- **How the rate falls back.** The agent is not touched: a second collector
+  with the shorter interval runs beside it and is ended by the node itself,
+  so a client that goes away cannot leave the rate raised. On containers it
+  runs in the process namespace of a container that sleeps for the duration;
+  both are removed when that ends. On VMs it will be a unit with a maximal
+  run time.
 - **Control path.** The agent keeps listening on no port. The engine changes
-  its settings through node access (4.2): it writes the settings file and
-  asks the agent to reload, on a VM through its unit, on containers through
-  the container. The file format and the reload are agreed with the agent
-  work (12).
+  its settings through node access (4.2).
 - **`monitoring`** on the management node: the OpenTelemetry Collector on
   port 4318 of the private address, Prometheus and Grafana. On containers
   the official images; on VMs the upstream release binaries, downloaded and

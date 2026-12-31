@@ -369,7 +369,7 @@ See [topology-live-tests.md](topology-live-tests.md).
 14. A node command `start` on a stopped Galera member whose option file a
    cut-off bootstrap left with `wsrep_new_cluster` still bootstraps once;
    the file is put back after it (`galera_set.node_started`).
-15. Monitoring, open (what is built: `topology-engine.md`, "Monitoring"):
-   VMs (a package of the agent's parts, access through nginx),
-   `set_collection` (the collector reads its settings again on `SIGHUP`),
+15. Monitoring, open (what is built: `topology-monitoring.md`):
+   VMs (the publishers' packages, which `fetch_packages` covers; access
+   through nginx),
    alerts, more collectors.

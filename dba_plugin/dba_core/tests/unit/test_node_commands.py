@@ -43,7 +43,7 @@ VM = frozenset({CAP_FIREWALLS, CAP_HOST_SPREADING, CAP_VOLUMES})
 CONTAINERS = frozenset({CAP_VOLUMES, CAP_NODE_ACCESS, CAP_CLIENT})
 NODE_COMMANDS = ["start", "stop", "restart", "kill"]
 SET_ACTIONS = ["switchover", "failover"]
-LATER = ["recover", "set_collection"]
+LATER = ["recover"]
 
 
 # --- The table -------------------------------------------------------------------------
@@ -81,8 +81,9 @@ NOT_YET, NOT_SUPPORTED = needs.NOT_YET, needs.NOT_SUPPORTED
 @pytest.mark.parametrize("kind", ["async", "galera"])
 def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
     actions = _kinds("hetzner", VM, kind, options.ACTIONS)
-    assert actions == {"deploy": None, "delete": None, **{name: NOT_YET for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
-                                                                     "benchmark", "backup", "restore", *LATER]}}
+    assert actions == {"deploy": None, "delete": None, **{name: NOT_YET for name in [
+        *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection",
+        *LATER]}}
     details = _kinds("hetzner", VM, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL)
     assert details == {"status": None, "plan": None, "resources": None, "history": None, "logs": NOT_YET}
     refused = needs.refusal("stop", vendor="hetzner", capabilities=VM)
@@ -94,18 +95,18 @@ def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
 def test_a_vm_target_with_node_access_runs_what_a_container_target_runs(vendor):
     with_access = VM | {CAP_NODE_ACCESS}
     for kind in ("async", "galera"):
-        # but the benchmark and the backup, whose client a VM target lacks yet
+        # but the benchmark and the backup, whose client a VM target lacks yet, and what is the agent's
         assert _kinds(vendor, with_access, kind, options.ACTIONS) == {
             **_kinds("container", CONTAINERS, kind, options.ACTIONS), "benchmark": NOT_YET, "backup": NOT_YET,
-            "restore": NOT_YET}
+            "restore": NOT_YET, "set_collection": NOT_YET}
         assert _kinds(vendor, with_access, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
             "status": None, "plan": None, "resources": None, "history": None, "logs": None}
 
 
 def test_a_container_target_runs_the_actions_of_an_async_set():
     actions = _kinds("container", CONTAINERS, "async", options.ACTIONS)
-    assert actions == {"deploy": None, "delete": None, **{name: None for name in [*SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
-                                                                     "benchmark", "backup", "restore"]},
+    assert actions == {"deploy": None, "delete": None, **{name: None for name in [
+        *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection"]},
                        **{name: NOT_YET for name in LATER}}
     assert _kinds("container", CONTAINERS, "async", deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
         "status": None, "plan": None, "resources": None, "history": None, "logs": None}
@@ -114,8 +115,9 @@ def test_a_container_target_runs_the_actions_of_an_async_set():
 def test_a_container_target_runs_the_node_commands_of_a_galera_set_but_no_switchover_yet():
     actions = _kinds("container", CONTAINERS, "galera", options.ACTIONS)
     assert actions == {"deploy": None, "delete": None, **{name: None for name in ["recover", *NODE_COMMANDS, "rebuild", "upgrade",
-                                                                     "benchmark", "backup", "restore"]},
-                       **{name: NOT_YET for name in [*SET_ACTIONS, *LATER] if name != "recover"}}
+                                                                     "benchmark", "backup", "restore",
+                                                                     "set_collection"]},
+                       **{name: NOT_YET for name in SET_ACTIONS}}
     assert needs.refusal("switchover", vendor="container", kind="galera").reason == \
         "the engine does not do it for `galera` sets yet"
 
@@ -145,20 +147,21 @@ def test_start_stop_and_restart_are_carried_out_for_every_scope(action):
 
 def test_the_offered_actions_read_the_table():
     assert options.offered_actions("async", "container", CONTAINERS) == [
-        "deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "delete"]
+        "deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection",
+        "delete"]
     assert options.offered_actions("async", "container", CONTAINERS, file=False) == [
-        *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "benchmark", "backup", "restore", "delete"]
+        *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "benchmark", "backup", "restore", "set_collection", "delete"]
     assert options.offered_actions("galera", "hetzner", VM) == ["deploy", "delete"]
     assert options.offered_actions("async", "mariadb_cloud") == []
     answer = options.options()
     assert answer["kinds"]["async"]["actions"] == ["deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
-                                                   "benchmark", "backup", "restore", "delete"]
+                                                   "benchmark", "backup", "restore", "set_collection", "delete"]
     assert answer["kinds"]["galera"]["actions"] == ["deploy", "recover", *NODE_COMMANDS, "rebuild", "upgrade",
-                                                    "benchmark", "backup", "restore", "delete"]
+                                                    "benchmark", "backup", "restore", "set_collection", "delete"]
     assert answer["actions"]["kill"]["available_scopes"] == ["node", "component"]
     assert answer["actions"]["rebuild"]["class"] == "destroy"
     assert answer["actions"]["rebuild"]["available"] and answer["actions"]["switchover"]["available"]
-    assert answer["actions"]["recover"]["available"] and not answer["actions"]["set_collection"]["available"]
+    assert answer["actions"]["recover"]["available"] and answer["actions"]["set_collection"]["available"]
     assert answer["actions"]["upgrade"]["available_scopes"] == ["deployment", "set"]
 
 
@@ -410,10 +413,10 @@ def test_stop_start_restart_and_kill_a_single_node(engine, single, files):
     status = deployments.get_deployment(single, "local", store=files)
     offered = [*SET_ACTIONS, *NODE_COMMANDS, "rebuild"]
     assert status["state"] == "down"
-    assert status["sets"]["main"]["actions"] == ["deploy", *offered, "upgrade", "benchmark", "backup", "restore",
+    assert status["sets"]["main"]["actions"] == ["deploy", *offered, "upgrade", "benchmark", "backup", "restore", "set_collection",
                                                  "delete"]
     by_id = deployments.get_deployment(deployment_id=the_record(files)["deployment_id"], store=files)
-    assert by_id["sets"]["main"]["actions"] == [*offered, "benchmark", "backup", "restore", "delete"], "deploy and upgrade need the file"
+    assert by_id["sets"]["main"]["actions"] == [*offered, "benchmark", "backup", "restore", "set_collection", "delete"], "deploy and upgrade need the file"
 
     assert deploy(single, files)["state"] == "ok", "deploy starts what was killed"
     history = deployments.get_deployment(single, "local", detail="history", store=files)["records"]
