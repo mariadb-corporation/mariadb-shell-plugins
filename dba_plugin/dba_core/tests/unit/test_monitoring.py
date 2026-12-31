@@ -460,7 +460,7 @@ def set_up(access, design) -> list:
     stages = engine_lib.Stages(FakeTask())
     with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
         assert monitoring.deploy(stages, design, handles) == []
-        assert monitoring.plan(design, handles, []) == []
+        assert monitoring.plan(design, handles, []) == ([], [])
     return [s["name"] for s in stages.records if s["status"] != "skipped"]
 
 
@@ -531,7 +531,7 @@ def test_what_the_design_no_longer_has_goes_from_a_vm_whose_labels_say_so_alread
     for vm in access.values():   # as the provisioner labels them, before the engine's part
         vm.node["components"] = design["groups"][vm.node["group"]]["components"]
     with engine_lib.Nodes([a.node for a in access.values()], lambda node: access[node["name"]]) as handles:
-        assert {(c["op"], c["name"]) for c in monitoring.plan(design, handles, [])} == {
+        assert {(c["op"], c["name"]) for c in monitoring.plan(design, handles, [])[0]} == {
             ("delete", f"{MGMT}/monitoring"), *(("delete", f"{n}/agent") for n in DB)}
     set_up(access, design)
     assert not any(vm.running for vm in access.values())

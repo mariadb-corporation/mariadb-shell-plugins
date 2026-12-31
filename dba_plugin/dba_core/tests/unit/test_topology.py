@@ -44,7 +44,7 @@ def shop() -> dict:
     document = doc_lib.new_document("shop", "11.8")
     design = document["design"]
     design["groups"]["db"]["components"] = ["mariadb", "rest_daemon", "agent"]
-    design["groups"]["mgmt"] = {"components": ["monitoring", "workbench", "garbd"], "count": 1, "set": "main"}
+    design["groups"]["mgmt"] = {"components": ["monitoring", "garbd"], "count": 1, "set": "main"}
     design["groups"]["db"]["count"] = 2
     design["groups"]["proxy"] = {"components": ["nginx", "agent"], "count": 1}
     design["components"] = {"agent": {"collectors": ["node", "mariadb"], "interval": 60},

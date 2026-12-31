@@ -828,6 +828,9 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
     if engine:
         with engine_lib.Nodes(nodes, provider.access) as handles:
             readings = engine_lib.read(_set_kinds(deployment, record), handles)
+            endpoints = provider.endpoints(nodes, handles.access, readings["components"])
+    else:
+        endpoints = provider.endpoints(nodes, provider.access, {})
     answer = status_lib.build(
         deployment_id=deployment_id, name=deployment.name, vendor=deployment.vendor,
         vendor_name=provider.vendor.display_name, deployed_revision=design_revision, file_revision=file_revision,
@@ -836,8 +839,20 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
     for name, entry in answer["sets"].items():
         if not engine or engine_lib.handler(entry["kind"]) is None:
             entry["summary"] = ENGINE_SET_SUMMARY
-    answer["endpoints"] += _endpoints(store, deployment_id) + provider.endpoints(nodes)
+    answer["endpoints"] += _endpoints(store, deployment_id) + endpoints
     return answer
+
+
+def _engine_design(deployment: _Deployment) -> dict:
+    """The design as the engine takes it: the settings of the Workbench with
+    the target's name for it, and whether the vendor has a template of it."""
+    document = as_dict(deployment.document)
+    design = as_dict(document.get("design"))
+    host = as_dict(as_dict(document.get("targets")).get(deployment.target)).get("workbench_host")
+    components = as_dict(design.get("components"))
+    settings = {**as_dict(components.get(cat.WORKBENCH)), "host": host,
+                "offered": cat.component_image(deployment.vendor, (cat.WORKBENCH,)) is not None}
+    return {**design, "components": {**components, cat.WORKBENCH: settings}}
 
 
 def _planned_nodes(document: dict, plan) -> list:
@@ -884,7 +899,7 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
             with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
                 # members leave their sets before their nodes go (contract 6.2: `leave`, then `delete`)
                 engine_changes, blocked = commands_lib.plan_removal(sets, handles, removed)
-                design = as_dict(as_dict(deployment.document).get("design"))
+                design = _engine_design(deployment)
                 found, skipped = engine_lib.plan(sets, handles, _planned_nodes(document, plan), removed, design=design)
                 engine_changes += found
                 engine_not_applied = list(skipped)
@@ -1001,8 +1016,9 @@ def _logs(deployment: _Deployment, component: str, lines: int, context, store) -
         node = handles.node(node_name)
         commands_lib.hosted(node, part)
         access = handles.access(node)
-        if part in cat.MONITORING_COMPONENTS:   # the last lines of each of its services
-            return {"component": component, "lines": monitoring.logs(access, part, lines).splitlines()}
+        module = engine_lib.component_handler(part)
+        if module:   # may be the last lines of each of several services
+            return {"component": component, "lines": module.logs(access, part, lines).splitlines()}
         text = access.logs(part, lines=lines)
     return {"component": component, "lines": text.splitlines()[-lines:]}
 
@@ -1439,7 +1455,7 @@ def _engine_deploy(task, store, deployment: _Deployment, deployment_id: str, pro
     prepared = engine_lib.Stages(task)
     with engine_lib.Nodes(provider.nodes(), provider.access) as handles:
         not_applied = provider.prepare(task, prepared, deployment.sets(), handles, made)
-        design = as_dict(as_dict(deployment.document).get("design"))
+        design = _engine_design(deployment)
         outcome = engine_lib.deploy(task, deployment.sets(), handles,
                                     remembered=as_dict((store.get_record(deployment_id) or {}).get("server_ids")),
                                     remember=remember, design=design, keep_trusted=keep_trusted)

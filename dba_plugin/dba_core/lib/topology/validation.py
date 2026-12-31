@@ -54,7 +54,7 @@ import re
 import struct
 
 from dba_plugin.dba_core.lib import settings_fields as sf
-from dba_plugin.dba_core.lib.general import is_int, quoted
+from dba_plugin.dba_core.lib.general import as_dict, is_int, quoted
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology.document import FORMAT, is_deployment_uuid
 
@@ -698,11 +698,42 @@ class _Checker:
                          f"Sets of the kind `{settings['kind']}` cannot be deployed by this version yet.",
                          WARNING)
         reported = set()
-        for _, _, component, path in self.placements():
+        for name, _, component, path in self.placements():
             if component not in self.available_components and component not in reported:
                 reported.add(component)
                 self.add("not_available", path, f"`{component}` cannot be deployed by this version yet.",
                          WARNING)
+            if component == cat.WORKBENCH and component in self.available_components:
+                self.check_workbench(name, path)
+
+    def check_workbench(self, group, path) -> None:
+        """The Workbench needs a target with a template of it, users, and a node large enough."""
+        settings = as_dict(as_dict(as_dict(self.document.get("design")).get("components")).get(cat.WORKBENCH))
+        for target, value in self.targets.items():
+            if not cat.component_image(value["vendor"], (cat.WORKBENCH,)):
+                self.add("not_available", path, f"`{cat.WORKBENCH}` runs on `proxmox` targets only: `{target}` is "
+                         "deployed without it.", WARNING, [target])
+                continue
+            if not settings.get("users"):
+                self.add("component_needs", path, f"`{cat.WORKBENCH}` needs the setting `users`: who may sign in.",
+                         targets=[target])
+            users = settings.get("users")
+            reserved = [user for user in (users if isinstance(users, list) else [])
+                        if isinstance(user, str) and user in cat.WORKBENCH_RESERVED_USERS]
+            if reserved:
+                self.add("component_needs", pointer("design", "components", cat.WORKBENCH, "users"),
+                         f"The Workbench's node has accounts or groups named {quoted(reserved)} of its own: such a "
+                         "user could not sign in. Choose another name.", targets=[target])
+            entry = as_dict(as_dict(value.get("groups")).get(group))
+            memory = re.fullmatch(r"\d+c-(\d+)g", str(entry.get("size")))
+            if memory and int(memory[1]) < cat.WORKBENCH_MEMORY_GB:
+                self.add("workbench_size", pointer("targets", target, "groups", group, "size"),
+                         f"The Workbench needs {cat.WORKBENCH_MEMORY_GB} GB of memory or more, about 1.3 GB per user "
+                         f"at work: `{entry['size']}` is too small.", WARNING, [target])
+            disk = entry.get("disk_gb")
+            if is_int(disk) and disk < cat.WORKBENCH_DISK_GB:
+                self.add("workbench_size", pointer("targets", target, "groups", group, "disk_gb"),
+                         f"The Workbench needs a disk of {cat.WORKBENCH_DISK_GB} GB or more.", WARNING, [target])
 
 
 def is_version(value) -> bool:

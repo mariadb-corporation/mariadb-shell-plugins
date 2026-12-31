@@ -117,7 +117,14 @@ COMPONENTS = {
                                     minimum=1),
         },
     },
-    WORKBENCH: {"with": MONITORING},
+    WORKBENCH: {
+        "with": MONITORING,
+        "settings": {
+            "users": field("Users", "Who may sign in to the Workbench, by user name. Each gets a first password and "
+                           "sets up an authenticator app at the first sign-in. Needed where it is deployed.",
+                           sf.LIST, min_length=1, pattern=r"[a-z][a-z0-9_-]{2,31}"),   # Keycloak takes none shorter
+        },
+    },
 }
 
 # The components that make a node a member of its group's database set.
@@ -131,7 +138,7 @@ SET_MEMBERS = tuple(name for name, component in COMPONENTS.items() if component.
 # The engine sets up async sets (a set of one member so far) and Galera sets
 # on containers, and their MariaDB servers.
 AVAILABLE_KINDS = frozenset({KIND_ASYNC, KIND_GALERA})
-AVAILABLE_COMPONENTS = frozenset({MARIADB, AGENT, MONITORING})
+AVAILABLE_COMPONENTS = frozenset({MARIADB, AGENT, MONITORING, WORKBENCH})
 
 # The monitoring components: no member of a set, added to a node and taken
 # from it without the node being made again. Each is several services on its
@@ -140,6 +147,15 @@ SERVICES = {AGENT: ("agent", "agent_node", "agent_mariadb"),
             MONITORING: ("monitoring", "monitoring_collector", "monitoring_grafana")}
 MONITORING_COMPONENTS = tuple(SERVICES)
 DEFAULT_INTERVAL = 15
+# What a node with the Workbench needs at least.
+WORKBENCH_MEMORY_GB = 4
+WORKBENCH_DISK_GB = 16
+# Names no user of it can have: accounts and groups its node has already, for which it makes no account of a user.
+WORKBENCH_RESERVED_USERS = frozenset("""
+    adm audio backup bin cdrom crontab daemon dba dialout dip disk fax floppy games input irc kmem kvm list mail man
+    mariadb-dba-monitor messagebus mysql news nobody nogroup operator plugdev polkitd proxy render root sasl sgx shadow
+    src sshd ssl-cert staff sudo sync sys systemd-journal systemd-network systemd-resolve systemd-timesync tape tty
+    users utmp uucp video voice workbench www-data""".split())
 DEFAULT_RETENTION_DAYS = 15
 
 # --- Targets -------------------------------------------------------------------
@@ -179,6 +195,9 @@ _CLOUD_GROUP_SETTINGS = {
                     minimum=1),
 }
 
+# A DNS name of two parts or more.
+_HOST_NAME = r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]"
+
 # A target on Proxmox VE (topology-manager-analysis.md, section 7.1, the LAN
 # layout): its nodes are system containers on the cluster's hosts, on the
 # user's network, with no private network and no firewall of their own.
@@ -196,6 +215,10 @@ _PROXMOX_SETTINGS = {
                              min_length=1, fixed_while_deployed=True),
     "gateway": field("Gateway", "The group whose one node is the private network's gateway; the group hosting "
                      "`monitoring` without it.", min_length=1, fixed_while_deployed=True),
+    "workbench_host": field("Workbench host name", "The name users reach the `workbench` by, such as "
+                            "`workbench.example.lan`; the network's DNS, or each user's hosts file, leads it and "
+                            "`webview.` before it to the node. The node's name below `.internal` without it.",
+                            max_length=64, pattern=_HOST_NAME),
 }
 _PROXMOX_GROUP_SETTINGS = {
     "count": _COUNT,
@@ -246,7 +269,9 @@ VENDORS = {
     "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "Debian GNU/Linux 13 (Trixie)"},
     "proxmox": {"settings": _PROXMOX_SETTINGS, "group_settings": _PROXMOX_GROUP_SETTINGS, "ssh_key": True,
-                "managed": False, "image": "debian-13-standard"},
+                "managed": False, "image": "debian-13-standard",
+                # what a node hosting the component is made from instead, with the component installed
+                "component_images": {WORKBENCH: "debian-13-mariadb-shell-workbench"}},
     VENDOR_MARIADB_CLOUD: {
         "settings": {
             "project": _PROJECT,
@@ -303,6 +328,14 @@ def can_provision(vendor) -> bool:
     """Whether the provisioner creates a target's nodes at the vendor - VMs
     or containers - from the image the catalog names for it."""
     return isinstance(vendor, str) and bool(VENDORS.get(vendor, {}).get("image"))
+
+
+def component_image(vendor, components) -> str | None:
+    """What a node with one of these components is made from at a vendor in
+    place of its image, as the component comes installed in it; None where
+    that is the vendor's image."""
+    images = VENDORS.get(vendor, {}).get("component_images", {}) if isinstance(vendor, str) else {}
+    return next((image for component, image in images.items() if component in components), None)
 
 
 def installs_packages(vendor) -> bool:

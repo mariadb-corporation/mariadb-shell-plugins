@@ -55,7 +55,7 @@ from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology.validation import ERROR
-from dba_plugin.dba_core.lib.cluster import monitoring, tls
+from dba_plugin.dba_core.lib.cluster import monitoring, tls, workbench
 
 try:  # the shell's task manager; tests run without it too
     from mysqlsh.task_manager import COMPLETED as _COMPLETED, SKIPPED as _SKIPPED
@@ -190,6 +190,16 @@ def handler(kind):
     return _kinds().get(kind)
 
 
+def component_handler(component):
+    """The module that runs a component which is not one service of its own
+    name, by ``state(access, component)``, ``logs(access, component, lines)``
+    and, where its actions differ too, ``act(access, component, action)``;
+    None where :meth:`NodeAccess.service` does."""
+    if component == cat.WORKBENCH:
+        return workbench
+    return monitoring if component in cat.MONITORING_COMPONENTS else None
+
+
 def not_configured(set_name: str, kind) -> dict:
     """The ``not_applied`` entry of a set this version does not configure."""
     return {"what": "set", "name": set_name, "message": (
@@ -208,6 +218,10 @@ def change(op: str, name: str, set_name: Optional[str], reason: str, what: str =
     if set_name:
         entry["set"] = set_name
     return entry
+
+
+# What a deploy sets up on the nodes once the sets are, in this order.
+_AFTER_THE_SETS = (monitoring, workbench)
 
 
 def plan(sets: dict, nodes: Nodes, planned: list, removed=(), design: Optional[dict] = None) -> tuple:
@@ -246,7 +260,10 @@ def plan(sets: dict, nodes: Nodes, planned: list, removed=(), design: Optional[d
         changes += found
         not_applied += skipped
     if design is not None:
-        changes += monitoring.plan(design, nodes, planned)
+        for module in _AFTER_THE_SETS:
+            found, skipped = module.plan(design, nodes, planned)
+            changes += found
+            not_applied += skipped
     return changes, not_applied
 
 
@@ -295,7 +312,8 @@ def deploy(task, sets: dict, nodes: Nodes, remembered: Optional[dict] = None, re
         if keep_trusted is not None:
             keep_trusted(outcome.trusted)
     if design is not None:
-        outcome.not_applied += monitoring.deploy(stages, design, nodes)
+        for module in _AFTER_THE_SETS:
+            outcome.not_applied += module.deploy(stages, design, nodes)
     return outcome
 
 
@@ -356,8 +374,9 @@ def act(task, action: str, set_name: str, spec: dict, nodes: Nodes, *, options: 
     return Outcome(stages=stages.records, summary=summary)
 
 
-def _service_state(access, component: str) -> str:
-    return access.service(component, "status")
+def _state(access, component: str) -> str:
+    module = component_handler(component)
+    return module.state(access, component) if module else access.service(component, "status")
 
 
 def component_state(access, component: str) -> str:
@@ -383,8 +402,7 @@ def read(sets: dict, nodes: Nodes) -> dict:
         access, states, changed = nodes.access(node), {}, None
         for c in node.get("components") or []:
             try:
-                state = monitoring.state if c in cat.MONITORING_COMPONENTS else _service_state
-                states[c] = "unknown" if changed else state(access, c)
+                states[c] = "unknown" if changed else _state(access, c)
             except HostKeyChanged as e:   # the next read is refused the same way: none is sent
                 states[c], changed = "unknown", str(e)
             except DbaError:

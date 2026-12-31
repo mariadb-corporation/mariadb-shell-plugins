@@ -124,6 +124,23 @@ With a `private_network` only one node is on the LAN, and the others are behind 
 - Every deployment on one VNet shares its subnet, and can reach the others' nodes there.
 - `private_network` and `gateway` cannot change while the target is deployed.
 
+### The Workbench
+
+A management node whose group hosts `workbench` besides `monitoring` is made from the container
+template of the MariaDB Shell Workbench, not from Debian's: `deploy/Proxmox/build-template.sh` of
+mariadb-shell-workbench builds it and puts it in the template storage of one host. The node goes
+to a host that has it. Give the group at least `2c-4g` and a disk of 16 GB.
+
+```json
+"components": {"workbench": {"users": ["alice", "bob"]}}
+```
+
+The target's `workbench_host` is the name users open it by, `<node>.internal` without it. That
+name and `webview.<name>` have to lead to the node's address on each user's machine, and each
+browser has to trust the node's own certificate authority once. The deployment's status names
+the address, both names, and the files on the node with the authority's certificate and the
+users' first passwords.
+
 ## The API token
 
 Create a token in the web interface (Datacenter > Permissions > API Tokens) for a user of

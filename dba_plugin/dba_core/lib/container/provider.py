@@ -401,7 +401,7 @@ class ContainerProvider(provider_lib.NodeProvider):
             private_address=addresses["private"], public_address=addresses["public"], state=obj["state"],
             labels=labels)
 
-    def endpoints(self, nodes: list) -> list:
+    def endpoints(self, nodes: list, access=None, states=None) -> list:
         """Where Grafana is reached: its published port on the engine's machine."""
         found = []
         if not any(cat.MONITORING in node["components"] for node in nodes):

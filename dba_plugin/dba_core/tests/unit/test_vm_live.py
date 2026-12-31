@@ -619,6 +619,154 @@ def test_the_management_node_monitors_a_set_of_vms(proxmox, tmp_path):
         _sweep(proxmox, name)
 
 
+@pytest.fixture
+def workbench_template(proxmox):
+    """Skips the test where no host of the cluster has the Workbench's template."""
+    if not any(image["name"].startswith("debian-13-mariadb-shell-workbench")
+               for image in proxmox.object_info("vms")["images"]):
+        pytest.skip("no host has the Workbench's template")
+
+
+def _workbench_get(proxmox, vm, host, at, *options) -> str:
+    """The status of a page of the Workbench, asked for on its node over verified TLS; 000 without an answer."""
+    return _admin(proxmox, vm, "sh", "-c", "curl -s -o /dev/null -w '%{http_code}' --cacert "
+                  f"/etc/mariadb-shell-workbench/own-ca/ca.crt --resolve {host}:443:127.0.0.1 {' '.join(options)} "
+                  f"https://{host}{at} || true")
+
+
+def _workbench_answers(proxmox, vm, host) -> list:
+    """What the front page, unsigned in, and the login's realm answer."""
+    return [_workbench_get(proxmox, vm, host, at) for at in ("/", "/sso/realms/workbench")]
+
+
+def _workbench_login(proxmox, vm, host) -> str:
+    """What a sign-in is led to: Keycloak answers 400 where it would not lead back to this host."""
+    return _workbench_get(proxmox, vm, host, "/oauth2/start", "-L")
+
+
+@pytest.mark.proxmox
+def test_the_workbench_on_the_gateway_of_a_private_network(proxmox, tmp_path, workbench_template):
+    network = os.environ.get("DBA_TEST_PROXMOX_NETWORK") or "dbanet"
+    if network not in [item["name"] for item in proxmox.object_info("vms")["private_networks"]]:
+        pytest.skip(f"the cluster has no private network {network} for this token")
+    name = f"dbatest-x{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 1)
+    gateway = f"{name}-lab-mgmt-1"
+    port = _GatewayPort(proxmox, gateway) if os.environ.get("DBA_TEST_PROXMOX_JUMP") else None
+    document = doc_lib.load(path)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
+    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    target = document["targets"]["lab"]
+    target.update(private_network=network)
+    target["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
+    target.pop("jump_host", None)
+    if port:
+        target["jump_host"] = f"127.0.0.1:{port.port}"
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        vm = next(v for v in proxmox.list_objects("vms", {"dba_topology": name}) if v["name"] == gateway)
+        [endpoint] = [e for e in result["endpoints"] if e["component"] == "workbench"]
+        assert endpoint["address"] == proxmox.addresses("vms", proxmox.current_status("vms", vm))["public"]
+        host = endpoint["names"][0]
+        assert _workbench_answers(proxmox, vm, host)[1] == "200" == _workbench_login(proxmox, vm, host)
+        plan = deployments.get_deployment(path, "lab", detail="plan", store=files)
+        assert plan["changes"] == [], plan
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+        if port:
+            port.close()
+
+
+@pytest.mark.proxmox
+def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_template):
+    name = f"dbatest-w{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 1)
+    document = doc_lib.load(path)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
+    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    document["targets"]["lab"]["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    mgmt = f"{name}-lab-mgmt-1"
+    host = f"{mgmt}.internal"
+
+    def answers(vm, host=host) -> list:
+        return _workbench_answers(proxmox, vm, host)
+
+    def users(vm) -> list:
+        listed = _admin(proxmox, vm, "cut", "-d ", "-f1", "/etc/mariadb-shell-workbench/initial-passwords")
+        return listed.split()
+
+    def edit(change) -> None:
+        document = doc_lib.load(path)
+        change(document["design"])
+        doc_lib.save(path, document)
+
+    def changes() -> list:
+        plan = deployments.get_deployment(path, "lab", detail="plan", store=files)
+        return [(c["op"], c["name"]) for c in plan["changes"] if c["what"] == "component"]
+
+    try:
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        assert changes() == []
+        vm = next(v for v in proxmox.list_objects("vms", {"dba_topology": name}) if v["name"] == mgmt)
+        [endpoint] = [e for e in result["endpoints"] if e["component"] == "workbench"]
+        assert endpoint["url"] == f"https://{host}/" and endpoint["names"] == [host, f"webview.{host}"]
+        front, login = answers(vm)
+        assert front in ("302", "401", "403") and login == "200", (front, login)
+        assert users(vm) == ["alice"] and _workbench_login(proxmox, vm, host) == "200"
+
+        edit(lambda design: design["components"]["workbench"].update(users=["bob"]))
+        assert changes() == [("configure", f"{mgmt}/workbench")]
+        result = _deploy(path, files)
+        assert result["state"] == "ok" and users(vm) == ["alice", "bob"]
+        plan = deployments.get_deployment(path, "lab", detail="plan", store=files)
+        assert plan["changes"] == [] and any("`alice`" in e["message"] for e in plan["not_applied"]), plan
+
+        _ended(deployments.run_action("stop", path, "lab", component=f"{mgmt}/workbench", store=files))
+        assert _state(path, files) == "degraded" and answers(vm) == ["000", "000"]
+        _reboot(proxmox, vm)
+        time.sleep(20)
+        assert answers(vm) == ["000", "000"], "one stopped stays down"
+        # Keycloak has to be ready before it takes a user
+        edit(lambda design: design["components"]["workbench"].update(users=["bob", "carol"]))
+        assert _deploy(path, files)["state"] == "ok" and users(vm) == ["alice", "bob", "carol"]
+        _ended(deployments.run_action("kill", path, "lab", component=f"{mgmt}/workbench", store=files))
+        status = deployments.get_deployment(path, "lab", store=files)
+        assert [c["state"] for n in status["nodes"] for c in n["components"] if c["component"] == "workbench"] == [
+            "stopped"]
+        _ended(deployments.run_action("start", path, "lab", component=f"{mgmt}/workbench", store=files))
+        assert _until_state(path, files, "ok", 90) == "ok" and answers(vm)[1] == "200"
+        _reboot(proxmox, vm)
+        assert _until_state(path, files, "ok", 180) == "ok", "it starts with its node"
+        _ended(deployments.run_action("restart", path, "lab", component=f"{mgmt}/workbench", store=files))
+        assert _until(lambda: answers(vm)[1], "200", 90) == "200"
+        log = deployments.get_deployment(path, "lab", detail="logs", component=f"{mgmt}/workbench", store=files)
+        assert log["lines"]
+
+        edit(lambda design: design["groups"]["mgmt"].update(components=["monitoring"]))
+        assert changes() == [("delete", f"{mgmt}/workbench")]
+        _admin(proxmox, vm, "systemctl", "stop", "oauth2-proxy.service")   # one unit down does not hide the others
+        assert _deploy(path, files)["state"] == "ok" and answers(vm) == ["000", "000"] and changes() == []
+
+        # it comes back, by another name, which the login leads back to
+        other = f"{name}.example.internal"
+        document = doc_lib.load(path)
+        document["design"]["groups"]["mgmt"].update(components=["monitoring", "workbench"])
+        document["targets"]["lab"]["workbench_host"] = other
+        doc_lib.save(path, document)
+        assert _deploy(path, files)["state"] == "ok" and changes() == []
+        assert answers(vm, other)[1] == "200" and _workbench_login(proxmox, vm, other) == "200"
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+
+
 @pytest.mark.proxmox
 def test_two_galera_members_and_an_arbitrator(proxmox, tmp_path, garbd_packages):
     """One member goes on alone with the arbitrator's vote, which comes back

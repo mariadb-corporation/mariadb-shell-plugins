@@ -478,7 +478,7 @@ def _requires_tls(design: dict, node: dict) -> bool:
     return tls_lib.mode(as_dict(as_dict(design.get("sets")).get(node.get("set")))) == tls_lib.REQUIRED
 
 
-def plan(design: dict, nodes, planned: list) -> list:
+def plan(design: dict, nodes, planned: list) -> tuple:
     """What a deploy would do for the monitoring components.
 
     Args:
@@ -487,7 +487,7 @@ def plan(design: dict, nodes, planned: list) -> list:
         planned (list): The nodes the provisioner makes, or makes again.
 
     Returns:
-        list: The changes, as :func:`.engine.change` makes them.
+        tuple: The changes, as :func:`.engine.change` makes them, and the ``not_applied`` entries.
     """
     from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 
@@ -525,7 +525,7 @@ def plan(design: dict, nodes, planned: list) -> list:
 
     for found in vendor_lib.parallel(*[lambda n=n: of_node(n) for n in nodes.nodes if n["name"] not in remade]):
         changes += found
-    return changes
+    return changes, []
 
 
 _REASONS = {cat.AGENT: "Collects the node's and its server's figures and sends them to `monitoring`.",

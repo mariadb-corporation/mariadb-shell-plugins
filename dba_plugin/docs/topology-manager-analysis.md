@@ -624,12 +624,11 @@ network, and everything it drives sits on a network inside the cluster.
   command in the container. The script that builds it is
   `mariadb-shell-workbench/deploy/Proxmox/build-template.sh`; publishing it
   is open. The services of 16.3 are not in it, as a deploy installs them.
-  An administrator
-  downloads it into each node's template storage through the API
-  (`download-url`, which needs `Datastore.AllocateTemplate`), next to
-  Proxmox's Debian template. The plugin on the user's machine creates the
-  management node from it like any other node, then gives it the project
-  file and its own SSH key (16.4).
+  An administrator puts it in the template storage of at least one host; the
+  deploy makes the management node there, and refuses where no host has it.
+  Once it is published, the API can download it (`download-url`, which needs
+  `Datastore.AllocateTemplate`). Giving the node the project file and its own
+  SSH key (16.4) is open.
 - **Who holds the API key (open, for review).** 16.4 keeps every vendor
   API key on the user's machine, so the Workbench cannot create or delete
   nodes. On Proxmox the API is inside the user's network and the token is
@@ -1151,10 +1150,17 @@ charts, and the shell, all next to the deployment, in the browser.
 - **What each user's machine needs without public DNS:** the two names
   `<host>` and `webview.<host>` leading to the management node, and that
   authority trusted once in the browser.
-- **Open for the management node:** the engine configuring it (`workbench`
-  as a component a deploy sets up), with charts inside the Workbench and
-  the views
-  of 15 fed by the MCP tools of 4.5.
+- **On the management node.** With the component `workbench`, a deploy on
+  Proxmox VE makes the management node from the template, on a host that has
+  it, and configures it: the target's `workbench_host` as its name (the
+  node's name below `.internal` without one), a certificate of its own
+  authority, and the users the design names. Their first passwords stay on
+  the node. A user taken out of the file keeps the account, which the deploy
+  says. A management node made before without the template is not converted: it
+  is left out until its `size` changes, which makes it again.
+- **Open:** driving its own deployment (below), other certificates than its
+  own authority's, cloud targets, which have no such template, charts inside the Workbench,
+  and the views of 15 fed by the MCP tools of 4.5.
 - **It reaches every node over the private network.** That makes it a
   natural jump host for the strict variant of 7, where database nodes have
   no public address.
