@@ -620,8 +620,11 @@ network, and everything it drives sits on a network inside the cluster.
   installed on it; the gateway limits the TCP segment size of what it
   forwards, so that a node's first downloads work before that.
 - **The Workbench template.** The management node starts from an LXC
-  template we publish: Debian 13 with the Workbench and the management
-  services of 16 installed, ready to be configured. An administrator
+  template: Debian 13 with the Workbench installed, configured by one
+  command in the container. The script that builds it is
+  `mariadb-shell-workbench/deploy/Proxmox/build-template.sh`; publishing it
+  is open. The services of 16.3 are not in it, as a deploy installs them.
+  An administrator
   downloads it into each node's template storage through the API
   (`download-url`, which needs `Datastore.AllocateTemplate`), next to
   Proxmox's Debian template. The plugin on the user's machine creates the
@@ -817,7 +820,7 @@ of the community sandbox packages of 6.5.
 | `mariadb-shell` | Remote command and SFTP file copy on the existing libssh code, exposed to Python | Phase 2 (VM node access) |
 | `mariadb-shell` | ~~Cluster tools in the Linux sandbox tarballs (amd64, arm64): Galera, the Galera library, `mariadb-backup`, the client~~ Done in PR #252 (6.5); published with 26.12.2 | Phase 3 |
 | `mariadb-shell-topology-components` | `garbd` as a package of its own (16.2). Built and tested for x64 and arm64, and installed by the engine from the package repository; not published yet | Phase 4 |
-| `mariadb-shell-workbench` | A deployment for a management node without public DNS; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
+| `mariadb-shell-workbench` | Done: a setup without public DNS and a Proxmox template. Open: publishing the template; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
 | Monitoring agent | The agent package: open-source exporters and a local OpenTelemetry Collector, configured with the collector address directly, collectors switched on and off and the collection interval changed at runtime (16.3) | Phase 6c |
 | `mariadb-server` | Release of the MDEV-40688 fix (`rsync` state transfer as root); not blocking, the engine uses `mariabackup` | — |
 | `rest-daemon` | Primary routing; trusted-proxy setting; status endpoint at setup | Phase 6 |
@@ -1141,11 +1144,16 @@ charts, and the shell, all next to the deployment, in the browser.
 - **What exists:** `mariadb-shell-workbench/deploy/Debian` installs it on
   Debian 13 or Ubuntu 24.04 with nginx, Keycloak with an authenticator app,
   oauth2-proxy and one IDE per user. About 1.3 GB of RAM per working user;
-  4 GB hold about two. It expects a public DNS name and a Let's Encrypt
-  certificate.
-- **What the management node needs:** a deployment of it without public
-  DNS, using the deployment's own certificate authority (8) or a
-  self-signed certificate, with charts inside the Workbench and the views
+  4 GB hold about two. Its certificate comes from Let's Encrypt, from a
+  certificate authority the server makes for itself, limited to its own
+  name, or is one it is given, such as from the deployment's own authority
+  (8). `deploy/Proxmox` builds a container template of it.
+- **What each user's machine needs without public DNS:** the two names
+  `<host>` and `webview.<host>` leading to the management node, and that
+  authority trusted once in the browser.
+- **Open for the management node:** the engine configuring it (`workbench`
+  as a component a deploy sets up), with charts inside the Workbench and
+  the views
   of 15 fed by the MCP tools of 4.5.
 - **It reaches every node over the private network.** That makes it a
   natural jump host for the strict variant of 7, where database nodes have

@@ -347,7 +347,11 @@ See [topology-live-tests.md](topology-live-tests.md).
    mariadb-shell#258.
 10. Proxmox VE private layout (analysis 7.1; how it works:
    `topology-nodes.md`, "Private network"): built, with the management
-   node as NAT gateway and jump host. Left: the Workbench LXC template, and
+   node as NAT gateway and jump host. Left: making the management node
+   from the Workbench LXC template (built by `deploy/Proxmox` in
+   mariadb-shell-workbench, not published yet) with `workbench` as a
+   component a deploy configures (host name, certificate, users, the
+   project file, an SSH key of its own), and
    an opt-in letting that node hold the limited token (risk 38, open for
    review).
 11. Run engine work live on the Proxmox VE cluster first (see the index's
