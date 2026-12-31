@@ -298,7 +298,8 @@ Paths are relative to `dba_core/` unless they say otherwise.
   members in the primary view whatever their state (a donor or joiner is in
   the primary component), arbiters included; writes need an `online`
   database member in it, and the summary counts only those; `ok` needs
-  every member online. Async: writer
+  every member online; no member or several with `read_only` off leave the
+  state as it is and are named in the summary. Async: writer
   online; tolerates = `failover_candidates`, `unknown` without it. Several
   online writers (read_only off on more than one): `no_tolerance`, 0, a
   summary naming them and the fix, and the set's `writer` None (`_split`

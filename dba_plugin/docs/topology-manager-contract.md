@@ -574,8 +574,8 @@ result is the status of section 6.1 as it is after the operation, plus
 | Action | Scope | Class | Kinds | Options | Does |
 |---|---|---|---|---|---|
 | `deploy` | deployment | change or provision | all | `remove_nodes`: node names to remove when a count went down | Completes the plan |
-| `switchover` | set | operate | async, galera | `to`: the node to move to; the best candidate without it | Moves the writer with all members up |
-| `failover` | set | operate | async | `to` | Promotes a replica when the primary is gone. Refuses when no candidate passes; a forced `to` needs `confirm` |
+| `switchover` | set | operate | async, galera | `to`: the node to move to; the best candidate without it | Moves the writer: of an async set with all members up, of a Galera set to any synced member |
+| `failover` | set | operate | async, galera | `to` | Names a new writer when the writer is gone: promotes a replica of an async set, gives a synced member of a Galera set the writes. Refuses when no candidate passes; a forced `to` needs `confirm` |
 | `recover` | set | operate | galera | `from`: the member to recover from, named again in `confirm`; `method`: `auto`, `quorum` or `full` | Restores a set without quorum or after a full stop (A 3.1). Refused while a primary component runs. A confirmed `from` is not compared with the others, which take its data by a full state transfer |
 | `start` | deployment, set, node, component | operate | all | — | Starts in the right order; a stopped Galera set is bootstrapped from the right node |
 | `stop` | deployment, set, node, component | operate | all | — | Stops in the right order. Stopping the writer alone is refused; switch over first |
@@ -735,6 +735,25 @@ result is the status of section 6.1 as it is after the operation, plus
   writer, takes `donor` or an online replica (else the writer), streams a
   `mariadb-backup` copy to the node, starts its binary log at the copy's
   GTID position and points it at the writer.
+- **Galera sets**: nothing moves the writer by itself either. The writer is
+  the one member with `read_only` off; every member starts with it on, so a
+  set whose writer is gone takes no writes, which its `summary` says, until
+  a `failover`, a `start` of the set or a deploy names one. Any synced
+  member can: it has every transaction the writer committed.
+  `switchover` makes the writer read-only, waits up to 30 seconds until the
+  new one applied everything, and gives it the writes; one that fails or is
+  canceled is undone. A member that is down does not prevent it.
+  `failover` is refused while a writer answers, and where no member is
+  synced in a primary component (`recover` is for that). Members that are
+  gone still count for some seconds: it waits, up to 30, until the others
+  drop them. A writer cut off from the others whose server answers is made
+  read-only first. Where the primary component still counts a member the
+  engine cannot read, that may be the writer, taking writes unseen: `to`
+  must name the new one and `confirm` repeat it. `start` and deploy do not
+  ask: they go on without members that do not answer, and name a
+  writer among those that do. A writer that was cut off comes back with
+  `read_only` off, beside the new one, which the `summary` says too; a
+  deploy keeps one.
 
 ## 8. The `delete` action
 
@@ -1350,8 +1369,8 @@ For an async set (phase 3, analysis 4.3) that includes its replication:
 the replication account, a new member replicating from an empty start
 where the primary's binary logs reach back that far or else seeded with
 `mariadb-backup`, semi-sync `AFTER_SYNC` on sets of several members, the
-replicas read-only. `switchover` and `failover` are offered on async sets
-(section 7.1).
+replicas read-only. `switchover` and `failover` are offered on async and
+Galera sets (section 7.1).
 
 For a Galera set of three or more members (phase 4): the bootstrap of a new
 cluster, the start of stopped members one at a time until synced, the

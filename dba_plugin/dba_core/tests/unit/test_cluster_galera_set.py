@@ -25,11 +25,12 @@ and its server's SQL (a :class:`FakeServer`), all members sharing one
 
 # cSpell:ignore MariaDB mariadbd wsrep grastate seqno mariabackup gcache galera gcomm
 
+import dataclasses
 import itertools
 
 import pytest
 
-from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
+from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
 from dba_plugin.dba_core.lib.cluster import commands, engine, galera_arbiter, galera_set, galera_state, node_sql, server, tls
 from dba_plugin.dba_core.lib.general import DbaError
@@ -1051,10 +1052,14 @@ def test_a_rolling_restart_needs_a_primary_component_and_keeps_its_majority(monk
 # --- The recover action -----------------------------------------------------------------------
 
 
-def recover(nodes, confirm=None, **options) -> tuple:
-    """Runs the recover action as engine.act does: the stages that did something, and its summary."""
-    outcome = engine.act(FakeTask(), "recover", "main", SPEC, engine_nodes(nodes), options=options, confirm=confirm)
+def act(nodes, action, confirm=None, **options) -> tuple:
+    """Runs an action as engine.act does: the stages that did something, and its summary."""
+    outcome = engine.act(FakeTask(), action, "main", SPEC, engine_nodes(nodes), options=options, confirm=confirm)
     return ran(outcome), outcome.summary
+
+
+def recover(nodes, confirm=None, **options) -> tuple:
+    return act(nodes, "recover", confirm, **options)
 
 
 def cut_off(sim) -> None:
@@ -1122,7 +1127,7 @@ def test_a_repair_is_refused_where_the_members_that_answer_hold_no_majority():
 
 
 def test_recover_is_the_galera_sets_action():
-    assert engine.actions("galera") == ["recover"]
+    assert engine.actions("galera") == ["failover", "recover", "switchover"]
 
 
 def test_recover_by_default_re_forms_the_quorum_on_the_survivor():
@@ -1548,6 +1553,278 @@ def test_a_new_arbitrator_is_planned():
     changes, _ = engine.plan(SETS, engine.Nodes([], nodes.access), planned)
     assert [(c["op"], c["name"]) for c in changes] == [
         ("install", f"{NAMES[0]}/mariadb"), ("install", f"{NAMES[1]}/mariadb"), ("install", f"{ARBITER}/garbd")]
+
+
+# --- The switchover and failover actions --------------------------------------------------------
+
+
+def takes_writes(sims) -> list:
+    return [name for name in NAMES if sims[name].server.variables["read_only"] == "0"]
+
+
+def record_read_only(sims, log: list) -> None:
+    """Logs each change of ``read_only``, in the order the servers get them."""
+    for name, sim in sims.items():
+        real = sim.server.on_set
+
+        def on_set(variable, value, name=name, real=real):
+            if variable == "read_only":
+                log.append((name, value.upper()))
+            return real(variable, value)
+
+        sim.server.on_set = on_set
+
+
+def test_a_switchover_stops_the_old_writer_before_it_gives_another_member_the_writes():
+    nodes, _, sims = deployed()
+    log = []
+    record_read_only(sims, log)
+    assert act(nodes, "switchover") == ([f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}"],
+                                        f"The writer of `main` moved from {NAMES[0]} to {NAMES[1]}.")
+    assert log == [(NAMES[0], "ON"), (NAMES[1], "OFF")] and takes_writes(sims) == [NAMES[1]]
+    act(nodes, "switchover", to=NAMES[2])
+    assert takes_writes(sims) == [NAMES[2]] and read(nodes)["sets"]["main"]["writer"] == NAMES[2]
+    assert ran(deploy(nodes)) == [], "a deploy keeps the writer where it is"
+
+
+def test_a_switchover_waits_until_the_new_writer_applied_what_the_old_one_committed():
+    nodes, cluster, sims = deployed()
+    cluster.commit(5)
+    behind, reads = sims[NAMES[1]], []
+    behind.seqno -= 2
+    real = behind._status
+
+    def status_():
+        if sims[NAMES[0]].server.variables["read_only"] == "1":
+            reads.append(behind.server.variables["read_only"])
+            behind.seqno = min(behind.seqno + 1, cluster.seqno)
+        real()
+
+    behind._status = status_
+    act(nodes, "switchover")
+    assert behind.seqno == cluster.seqno and len(reads) >= 2 and set(reads) == {"1"}
+    assert takes_writes(sims) == [NAMES[1]]
+
+
+def test_a_switchover_whose_new_writer_stays_behind_gives_the_old_one_the_writes_back(monkeypatch):
+    nodes, cluster, sims = deployed()
+    cluster.commit(5)
+    sims[NAMES[1]].seqno -= 1
+    log = []
+    record_read_only(sims, log)
+    monkeypatch.setattr(galera_set, "APPLY_SECONDS", 0.2)
+    with pytest.raises(DbaError, match=rf"`{NAMES[1]}` did not apply the old writer's last transaction \(5\) within 0.2"):
+        act(nodes, "switchover")
+    assert takes_writes(sims) == [NAMES[0]] and log == [(NAMES[0], "ON"), (NAMES[0], "OFF")], (
+        "the other never had the writes: undoing asks nothing of it")
+
+
+def test_a_switchover_whose_new_writer_refuses_the_writes_gives_them_back():
+    nodes, _, sims = deployed()
+    real = sims[NAMES[1]].server.on_set
+    sims[NAMES[1]].server.on_set = lambda name, value: (
+        (1227, "Access denied") if (name, value.upper()) == ("read_only", "OFF") else real(name, value))
+    with pytest.raises(DbaError, match="Access denied"):
+        act(nodes, "switchover")
+    assert takes_writes(sims) == [NAMES[0]]
+
+
+def test_a_switchover_works_while_a_reader_is_down_but_not_to_it():
+    nodes, _, sims = deployed()
+    sims[NAMES[1]].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}` is not synced in the primary component of `main`, so it cannot "
+                                       f"take the writes: choose `{NAMES[2]}`"):
+        act(nodes, "switchover", to=NAMES[1])
+    assert takes_writes(sims)[0] == NAMES[0]
+    act(nodes, "switchover")
+    assert sims[NAMES[2]].server.variables["read_only"] == "0" and sims[NAMES[0]].server.variables["read_only"] == "1"
+
+
+def test_a_switchover_is_refused_without_a_writer_or_another_member_to_move_to():
+    nodes, _, sims = deployed()
+    with pytest.raises(DbaError, match=f"`{NAMES[0]}` is the writer of `main` already"):
+        act(nodes, "switchover", to=NAMES[0])
+    with pytest.raises(DbaError, match="`to` names `other`, which is no member of `main`"):
+        act(nodes, "switchover", to="other")
+    sims[NAMES[1]].server.variables["read_only"] = "0"
+    for action in ("switchover", "failover"):
+        with pytest.raises(DbaError, match=f"`{NAMES[0]}` and `{NAMES[1]}` of `main` all take writes"):
+            act(nodes, action)
+    for name in NAMES[:2]:
+        sims[name].server.variables["read_only"] = "1"
+    with pytest.raises(DbaError, match="No member of `main` takes writes.*failover action"):
+        act(nodes, "switchover")
+    sims[NAMES[0]].server.variables["read_only"] = "0"
+    for name in NAMES[1:]:
+        sims[name].access.service("mariadb", "stop")
+    with pytest.raises(DbaError, match="No other member of `main` is synced"):
+        act(nodes, "switchover")
+
+
+def test_a_failover_gives_a_synced_member_the_writes_once_the_writer_was_killed():
+    nodes, _, sims = deployed()
+    with pytest.raises(DbaError, match=f"`{NAMES[0]}` is the writer of `main` and answers: .* switchover action"):
+        act(nodes, "failover")
+    sims[NAMES[0]].access.service("mariadb", "kill")
+    main = read(nodes)["sets"]["main"]
+    assert main["writer"] is None and main["summary"].endswith(
+        "None takes writes now: give a synced member the writes with the failover action.")
+    assert act(nodes, "failover") == ([f"Give {NAMES[1]} the writes"], f"{NAMES[1]} is the writer of `main`.")
+    main = read(nodes)["sets"]["main"]
+    assert main["writer"] == NAMES[1] and "None takes writes" not in main["summary"]
+    assert ran(deploy(nodes)) == [f"Start {NAMES[0]} and wait until it is synced"]
+    assert takes_writes(sims) == [NAMES[1]], "the old writer came back as a reader"
+
+
+def test_a_failover_takes_the_member_named():
+    nodes, _, sims = deployed()
+    sims[NAMES[0]].access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match=f"`{NAMES[0]}` is not synced"):
+        act(nodes, "failover", to=NAMES[0], confirm=NAMES[0])
+    act(nodes, "failover", to=NAMES[2])
+    assert sims[NAMES[2]].server.variables["read_only"] == "0" and sims[NAMES[1]].server.variables["read_only"] == "1"
+
+
+def test_a_failover_waits_for_the_survivors_view_and_is_refused_where_they_lost_the_majority():
+    nodes, cluster, sims = deployed()
+    cluster.linger = 4
+    sims[NAMES[0]].access.service("mariadb", "kill")
+    done, _ = act(nodes, "failover")
+    assert done == [dropped_by(NAMES[1]), f"Give {NAMES[1]} the writes"]
+
+    nodes, cluster, sims = deployed()
+    cluster.linger = 4
+    for name in NAMES[:2]:
+        sims[name].access.service("mariadb", "kill")
+    with pytest.raises(DbaError, match="No member of `main` is synced in a primary component.*`recover`"):
+        act(nodes, "failover")
+    assert sims[NAMES[2]].server.variables["read_only"] == "1"
+
+
+def test_a_failover_makes_a_writer_outside_the_primary_component_read_only_first():
+    nodes, cluster, sims = deployed()
+    cluster.primary.remove(sims[NAMES[0]])   # cut off from the others, but the engine reaches it
+    log = []
+    record_read_only(sims, log)
+    done, _ = act(nodes, "failover")
+    assert done == [f"Stop the writes on {NAMES[0]}, which runs outside the primary component",
+                    f"Give {NAMES[1]} the writes"]
+    assert log == [(NAMES[0], "ON"), (NAMES[1], "OFF")]
+
+
+def test_a_failover_from_a_writer_whose_node_is_gone_says_that_it_may_come_back():
+    nodes, _, sims = deployed()
+    cut_off(sims[NAMES[0]])
+    done, summary = act(nodes, "failover")
+    assert done == [f"Give {NAMES[1]} the writes"]
+    assert summary.startswith(f"{NAMES[1]} is the writer of `main`. `{NAMES[0]}` does not answer: a server that was "
+                              "only cut off may take writes too")
+
+
+def test_a_failover_from_a_writer_that_runs_on_unseen_needs_a_confirmation(monkeypatch):
+    nodes, cluster, sims = deployed()
+    monkeypatch.setattr(galera_set, "STALE_VIEW_SECONDS", 1)
+    cut_off(sims[NAMES[0]])
+    cluster.primary.insert(0, sims[NAMES[0]])   # only the engine does not reach it
+    for wrong in ({}, {"to": NAMES[1]}, {"to": NAMES[1], "confirm": NAMES[2]}):
+        with pytest.raises(DbaError, match=f"`{NAMES[0]}` does not answer, but the primary component of `main` still "
+                                           "counts a member that was not read"):
+            act(nodes, "failover", **wrong)
+    assert sims[NAMES[1]].server.variables["read_only"] == "1"
+    act(nodes, "failover", to=NAMES[1], confirm=NAMES[1])
+    assert sims[NAMES[1]].server.variables["read_only"] == "0"
+
+
+def test_a_failover_does_not_count_an_arbitrator_that_only_runs_as_a_vote(monkeypatch):
+    nodes, cluster, sims, _ = with_arbiter()
+    deploy(nodes)
+    monkeypatch.setattr(galera_set, "STALE_VIEW_SECONDS", 1)
+    real, named = node_sql.wsrep_status, []
+    monkeypatch.setattr(node_sql, "wsrep_status", lambda access, **kwargs: dataclasses.replace(
+        real(access, **kwargs), membership=[{"NAME": n} for n in named]))
+    cut_off(sims[NAMES[0]])
+    cluster.primary, cluster.arbiters = [sims[NAMES[0]], sims[NAMES[1]]], 0   # the arbitrator runs, but is cut off
+    named[:] = NAMES[:2]
+    with pytest.raises(DbaError, match="still counts a member that was not read"):
+        act(nodes, "failover")
+    cluster.primary, cluster.arbiters = [sims[NAMES[1]]], 1   # the writer is gone, the arbitrator's vote is there
+    named[:] = [NAMES[1], ARBITER]
+    act(nodes, "failover")
+    assert sims[NAMES[1]].server.variables["read_only"] == "0"
+
+
+def test_a_failover_needs_a_confirmation_where_the_writers_state_cannot_be_read():
+    nodes, _, sims = deployed()
+    sims[NAMES[0]].service = "unknown"   # in the primary component still
+    with pytest.raises(DbaError, match=f"`{NAMES[0]}` does not answer, but the primary component"):
+        act(nodes, "failover")
+    assert sims[NAMES[1]].server.variables["read_only"] == "1"
+
+
+def hang(sim) -> None:
+    """Its server runs and takes connections, but answers none; the others dropped it."""
+    sim.cluster.primary.remove(sim)
+
+    def run(call):
+        raise NodeTimeout("The command did not end in time.")
+
+    sim.access.stub("run", answer=run)
+
+
+def test_a_failover_from_a_writer_whose_server_hangs():
+    nodes, _, sims = deployed()
+    hang(sims[NAMES[0]])
+    assert act(nodes, "failover")[0] == [f"Give {NAMES[1]} the writes"]
+
+
+def test_a_failover_waits_for_the_view_beside_a_server_that_does_not_answer():
+    names = [f"shop-local-db-{i}" for i in range(1, 6)]
+    nodes, cluster, sims = three(names=names)
+    deploy(nodes)
+    cluster.linger = 4
+    sims[names[4]].access.service("mariadb", "kill")
+    hang(sims[names[0]])
+    cluster.lingering.append(sims[names[0]])
+    assert act(nodes, "failover")[0] == [dropped_by(names[1]), f"Give {names[1]} the writes"]
+
+
+def test_a_switchover_to_a_member_that_left_the_primary_component_is_undone(monkeypatch):
+    nodes, cluster, sims = deployed()
+    monkeypatch.setattr(galera_set, "APPLY_SECONDS", 0.2)
+    real = node_sql.stop_writes
+
+    def stop_writes(access, **kwargs):
+        cluster.primary.remove(sims[NAMES[1]])
+        return real(access, **kwargs)
+
+    monkeypatch.setattr(node_sql, "stop_writes", stop_writes)
+    with pytest.raises(DbaError, match=f"`{NAMES[1]}` is no longer synced in the primary component"):
+        act(nodes, "switchover")
+    assert takes_writes(sims) == [NAMES[0]]
+
+
+def test_a_rolling_restart_moves_the_writes_of_a_writer_that_did_not_answer_the_survey(monkeypatch):
+    nodes, _, sims = deployed()
+    real = galera_set._survey
+
+    def survey(*args, **kwargs):
+        found = real(*args, **kwargs)
+        found[0].wsrep = None
+        return found
+
+    monkeypatch.setattr(galera_set, "_survey", survey)
+    stages_ = engine.Stages(FakeTask())
+    galera_set.restart_set(stages_, "main", SPEC, engine_nodes(nodes))
+    assert f"Move the writes of `main` from {NAMES[0]} to {NAMES[1]}" in [r["name"] for r in stages_.records]
+    assert takes_writes(sims) == [NAMES[1]]
+
+
+def test_a_set_of_one_member_has_no_other_to_move_its_writer_to():
+    nodes, _, _ = three(names=NAMES[:1])
+    deploy(nodes)
+    for action in ("switchover", "failover"):
+        with pytest.raises(DbaError, match="has 1 member: there is no other member"):
+            act(nodes, action)
 
 
 def test_starting_or_recovering_the_set_starts_its_arbitrator_again():

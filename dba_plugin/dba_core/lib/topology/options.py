@@ -51,12 +51,13 @@ ACTIONS = {
     "switchover": {
         "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
         "options": {"to": "The node to move the writer to; the best candidate without it."},
-        "does": "Moves the writer while all members are up.",
+        "does": "Moves the writer: of an async set while all members are up, of a Galera set to any synced member.",
     },
     "failover": {
-        "scopes": (SCOPE_SET,), "kinds": (cat.KIND_ASYNC,),
-        "options": {"to": "The replica to promote; a forced choice needs `confirm`."},
-        "does": "Promotes a replica when the primary is gone.",
+        "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
+        "options": {"to": "The member to give the writes to; a forced choice needs `confirm`."},
+        "does": "Names a new writer when the writer is gone: promotes a replica of an async set, gives a synced "
+                "member of a Galera set the writes.",
     },
     "recover": {
         "scopes": (SCOPE_SET,), "kinds": (cat.KIND_GALERA,),

@@ -73,9 +73,9 @@ unless they say otherwise.
   over every member, its step `_restarting`); `upgrade_set` (`_roll` with
   the upgrade's step over the pending members, after `_complete`, which
   starts stopped members - so `upgrade.stopped` is cleared then): see
-  topology-operations.md. `ACTIONS = {"recover"}`
-  (`engine.act`, `needs` row `ENGINE_ACTION`, set scope, operate):
-  refused while a primary component runs; option files read before anything
+  topology-operations.md. `ACTIONS` are `recover`, `switchover` and `failover`
+  (`engine.act`, `needs` row `ENGINE_ACTION`, set scope, operate).
+  `recover`: refused while a primary component runs; option files read before anything
   stops; `method` `auto` = `_form_primary`, `quorum` = `_reform` on a running
   member only (refused with no survivor or a stopped member further on),
   `full` = `_bootstrap` after stopping the survivors. `from` (checked with
@@ -114,6 +114,33 @@ unless they say otherwise.
   kept, kill two -> no_quorum -> re-form, delete; about 2 minutes) and
   `-k test_recover_and_rebuild_on_a_galera_set` (recover after two kills,
   rebuild with a donor, stop and recover `full` from a confirmed member).
+- **Moving the writer** (`galera_set.switchover`, `failover`):
+  `_move_writes`, one stage shared with `_roll`: `read_only` on at the old
+  writer and its position in one call (`node_sql.stop_writes`; waits for its
+  running commits), `_applied` until the new one's
+  `wsrep_last_committed` reaches the old one's, `read_only` off there; any
+  failure or a cancel makes the old one writable again (the new one
+  read-only first, once it was offered the writes). Unlike an async set's,
+  a switchover needs only the writer and the target synced. `failover`
+  takes any synced member, so there is no candidate check and `confirm`
+  never forces one that is not synced; `confirm` is for a member the engine
+  cannot read that the primary component still counts (`_counts_unread`:
+  `cluster_size` above the members read in it plus the arbitrators its
+  membership table names; one that only runs may be cut off, its vote then
+  the unread member's): maybe the writer, running unseen. `_await_view`
+  first, since a killed or cut off member is counted for some seconds.
+  `stop_writes` sets the session's `lock_wait_timeout` below the call's
+  timeout: a `SET GLOBAL read_only` left waiting would take effect later,
+  unseen. A
+  writer whose network was cut keeps `read_only` off and rejoins without a
+  restart, so two members take writes until a deploy (`keep_writer`, the
+  first in member order stays); Galera's certification keeps the data in
+  step meanwhile. `set_state` keeps `ok` or `partial` for a set without a writer
+  or with several, and says so in the summary. `start` and deploy name a
+  writer without the check for an unread member (`keep_writer`). Live:
+  `--containers -k test_the_writer_of_a_galera_set_moves_and_fails_over`,
+  `--proxmox -k test_a_galera_sets_writer_moves_and_fails_over` (sshd
+  stopped: needs `confirm`; network cut: comes back as a second writer).
 - **The arbitrator** (`lib/cluster/galera_arbiter.py`): `garbd` at
   `galera_arbiter.GARBD` (`/opt/garbd/bin/garbd`, from its own package,
   below) as the node's `garbd` service, `--address` the members' and arbitrators'

@@ -78,7 +78,8 @@ files, commits or PRs.
   confirm, deployed)`: `target` = `PROVISION` (not a managed service) plus
   provisioner capabilities (`node_access`, ...), `engine` = None,
   `ENGINE_KIND` (a module for the set's kind), `ENGINE_ACTION` (the action
-  is in the kind module's `ACTIONS`: `switchover`, `failover`, run by
+  is in the kind module's `ACTIONS`: `switchover`, `failover`, and for
+  Galera `recover`, run by
   `deployments._engine_action` -> `engine.act`) or a hook name, `policy` the
   class, `scopes` those this version carries out (none = not built),
   `confirm` = `CONFIRM_NODE` or `CONFIRM_DEPLOYMENT` (`delete`). `needs.refusal(name, what, vendor=, kind=,

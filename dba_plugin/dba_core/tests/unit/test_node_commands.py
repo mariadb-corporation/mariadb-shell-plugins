@@ -112,14 +112,11 @@ def test_a_container_target_runs_the_actions_of_an_async_set():
         "status": None, "plan": None, "resources": None, "history": None, "logs": None}
 
 
-def test_a_container_target_runs_the_node_commands_of_a_galera_set_but_no_switchover_yet():
+def test_a_container_target_runs_the_node_and_set_commands_of_a_galera_set():
     actions = _kinds("container", CONTAINERS, "galera", options.ACTIONS)
-    assert actions == {"deploy": None, "delete": None, **{name: None for name in ["recover", *NODE_COMMANDS, "rebuild", "upgrade",
-                                                                     "benchmark", "backup", "restore",
-                                                                     "set_collection"]},
-                       **{name: NOT_YET for name in SET_ACTIONS}}
-    assert needs.refusal("switchover", vendor="container", kind="galera").reason == \
-        "the engine does not do it for `galera` sets yet"
+    assert actions == {name: None for name in options.ACTIONS}
+    assert needs.refusal("recover", vendor="container", kind="async").reason == \
+        "the engine does not do it for `async` sets yet"
 
 
 @pytest.mark.parametrize("kind", ["async", "galera"])
@@ -156,8 +153,9 @@ def test_the_offered_actions_read_the_table():
     answer = options.options()
     assert answer["kinds"]["async"]["actions"] == ["deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
                                                    "benchmark", "backup", "restore", "set_collection", "delete"]
-    assert answer["kinds"]["galera"]["actions"] == ["deploy", "recover", *NODE_COMMANDS, "rebuild", "upgrade",
-                                                    "benchmark", "backup", "restore", "set_collection", "delete"]
+    assert answer["kinds"]["galera"]["actions"] == ["deploy", *SET_ACTIONS, "recover", *NODE_COMMANDS, "rebuild",
+                                                    "upgrade", "benchmark", "backup", "restore", "set_collection",
+                                                    "delete"]
     assert answer["actions"]["kill"]["available_scopes"] == ["node", "component"]
     assert answer["actions"]["rebuild"]["class"] == "destroy"
     assert answer["actions"]["rebuild"]["available"] and answer["actions"]["switchover"]["available"]
