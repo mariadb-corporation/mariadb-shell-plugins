@@ -1,10 +1,21 @@
 # Topology manager: the Workbench
 
 Part of [../PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). `lib/cluster/workbench.py`; the design is in
-`docs/topology-manager-analysis.md`, 16.4. The template and the scripts in it are `deploy/Proxmox` and
-`deploy/Debian` of mariadb-shell-workbench.
+`docs/topology-manager-analysis.md`, 16.4. The server package, the template made from it and the scripts in both
+are `deploy/Debian` and `deploy/Proxmox` of mariadb-shell-workbench. Below, "the template's" scripts and units are
+the package's too.
 
-- Installed, not configured, in an LXC template. `VENDORS["proxmox"]["component_images"]` names it by its
+- Two ways it gets on a node, both in the catalogue: `component_packages` (Hetzner, UpCloud) names the product
+  a deploy installs on the plain image, `component_images` (Proxmox) the template. `has_workbench` is either.
+- From the package: `vm_install.install_workbench` unpacks it to a staging folder, runs the package's own
+  `install.sh` and removes both copies. The version is the repository's newest or, without one and with
+  downloads on, the newest published (`server_packages.available_version`). Without any, the component is
+  `not_applied` and a later deploy installs it. An installed one is never brought to a newer version.
+  A publisher that does not answer is also only `not_applied`, and is asked only where a node is to have it.
+- The package brings Debian's `mariadb-server` (for Keycloak), which shares folder, socket and port with a set's
+  server: validation refuses `mariadb` and `workbench` in one group where the vendor installs the package.
+- Installed means `set-users.sh` and the link `/usr/local/sbin/configure-workbench`, which the install makes last.
+- On Proxmox: installed, not configured, in an LXC template. `VENDORS["proxmox"]["component_images"]` names it by its
   start; the provisioner makes a node hosting `workbench` from it, on a host whose template storage has it
   (`_hosts_with`). Where none has it and the node is new or made again by another `size`, the plan has a host
   download it first (a `create` of an `image`, as on containers: `Vendor.image_downloads`/`download_image`, from the
@@ -83,5 +94,6 @@ Part of [../PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). `lib/cluster/workbench.p
 ## Tests
 
 `test_workbench.py`, `test_management.py` (the service over a real socket); live: `run_tests.py --proxmox -k
-workbench`, which needs the template on a host, for the one on a gateway the private network, and for the
+workbench`, which needs the template on a host, and `--deploy -k hetzner_management_node` with
+`DBA_TEST_WORKBENCH_REPOSITORY` (a folder in the repository's layout with the server package). On Proxmox, for the one on a gateway the private network, and for the
 managers' `DBA_TEST_SHELL_PACKAGE`.

@@ -598,6 +598,11 @@ def test_a_topology_on_vms_needs_the_programs_packages():
     document["targets"]["lab"] = {"vendor": "proxmox"}
     assert {(p.product, p.version) for p in monitoring.PROGRAMS["agent"]} <= set(service.needed(document))
     assert "grafana" not in dict(service.needed(document))
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"]}
+    assert "mariadb-shell-workbench" not in dict(service.needed(document)), "its template has it"
+    document["targets"]["cloud"] = {"vendor": "hetzner"}
+    assert ("mariadb-shell-workbench", None) in service.needed(document)
+    del document["targets"]["cloud"]
     document["targets"]["lab"] = {"vendor": "mariadb_cloud"}
     assert "otel-collector" not in dict(service.needed(document)), "nothing is installed there"
 

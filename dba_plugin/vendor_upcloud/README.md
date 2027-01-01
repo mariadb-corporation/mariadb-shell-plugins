@@ -67,6 +67,19 @@ Notes:
   runs its servers on different hosts where the zone has them. A VM joins
   one when it is created.
 
+## The Workbench
+
+A management node whose group hosts `workbench` besides `monitoring` gets the MariaDB Shell
+Workbench from its server package, which a deploy takes from the package repository: the action
+`fetch_packages` downloads it from the Workbench's releases, `add_packages` adds a file. Without
+one the deploy leaves the Workbench out and says so, and a later one installs it. The node needs
+4 GB of memory and 16 GB of disk or more, and may not host a database server.
+
+The target's `workbench_host` is the name users open it by, `<node>.internal` without it. That
+name and `webview.` in front of it must lead to the node's public address; HTTPS is open to the
+target's `ssh_sources`. `dba.get_deployment()` says the address, where the authority's certificate
+is that users have to trust once, and where the first passwords are on the node.
+
 ## Updates
 
 A server's, storage's and network's `name` and `labels` can change, and a load balancer's

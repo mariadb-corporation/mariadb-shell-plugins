@@ -821,7 +821,7 @@ of the community sandbox packages of 6.5.
 | `mariadb-shell` | Remote command and SFTP file copy on the existing libssh code, exposed to Python | Phase 2 (VM node access) |
 | `mariadb-shell` | ~~Cluster tools in the Linux sandbox tarballs (amd64, arm64): Galera, the Galera library, `mariadb-backup`, the client~~ Done in PR #252 (6.5); published with 26.12.2 | Phase 3 |
 | `mariadb-shell-topology-components` | `garbd` as a package of its own (16.2). Built and tested for x64 and arm64, and installed by the engine from the package repository; not published yet | Phase 4 |
-| `mariadb-shell-workbench` | Done: a setup without public DNS and a Proxmox template. Open: publishing the template; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
+| `mariadb-shell-workbench` | Done: a setup without public DNS, a server package and a Proxmox template made from it. Open: publishing both; charts from the Prometheus query interface inside the Workbench (16.4) | Phase 6c |
 | Monitoring agent | The agent package: open-source exporters and a local OpenTelemetry Collector, configured with the collector address directly, collectors switched on and off and the collection interval changed at runtime (16.3) | Phase 6c |
 | `mariadb-server` | Release of the MDEV-40688 fix (`rsync` state transfer as root); not blocking, the engine uses `mariabackup` | — |
 | `rest-daemon` | Primary routing; trusted-proxy setting; status endpoint at setup | Phase 6 |
@@ -1152,13 +1152,15 @@ charts, and the shell, all next to the deployment, in the browser.
   4 GB hold about two. Its certificate comes from Let's Encrypt, from a
   certificate authority the server makes for itself, limited to its own
   name, or is one it is given, such as from the deployment's own authority
-  (8). `deploy/Proxmox` builds a container template of it.
+  (8). Each release has it as a server package, which holds all that does not
+  come from Debian, and as a container template for Proxmox VE made from that.
 - **What each user's machine needs without public DNS:** the two names
   `<host>` and `webview.<host>` leading to the management node, and that
   authority trusted once in the browser.
 - **On the management node.** With the component `workbench`, a deploy on
   Proxmox VE makes the management node from the template, on a host that has
-  it, and configures it: the target's `workbench_host` as its name (the
+  it. On Hetzner and UpCloud it installs the server package from the package
+  repository on the plain Debian 13 node. It then configures it: the target's `workbench_host` as its name (the
   node's name below `.internal` without one), a certificate of its own
   authority, and the users the design names. Their first passwords stay on
   the node. A user taken out of the file is kept out at once: disabled in
@@ -1166,10 +1168,12 @@ charts, and the shell, all next to the deployment, in the browser.
   stopped; their files stay, and naming them again lets them back in. The
   design's `managers`, some of the users, are a group in Keycloak
   (`workbench-managers`): only they may drive the deployment (below). A
-  management node made before without the template is not converted: it
-  is left out until its `size` changes, which makes it again.
+  Proxmox management node made before without the template is not converted: it
+  is left out until its `size` changes, which makes it again. A cloud target
+  without a server package in reach is deployed without the Workbench, which a
+  later deploy installs. A deploy keeps the version a node has.
 - **Open:** other certificates than its
-  own authority's, cloud targets, which have no such template, charts inside the Workbench,
+  own authority's, bringing an installed Workbench to a newer version, charts inside the Workbench,
   and the views of 15 fed by the MCP tools of 4.5.
 - **It reaches every node over the private network.** That makes it a
   natural jump host for the strict variant of 7, where database nodes have

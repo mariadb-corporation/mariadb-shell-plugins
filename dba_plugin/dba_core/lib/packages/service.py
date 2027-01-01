@@ -151,7 +151,7 @@ def get_packages(detail=None, product=None, version=None, platform=None, documen
 def needed(document: dict) -> list:
     """What the deployment of a topology takes, as ``(product, version or
     series)``: the server of each set, the arbitrator where a group hosts
-    one, the monitoring programs where a target's nodes are VMs, and the
+    one, the Workbench and the monitoring programs where a target's nodes are VMs, and the
     shell, which its backups and restores run."""
     from dba_plugin.dba_core.lib.cluster import monitoring
     from dba_plugin.dba_core.lib.topology import catalogue as cat
@@ -167,7 +167,11 @@ def needed(document: dict) -> list:
     hosted = {c for group in as_dict(design.get("groups")).values() for c in as_dict(group).get("components") or []}
     if layout.GARBD in hosted:
         found.append((layout.GARBD, None))
-    if any(cat.installs_packages(as_dict(target).get("vendor")) for target in as_dict(document.get("targets")).values()):
+    vendors = [as_dict(target).get("vendor") for target in as_dict(document.get("targets")).values()]
+    if cat.WORKBENCH in hosted:
+        found += dict.fromkeys((product, None) for product in
+                               (cat.component_package(vendor, cat.WORKBENCH) for vendor in vendors) if product)
+    if any(cat.installs_packages(vendor) for vendor in vendors):
         found += dict.fromkeys((program.product, program.version) for component, programs in monitoring.PROGRAMS.items()
                                if component in hosted for program in programs)
     return [*found, (layout.SHELL, None)]
@@ -335,14 +339,15 @@ def _fetch(options, document, check, context):
         needs = needed(document)
         wanted = [need for need in needs if need[0] in publishers.FETCHABLE]
         elsewhere = [product for product, _ in needs if product not in publishers.FETCHABLE]
-    left_out = (f" {quoted(elsewhere)}: not published where this version could fetch it, add it with `add_packages`."
-                if elsewhere else "")
     check(policy_lib.CLASS_CHANGE, "download of packages")   # before the publishers are asked
     repository = settings_lib.open_repository(settings)
     platforms, offers, present, different = options.get("platforms") or list(PLATFORMS), [], [], []
     for product, version in wanted:
         published = [o for o in publishers.offers(product, version) if o.platform in platforms]
         release = publishers.newest({o.version for o in published}, version)
+        if release is None and document is not None and product == layout.WORKBENCH:
+            elsewhere.append(product)   # no release has it yet: a deploy leaves it out
+            continue
         if release is None:
             raise DbaError(f"{layout.PRODUCTS[product].title}{f' {version}' if version else ''} is not published for "
                            f"{quoted(platforms)}.")
@@ -360,6 +365,8 @@ def _fetch(options, document, check, context):
                 present.append(unit.path)
             else:
                 different.append(unit.path)
+    left_out = (f" {quoted(elsewhere)}: not published where this version could fetch it, add it with `add_packages`."
+                if elsewhere else "")
     total = sum(offer.size or 0 for offer in offers)
     plan = {"fetch": [{"path": layout.unit_path(o.product, o.version, o.platform), "file": o.name, "size": o.size}
                       for o in offers], "size": total, "present": present, "different": different, "not_fetched": elsewhere}

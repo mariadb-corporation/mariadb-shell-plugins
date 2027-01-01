@@ -16,19 +16,20 @@
 """The MariaDB Shell Workbench on the management node
 (topology-manager-analysis.md, section 16.4): a browser IDE behind a login.
 
-It is installed in the template its node is made from
-(:func:`catalogue.component_image`, built by ``deploy/Proxmox`` of
-mariadb-shell-workbench); a deploy configures it with the template's own
-script: the host name, a certificate of an authority the node makes for itself,
+It is installed, not configured, in the template a node on Proxmox VE is made
+from (:func:`catalogue.component_image`), or a deploy installs it from its
+server package (:func:`catalogue.component_package`), which the template is made
+from too: both are built by mariadb-shell-workbench. A deploy configures it with
+the scripts that come with it: the host name, a certificate of an authority the node makes for itself,
 and the users. What it was configured with is kept on the node
 (:data:`RECORD`), so that the next deploy knows what is left to do.
 
-It is several units of the template's, not made here: nginx, the login
+It is several units of its own, not made here: nginx, the login
 (Keycloak and oauth2-proxy, which podman's generator makes units of) and
 the spawner of the users' IDEs.
 
 The first passwords of its users stay on the node: nothing here reads them.
-Who the file no longer names is kept out at once, by the template's script; those
+Who the file no longer names is kept out at once, by a script of its; those
 it names as ``managers`` are a group of the login's.
 """
 
@@ -37,7 +38,7 @@ it names as ``managers`` are a group of the login's.
 import json
 from typing import NamedTuple, Optional
 
-from dba_plugin.dba_core.lib import vendor as vendor_lib
+from dba_plugin.dba_core.lib import server_packages, vendor as vendor_lib, vm_install
 from dba_plugin.dba_core.lib.access.base import NodeTimeout, NodeUnreachable
 from dba_plugin.dba_core.lib.cluster import server as server_lib
 from dba_plugin.dba_core.lib.general import DbaError, as_dict, quoted
@@ -50,10 +51,11 @@ RECORD = f"{CONF}/deployment.json"
 CA_CERTIFICATE = f"{CONF}/own-ca/ca.crt"
 INITIAL_PASSWORDS = f"{CONF}/initial-passwords"
 
-_DEPLOY = "/opt/mariadb-shell-workbench/deploy"
-_CONFIGURE = f"{_DEPLOY}/Proxmox/configure-workbench.sh"
-_SET_USERS = f"{_DEPLOY}/Debian/set-users.sh"
-_AWAIT_KEYCLOAK = f"{_DEPLOY}/Debian/install-keycloak.sh"   # changes nothing where it is installed, and waits for it
+# The names mariadb-shell-workbench keeps for this plugin, as manager_service.IS_MANAGER.
+_SCRIPTS_FOLDER = "/opt/mariadb-shell-workbench/deploy/Debian"
+_CONFIGURE = "/usr/local/sbin/configure-workbench"   # a link: an earlier template has the script in another folder
+_SET_USERS = f"{_SCRIPTS_FOLDER}/set-users.sh"
+_AWAIT_KEYCLOAK = f"{_SCRIPTS_FOLDER}/install-keycloak.sh"   # changes nothing where it is installed, and waits for it
 # Keycloak makes its database at the first start; a small node takes minutes.
 CONFIGURE_SECONDS = 1200
 _ACTION_SECONDS = 400   # Keycloak's own start limit is 300
@@ -88,7 +90,7 @@ _UNMASK = """set -eu
 systemctl unmask --quiet keycloak.service oauth2-proxy.service
 systemctl daemon-reload
 """
-# Before one stopped is configured again: the template's scripts reload nginx, which fails where it does not run.
+# Before one stopped is configured again: its scripts reload nginx, which fails where it does not run.
 # Of one whose first configuration failed units may be missing, or not start yet: the scripts see to those.
 _PREPARE = """systemctl unmask --quiet keycloak.service oauth2-proxy.service || true
 systemctl daemon-reload
@@ -131,8 +133,8 @@ def designed(design: dict) -> tuple:
 
 
 class Found(NamedTuple):
-    """What there is of the Workbench on a node: whether its template has
-    it, what it was configured with (None where it never was), its units'
+    """What there is of the Workbench on a node: whether it is
+    installed, what it was configured with (None where it never was), its units'
     state as one, the worst of them, and whether none of them runs."""
 
     installed: bool = False
@@ -160,13 +162,13 @@ class Found(NamedTuple):
 
 
 # All a node has to say, in one round trip: the program, the record, the units.
-_LOOK = ["sh", "-c", """if [ -x "$1" ]; then echo installed; fi
+_LOOK = ["sh", "-c", """if [ -x "$1" ] && [ -x "$2" ]; then echo installed; fi
 echo ---
-if [ -e "$2" ]; then echo kept; cat -- "$2"; fi
+if [ -e "$3" ]; then echo kept; cat -- "$3"; fi
 echo ---
-shift 2
+shift 3
 systemctl show --property=LoadState,ActiveState -- "$@" || true
-""", "sh", _SET_USERS, RECORD, *UNITS]   # an earlier template lacks this script
+""", "sh", _SET_USERS, _CONFIGURE, RECORD, *UNITS]   # an earlier one lacks the first, an install cut short the second
 
 
 def _look(access) -> Found:
@@ -239,14 +241,20 @@ def left_out(node: dict, message: str) -> dict:
 
 
 def _offered(settings: dict) -> bool:
-    """Whether the target's vendor has a template of the Workbench."""
+    """Whether the Workbench can run on the target's nodes."""
     return settings.get("offered", True)
 
 
-def _not_installed(node: dict, offered: bool) -> dict:
-    if not offered:
-        return left_out(node, "The Workbench runs on nodes made from its template, which only a `proxmox` target "
-                              "has: it is left out.")
+def _not_installed(node: dict, settings: dict, why: Optional[str] = None) -> dict:
+    if not _offered(settings):
+        return left_out(node, "The Workbench runs on VMs only: it is left out.")
+    if why:
+        return left_out(node, f"Whether there is a package of the Workbench for `{node['name']}` could not be told, so "
+                              f"it is left out: {why} The next deploy tries again.")
+    if settings.get("package"):
+        return left_out(node, f"There is no package of the Workbench for `{node['name']}`, so it is left out. The "
+                              f"action `fetch_packages` downloads `{settings['package']}`, or `add_packages` adds it "
+                              "from a file; the next deploy then installs it.")
     return left_out(node, f"`{node['name']}` was not made from the Workbench's present template, so the Workbench is "
                           f"left out. {REMAKE}")
 
@@ -295,7 +303,7 @@ def logs(access, component: str, lines: int) -> str:
         DbaError: The node is a container, which has none of them.
     """
     if access.is_container:
-        raise DbaError(f"`{component}` is not set up on `{access.node['name']}`: it runs on `proxmox` targets only.")
+        raise DbaError(f"`{component}` is not set up on `{access.node['name']}`: it runs on VMs only.")
     return access.journal(UNITS, lines)
 
 
@@ -324,8 +332,8 @@ def plan(design: dict, nodes, planned: list) -> tuple:
     """What a deploy would do for the Workbench.
 
     Args:
-        design (dict): The design, its ``components.workbench`` with the target's ``host`` and whether its
-            vendor has a template of it (``offered``).
+        design (dict): The design, its ``components.workbench`` with the target's ``host``, whether it can run
+            there (``offered``) and the product it is installed from (``package``; None where the nodes' image has it).
         nodes (Nodes): The nodes there are and stay.
         planned (list): The nodes the provisioner makes, or makes again.
 
@@ -335,7 +343,7 @@ def plan(design: dict, nodes, planned: list) -> tuple:
     from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 
     groups, settings = designed(design)
-    remade, offered = {n["name"] for n in planned}, _offered(settings)
+    remade = {n["name"] for n in planned}
 
     def entry(op, node, reason):
         return engine_lib.change(op, f"{node['name']}/{cat.WORKBENCH}", None, reason)
@@ -349,7 +357,13 @@ def plan(design: dict, nodes, planned: list) -> tuple:
         if not wanted_on(node, groups):
             return [entry("delete", node, "The file no longer asks for it.")] if found.host else [], []
         if not found.installed:
-            return [], [_not_installed(node, offered and not access.is_container)]
+            try:
+                version, why = _version(access, settings)
+            except (NodeUnreachable, NodeTimeout):
+                return [], []
+            if version:
+                return [entry("create", node, _REASONS["create"])], []
+            return [], [_not_installed(node, settings, why)]
         pending = _pending(found, node, settings)
         if pending is None:
             return [], []
@@ -359,12 +373,40 @@ def plan(design: dict, nodes, planned: list) -> tuple:
         return [entry("create" if pending == "create" else "configure", node, reason)], []
 
     made = [n for n in planned if wanted_on(n, groups)]
-    changes = [entry("create", n, _REASONS["create"]) for n in made] if offered else []
-    not_applied = [] if offered else [_not_installed(n, offered) for n in made]
+    # asked only for a node that is to have it: the answer may take the publisher
+    there, why = _may_get(settings) if made and _offered(settings) else (False, None)
+    changes = [entry("create", n, _REASONS["create"]) for n in made] if there else []
+    not_applied = [] if there else [_not_installed(n, settings, why) for n in made]
     for found, skipped in vendor_lib.parallel(*[lambda n=n: of_node(n) for n in nodes.nodes if n["name"] not in remade]):
         changes += found
         not_applied += skipped
     return changes, not_applied
+
+
+def _available(product: str, platforms) -> tuple:
+    """The version there is a package of for the first of the platforms with
+    one, and why that could not be told: a publisher that does not answer
+    keeps nothing else from being deployed."""
+    try:
+        return next(filter(None, (server_packages.available_version(product, p) for p in platforms)), None), None
+    except DbaError as e:
+        return None, str(e)
+
+
+def _version(access, settings: dict) -> tuple:
+    """The version a deploy installs on a node without the Workbench - None where there is no package for it, or it
+    comes with the node's image alone - and why that could not be told."""
+    product = settings.get("package")
+    return _available(product, [vm_install.node_platform(access)]) if product else (None, None)
+
+
+def _may_get(settings: dict) -> tuple:
+    """Whether a node yet to be made can get the Workbench, from its image or a package for either architecture, and
+    why that could not be told."""
+    if not settings.get("package"):
+        return True, None
+    version, why = _available(settings["package"], server_packages.LINUX_PLATFORMS)
+    return version is not None, why
 
 
 def _keep(access, record: dict) -> None:
@@ -415,19 +457,20 @@ def _take_off(access, found: Found) -> bool:
 
 
 def deploy(stages, design: dict, nodes) -> list:
-    """Configures the Workbench on the node the design has it on, and stops
-    it where the design no longer does.
+    """Installs the Workbench on the node the design has it on, where the
+    node's image lacks it and there is a package, and configures it; stops it
+    where the design no longer has it.
 
     Args:
         stages (Stages): Where the stages run.
-        design (dict): The design, its ``components.workbench`` with the target's ``host``.
+        design (dict): The design, as for :func:`plan`.
         nodes (Nodes): The deployment's nodes.
 
     Returns:
         list: The ``not_applied`` entries.
 
     Raises:
-        DbaError: Configuring it failed; the next deploy completes it.
+        DbaError: Installing or configuring it failed; the next deploy completes it.
     """
     groups, settings = designed(design)
 
@@ -444,8 +487,14 @@ def deploy(stages, design: dict, nodes) -> list:
             if isinstance(found, Exception):
                 raise found
             if wanted and not found.installed:
-                not_applied.append(_not_installed(node, _offered(settings) and not access.is_container))
-            elif wanted:
+                version, why = _version(access, settings)
+                if version is None:
+                    not_applied.append(_not_installed(node, settings, why))
+                    continue
+                stages.run(f"Install the Workbench on {name}",
+                           lambda access=access, version=version: vm_install.install_workbench(
+                               access, settings["package"], version, task=stages.task))
+            if wanted:
                 stages.run(f"Configure the Workbench on {name}",
                            lambda access=access, node=node, found=found: _apply(access, node, settings, found))
             elif found.host:
