@@ -270,6 +270,17 @@ def read(access) -> Optional[dict]:
             "overdue": (number("now") or 0) - (updated or since or 0) > OVERDUE_SECONDS}
 
 
+def installing(access) -> bool:
+    """Whether a node's daily run is at work, which its reboot would cut off.
+
+    Raises:
+        DbaError: The node does not answer.
+    """
+    answer = access.run(["systemctl", "show", "--property=ActiveState", "--value", "--", _SERVICE], timeout=60,
+                        as_root=True)
+    return answer.stdout.decode("utf-8", "replace").strip() == "activating"
+
+
 def finding(node: str, entry: dict) -> Optional[str]:
     """What is wrong with a node's updates, as :func:`read` answers them; None where nothing is."""
     if not entry["overdue"]:

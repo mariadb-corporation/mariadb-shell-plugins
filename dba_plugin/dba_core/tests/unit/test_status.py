@@ -158,7 +158,7 @@ def test_without_readings_sets_and_components_are_unknown():
     assert (main["state"], main["tolerates"], main["version"]) == ("unknown", None, "11.8")
     assert main["actions"] == ["deploy", "switchover", "failover", "recover", "start", "stop", "restart", "kill",
                                "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection",
-                               "delete"], "what a galera set offers"
+                               "update_os", "delete"], "what a galera set offers"
     assert {c["state"] for n in answer["nodes"] for c in n["components"]} == {"unknown"}
 
 

@@ -181,6 +181,20 @@ def _reboot(vendor, *vms: dict) -> None:
             time.sleep(3)
 
 
+_BOOTED = ("stat", "-c", "%Y", "/proc/1")
+# What an update that needs a reboot leaves behind, gone with the reboot.
+_ASK_REBOOT = ("touch", "/run/reboot-required")
+
+
+def _update_os(path, files) -> dict:
+    """Runs update_os on the deployment, prints how long its stages took, and answers its result."""
+    result = _ended(deployments.run_action("update_os", path, "lab", store=files))
+    print("update_os:", result["summary"], *[f"{s['name']}: {s['status']}" for s in result["stages"]], sep="\n  ")
+    with pytest.raises(DbaError, match="No installed update needs"):
+        deployments.run_action("update_os", path, "lab", store=files)
+    return result
+
+
 def _unit(vendor, vm: dict) -> tuple:
     """Whether the server's unit is active, and whether it is enabled."""
     shown = _admin(vendor, vm, "systemctl", "show", "--property=ActiveState,UnitFileState", "--",
@@ -504,6 +518,17 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         assert run(databases[1], "cat", "/sys/class/net/eth0/mtu") == (0, "1450\n")
         assert updates(databases[1]), "the repository is back"
         assert _until(set_state, "ok", 90) == "ok", "the server started with its node"
+
+        # what asks for a reboot is rebooted one at a time, the gateway last, over which all of it is reached
+        started = {node: run(node, *_BOOTED)[1] for node in vms}
+        for node in vms:
+            run(node, *_ASK_REBOOT)
+        result = _update_os(path, files)
+        assert result["state"] == "ok" and "The writer of `main` moved" in result["summary"]
+        assert [s["name"] for s in result["stages"] if s["name"].startswith("Reboot ")] == [
+            f"Reboot {node}" for node in (databases[1], databases[0], gateway)]
+        assert all(run(node, *_BOOTED)[1] != when for node, when in started.items())
+        assert _deploy(path, files)["state"] == "ok", "the lock is free, and nothing is left to do"
 
         # a gateway deleted by someone else: the nodes behind it do not answer, and a deploy brings it back
         [found] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
@@ -949,8 +974,35 @@ def test_the_managers_drive_the_deployment_from_its_workbench(proxmox, tmp_path,
         for user, what in (("alice", "ls /var/lib/mariadb-dba-manager"), ("nobody", "test -w " + SOCKET)):
             assert "no" in _admin(proxmox, node, "runuser", "-u", user, "--", "sh", "-c", f"{what} || echo no")
 
-        _reboot(proxmox, node)
-        assert _until(lambda: "ok" if "state" in alice("get_deployment", **its) else "", "ok", 180) == "ok"
+        # the node reboots itself as the last step, and its service ends the operation after that
+        def last() -> dict:
+            try:
+                return alice("get_deployment", detail="history", **its)["records"][0]
+            except (DbaError, AssertionError, subprocess.TimeoutExpired, KeyError, ValueError):
+                return {}   # the node is down, or its login not ready yet
+
+        started = {n: _admin(proxmox, vm, *_BOOTED) for n, vm in vms.items()}
+        for vm in vms.values():
+            _admin(proxmox, vm, *_ASK_REBOOT)
+        updated = alice("run_action", action="update_os", **its)
+        assert updated.get("status") == "completed" and "itself restarts" in updated["result"]["summary"], updated
+        began = time.monotonic()
+        assert _until(lambda: last().get("status"), "succeeded", 400) == "succeeded", last()
+        print(f"the management node finished its own reboot after {time.monotonic() - began:.0f} s:", last())
+        assert all(_admin(proxmox, vm, *_BOOTED) != started[n] for n, vm in vms.items())
+        assert alice("get_deployment", **its)["operation"] is None, "the lock is released"
+        assert alice("get_deployment", **its)["state"] == "ok"
+
+        # in the weekly window it runs by itself: one that began just now
+        _admin(proxmox, vms[first], *_ASK_REBOOT)
+        before, runs = _admin(proxmox, vms[first], *_BOOTED), last()["id"]
+        document = doc_lib.load(path)
+        document["targets"]["lab"]["restart_window"] = _admin(proxmox, node, "env", "LC_ALL=C", "date", "+%a %H:%M").strip()
+        doc_lib.save(path, document)
+        assert _deploy(path, files)["state"] == "ok"
+        assert _until(lambda: last().get("id") != runs and last().get("status"), "succeeded", 300) == "succeeded", last()
+        assert last()["action"] == "update_os" and "restart_window" in last()["caller"]["user"], last()
+        assert _admin(proxmox, vms[first], *_BOOTED) != before
 
         # taken out of Keycloak's group: refused at the next call
         _admin(proxmox, node, "/opt/mariadb-shell-workbench/deploy/Debian/set-users.sh", "--managers", "")
@@ -958,6 +1010,7 @@ def test_the_managers_drive_the_deployment_from_its_workbench(proxmox, tmp_path,
 
         document = doc_lib.load(path)
         document["design"]["components"]["workbench"]["managers"] = []
+        del document["targets"]["lab"]["restart_window"]   # which needs them
         doc_lib.save(path, document)
         assert ("delete", f"{mgmt}/manager") in [(c["op"], c["name"]) for c in plan()["changes"]]
         assert _deploy(path, files)["state"] == "ok" and plan()["changes"] == []
@@ -999,6 +1052,12 @@ def test_two_galera_members_and_an_arbitrator(proxmox, tmp_path, garbd_packages)
         _admin(proxmox, vms[first], "mariadb", "-e", "CREATE DATABASE alone")
         assert _deploy(path, files)["state"] == "ok"
         assert sees() == "3 Primary"
+        for vm in vms.values():
+            _admin(proxmox, vm, *_ASK_REBOOT)
+        result = _update_os(path, files)
+        assert result["state"] == "ok" and sees() == "3 Primary"
+        assert [s["name"] for s in result["stages"] if s["name"].startswith("Reboot ")] == [
+            f"Reboot {node}" for node in (second, first, f"{name}-lab-arb-1")]
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)

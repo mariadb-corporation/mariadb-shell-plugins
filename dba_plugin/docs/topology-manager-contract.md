@@ -171,6 +171,7 @@ A target holds only what differs per place.
 | `internet` | Whether the nodes of the `private_network` reach the outside through the gateway. Without it a new network is closed, and one deployed before stays as it is; the nodes get every package from the gateway | `proxmox` |
 | `debian_mirror` | Where the nodes' Debian packages come from in place of Debian's archive, `http://<host>[:<port>]`, with the folders `/debian` and `/debian-security`; on a `private_network` only the gateway reaches it | `proxmox` |
 | `os_updates` | Whether each node installs Debian's security updates daily; it does without the setting, and `false` leaves only what the image does itself. MariaDB is not restarted and the node not rebooted by it (section 6.1) | cloud, `proxmox` |
+| `restart_window` | When the management node runs `update_os` every week by itself, as `Sun 03:00` in its own time; never without the setting. Needs a `workbench` with `managers` | `proxmox` |
 | `workbench_host` | The name users reach the `workbench` by, of two parts or more; the node's name below `.internal` without it | `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
@@ -604,6 +605,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
 | `restore` | set | change; destroy with `replace` | all; VMs later | `s3_target`, `prefix`, `threads`, `replace`, `users` | The shell's `util.loadDump` of a dump in an S3 bucket into the set's writer, from a client apart from the servers |
 | `set_collection` | deployment, set, node | operate | all | `interval`, `duration`; `collectors` | Has the agents collect more often for a time (A 16.3) |
+| `update_os` | deployment, set | operate | all, on VMs | — | Restarts the servers and reboots the nodes whose installed security updates need it, one at a time |
 | `delete` | deployment | destroy | all | `confirm_project`, `delete_data`, `confirm_delete_data` | Deletes the deployment, section 8 |
 
 - **One operation per deployment at a time.** A second is refused with who
@@ -676,6 +678,20 @@ result is the status of section 6.1 as it is after the operation, plus
   the agent ends it early, and a `duration` of 0 ends it now. A second call
   replaces the first. The result and the history carry `collection`:
   `nodes`, `interval` and `until`.
+- **`update_os` puts installed security updates to use.** What is due is
+  what the status says (`os_updates`: `restart`, `reboot`); with nothing due
+  it is refused, and a node that does not answer is named in the summary.
+  A set's members go one at a time as in a `restart`: readers, a switchover,
+  the old writer, each server stopped cleanly before its node reboots and
+  back in the set before the next. An arbitrator follows only while its set
+  keeps its majority without it, then the other nodes, and last the one
+  hosting `monitoring`. It stops at a node that does not come back within 10
+  minutes; run again, it goes on. A set of one member is down meanwhile. A set
+  with a server someone stopped, or that failed, is left as it is, and a node
+  installing its daily updates is waited for before it reboots.
+  Where the management node runs it itself (A 16.4), the task ends before
+  that node's own reboot: the history record stays `running` and the lock
+  held until its service, started again, has checked the node.
 - **`backup` dumps a set to S3** with the shell's `util.dumpInstance`,
   run from a client apart from the servers like the benchmark's (on
   containers a one-off container of the shell's own Linux package of the

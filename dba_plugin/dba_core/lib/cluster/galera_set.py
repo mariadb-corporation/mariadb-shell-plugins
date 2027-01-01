@@ -1268,6 +1268,23 @@ def _arbiter_restart_refusal(set_name: str, votes: _Votes) -> Optional[str]:
     return None
 
 
+def take_out_arbiter(stages, set_name: str, node: dict, nodes, take_out: Callable[[], None]) -> None:
+    """Restarts an arbitrator, or its node, by ``take_out()``, and waits
+    until the set counts its vote again.
+
+    Raises:
+        DbaError: The set would have no majority without its vote.
+    """
+    votes = _votes(set_name, {"name": None}, nodes)
+    refused = _arbiter_restart_refusal(set_name, votes)
+    if refused is not None:
+        raise DbaError(f"The arbitrator of `{node['name']}` is left as it is: {refused}")
+    take_out()
+    if votes.primary > votes.members_in_primary:
+        stages.run(f"Wait until the set counts the vote of the arbitrator of {node['name']} again",
+                   lambda: _arbiter_rejoined(set_name, nodes, stages.task, votes.primary))
+
+
 def _arbiter_joined(set_name: str, nodes, task) -> bool:
     """Waits until the primary component counts more votes than its database
     members', so that the rolling restart after an arbitrator's first start

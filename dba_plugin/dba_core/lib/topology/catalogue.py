@@ -204,6 +204,7 @@ _CLOUD_GROUP_SETTINGS = {
                     minimum=1),
 }
 
+WINDOW_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 # A DNS name of two parts or more.
 _HOST_NAME = r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]"
 
@@ -232,6 +233,10 @@ _PROXMOX_SETTINGS = {
                            "`/debian-security`. On a `private_network` only the gateway needs to reach it.",
                            pattern=debian.MIRROR_PATTERN, max_length=200),
     "os_updates": _OS_UPDATES,
+    "restart_window": field("Restart window", "When the management node runs `update_os` every week, as `Sun 03:00` in "
+                            "its own time: servers and nodes whose installed security updates need it restart then, one "
+                            "at a time. Never by itself without it. It takes a `workbench` with `managers`.",
+                            pattern=rf"({'|'.join(WINDOW_DAYS)}) ([01][0-9]|2[0-3]):[0-5][0-9]", max_length=9),
     "workbench_host": field("Workbench host name", "The name users reach the `workbench` by, such as "
                             "`workbench.example.lan`; the network's DNS, or each user's hosts file, leads it and "
                             "`webview.` before it to the node. The node's name below `.internal` without it.",

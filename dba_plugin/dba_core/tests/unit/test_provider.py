@@ -631,13 +631,13 @@ class _Answering:
 def test_a_new_vm_is_waited_for_until_it_lets_node_access_in():
     task = FakeTask()
     access = _Answering({"name": "shop-test-db-1"}, refusals=2, error=AuthenticationFailed("no user dba yet"))
-    assert NodeProvider._wait_for_access(access, task) is False and access.tries == 3 and task.slept == 2
+    assert NodeProvider.wait_for_access(access, task) is False and access.tries == 3 and task.slept == 2
     gone = _Answering({"name": "shop-test-db-1"}, refusals=1000, error=NodeUnreachable("no route"))
     with pytest.raises(DbaError, match="did not let node access in within 300 seconds: no route"):
-        NodeProvider._wait_for_access(gone, task)
+        NodeProvider.wait_for_access(gone, task)
     changed = _Answering({"name": "shop-test-db-1"}, refusals=1, error=HostKeyChanged("another key"))
     with pytest.raises(HostKeyChanged):
-        NodeProvider._wait_for_access(changed, task)
+        NodeProvider.wait_for_access(changed, task)
     assert changed.tries == 1, "a changed host key is never waited out"
 
 
@@ -755,7 +755,7 @@ def test_prepare_lets_every_node_in_and_replaces_its_exposed_host_key_also_where
     nodes = FakeNodes([fake_node("shop-test-mgmt-1", group="mgmt", index=1, components=["monitoring"]),
                        fake_node("shop-test-proxy-1", group="proxy", index=1, components=["maxscale"])])
     waited, replaced = [], []
-    monkeypatch.setattr(NodeProvider, "_wait_for_access",
+    monkeypatch.setattr(NodeProvider, "wait_for_access",
                         staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
     monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key",
                         staticmethod(lambda access: replaced.append(access.node["name"]) or True))
@@ -778,7 +778,7 @@ def test_prepare_waits_for_the_nodes_it_made_and_passes_over_another_that_does_n
         raise NodeUnreachable("no route")
     nodes["shop-test-proxy-1"].connect = unreachable
     waited = []
-    monkeypatch.setattr(NodeProvider, "_wait_for_access",
+    monkeypatch.setattr(NodeProvider, "wait_for_access",
                         staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
     monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key", staticmethod(lambda access: False))
     not_applied = NodeProvider(fake_vendor(), DEPLOYMENT).prepare(
@@ -800,7 +800,7 @@ def test_prepare_waits_for_the_members_it_made_and_passes_over_another_that_does
     nodes["shop-test-db-2"].connect = unreachable
     nodes["shop-test-db-1"].stub("service", component="garbd", action="status", answer="missing")
     waited, installed = [], []
-    monkeypatch.setattr(NodeProvider, "_wait_for_access",
+    monkeypatch.setattr(NodeProvider, "wait_for_access",
                         staticmethod(lambda access, task: waited.append(access.node["name"]) or False))
     monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key", staticmethod(lambda access: False))
     monkeypatch.setattr(vm_install, "set_release", lambda version, accesses: [a.node["name"] for a in accesses])
@@ -829,7 +829,7 @@ def test_prepare_stops_the_arbitrator_of_a_node_that_became_a_database_member(mo
     access.stub("service", component="garbd", answer=lambda call: calls.append(call["action"]) or state)
     if not at_boot:
         access.not_at_boot.add("garbd")
-    monkeypatch.setattr(NodeProvider, "_wait_for_access", staticmethod(lambda access, task: False))
+    monkeypatch.setattr(NodeProvider, "wait_for_access", staticmethod(lambda access, task: False))
     monkeypatch.setattr(NodeProvider, "_replace_exposed_host_key", staticmethod(lambda access: False))
     monkeypatch.setattr(vm_install, "set_release", lambda version, accesses: version)
     monkeypatch.setattr(vm_install, "ensure_server",
