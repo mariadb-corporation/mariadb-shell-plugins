@@ -324,10 +324,6 @@ def _count(packages) -> str:
     return f"{len(packages)} package{'' if len(packages) == 1 else 's'}"
 
 
-def _size(count) -> str:
-    return f"{count / 1000 ** 3:.1f} GB" if count >= 1000 ** 3 else f"{max(count / 1000 ** 2, 0.1):.1f} MB"
-
-
 def _fetch(options, document, check, context):
     settings = settings_lib.read()
     _need_downloads(settings)
@@ -369,9 +365,9 @@ def _fetch(options, document, check, context):
                       for o in offers], "size": total, "present": present, "different": different, "not_fetched": elsewhere}
     if options.get("dry_run"):
         return "Planning a download of packages", lambda task: {
-            **plan, "summary": f"Would download {_count(offers)}, {_size(total)}. Nothing was changed.{left_out}"}
+            **plan, "summary": f"Would download {_count(offers)}, {layout.size_text(total)}. Nothing was changed.{left_out}"}
     if total > FETCH_LIMIT:
-        check(policy_lib.CLASS_CHANGE, f"download of {_size(total)} of packages into {repository.location}", True)
+        check(policy_lib.CLASS_CHANGE, f"download of {layout.size_text(total)} of packages into {repository.location}", True)
 
     def work(task):
         from dba_plugin.dba_core.lib import server_packages
@@ -379,7 +375,7 @@ def _fetch(options, document, check, context):
         fetched = []
         for offer in offers:
             path = layout.unit_path(offer.product, offer.version, offer.platform)
-            task.message(f"downloading {offer.name}" + (f", {_size(offer.size)}" if offer.size else ""))
+            task.message(f"downloading {offer.name}" + (f", {layout.size_text(offer.size)}" if offer.size else ""))
             with tempfile.TemporaryDirectory(prefix="dba-package-") as folder:
                 target = os.path.join(folder, layout.check_file_name(offer.name))
                 server_packages.download(offer.url, target, offer.sha256)
@@ -388,7 +384,7 @@ def _fetch(options, document, check, context):
                                checksums={offer.name: offer.sha256}, log=task.message)
             fetched.append(path)
         return {"fetched": fetched, "present": present, "different": different, "not_fetched": elsewhere,
-                "size": total, "summary": f"Downloaded {_count(fetched)}, {_size(total)}; {len(present)} were there already."
+                "size": total, "summary": f"Downloaded {_count(fetched)}, {layout.size_text(total)}; {len(present)} were there already."
                 + (f" {quoted(different)}: the repository holds other content than is published now, and was left as "
                    "it is." if different else "") + left_out}
     return f"Fetching packages into {repository.location}", work
@@ -438,7 +434,7 @@ def _copy(options, document, check, context):
         check(policy_lib.CLASS_READ, None)
         return "Planning a copy of packages", lambda task: {
             "copy": [unit.path for unit in units], "size": total, "incomplete": skipped,
-            "summary": f"Would copy up to {_count(units)}, {_size(total)}, to {options['to']}. "
+            "summary": f"Would copy up to {_count(units)}, {layout.size_text(total)}, to {options['to']}. "
                        "Nothing was changed."}
     check(policy_lib.CLASS_DESTROY if replace else policy_lib.CLASS_CHANGE,
           f"replacement of packages in {options['to']}" if replace else None)

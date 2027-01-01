@@ -60,7 +60,7 @@ from dba_plugin.dba_core.lib.topology import catalogue as cat
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 
 # A change that is no vendor object: the node image, built before the rest.
-IMAGE = "image"
+IMAGE = provider_lib.IMAGE
 
 
 class ContainerChange(provider_lib.Change):

@@ -84,6 +84,8 @@ DEFAULT_DISK_GB = 16
 # How long a Proxmox task (stop, delete) is waited for, and how often it is asked.
 TASK_TIMEOUT = 300.0
 TASK_POLL_INTERVAL = 2.0
+# How long a template's download is waited for: about 1 GB.
+DOWNLOAD_TIMEOUT = 3600.0
 # How often a guest id taken meanwhile by another create is tried again.
 _ID_ATTEMPTS = 5
 # What a create answers then: the second for two creates of one id at the same moment, on different nodes.
@@ -267,6 +269,11 @@ def _unwrap(body):
 def _holding(storages: list, content: str) -> list:
     """The storages that hold a kind of content (``vztmpl``, ``rootdir``, ...)."""
     return [item for item in storages if content in str(item.get("content") or "").split(",")]
+
+
+def _free(storage: dict) -> int:
+    """The free bytes of a storage."""
+    return (storage.get("maxdisk") or 0) - (storage.get("disk") or 0)
 
 
 def _fits(node: dict, cores: int, memory_gb: int) -> bool:
@@ -486,13 +493,13 @@ class Proxmox(v.Vendor):
     def _delete(self, path: str, params=None):
         return _unwrap(self.client.delete(path, params=params))
 
-    def _wait_task(self, node: str, upid: str, what: str) -> dict:
+    def _wait_task(self, node: str, upid: str, what: str, timeout: float = TASK_TIMEOUT) -> dict:
         """Waits until a Proxmox task ended, and returns its status.
 
         Raises:
-            DbaError: It failed, or did not end in :data:`TASK_TIMEOUT`.
+            DbaError: It failed, or did not end in ``timeout`` seconds.
         """
-        deadline = time.monotonic() + TASK_TIMEOUT
+        deadline = time.monotonic() + timeout
         while True:
             status = self._task(node, upid)
             if status.get("status") == "stopped":
@@ -500,7 +507,7 @@ class Proxmox(v.Vendor):
                     raise DbaError(f"Proxmox VE could not {what}: {status.get('exitstatus') or 'the task failed'}.")
                 return status
             if time.monotonic() > deadline:
-                raise DbaError(f"Proxmox VE did not {what} within {int(TASK_TIMEOUT)} seconds (task {upid}).")
+                raise DbaError(f"Proxmox VE did not {what} within {int(timeout)} seconds (task {upid}).")
             _sleep(TASK_POLL_INTERVAL)
 
     def _task(self, node: str, upid: str) -> dict:
@@ -604,6 +611,34 @@ class Proxmox(v.Vendor):
                 found.append({"name": volid.rpartition("/")[2], "volid": volid, "node": node,
                               "storage": storage, "size_gb": round((item.get("size") or 0) / 2**30, 2)})
         return found
+
+    no_image_downloads = ("the API token may not have a host download it, which takes `Datastore.AllocateTemplate` on "
+                          "the template storage and `Sys.AccessNetwork` on the host")
+
+    def image_downloads(self) -> dict:
+        """The online nodes the token may have download a container template, each with the storage to
+        put it on: the one with the most free space."""
+        resources = self._data("/cluster/resources") or []
+        nodes = {item["node"] for item in resources if item.get("type") == "node" and item.get("status") == "online"}
+        storages = sorted((item for item in _holding(resources, "vztmpl") if item.get("type") == "storage"
+                           and item.get("status") == "available" and item.get("node") in nodes),
+                          key=_free)
+        paths = sorted({f"/nodes/{node}" for node in nodes} | {f"/storage/{item['storage']}" for item in storages})
+        # asked for by path, the answer holds what is granted there, inherited or not
+        granted = dict(zip(paths, v.parallel(*[
+            (lambda p=path: (self._data("/access/permissions", {"path": p}) or {}).get(p) or {}) for path in paths])))
+        return {item["node"]: item["storage"] for item in storages
+                if "Datastore.AllocateTemplate" in granted[f"/storage/{item['storage']}"]
+                and "Sys.AccessNetwork" in granted[f"/nodes/{item['node']}"]}
+
+    def download_image(self, settings: dict) -> None:
+        node, storage, name = settings["location"], settings["storage"], settings["name"]
+        if any(template["name"] == name for template in self._templates(node, [storage])):
+            return
+        upid = self._post(f"/nodes/{node}/storage/{storage}/download-url", {
+            "content": "vztmpl", "filename": name, "url": settings["url"],
+            "checksum": settings["sha256"], "checksum-algorithm": "sha256"})
+        self._wait_task(node, upid, f"download {name} to {storage} on {node}", DOWNLOAD_TIMEOUT)
 
     def _subnet(self, node: str, bridge: str) -> tuple:
         """The bridge's subnet and gateway on a node, as Proxmox has them configured."""
@@ -793,7 +828,7 @@ class Proxmox(v.Vendor):
                           for node in nodes],
             "images": sorted(templates.values(), key=lambda t: t["name"]),
             "storages": [{"name": item["storage"], "node": item.get("node"),
-                          "free_gb": _gb((item.get("maxdisk") or 0) - (item.get("disk") or 0)),
+                          "free_gb": _gb(_free(item)),
                           "content": item.get("content")} for item in storages],
             "bridges": [{"name": bridge, "node": name} for name, (_, bridges) in zip(names, per_node)
                         for bridge in bridges],
@@ -826,7 +861,7 @@ class Proxmox(v.Vendor):
         storage = own.get("storage")
         if not storage:
             disks = sorted(_holding(storages, "rootdir"),
-                           key=lambda item: (item.get("maxdisk") or 0) - (item.get("disk") or 0))
+                           key=_free)
             if not disks:
                 raise SettingError(f"The node '{node}' has no storage for containers this token can use.", "storage")
             storage = disks[-1]["storage"]
