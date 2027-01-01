@@ -715,7 +715,7 @@ class _Checker:
                 self.check_workbench(name, path)
 
     def check_workbench(self, group, path) -> None:
-        """The Workbench needs a target with a template of it, users, and a node large enough."""
+        """The Workbench needs a target whose nodes can have it, users, and a node large enough."""
         settings = as_dict(as_dict(as_dict(self.document.get("design")).get("components")).get(cat.WORKBENCH))
 
         def named(setting) -> list:
@@ -723,10 +723,15 @@ class _Checker:
             return [user.strip() for user in value if isinstance(user, str)] if isinstance(value, list) else []
 
         for target, value in self.targets.items():
-            if not cat.component_image(value["vendor"], (cat.WORKBENCH,)):
-                self.add("not_available", path, f"`{cat.WORKBENCH}` runs on `proxmox` targets only: `{target}` is "
+            if not cat.has_workbench(value["vendor"]):
+                self.add("not_available", path, f"`{cat.WORKBENCH}` runs on VMs only: `{target}` is "
                          "deployed without it.", WARNING, [target])
                 continue
+            if cat.MARIADB in self.groups[group]["components"] and cat.component_package(value["vendor"], cat.WORKBENCH):
+                self.add("component_needs", path, f"`{cat.WORKBENCH}` needs a node without `{cat.MARIADB}`: its "
+                         "package installs Debian's MariaDB server for its login, which would take over the data "
+                         "folder and the port of the set's. Put it, with `monitoring`, in a group of its own.",
+                         targets=[target])
             if not settings.get("users"):
                 self.add("component_needs", path, f"`{cat.WORKBENCH}` needs the setting `users`: who may sign in.",
                          targets=[target])

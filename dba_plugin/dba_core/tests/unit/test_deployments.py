@@ -31,7 +31,7 @@ from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib import deployments, operations, provider as provider_lib, store as store_lib
 from dba_plugin.dba_core.lib.access.base import FileMissing, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess
-from dba_plugin.dba_core.lib.cluster import workbench
+from dba_plugin.dba_core.lib.cluster import management, workbench
 from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib import policy as policy_lib
@@ -73,7 +73,8 @@ class _Vms:
                 FakeAccess(node).stub("service", answer="missing").stub("get_file", raises=FileMissing("none"))
                 .stub("run", answer=Result(1, b"", b"ERROR 2002 (HY000): Can't connect to local server"))
                 .stub("run", argv=["uname", "-m"], answer="x86_64\n")
-                .stub("run", argv=workbench._LOOK, answer="---\n---\n"))   # nothing of it there
+                .stub("run", argv=workbench._LOOK, answer="---\n---\n")   # nothing of it there
+                .stub("run", argv=management._LOOK, answer="---\n" * 4 + "LoadState=not-found\nActiveState=inactive\n"))
         return self.accesses[node["name"]]
 
     def prepare(self, provider, task, stages, sets, nodes, new=None):

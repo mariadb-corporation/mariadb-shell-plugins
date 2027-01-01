@@ -1299,6 +1299,25 @@ def has_component_package(product: str, for_platform: str) -> bool:
     return newest_unit(package_settings.open_repository(package_settings.read()), product, for_platform) is not None
 
 
+def available_version(product: str, for_platform: str) -> Optional[str]:
+    """The version of a component :func:`published_package` gets for a
+    platform without one being asked for: the package repository's newest or,
+    where it has none and downloads are on, the newest published; None where
+    there is none.
+
+    Raises:
+        DbaError: The repository cannot be read, or the publisher does not
+            answer.
+    """
+    settings = package_settings.read()
+    unit = newest_unit(package_settings.open_repository(settings), product, for_platform)
+    if unit is not None:
+        return unit.version
+    if not settings.downloads:
+        return None
+    return publishers.newest([o.version for o in publishers.offers(product) if o.platform == for_platform], None)
+
+
 def component_package_file(product: str, version: str, for_platform: str, log=_stderr_log) -> str:
     """A component's package as a file here, checked against the checksum
     the repository has of it.

@@ -58,7 +58,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from dba_plugin.dba_core.lib.debian import USE_ARCHIVE
+from dba_plugin.dba_core.lib.debian import UPDATE_LISTS, USE_ARCHIVE
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import (CAPABILITIES, FileExists, FileMissing, NodeAccess, NodeTimeout,
                                                  NodeUnreachable, Result, RunningCommand, Transfer)
@@ -235,7 +235,7 @@ user=$1
 keys=$(cat)
 if ! command -v sudo >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -q -o DPkg::Lock::Timeout=300 update >/dev/null
+  @UPDATE_LISTS@
   apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends sudo >/dev/null
 fi
 id -u "$user" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
@@ -250,7 +250,7 @@ printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$user" > /etc/sudoers.d/.90-dba-admin
 chmod 0440 /etc/sudoers.d/.90-dba-admin
 visudo -cqf /etc/sudoers.d/.90-dba-admin
 mv -f /etc/sudoers.d/.90-dba-admin /etc/sudoers.d/90-dba-admin
-"""
+""".replace("@UPDATE_LISTS@", UPDATE_LISTS)
 
 
 # Installs the host key pair whose private key comes on stdin and whose
