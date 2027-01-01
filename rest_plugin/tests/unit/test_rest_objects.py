@@ -55,9 +55,9 @@ def test_set_crud_operations(phone_book, table_contents):
     rest_object = get_default_rest_object_init(session, phone_book["schema_id"])
 
     rest_object["data_mappings"][0]["options"] = {
-        "dataMappingViewInsert": True,
-        "dataMappingViewUpdate": True,
-        "dataMappingViewDelete": True,
+        "dualityViewInsert": True,
+        "dualityViewUpdate": True,
+        "dualityViewDelete": True,
     }
 
     with RestObjectCT(session, **rest_object) as rest_object_id:
@@ -66,9 +66,9 @@ def test_set_crud_operations(phone_book, table_contents):
         assert result == ["CREATE", "READ", "UPDATE", "DELETE"]
 
     rest_object["data_mappings"][0]["options"] = {
-        "dataMappingViewInsert": False,
-        "dataMappingViewUpdate": True,
-        "dataMappingViewDelete": True,
+        "dualityViewInsert": False,
+        "dualityViewUpdate": True,
+        "dualityViewDelete": True,
     }
 
     with RestObjectCT(session, **rest_object) as rest_object_id:
@@ -77,9 +77,9 @@ def test_set_crud_operations(phone_book, table_contents):
         assert result == ["READ", "UPDATE", "DELETE"]
 
     rest_object["data_mappings"][0]["options"] = {
-        "dataMappingViewInsert": False,
-        "dataMappingViewUpdate": False,
-        "dataMappingViewDelete": True,
+        "dualityViewInsert": False,
+        "dualityViewUpdate": False,
+        "dualityViewDelete": True,
     }
 
     with RestObjectCT(session, **rest_object) as rest_object_id:
@@ -88,9 +88,9 @@ def test_set_crud_operations(phone_book, table_contents):
         assert result == ["READ", "DELETE"]
 
     rest_object["data_mappings"][0]["options"] = {
-        "dataMappingViewInsert": False,
-        "dataMappingViewUpdate": False,
-        "dataMappingViewDelete": False,
+        "dualityViewInsert": False,
+        "dualityViewUpdate": False,
+        "dualityViewDelete": False,
     }
 
     with RestObjectCT(session, **rest_object) as rest_object_id:
@@ -99,9 +99,9 @@ def test_set_crud_operations(phone_book, table_contents):
         assert result == ["READ"]
 
     rest_object["data_mappings"][0]["fields"][0]["options"] = {
-        "dataMappingViewInsert": True,
-        "dataMappingViewUpdate": True,
-        "dataMappingViewDelete": True,
+        "dualityViewInsert": True,
+        "dualityViewUpdate": True,
+        "dualityViewDelete": True,
     }
 
     with RestObjectCT(session, **rest_object) as rest_object_id:

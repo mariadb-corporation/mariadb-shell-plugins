@@ -571,12 +571,12 @@ def set_data_mapping_fields_with_references(session, rest_object_id, obj):
     options = obj.get("options", None)
     # To be backwards compatible, duplicate the options using the old key names
     if options is not None:
-        options["duality_view_insert"] = options.get("dataMappingViewInsert", None)
-        options["duality_view_update"] = options.get("dataMappingViewUpdate", None)
-        options["duality_view_delete"] = options.get("dataMappingViewDelete", None)
-        if options.get("dataMappingViewNoCheck", None) is not None:
+        options["duality_view_insert"] = options.get("dualityViewInsert", None)
+        options["duality_view_update"] = options.get("dualityViewUpdate", None)
+        options["duality_view_delete"] = options.get("dualityViewDelete", None)
+        if options.get("dualityViewNoCheck", None) is not None:
             options["duality_view_no_check"] = options.get(
-                "dataMappingViewNoCheck", None
+                "dualityViewNoCheck", None
             )
     values["options"] = options
     row_ownership_field_id = obj.get("row_ownership_field_id", None)
@@ -645,17 +645,17 @@ def set_data_mapping_fields_with_references(session, rest_object_id, obj):
             # To be backwards compatible, duplicate the options using the old key names
             if options is not None:
                 options["duality_view_insert"] = options.get(
-                    "dataMappingViewInsert", None
+                    "dualityViewInsert", None
                 )
                 options["duality_view_update"] = options.get(
-                    "dataMappingViewUpdate", None
+                    "dualityViewUpdate", None
                 )
                 options["duality_view_delete"] = options.get(
-                    "dataMappingViewDelete", None
+                    "dualityViewDelete", None
                 )
-                if options.get("dataMappingViewNoCheck", None) is not None:
+                if options.get("dualityViewNoCheck", None) is not None:
                     options["duality_view_no_check"] = options.get(
-                        "dataMappingViewNoCheck", None
+                        "dualityViewNoCheck", None
                     )
             values["options"] = options
             row_ownership_field_id = obj_ref.get("row_ownership_field_id", None)
@@ -725,11 +725,11 @@ def calculate_crud_operations(rest_object_type, data_mappings=None):
         options = {}
     crudOps = ["READ"]
 
-    if options.get("dataMappingViewInsert", False) is True:
+    if options.get("dualityViewInsert", False) is True:
         crudOps.append("CREATE")
-    if options.get("dataMappingViewUpdate", False) is True:
+    if options.get("dualityViewUpdate", False) is True:
         crudOps.append("UPDATE")
-    if options.get("dataMappingViewDelete", False) is True:
+    if options.get("dualityViewDelete", False) is True:
         crudOps.append("DELETE")
 
     # Loop over all fields and check if an object reference has a CRUD operation set. If so, the mrsObject
@@ -739,9 +739,9 @@ def calculate_crud_operations(rest_object_type, data_mappings=None):
             options = field.get("options", None)
             if options is not None and len(crudOps) < 4:
                 if "UPDATE" not in crudOps and (
-                    options.get("dataMappingViewInsert", False) is True
-                    or options.get("dataMappingViewUpdate", False) is True
-                    or options.get("dataMappingViewDelete", False) is True
+                    options.get("dualityViewInsert", False) is True
+                    or options.get("dualityViewUpdate", False) is True
+                    or options.get("dualityViewDelete", False) is True
                 ):
                     crudOps.append("UPDATE")
 

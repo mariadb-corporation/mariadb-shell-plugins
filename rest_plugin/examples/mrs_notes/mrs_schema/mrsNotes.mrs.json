@@ -55,9 +55,9 @@
                             "duality_view_delete": true,
                             "duality_view_insert": true,
                             "duality_view_update": true,
-                            "dataMappingViewDelete": true,
-                            "dataMappingViewInsert": true,
-                            "dataMappingViewUpdate": true
+                            "dualityViewDelete": true,
+                            "dualityViewInsert": true,
+                            "dualityViewUpdate": true
                         },
                         "fields": [
                             {
@@ -79,9 +79,9 @@
                                         "duality_view_delete": true,
                                         "duality_view_insert": true,
                                         "duality_view_update": true,
-                                        "dataMappingViewDelete": true,
-                                        "dataMappingViewInsert": true,
-                                        "dataMappingViewUpdate": true
+                                        "dualityViewDelete": true,
+                                        "dualityViewInsert": true,
+                                        "dualityViewUpdate": true
                                     },
                                     "reference_mapping": {
                                         "kind": "1:n",
@@ -197,9 +197,9 @@
                                         "duality_view_delete": true,
                                         "duality_view_insert": true,
                                         "duality_view_update": true,
-                                        "dataMappingViewDelete": true,
-                                        "dataMappingViewInsert": true,
-                                        "dataMappingViewUpdate": true
+                                        "dualityViewDelete": true,
+                                        "dualityViewInsert": true,
+                                        "dualityViewUpdate": true
                                     },
                                     "reference_mapping": {
                                         "kind": "n:1",
@@ -440,9 +440,9 @@
                             "duality_view_delete": true,
                             "duality_view_insert": true,
                             "duality_view_update": true,
-                            "dataMappingViewDelete": true,
-                            "dataMappingViewInsert": true,
-                            "dataMappingViewUpdate": true
+                            "dualityViewDelete": true,
+                            "dualityViewInsert": true,
+                            "dualityViewUpdate": true
                         },
                         "fields": [
                             {
@@ -490,9 +490,9 @@
                                         "duality_view_delete": true,
                                         "duality_view_insert": true,
                                         "duality_view_update": true,
-                                        "dataMappingViewDelete": true,
-                                        "dataMappingViewInsert": true,
-                                        "dataMappingViewUpdate": true
+                                        "dualityViewDelete": true,
+                                        "dualityViewInsert": true,
+                                        "dualityViewUpdate": true
                                     },
                                     "reference_mapping": {
                                         "kind": "1:n",
@@ -582,9 +582,9 @@
                                         "duality_view_delete": true,
                                         "duality_view_insert": true,
                                         "duality_view_update": true,
-                                        "dataMappingViewDelete": true,
-                                        "dataMappingViewInsert": true,
-                                        "dataMappingViewUpdate": true
+                                        "dualityViewDelete": true,
+                                        "dualityViewInsert": true,
+                                        "dualityViewUpdate": true
                                     },
                                     "reference_mapping": {
                                         "kind": "1:n",
