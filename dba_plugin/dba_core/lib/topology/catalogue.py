@@ -181,6 +181,9 @@ _PROJECT = field("Project", "The vendor project whose API key is used.", min_len
 _JUMP_HOST = field("Jump host", "An SSH host to reach the nodes through, as `[user@]host[:port]`, where this "
                    "machine does not reach their addresses itself; logged in with the same keys as the nodes.",
                    min_length=1, format=sf.FORMAT_SSH_HOST)
+_OS_UPDATES = field("Security updates", "Whether each node installs Debian's security updates daily, which it does "
+                    "without it. One node of a set goes first, and the others follow while its server answers; "
+                    "MariaDB is not restarted.", sf.BOOLEAN)
 _CLOUD_SETTINGS = {
     "project": _PROJECT,
     "location": field("Location", "Where the nodes run.", min_length=1, required=True,
@@ -192,6 +195,7 @@ _CLOUD_SETTINGS = {
     "private_nodes": field("Private nodes", "Reserved: database nodes without a public address.",
                            sf.BOOLEAN),
     "jump_host": _JUMP_HOST,
+    "os_updates": _OS_UPDATES,
 }
 _CLOUD_GROUP_SETTINGS = {
     "count": _COUNT,
@@ -227,6 +231,7 @@ _PROXMOX_SETTINGS = {
                            "archive, as `http://<host>[:<port>]`: a mirror with the folders `/debian` and "
                            "`/debian-security`. On a `private_network` only the gateway needs to reach it.",
                            pattern=debian.MIRROR_PATTERN, max_length=200),
+    "os_updates": _OS_UPDATES,
     "workbench_host": field("Workbench host name", "The name users reach the `workbench` by, such as "
                             "`workbench.example.lan`; the network's DNS, or each user's hosts file, leads it and "
                             "`webview.` before it to the node. The node's name below `.internal` without it.",

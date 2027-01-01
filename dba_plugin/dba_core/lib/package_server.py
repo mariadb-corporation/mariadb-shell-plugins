@@ -41,7 +41,7 @@ from typing import Callable, Optional
 from dba_plugin.dba_core.lib import debian
 from dba_plugin.dba_core.lib.access.base import NodeTimeout
 from dba_plugin.dba_core.lib.general import DbaError
-from dba_plugin.dba_core.lib.node_script import PUT, private_ip, run_script
+from dba_plugin.dba_core.lib.node_script import PUT, filled, private_ip, run_script
 from dba_plugin.dba_core.lib.packages import layout
 
 PORT = 8480
@@ -236,10 +236,7 @@ def serve(access, address: str, archive: str, *, task=None) -> bool:
     if vm_install.install_os_packages(access, ("nginx",), task=task):
         # Debian's own service has a welcome page answer on every address
         run_script(access, "systemctl disable -q --now nginx.service", what="Setting up nginx")
-    site = _SITE
-    for name, value in (("ADDRESS", address), ("PORT", str(PORT)), ("ROOT", ROOT), ("DEBIAN", archive),
-                        ("HOST", archive.partition("://")[2])):
-        site = site.replace(f"@{name}@", value)
+    site = filled(_SITE, ADDRESS=address, PORT=PORT, ROOT=ROOT, DEBIAN=archive, HOST=archive.partition("://")[2])
     changed = run_script(access, _SET_UP, ROOT, layout.MARKER, layout.LAYOUT_VERSION, _CONFIG,
                          stdin=site.encode("utf-8"), what="Setting up the package repository")
     if access.define_service(SERVICE, _COMMAND) or changed or access.service(SERVICE, "status") != "running":

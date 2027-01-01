@@ -50,7 +50,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from dba_plugin.dba_core.lib import vendor as vendor_lib
+from dba_plugin.dba_core.lib import os_updates, vendor as vendor_lib
 from dba_plugin.dba_core.lib.access.ssh import HostKeyChanged
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict
 from dba_plugin.dba_core.lib.topology import catalogue as cat
@@ -407,15 +407,22 @@ def read(sets: dict, nodes: Nodes) -> dict:
                 states[c], changed = "unknown", str(e)
             except DbaError:
                 states[c] = "unknown"
-        return {f"{node['name']}/{c}": state for c, state in states.items()}, changed
+        # a container gets its updates with a new image; a node that just did not answer is not waited for again
+        asked = not (access.is_container or changed or (states and set(states.values()) == {"unknown"}))
+        return ({f"{node['name']}/{c}": state for c, state in states.items()}, changed,
+                os_updates.read(access) if asked and node["state"] == vendor_lib.STATE_READY else None)
 
-    components, findings = {}, []
-    for node, (states, changed) in zip(nodes.nodes, vendor_lib.parallel(
+    components, findings, updates = {}, [], {}
+    for node, (states, changed, updated) in zip(nodes.nodes, vendor_lib.parallel(
             *[lambda node=node: components_of(node) for node in nodes.nodes])):
         components.update(states)
         if changed:
             findings.append({"severity": ERROR, "node": node["name"], "message": changed})
-    readings = {"sets": {}, "components": components, "findings": findings}
+        if updated:
+            updates[node["name"]] = updated
+            if late := os_updates.finding(node["name"], updated):
+                findings.append({"severity": "warning", "node": node["name"], "message": late})
+    readings = {"sets": {}, "components": components, "findings": findings, "os_updates": updates}
     for set_name, spec in sets.items():
         kind = as_dict(spec).get("kind")
         module = handler(kind)

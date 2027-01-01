@@ -35,6 +35,12 @@ SETS = {"main": SPEC}
 CONFIG = "/etc/my.cnf"
 
 
+@pytest.fixture(autouse=True)
+def no_os_updates(monkeypatch):
+    """Nodes that do not update themselves (test_os_updates.py reads some that do)."""
+    monkeypatch.setattr("dba_plugin.dba_core.lib.os_updates.read", lambda access: None)
+
+
 def one_node(**kwargs) -> FakeNodes:
     return FakeNodes([fake_node(NODE, group="db", index=1, set="main", private_address="10.89.0.2", **kwargs)])
 
