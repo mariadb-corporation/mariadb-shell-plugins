@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dba_plugin.dba_core.lib import gateway
+from dba_plugin.dba_core.lib import gateway, vm_install
 from dba_plugin.dba_core.lib.general import DbaError
 
 INTERFACES = """auto lo
@@ -82,6 +82,53 @@ def test_the_packet_size_is_set_now_and_for_the_next_start(tmp_path):
     assert gateway.set_mtu(access, "10.240.0.1", 1450) is False, "a second run changes nothing"
     with pytest.raises(DbaError, match="no network device has the address 10.240.0.9"):
         gateway.set_mtu(access, "10.240.0.9", 1450)
+
+
+@pytest.mark.skipif(not shutil.which("awk"), reason="needs awk")
+def test_a_private_network_is_closed_unless_it_was_open_or_is_opened(tmp_path, monkeypatch):
+    for folder in ("etc/sysctl.d", "proc"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "proc" / "ip_forward").write_text("0\n", encoding="utf-8")
+    access = Access(tmp_path)
+    (tmp_path / "bin" / "ip").write_text("""#!/bin/sh
+case "$*" in
+"-o -4 addr show") echo "3: eth1    inet 10.240.0.1/24 x";;
+"-o -4 route show default") echo "default via 192.0.2.1 dev eth0";;
+"-o -4 route show dev eth1 proto kernel") echo "10.240.0.0/24 scope link";;
+*) exit 9;;
+esac
+""", encoding="utf-8")
+    for name in ("nft", "systemctl"):
+        (tmp_path / "bin" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (tmp_path / "bin" / name).chmod(0o755)
+    # the rules loaded: whether the network is open, as of the last restart
+    (tmp_path / "bin" / "nft").write_text(f"""#!/bin/sh
+case "$*" in "list table ip "*) grep -qs dba_gateway_nat "{tmp_path}/loaded";; esac
+""", encoding="utf-8")
+    (tmp_path / "bin" / "systemctl").write_text(f"""#!/bin/sh
+[ "$1" != restart ] || cp "{tmp_path}/etc/nftables.conf" "{tmp_path}/loaded"
+""", encoding="utf-8")
+    monkeypatch.setattr(gateway, "_GATEWAY", gateway._GATEWAY.replace("/etc/", f"{tmp_path}/etc/").replace(
+        "/proc/sys/net/ipv4", f"{tmp_path}/proc"))
+    monkeypatch.setattr(vm_install, "install_os_packages", lambda *_args, **_options: False)
+    rules = tmp_path / "etc" / "nftables.conf"
+
+    def is_open(internet):
+        changed = gateway.ensure_gateway(access, "10.240.0.1", 1450, internet)
+        text = rules.read_text(encoding="utf-8")
+        assert "policy drop" in text and "maxseg size set 1410" in text
+        assert ("masquerade" in text) == ('iifname "eth1" oifname "eth0" ip saddr 10.240.0.0/24 accept' in text)
+        return changed, "masquerade" in text
+
+    assert is_open(None) == (True, False), "a new one is closed"
+    assert is_open(None) == (False, False)
+    assert is_open(True) == (True, True)
+    assert is_open(None) == (False, True), "one that is open stays so"
+    opened = (tmp_path / "loaded").read_bytes()
+    assert is_open(False) == (True, False)
+    (tmp_path / "loaded").write_bytes(opened)
+    assert is_open(False) == (True, False), "a run that ended before the restart"
+    assert "masquerade" not in (tmp_path / "loaded").read_text(encoding="utf-8")
 
 
 def test_a_node_without_a_private_address_is_refused():

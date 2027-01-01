@@ -348,11 +348,11 @@ See [topology-live-tests.md](topology-live-tests.md).
    mariadb-shell#258.
 10. Proxmox VE private layout (analysis 7.1; how it works:
    `topology-nodes.md`, "Private network"): built, with the management
-   node as NAT gateway and jump host. The `workbench` component makes it from the Workbench's
+   node as gateway, jump host and package server, closed to the internet by default. The `workbench` component makes it from the Workbench's
    LXC template ([topology-workbench.md](topology-workbench.md)) and has it drive the deployment for the
    design's `managers`. Left: trying a template's download once a release holds one, the Workbench on Hetzner and
    UpCloud (installed on their plain Debian 13: Hetzner takes no new apps, and a snapshot stays in its project),
-   upgrades from that node (it has no packages),
+   upgrades from that node (it holds the deployment's packages, but not the project file's right to deploy),
    the node's history beside that of the user's machine, reading the project file from the node, and
    an opt-in letting that node hold the limited token (risk 38, open for
    review).
@@ -376,8 +376,15 @@ See [topology-live-tests.md](topology-live-tests.md).
    the file is put back after it (`galera_set.node_started`).
 15. Monitoring, open (what is built: `topology-monitoring.md`):
    HTTPS and a login for Grafana on VMs without the Workbench, alerts, more collectors. On VMs also:
-   having the management node pass the programs' packages on to the other
-   nodes (today each VM gets its own copy from the user's machine, which is
-   slow over a VPN), removing a program's old version folder after a deploy moved to a
+   passing the programs' packages on from the management node where there is
+   no private network (each VM then gets its own copy from the user's
+   machine, which is slow over a VPN), removing a program's old version folder after a deploy moved to a
    new one, and fewer SSH calls per status and plan (one `systemctl show`
    for all units).
+16. Operating system updates on VMs, agreed: first a daily install of Debian's security updates without
+   restarts - one node first, the others if it stays healthy - and a status that names nodes that are behind or
+   need a restart; then the action `update_os`, which restarts or reboots one node at a time (replicas, a
+   switchover, the old primary; Galera one member at a time; stopping at one that does not come back), and an
+   optional weekly window the management node runs it in. Installing never restarts MariaDB, which is not a
+   Debian package here; a `glibc` fix needs its restart, a kernel fix a reboot (not in LXC), and OpenSSL comes
+   with the server's own package. Cloud images may name a mirror of the vendor, which `lib/debian.py` leaves alone.

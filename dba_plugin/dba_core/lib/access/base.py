@@ -156,6 +156,11 @@ class NodeAccess:
     #: namespace is its own, so its servers listen on every address there
     #: (a VM's on its private address), and it shares the user's machine.
     is_container: bool = False
+    #: The package repository of the node's private network (:class:`.package_server.PackageServer`); None for a node
+    #: that has its packages copied from this machine.
+    repository = None
+    #: The archive a VM's ``apt`` gets Debian's packages from (:mod:`.debian`).
+    debian: Optional[str] = None
 
     def __init__(self, node: dict):
         self.node = node

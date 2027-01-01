@@ -608,9 +608,11 @@ network, and everything it drives sits on a network inside the cluster.
   devices: one on the LAN bridge, with an address from the LAN range, and
   one on the VNet, whose address there is the other nodes' gateway: any
   free one, since several deployments share the subnet, and the same again
-  when the node is made again. It forwards and
-  masquerades the database nodes' traffic out (nftables), so they can
-  fetch OS packages, and nothing on the LAN can route in. It is the jump
+  when the node is made again. Nothing on the LAN can route in, and the
+  database nodes reach nothing outside: they get their packages, Debian's
+  too, from the repository it serves ([package-repository.md](package-repository.md),
+  section 6). With the target's `internet` on it forwards and masquerades
+  their traffic out (nftables). It is the jump
   host for SSH (the tunnel code already forwards connections), and SQL
   clients on the user's machine reach the servers through a tunnel over
   it. Forwarding and nftables work in an unprivileged container (checked

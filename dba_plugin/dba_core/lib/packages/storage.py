@@ -97,7 +97,7 @@ class FolderStorage:
 
     def read(self, path: str) -> bytes:
         try:
-            with open(self._path(path), "rb") as f:
+            with open(self.local(path), "rb") as f:
                 return f.read(1024 * 1024)
         except OSError as e:
             raise DbaError(f"{path} of the package repository {self.location} cannot be read: {e}") from e
@@ -107,7 +107,7 @@ class FolderStorage:
 
     def download(self, path: str, target: str) -> None:
         try:
-            shutil.copyfile(self._path(path), target)
+            shutil.copyfile(self.local(path), target)
         except OSError as e:
             raise DbaError(f"{path} of the package repository {self.location} cannot be copied: {e}") from e
 
@@ -191,6 +191,49 @@ class FolderStorage:
             elif os.path.isdir(target):
                 raise exists_already(path, self.location) from None  # another one was faster
             raise
+
+
+class LayeredStorage(FolderStorage):
+    """A user's own folder in front of one they only read: a unit is their
+    own where they have it, else the other's. Everything is written to, and
+    removed from, their own.
+
+    Args:
+        root (str): Their own folder.
+        shared (str): The folder behind it, a repository.
+    """
+
+    def __init__(self, root: str, shared: str):
+        super().__init__(root)
+        self.shared = FolderStorage(shared)
+
+    def files(self) -> dict:
+        own = super().files()
+        units = {path.rpartition("/")[0] for path in own}
+        return {**{path: size for path, size in self.shared.files().items() if path.rpartition("/")[0] not in units},
+                **own}
+
+    def local(self, path: str) -> str:
+        own = self._path(path)
+        return own if os.path.isdir(os.path.dirname(own)) else self.shared.local(path)
+
+    def put(self, path: str, data: bytes) -> None:
+        self._refuse_shared(os.path.dirname(path))
+        super().put(path, data)
+
+    def put_unit(self, path: str, files: dict, checksums: dict, replace: bool = False) -> None:
+        if not replace and os.path.isdir(self.shared.local(path)):
+            raise exists_already(path, self.shared.location)
+        super().put_unit(path, files, checksums, replace=replace)
+
+    def remove_unit(self, path: str) -> None:
+        self._refuse_shared(path)
+        super().remove_unit(path)
+
+    def _refuse_shared(self, unit: str) -> None:
+        if not os.path.isdir(self._path(unit)) and os.path.isdir(self.shared.local(unit)):
+            raise DbaError(f"{unit} is in {self.shared.location}, which this machine's users share and only its "
+                           "administrator changes.")
 
 
 def _readable(path: str) -> None:

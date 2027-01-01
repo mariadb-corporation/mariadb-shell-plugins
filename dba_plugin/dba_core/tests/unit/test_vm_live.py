@@ -43,7 +43,7 @@ import urllib.request
 import pytest
 from mysqlsh import task_manager
 
-from dba_plugin.dba_core.lib import deployments, operations, server_packages, store as store_lib
+from dba_plugin.dba_core.lib import deployments, operations, package_server, server_packages, store as store_lib
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.cluster import dashboards
 from dba_plugin.dba_core.lib.general import DbaError
@@ -430,6 +430,14 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
     def set_state():
         return deployments.get_deployment(path, "lab", store=files)["sets"]["main"]["state"]
 
+    def updates(node):
+        """Whether apt gets every index, those of the security updates too: it only warns of one it does not."""
+        return run(node, "apt-get", "-q", "-o", "APT::Update::Error-Mode=any", "update")[0] == 0
+
+    def reaches_outside(node):
+        return run(node, "timeout", "8", "bash", "-c", "exec 3<>/dev/tcp/deb.debian.org/80")[0] == 0 or \
+            run(node, "timeout", "8", "bash", "-c", "exec 3<>/dev/tcp/1.1.1.1/443")[0] == 0
+
     try:
         result = _deploy(path, files)
         assert result["sets"]["main"]["state"] == "ok", result
@@ -449,10 +457,19 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         stages = {s["name"]: s["status"] for s in files.list_history(record["deployment_id"])[0]["stages"]}
         assert stages[f"Set up the gateway {gateway}"] == "skipped"
         assert stages[f"Set the packet size of the private network on {databases[0]}"] == "skipped"
+        assert stages[f"Serve the package repository on {gateway}"] == "skipped"
+        assert stages[f"Set where {databases[0]} gets Debian's packages"] == "skipped"
+
+        # the network is closed: what was installed on the database nodes came from the gateway
+        assert reaches_outside(gateway) and not any(reaches_outside(node) for node in databases)
+        held = run(gateway, "find", package_server.ROOT, "-name", "*.tar.gz")[1]
+        assert "/mariadb-server/" in held, held
+        assert run(gateway, "runuser", "-u", "nobody", "--", "ls", package_server.ROOT)[0] == 0, "for every user there"
+        assert updates(databases[0])
 
         # a new connection that enters by the gateway's outer device is dropped
         rules = run(gateway, "nft", "list", "ruleset")[1]
-        assert "policy drop" in rules and "masquerade" in rules
+        assert "policy drop" in rules and "masquerade" not in rules
         # after a restart of the gateway and of a node everything is as it was
         started = {node: run(node, "stat", "-c", "%Y", "/proc/1")[1] for node in (databases[1], gateway)}
         for node in started:
@@ -460,7 +477,7 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         time.sleep(15)
         assert all(run(node, "stat", "-c", "%Y", "/proc/1")[1] != when for node, when in started.items())
         assert run(databases[1], "cat", "/sys/class/net/eth0/mtu") == (0, "1450\n")
-        assert run(databases[1], "apt-get", "-q", "update")[0] == 0, "the way out works again"
+        assert updates(databases[1]), "the repository is back"
         assert _until(set_state, "ok", 90) == "ok", "the server started with its node"
 
         # a gateway deleted by someone else: the nodes behind it do not answer, and a deploy brings it back
@@ -472,12 +489,14 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         # a gateway made again is where the nodes behind it look for it
         document = doc_lib.load(path)
         document["targets"]["lab"]["groups"]["mgmt"]["size"] = "1c-2g"
+        document["targets"]["lab"]["internet"] = True
         doc_lib.save(path, document)
         assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
         [again] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
         assert again["properties"]["size"] == "1c-2g"
         assert proxmox.addresses("vms", proxmox.current_status("vms", again))["private"] == vms[gateway]["private"]
-        assert run(databases[0], "apt-get", "-q", "update")[0] == 0, "and their way out"
+        assert updates(databases[0]), "and their packages"
+        assert reaches_outside(databases[0]), "the file opens the network now"
         _delete(path, files, name)
         assert proxmox.list_objects("vms", {"dba_topology": name}) == []
     finally:

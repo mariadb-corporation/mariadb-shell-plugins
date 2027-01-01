@@ -298,6 +298,25 @@ unless they say otherwise.
     file at a start) and the gateway's nftables and `ip_forward`
     (`ensure_gateway`). The gateway limits TCP's segment size, since the
     bootstrap's `apt-get install sudo` comes before a node's own MTU.
+  - Closed by default (`internet`): without the setting `_GATEWAY` keeps
+    the NAT it finds in `/etc/nftables.conf`, so the node itself tells an
+    older, open deployment from a new one.
+- **Package server** (`lib/package_server.py`): the gateway serves
+  `layout.SHARED_FOLDER` and Debian's archive on its private address.
+  - `NodeAccess.repository` is set for the gateway and the nodes behind
+    it, one `PackageServer` for all; `vm_install.upload_package` delivers
+    through it and falls back to a copy over SSH.
+  - `NodeAccess.debian` is the archive `apt` is pointed at (`lib/debian.py`),
+    also before the bootstrap installs `sudo`. Proxmox's Debian template
+    names the security archive without a folder
+    (`http://security.debian.org`), and `apt-get update` only warns of an
+    index it does not get (`APT::Update::Error-Mode=any` fails).
+  - Its nginx is a unit of its own (`dba-packages`):
+    `nginx.service` is the Workbench's and is disabled with it.
+  - Not below `/var/lib/mariadb-dba`, which is 0700 of the admin user.
+  - `LayeredStorage` puts it behind each user's own repository there.
+  - nginx answers 502, not its kept copies, while the gateway resolves no
+    names: an update then has to wait.
   - Live: `test_a_set_on_a_private_network_behind_the_management_node`
     (`--proxmox`, ~3.5 min; `DBA_TEST_PROXMOX_NETWORK`, default `dbanet`),
     with a port of its own as `jump_host` where `DBA_TEST_PROXMOX_JUMP` is
@@ -331,8 +350,8 @@ unless they say otherwise.
     mirror. S3 was checked live against versitygw.
   - `Repository._cached` keeps single-package units only: a product of
     several files in S3 needs it extended (step 3).
-  - Next: `node-tools` and `container-base` for sites without a
-    Debian mirror (both in the first version); then the GUI.
+  - Next: Debian's packages as files and `container-base` for sites
+    without a mirror; then the GUI.
 - **Server packages** (`lib/server_packages.py`, contract section 11 item
   8). The published Linux packages (26.12.2: 11.8.10, 12.3.4, 13.2.1)
   already carry Galera, `wsrep_info`, the state transfer scripts and

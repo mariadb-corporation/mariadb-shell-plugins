@@ -606,7 +606,8 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     met = {node: key for node, key in as_dict(keys.get("host_keys")).items() if node not in made_keys}
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
                                host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
-                               jump_host_keys=dict(as_dict(keys.get("jump_host_keys"))))
+                               jump_host_keys=dict(as_dict(keys.get("jump_host_keys"))),
+                               debian_mirror=known.get("debian_mirror"), internet=deployment.spec.get("internet"))
 
     def keep(node, host, key):
         field, name = ("jump_host_keys", host) if host else ("host_keys", node)
@@ -1323,11 +1324,12 @@ def _remember(store, deployment: _Deployment, deployment_id: str) -> None:
 def _access_settings(deployment: _Deployment) -> dict:
     """What the record keeps of how node access logs in, so that the
     deployment is reached by its id alone: the design's public keys and
-    the target's jump host."""
+    the target's jump host and Debian mirror."""
     if deployment.document is None or cat.is_local(deployment.vendor):
         return {}
     keys = list(as_dict(as_dict(deployment.document.get("design")).get("ssh_keys")).values())
-    return {"ssh_keys": keys, "jump_host": deployment.spec.get("jump_host")}
+    return {"ssh_keys": keys, "jump_host": deployment.spec.get("jump_host"),
+            "debian_mirror": deployment.spec.get("debian_mirror")}
 
 
 def _edit_file_entry(path: str, target: str, edit, only_if_id=None) -> None:

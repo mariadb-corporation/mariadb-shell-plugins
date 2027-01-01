@@ -58,6 +58,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from dba_plugin.dba_core.lib.debian import USE_ARCHIVE
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import (CAPABILITIES, FileExists, FileMissing, NodeAccess, NodeTimeout,
                                                  NodeUnreachable, Result, RunningCommand, Transfer)
@@ -322,6 +323,10 @@ class SshAccess(NodeAccess):
         unreachable (str): Why the node cannot be reached, where that is
             known already: every call then says so, as for a node that does
             not answer. One without an address is such a node.
+        repository (PackageServer): Where the node gets its packages, for one
+            behind a management node.
+        debian (str): The Debian archive the node uses in place of Debian's
+            own.
 
     Attributes:
         host_key (str): The node's host key once a session was opened.
@@ -336,8 +341,11 @@ class SshAccess(NodeAccess):
                  host_key: Optional[str] = None, key_file: Optional[str] = None, jump: Optional[dict] = None,
                  bootstrap_user: Optional[str] = None, public_keys=(), on_host_key: Optional[Callable] = None,
                  on_host_key_made: Optional[Callable] = None, open_session: Optional[Callable] = None,
-                 unreachable: Optional[str] = None):
+                 unreachable: Optional[str] = None, repository=None,
+                 debian: Optional[str] = None):
         super().__init__(node)
+        self.repository = repository
+        self.debian = debian
         self.address = address or node.get("public_address") or node.get("private_address")
         self.unreachable = unreachable or (
             None if self.address else f"The node `{node.get('name')}` has no address yet.")
@@ -473,6 +481,8 @@ class SshAccess(NodeAccess):
         login = self._connect(self.bootstrap_user, keep=not making)
         pair = host_keys.new_pair() if making else None
         try:
+            if self.debian:   # what follows installs sudo, and the node may reach no other archive
+                login.run(["sh", "-c", USE_ARCHIVE, "sh", self.debian], {"timeout": 60})
             answer = login.run(["sh", "-c", _ADMIN_USER, "sh", self.user],
                                {"stdin": "\n".join(self.public_keys).encode(), "timeout": 600})
             if answer["exitCode"] != 0:

@@ -25,7 +25,7 @@ form can be built from the same description.
 
 # cSpell:ignore mysqlsh MariaDB garbd wsrep nginx maxscale
 
-from dba_plugin.dba_core.lib import settings_fields as sf
+from dba_plugin.dba_core.lib import debian, settings_fields as sf
 from dba_plugin.dba_core.lib.settings_fields import field
 
 # --- Database sets -------------------------------------------------------------
@@ -220,6 +220,13 @@ _PROXMOX_SETTINGS = {
                              min_length=1, fixed_while_deployed=True),
     "gateway": field("Gateway", "The group whose one node is the private network's gateway; the group hosting "
                      "`monitoring` without it.", min_length=1, fixed_while_deployed=True),
+    "internet": field("Internet access", "Whether the nodes of the `private_network` reach the outside through the "
+                      "gateway. Without it a new network is closed, and one deployed before stays as it is: the nodes "
+                      "get every package from the gateway's repository.", sf.BOOLEAN),
+    "debian_mirror": field("Debian mirror", "Where the nodes' Debian packages come from in place of Debian's own "
+                           "archive, as `http://<host>[:<port>]`: a mirror with the folders `/debian` and "
+                           "`/debian-security`. On a `private_network` only the gateway needs to reach it.",
+                           pattern=debian.MIRROR_PATTERN, max_length=200),
     "workbench_host": field("Workbench host name", "The name users reach the `workbench` by, such as "
                             "`workbench.example.lan`; the network's DNS, or each user's hosts file, leads it and "
                             "`webview.` before it to the node. The node's name below `.internal` without it.",

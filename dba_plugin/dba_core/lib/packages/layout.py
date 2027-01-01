@@ -35,6 +35,8 @@ from dba_plugin.dba_core.lib.general import DbaError, quoted
 # a share that is not mounted. Holds the layout version, and never changes
 # when packages do.
 MARKER = ".mariadb-packages"
+# The repository on a deployment's management node (package_server), which every user there reads.
+SHARED_FOLDER = "/var/lib/mariadb-dba-packages"
 LAYOUT_VERSION = "1"
 CHECKSUM_SUFFIX = ".sha256"
 ANY_PLATFORM = "any"

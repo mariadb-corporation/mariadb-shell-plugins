@@ -168,6 +168,8 @@ A target holds only what differs per place.
 | `jump_host` | An SSH host to reach the nodes through, `[user@]host[:port]`, where this machine does not reach their addresses itself; logged in with the design's keys. It may change while deployed. With a `private_network`: where this machine reaches the gateway, when not at its own address | cloud, `proxmox` |
 | `private_network` | The cluster's virtual network (VNet) the nodes are on (A 7.1); only the gateway's node is on the hosts' network too, and the others are reached over SSH through it. Cannot change while deployed | `proxmox` |
 | `gateway` | The group whose one node is the private network's gateway, not one hosting `mariadb`; the only group hosting `monitoring` without it. Cannot change while deployed | `proxmox` |
+| `internet` | Whether the nodes of the `private_network` reach the outside through the gateway. Without it a new network is closed, and one deployed before stays as it is; the nodes get every package from the gateway | `proxmox` |
+| `debian_mirror` | Where the nodes' Debian packages come from in place of Debian's archive, `http://<host>[:<port>]`, with the folders `/debian` and `/debian-security`; on a `private_network` only the gateway reaches it | `proxmox` |
 | `workbench_host` | The name users reach the `workbench` by, of two parts or more; the node's name below `.internal` without it | `proxmox` |
 
 ### 3.5 `layouts` and `deployments`

@@ -269,13 +269,16 @@ def _stage(task, stage: str, started: bool) -> None:
         (task.stage_started if started else task.stage_finished)(stage)
 
 
-def _remote_sha256(access: NodeAccess, path: str) -> Optional[str]:
+def remote_sha256(access: NodeAccess, path: str) -> Optional[str]:
+    """The SHA-256 of a file on the node; None without one."""
     result = access.run(["sha256sum", "--", path], as_root=True)
     return result.stdout.split()[0].decode() if result.ok and result.stdout.split() else None
 
 
 def upload_package(access: NodeAccess, local_path: str, *, task=None, sha256: Optional[str] = None) -> str:
-    """Copies a package to the node, unless it is there already.
+    """Copies a package to the node, unless it is there already: from its
+    management node's repository where it has one (``access.repository``),
+    else from this machine.
 
     Args:
         access (NodeAccess): The node.
@@ -291,22 +294,32 @@ def upload_package(access: NodeAccess, local_path: str, *, task=None, sha256: Op
     """
     sha256 = sha256 or file_sha256(local_path)
     remote = f"{PACKAGES_DIR}/{os.path.basename(local_path)}"
-    if _remote_sha256(access, remote) == sha256:
+    if remote_sha256(access, remote) == sha256:
         return remote
+    if access.repository is None or not access.repository.deliver(access, local_path, remote, sha256, task=task):
+        copy_package(access, local_path, remote, sha256, task=task)
+    return remote
+
+
+def copy_package(access: NodeAccess, local_path: str, remote: str, sha256: str, *, task=None) -> None:
+    """Copies a package of this machine to a file on the node and checks it there.
+
+    Raises:
+        DbaError: The copy does not match; it is removed.
+    """
     stage = f"Copying {os.path.basename(local_path)}"
     _stage(task, stage, True)
-    _root(access, ["install", "-d", "-m", "0755", PACKAGES_DIR], "Creating the packages folder")
+    _root(access, ["install", "-d", "-m", "0755", os.path.dirname(remote)], "Creating the packages folder")
     progress = None if task is None else (lambda done, total: task.progress(done, total, stage))
     transfer = access.put_local_file(local_path, remote, mode=0o644, owner="root", on_progress=progress)
     state = _waited(transfer, task, transfer.cancel)
     if state["state"] != "done":
         raise DbaError(f"The copy of {local_path} to `{access.node.get('name')}` was {state['state']}.")
-    if _remote_sha256(access, remote) != sha256:
+    if remote_sha256(access, remote) != sha256:
         access.run(["rm", "-f", "--", remote], as_root=True)
         raise DbaError(f"The copy of {local_path} on `{access.node.get('name')}` does not match its checksum: "
                        "it was removed.")
     _stage(task, stage, False)
-    return remote
 
 
 def server_dir(version: str, sha256: str, root: str = SERVER_ROOT) -> str:

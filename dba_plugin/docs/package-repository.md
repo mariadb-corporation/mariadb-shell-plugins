@@ -71,7 +71,6 @@ mariadb-packages/
 ├── node-exporter/1.13.1/linux-x64/...
 ├── mysqld-exporter/0.21.0/linux-x64/...
 ├── otel-collector/0.167.0/linux-x64/...
-├── node-tools/<version>/debian13-x64/     the Debian packages of section 2
 └── container-base/<version>/linux-x64/    the base image, as an archive
 ```
 
@@ -207,40 +206,54 @@ the one that is missing. A repository that cannot be read, such as a share
 that is not mounted, is a validation error, so it is found before any node is
 created.
 
-The management node gets a repository of its own, holding the packages its
-deployment needs. This answers the open question in section 16.4 of
-[topology-manager-analysis.md](topology-manager-analysis.md): the user's
-machine copies the packages of an upgrade there first, and no download key
-leaves it.
+### On the management node
+
+The nodes of a production deployment sit on a private network and reach
+nothing outside it. The gateway of that network, its management node,
+therefore serves a repository to them (`lib/package_server.py`):
+
+- **Packages.** When a node needs one, the user's machine copies it to the
+  management node once, and every node fetches it from there over the private
+  network. Each node gets the package's SHA-256 over its own SSH session and
+  refuses anything else. Where the management node cannot serve it, the
+  user's machine copies it to the node itself over SSH.
+- **Debian's archive** (section 7), handed on and kept for a while.
+- **To read only**, over plain HTTP, on the private address and port 8480.
+  Only root writes to the folder `/var/lib/mariadb-dba-packages`: what it
+  holds runs as root on the nodes. It is served by a service of its own,
+  `dba-packages`, which goes on while the Workbench is stopped.
+- **The Workbench's users** find its packages behind their own repository,
+  without setting anything; what they fetch or add goes to their own.
+
+This answers the open question in section 16.4 of
+[topology-manager-analysis.md](topology-manager-analysis.md): the packages of
+an upgrade are copied there first, and no download key leaves the user's
+machine.
 
 ## 7. Operating system packages and the base image
 
-Nodes install Debian packages with `apt-get`. In a closed network there are
-two cases, and both are supported:
+Nodes install Debian packages with `apt-get`, from:
 
-1. **The company has a Debian mirror.** The nodes' own apt sources point to
-   it. `apt-get` keeps working, and nothing is needed in the repository. For
-   containers, the base image can come from the company's registry.
-2. **There is no mirror.** The `node-tools` product holds the needed `.deb`
-   files with their dependencies, and the engine installs them from the
-   copied files. `container-base` holds the Debian image as an archive that
-   the container engine loads.
+| Node | Source |
+|---|---|
+| Behind the gateway of a private network | The gateway, which hands on Debian's archive, or the target's `debian_mirror` |
+| Another node on Proxmox VE | Debian's archive, or the target's `debian_mirror` |
+| A cloud vendor's VM | What its image names |
+| Container | Debian's archive, while the image is built; the base image can come from the company's registry |
 
-The engine uses `node-tools` where the repository has it and `apt-get`
-otherwise.
+The management node passes on the whole archive, not a selection, so the nodes
+can also be kept up to date from it. Debian's signatures stay as they are, and
+`apt` on each node checks them: neither the management node nor a mirror can
+change a package. What was fetched once is kept for 90 days. Where the
+management node does not reach its source, a deploy says so.
 
-Some customers have no mirror, so the second case is part of the first
-version. We build and publish `node-tools` and `container-base` with every
-shell release, because resolving Debian dependencies on the DBA's own machine
-would need a Debian system there. This commits us to two things:
+An earlier plan was a product `node-tools` with the few Debian packages we
+install. It would not have kept the rest of the system up to date, and every
+fix in one of them would have needed a release of ours.
 
-- **Security updates.** A fix in one of these Debian packages needs a new
-  `node-tools` or `container-base` without waiting for a shell release. Their
-  version is therefore Debian's release and the build date, such as
-  `13.20261229`, not the shell's.
-- **Licenses.** The packages are redistributed unchanged, with their license
-  files and the source offer their licenses ask for. To be checked before the
-  first publication.
+**Open: a site with neither internet access nor a mirror.** It needs the
+archive's packages brought in as files, as `copy_packages` does for the
+others, and for containers the base image (`container-base`).
 
 ## 8. Tools
 
@@ -303,12 +316,11 @@ URLs contain the key, so URLs of such products are not recorded either.
 |---|---|
 | `lib/packages/` (new) | Layout, listing, products, fetch, add, copy, verify, remove |
 | `lib/server_packages.py` | `published_versions`, `package_info`, `fetch_package` and `shell_package` read the repository; the sandbox keeps its installed servers where they are, and installs from the repository when downloads are off |
-| `lib/vm_install.py`, `lib/access/ssh.py` | Install `node-tools` where present |
-| `lib/container/images.py` | Load `container-base` and install `node-tools` in the image build |
+| `lib/package_server.py`, `lib/debian.py` (new) | The management node's repository and Debian archive, and where a node's `apt` looks; `lib/vm_install.py` and `lib/access/ssh.py` use them |
+| `lib/container/images.py` | Load `container-base` in the image build |
 | `lib/deployments.py` | Findings for a repository that cannot be read, a package without a checksum, and a version or platform it lacks when downloads are off |
 | `lib/deployments.py` | `get_topology` and `run_action` pass the package details and actions on |
 | `mcp_plugin` | Path checks for them, and the settings in `mcp setup` |
-| `mariadb-shell` | Publish `node-tools` and `container-base` with a release |
 | `mariadb-shell-topology-components` | Build and publish `garbd`, in releases of its own |
 
 Proposed order, each step usable on its own:
@@ -317,8 +329,9 @@ Proposed order, each step usable on its own:
    reading from the repository. An offline VM deployment works, given a Debian mirror.
 2. Fetching, copying, removing and updates, through the topology tools, and
    the `mcp setup` options.
-3. `node-tools` and `container-base`: offline without a mirror. Steps 1 to 3
-   are the first version.
+3. The repository and Debian's archive on the management node: nodes without
+   internet access. Then the archive's packages as files and `container-base`:
+   offline without a mirror.
 4. The GUI, and the phase 6 products as each becomes deployable.
 
 A test proves it: a deployment on Proxmox VE and one on containers, with
@@ -332,7 +345,7 @@ Agreed 2026-12-29.
 |---|---|---|
 | 1 | A folder per series (`11.8/11.8.10/`)? | No, one folder per version (section 3) |
 | 2 | May a package without a checksum be deployed? | Yes, with a warning; a setting refuses it (section 5) |
-| 3 | Who provides the Debian packages without a mirror? | We publish `node-tools` and `container-base`, in the first version (section 7) |
+| 3 | Who provides the Debian packages without a mirror? | Changed 2027-01-01: the management node hands on Debian's archive, or the site's mirror (section 7) |
 | 4 | Is a mounted folder enough, or is HTTP or S3 needed as well? | A folder or an S3 bucket, both in the first version. A plain web server has no reliable folder listing, so it would need a manifest |
 | 5 | Do approved versions need a mark of their own? | No. A site that approves versions keeps two repositories and copies from one to the other |
 | 6 | May an agent change the repository without asking? | It may fetch, add and copy; a fetch above 2 GB, a replacement and every removal are asked. Only a person sets the path and allows downloads (sections 6 and 8) |
@@ -344,6 +357,7 @@ Agreed 2026-12-29.
   topology's `version` takes three numbers only.
 - Which part of the tool chain adds the `-dev.<date>` version: the build, or
   `add` with a `version` argument.
-- The license check for `node-tools` and `container-base` (section 7).
+- Debian's packages and `container-base` as files for a site without a mirror,
+  and the license check for publishing them (section 7).
 - How the packages of Enterprise Server and MaxScale are listed and fetched
   with a download key, to be checked against the download service.
