@@ -167,9 +167,13 @@ PrivateTmp=false
 """,
     # its port is below 1024 (cluster.monitoring.VM_GRAFANA_PORT)
     "monitoring_grafana": "AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
+    # manager_service.HOME, where it finds its SSH key, and the folder of manager_client.SOCKET
+    "manager": """Environment=HOME=/var/lib/mariadb-dba-manager
+RuntimeDirectory=mariadb-dba-manager
+RuntimeDirectoryMode=0755
+UMask=0077
+""",
 }
-# When systemd starts a service again; one not named here after a crash only.
-_RESTART = {name: "on-failure" for names in cat.SERVICES.values() for name in names}
 # An argument systemd takes as it is: no quotes, `%` specifiers or `$` variables.
 _PLAIN_ARGUMENT = re.compile(r"[A-Za-z0-9_./=:@+,-]+")
 
@@ -219,7 +223,7 @@ Wants=network-online.target
 [Service]
 Type=exec
 {account}ExecStart={command}
-{extras}Restart={_RESTART.get(component, "on-abnormal")}
+{extras}Restart={"on-abnormal" if component in cat.SET_MEMBERS else "on-failure"}
 RestartSec={RESTART_SEC}
 
 [Install]

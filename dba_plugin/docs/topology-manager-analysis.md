@@ -1163,10 +1163,10 @@ charts, and the shell, all next to the deployment, in the browser.
   Keycloak, refused at the next request, and what ran for them on the node
   stopped; their files stay, and naming them again lets them back in. The
   design's `managers`, some of the users, are a group in Keycloak
-  (`workbench-managers`): only they are to drive the deployment (below). A
+  (`workbench-managers`): only they may drive the deployment (below). A
   management node made before without the template is not converted: it
   is left out until its `size` changes, which makes it again.
-- **Open:** driving its own deployment (below), other certificates than its
+- **Open:** other certificates than its
   own authority's, cloud targets, which have no such template, charts inside the Workbench,
   and the views of 15 fed by the MCP tools of 4.5.
 - **It reaches every node over the private network.** That makes it a
@@ -1175,18 +1175,27 @@ charts, and the shell, all next to the deployment, in the browser.
 - **The same tools as everywhere.** The Workbench's extension calls the MCP
   tools of 4.5 like the VS Code extension and agents. Nothing in it is
   specific to the management node.
-- **Driving its own deployment (decided).** As the management UI, the
-  Workbench manages the deployment (switchover, restart, upgrade, the
-  agent's collectors and rate). The management node gets its own SSH key,
+- **Driving its own deployment.** As the management UI, the
+  Workbench manages the deployment (switchover, restart, the agent's
+  collectors and rate; upgrades are open, below). The management node gets its own SSH key,
   added to the nodes by the engine, and the project file. It runs every
-  action except those that create or delete VMs, which stay with the user's
+  action except deploys, deletes and upgrades, which stay with the user's
   machine (on Proxmox VE a target may opt out of this, 7.1); `dba.run_action` refuses them there with a message saying
   so. No vendor API key and no download key leaves the user's machine. The
   rule is a policy of that node (17.2), not code in the tools.
-- **Who may drive it (decided).** Only the users the design names as
+- **Who may drive it.** Only the users the design names as
   `managers`. Every user has a shell on the node, so the SSH key and the
   project file are out of reach of all of them, managers too: a service of
-  the node holds both, checks who asks, and does the work.
+  the node (root's) holds both and does the work. The tools of a user on the
+  node ask it over a Unix socket; the kernel tells it which account asks,
+  and it asks Keycloak at every call whether that is a manager now. A
+  manager names the deployment by its id, which `dba.get_deployment` lists.
+- **What the node knows** is what the last deploy gave it: the project file
+  with this target only, the nodes, and their host keys. A deploy brings it
+  up to date as its last step, and takes the service and the key on every
+  node away once no `managers` are named. What managers do is in the node's
+  own history, not in that of the user's machine. Plan and resources need the
+  vendor and stay with that machine.
 - **Open: upgrades from the management node.** An upgrade needs the new
   server packages, and the management node has neither the download key nor
   the user's package cache. Proposal: the user's machine copies the packages

@@ -707,7 +707,7 @@ def test_the_unit_runs_the_engines_server_command():
 def test_a_units_command_is_quoted_for_systemd():
     unit = vm_install.service_unit("proxy", ["/usr/bin/agent", "--name=a b", "100%", "$HOME", 'say "hi"'])
     assert 'ExecStart=/usr/bin/agent "--name=a b" "100%%" "$$HOME" "say \\"hi\\""\n' in unit
-    assert "User=" not in unit and "Restart=on-abnormal" in unit and "RuntimeDirectory" not in unit
+    assert "User=" not in unit and "Restart=on-failure" in unit and "RuntimeDirectory" not in unit
     assert "Restart=on-failure" in vm_install.service_unit("agent", ["/usr/bin/agent"]), "its address may come late"
     for argv in (["agent"], ["/usr/bin/a b"], ["/usr/bin/agent", "two\nlines"]):
         with pytest.raises(DbaError):

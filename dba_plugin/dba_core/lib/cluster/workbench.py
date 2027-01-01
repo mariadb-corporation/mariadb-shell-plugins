@@ -120,11 +120,12 @@ def host_of(node: dict, settings: dict) -> str:
     return settings.get("host") or f"{node['name']}.internal"
 
 
-def _wanted(node: dict, groups) -> bool:
+def wanted_on(node: dict, groups) -> bool:
+    """Whether the design's ``groups`` have the Workbench on a node."""
     return cat.WORKBENCH in (as_dict(as_dict(groups).get(node.get("group"))).get("components") or [])
 
 
-def _designed(design: dict) -> tuple:
+def designed(design: dict) -> tuple:
     """The design's groups, and its settings of the Workbench."""
     return as_dict(design.get("groups")), as_dict(as_dict(design.get("components")).get(cat.WORKBENCH))
 
@@ -178,7 +179,7 @@ def _look(access) -> Found:
         return Found()
     from dba_plugin.dba_core.lib.access.ssh import service_state
 
-    said = _run(access, _LOOK, "Reading the Workbench's state")
+    said = run(access, _LOOK, "Reading the Workbench's state")
     installed, kept, shown = (part.strip() for part in said.split("---\n", 2))
     record = None
     if kept:
@@ -227,7 +228,13 @@ def _pending(found: Found, node: dict, settings: dict) -> Optional[str]:
     return None if found.state == "running" else "start"
 
 
-def _left_out(node: dict, message: str) -> dict:
+#: What a user can do about a node made from an earlier template.
+REMAKE = ("Another `size` for its group makes the node again, from the present template; the figures kept by "
+          "`monitoring` are lost then.")
+
+
+def left_out(node: dict, message: str) -> dict:
+    """The ``not_applied`` entry of a Workbench."""
     return {"what": "component", "name": f"{node['name']}/{cat.WORKBENCH}", "message": message}
 
 
@@ -238,11 +245,10 @@ def _offered(settings: dict) -> bool:
 
 def _not_installed(node: dict, offered: bool) -> dict:
     if not offered:
-        return _left_out(node, "The Workbench runs on nodes made from its template, which only a `proxmox` target "
-                               "has: it is left out.")
-    return _left_out(node, f"`{node['name']}` was not made from the Workbench's present template, so the Workbench is "
-                           "left out. Another `size` for its group makes the node again, from that template; the "
-                           "figures kept by `monitoring` are lost then.")
+        return left_out(node, "The Workbench runs on nodes made from its template, which only a `proxmox` target "
+                              "has: it is left out.")
+    return left_out(node, f"`{node['name']}` was not made from the Workbench's present template, so the Workbench is "
+                          f"left out. {REMAKE}")
 
 
 # --- State and actions (engine.component_handler) ----------------------------------------
@@ -266,11 +272,16 @@ def act(access, component: str, action: str) -> bool:
     # the worst of the units' states does not tell that every one is stopped
     if (action == "start" and found.state == "running") or (action in ("stop", "kill") and found.down):
         return False
-    _run(access, ["sh", "-c", _SCRIPTS[action]], f"To {action} the Workbench", _ACTION_SECONDS)
+    run(access, ["sh", "-c", _SCRIPTS[action]], f"To {action} the Workbench", _ACTION_SECONDS)
     return True
 
 
-def _run(access, argv: list, what: str, timeout: Optional[float] = None, env: Optional[dict] = None) -> str:
+def run(access, argv: list, what: str, timeout: Optional[float] = None, env: Optional[dict] = None) -> str:
+    """Runs a command as root on a node; its output.
+
+    Raises:
+        DbaError: ``what`` failed.
+    """
     result = access.run(argv, env=env, timeout=timeout, as_root=True)
     if not result.ok:
         raise DbaError(f"{what} failed on `{access.node['name']}`: {server_lib.tail(result.stderr or result.stdout)}")
@@ -323,7 +334,7 @@ def plan(design: dict, nodes, planned: list) -> tuple:
     """
     from dba_plugin.dba_core.lib.cluster import engine as engine_lib
 
-    groups, settings = _designed(design)
+    groups, settings = designed(design)
     remade, offered = {n["name"] for n in planned}, _offered(settings)
 
     def entry(op, node, reason):
@@ -335,7 +346,7 @@ def plan(design: dict, nodes, planned: list) -> tuple:
             found = _look(access)
         except (NodeUnreachable, NodeTimeout):
             return [], []   # the status says so
-        if not _wanted(node, groups):
+        if not wanted_on(node, groups):
             return [entry("delete", node, "The file no longer asks for it.")] if found.host else [], []
         if not found.installed:
             return [], [_not_installed(node, offered and not access.is_container)]
@@ -347,7 +358,7 @@ def plan(design: dict, nodes, planned: list) -> tuple:
                           + (_changed_users(found, settings) if pending in ("users", "configure") else []))
         return [entry("create" if pending == "create" else "configure", node, reason)], []
 
-    made = [n for n in planned if _wanted(n, groups)]
+    made = [n for n in planned if wanted_on(n, groups)]
     changes = [entry("create", n, _REASONS["create"]) for n in made] if offered else []
     not_applied = [] if offered else [_not_installed(n, offered) for n in made]
     for found, skipped in vendor_lib.parallel(*[lambda n=n: of_node(n) for n in nodes.nodes if n["name"] not in remade]):
@@ -374,20 +385,20 @@ def _apply(access, node: dict, settings: dict, found: Found) -> bool:
                   "unfinished": "create" if pending == "create" else "configure"}
     if pending == "users":
         if act(access, cat.WORKBENCH, "start"):   # Keycloak takes no user until it is ready
-            _run(access, [_AWAIT_KEYCLOAK], "Waiting for the Workbench's login", CONFIGURE_SECONDS)
+            run(access, [_AWAIT_KEYCLOAK], "Waiting for the Workbench's login", CONFIGURE_SECONDS)
         _keep(access, unfinished)
     else:
-        _run(access, ["install", "-d", "-m", "700", CONF], "Making the Workbench's folder")
+        run(access, ["install", "-d", "-m", "700", CONF], "Making the Workbench's folder")
         _keep(access, unfinished)
         if found.record is not None:
             # one stopped, or taken off, before: its units would not start
-            _run(access, ["sh", "-c", _PREPARE], "Preparing the Workbench", _ACTION_SECONDS)
-        _run(access, [_CONFIGURE, host], "Configuring the Workbench", CONFIGURE_SECONDS,
+            run(access, ["sh", "-c", _PREPARE], "Preparing the Workbench", _ACTION_SECONDS)
+        run(access, [_CONFIGURE, host], "Configuring the Workbench", CONFIGURE_SECONDS,
              env={"CERTIFICATE": "own"})
-    _run(access, [_SET_USERS, "--disable", " ".join(_gone(found, settings)), "--managers", " ".join(managers), *users],
+    run(access, [_SET_USERS, "--disable", " ".join(_gone(found, settings)), "--managers", " ".join(managers), *users],
          "Setting who may use the Workbench", CONFIGURE_SECONDS)
     if pending != "users":
-        _run(access, ["sh", "-c", _START], "Starting the Workbench", _ACTION_SECONDS)
+        run(access, ["sh", "-c", _START], "Starting the Workbench", _ACTION_SECONDS)
     _keep(access, {"host": host, "users": users, "managers": managers})
     return True
 
@@ -396,7 +407,7 @@ def _take_off(access, found: Found) -> bool:
     """Stops the Workbench of a node the design no longer has it on; its
     files stay, and its users are remembered."""
     if found.state == "missing":
-        _run(access, ["sh", "-c", _STOP_ANY], "To stop the Workbench", _ACTION_SECONDS)
+        run(access, ["sh", "-c", _STOP_ANY], "To stop the Workbench", _ACTION_SECONDS)
     else:
         act(access, cat.WORKBENCH, "stop")
     _keep(access, {"users": found.users})
@@ -418,7 +429,7 @@ def deploy(stages, design: dict, nodes) -> list:
     Raises:
         DbaError: Configuring it failed; the next deploy completes it.
     """
-    groups, settings = _designed(design)
+    groups, settings = designed(design)
 
     def look(node):
         try:
@@ -428,7 +439,7 @@ def deploy(stages, design: dict, nodes) -> list:
 
     not_applied = []
     for node, found in zip(nodes.nodes, vendor_lib.parallel(*[lambda n=n: look(n) for n in nodes.nodes])):
-        access, name, wanted = nodes.access(node), node["name"], _wanted(node, groups)
+        access, name, wanted = nodes.access(node), node["name"], wanted_on(node, groups)
         try:
             if isinstance(found, Exception):
                 raise found
@@ -441,6 +452,6 @@ def deploy(stages, design: dict, nodes) -> list:
                 stages.run(f"Stop the Workbench on {name}", lambda access=access, found=found: _take_off(access, found))
         except (NodeUnreachable, NodeTimeout) as e:
             if wanted:
-                not_applied.append(_left_out(node, f"The Workbench of `{name}` was not set up: {e} The next deploy "
+                not_applied.append(left_out(node, f"The Workbench of `{name}` was not set up: {e} The next deploy "
                                                    "completes it."))
     return not_applied

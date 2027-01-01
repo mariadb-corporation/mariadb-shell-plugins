@@ -135,8 +135,12 @@ to a host that has it. Give the group at least `2c-4g` and a disk of 16 GB.
 "components": {"workbench": {"users": ["alice", "bob"], "managers": ["alice"]}}
 ```
 
-`managers`, some of the `users`, are those meant to manage the deployment from the Workbench; so
-far that is a group in its Keycloak (`workbench-managers`) and allows nothing yet. A user taken out
+`managers`, some of the `users`, may manage the deployment from the Workbench: `dba.get_deployment()`
+lists it for them, and by its `deployment_id` they read its status, history and logs and run its
+actions, such as a switchover. Deploys, deletes and upgrades stay with whoever has the project file.
+A service on the node does the work with an SSH key of its own, which no user of the node can read. It
+needs a MariaDB Shell on the node that opens SSH sessions (after 26.12.2); a deploy says where that is
+too old. A user taken out
 of `users` is signed out at the next deploy, and what runs for them on the node is stopped, their
 sandboxes included; their files stay. Named again, they sign in as before.
 

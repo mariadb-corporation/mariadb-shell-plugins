@@ -10,9 +10,9 @@ Part of [../PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). `lib/cluster/workbench.p
   `size`: a node deleted first could not be made again.
 - A deploy runs the template's own scripts: `configure-workbench.sh <host>` with `CERTIFICATE=own`, then
   `set-users.sh`, which alone does for a change of the users: who may sign in, and who manages (Keycloak's
-  group `workbench-managers`, exactly the design's `managers`; nothing uses it yet). Who is taken out is out
-  at once: the spawner reads `disabled-users` at each request, as oauth2-proxy asks Keycloak only hourly. A
-  service that acts for managers has to ask Keycloak itself for the same reason, not trust the login's groups.
+  group `workbench-managers`, exactly the design's `managers`). Who is taken out is out
+  at once: the spawner reads `disabled-users` at each request, as oauth2-proxy asks Keycloak only hourly. The
+  managers' service (below) asks Keycloak itself for the same reason.
 - What was configured is kept in `/etc/mariadb-shell-workbench/deployment.json` on the node (`RECORD`: `host`,
   `users`, `managers`; only its `users` are ever disabled, not those added in Keycloak by hand): written before
   with `unfinished` and everyone who may have got in by then, and last without it. While it is `unfinished`
@@ -45,5 +45,40 @@ Part of [../PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). `lib/cluster/workbench.p
   only with the newest script a deploy needs (`set-users.sh`). A changed `size` makes it again, from the
   template.
 - Never read or show `initial-passwords`; the status's endpoint names the file only.
-- Tests: `test_workbench.py`; live: `run_tests.py --proxmox -k workbench`, which needs the template on a host
-  and, for the one on a gateway, the private network.
+
+## Managers drive the deployment
+
+`lib/cluster/management.py` (the deploy's side), `lib/manager_service.py` (the service on the node, unit
+`dba-manager`), `lib/manager_client.py` (what the tools of a user on the node do instead of the work).
+
+- Root's alone, in `manager_service.HOME`: an SSH key made on the node, the project file cut down to this
+  target, the nodes, the record. The public half is in every node's `authorized_keys`, found by its comment
+  `dba-manager`. A deploy does all this last, when the host keys are known; `nodes.json` is written last of
+  the files and compared by the next plan, so an interrupted one is repeated.
+- `_is_the_nodes` sends a call to the service: one by an id the user has no record of, on a node with the
+  socket, not as root. A call with a project file stays the user's own.
+- The account comes from `SO_PEERCRED`, never from the request, and `is-manager.py` (in the template) asks
+  Keycloak at every call. No answer is a refusal. Only the arguments in `_ARGS` are taken: a path would make
+  root read a user's file.
+- A shell logs in to a server that `/etc/mysql` names before it runs anything, and the node has one (Keycloak's),
+  where only root has an account: the unit passes `--no-defaults`, and the template's `setup-base.sh` takes the
+  `socket` line out, or no user's MCP server would start.
+- A key of the design's `ssh_keys` is never taken for a management node's, whatever its comment.
+- Proxmox VE tells no address of a guest that does not run: the service keeps the one it was given before
+  (`Found.addressed`), or a deploy with a node down would lose it.
+- `NodeContext` in place of a vendor's context: the listed nodes, the node's own key, private addresses.
+  `NodePolicy` refuses deploy, delete and upgrade.
+- The client's task repeats the service's, and is made before the service is asked, so that a refusal for too many
+  tasks comes before the action starts. A client that goes away leaves the action running.
+- Connections are limited per account, or one user could keep the managers out.
+- `manager_service` is imported everywhere, also on Windows: `pwd` and `grp` only inside its functions.
+- Where the management node does not answer, plan and deploy leave the keys on the other nodes alone: its key
+  is not known then.
+- The node's shell needs `mysqlsh.open_ssh_session` (not in 26.12.2) and this plugin's `manager_service.py`;
+  `_LOOK` checks the latter and `is-manager.py`, and an older node is told in `not_applied`.
+
+## Tests
+
+`test_workbench.py`, `test_management.py` (the service over a real socket); live: `run_tests.py --proxmox -k
+workbench`, which needs the template on a host, for the one on a gateway the private network, and for the
+managers' `DBA_TEST_SHELL_PACKAGE`.
