@@ -1017,7 +1017,26 @@ type MrsQueryFilter<Sortable extends string[]> = {
  * JSON utilities with MRS-specific glue code.
  */
 class MrsJSON {
+    /**
+     * Serializes the body of a request, in which null is a value like any other.
+     *
+     * @param obj The document or the routine parameters to send.
+     * @returns The JSON text.
+     */
     public static stringify = <InputType>(obj: InputType): string => {
+        return JSON.stringify(obj, (_, value: unknown) => {
+            // value must be sent as string
+            return typeof value === "bigint" ? `${value}` : value;
+        });
+    };
+
+    /**
+     * Serializes a query filter, in which null stands for an operator.
+     *
+     * @param obj The filter to send.
+     * @returns The JSON text.
+     */
+    public static stringifyFilter = <InputType>(obj: InputType): string => {
         return JSON.stringify(obj, (key: string, value: MaybeNull<{ not?: null; } & InputType>) => {
             // expand $notnull operator (lookup at the child level)
             // if we are operating at the root of the object, "not" is a field name, in which case, there is nothing
@@ -1049,7 +1068,8 @@ class MrsJSON {
         return JSON.parse(json, (key, value: MaybeNull<ReturnType>, context?: { source: string }) => {
             const rawValue = context?.source ?? String(value);
 
-            if (value !== null && options.bigIntKeys?.includes(key)) {
+            // the keys are those of all levels of the document, another level can have a string with the same key
+            if (typeof value === "number" && options.bigIntKeys?.includes(key)) {
                 const int = BigInt(rawValue);
 
                 if (int <= Number.MAX_SAFE_INTEGER && int >= Number.MIN_SAFE_INTEGER) {
@@ -1059,12 +1079,11 @@ class MrsJSON {
                 return int;
             }
 
-            if (value !== null && options.fixedPointKeys?.includes(key)) {
-                // remove trailing zeros
-                const normalized = rawValue.replace(/0+$/, "");
-                const [, int, decimal] = normalized.match(/(\d+).(\d+)/) ?? [];
-                const isUnsafe = `${int}.${decimal}` !== Number.parseFloat(`${int}.${decimal}`)
-                    .toFixed(decimal.length);
+            if (typeof value === "number" && options.fixedPointKeys?.includes(key)) {
+                // remove trailing zeros of the fraction
+                const normalized = rawValue.includes(".") ? rawValue.replace(/\.?0+$/, "") : rawValue;
+                const fraction = normalized.split(".")[1] ?? "";
+                const isUnsafe = normalized !== Number.parseFloat(normalized).toFixed(fraction.length);
 
                 return isUnsafe ? normalized : Number.parseFloat(normalized);
             }
@@ -1214,9 +1233,17 @@ class MrsDocument<Doc extends IPojo, PrimaryKeyFieldNames extends string[], BigI
         const request = new MrsBaseObjectUpdate<Doc, Doc, PrimaryKeyFieldNames, BigIntFieldNames, FixedPointFieldNames>(
             // the proxy already guarantees that the primaryKeys property is always defined
             this.schema, this.requestPath, { data: this.json }, this.options);
-        const response = await request.fetch();
+        const updated = await request.fetch() as IPojo;
 
-        return response;
+        // The document takes over what is stored now, which includes its new ETag and the generated keys of nested
+        // rows. Otherwise, it would be outdated for the next update.
+        const document = this.json as IPojo;
+        for (const key of Object.keys(document)) {
+            delete document[key];
+        }
+        Object.assign(document, updated, { _metadata: updated._metadata });
+
+        return this.createProxy() as MrsDownstreamDocumentData<Doc>;
     }
 }
 
@@ -1363,7 +1390,7 @@ export class MrsBaseObjectQuery<Doc, Filterable, Sortable extends string[] = nev
         url.pathname = `${this.schema.requestPath}${this.requestPath}`;
 
         if (this.where !== undefined) {
-            url.searchParams.set("q", MrsJSON.stringify(this.where));
+            url.searchParams.set("q", MrsJSON.stringifyFilter(this.where));
         }
 
         if (this.include.length > 0) {
@@ -1478,9 +1505,9 @@ export class MrsBaseObjectDelete<Filterable> {
         const gtid = this.schema.service.session.gtid;
 
         if (readOwnWrites === true && gtid !== undefined) {
-            url.searchParams.set("q", MrsJSON.stringify({ ...where, $asof: gtid }));
+            url.searchParams.set("q", MrsJSON.stringifyFilter({ ...where, $asof: gtid }));
         } else {
-            url.searchParams.set("q", MrsJSON.stringify(where));
+            url.searchParams.set("q", MrsJSON.stringifyFilter(where));
         }
 
         const response = await this.schema.service.session.doFetch({

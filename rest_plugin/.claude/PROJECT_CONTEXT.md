@@ -76,6 +76,12 @@ packages with msm_plugin and mcp_plugin.
   it, else the current or only one. The header defaults to none (the stored one is kept on a
   rebuild; a stored copy of the former Oracle default is dropped); the SDK templates carry
   `Copyright (c) 2026, MariaDB plc.` under Oracle's line.
+- **SDK types of nested objects** (`generate_nested_interfaces`): each nested table has its own
+  read, `New` and `Update` type on every level, named after the path of its fields with
+  underscores (`IShopTeam_Drivers_Awards`). No request path converts to an underscore, so these
+  names can't collide with another view's or with derived ones (`…Details`, `…Data`).
+  `bigIntKeys`/`fixedPointKeys` hold the keys of all levels: a nested big integer that loses
+  precision names another row, which the daemon would take for a removed and a new one.
 - **MariaDB-only.** 5.0.0 is the first release of `mariadb_rest_service` (4.1.6 and the
   upgrade path were dropped with the rename; there are no installations). Queries must be valid under
   `ONLY_FULL_GROUP_BY` the MariaDB way (no functional dependency, no plain columns in

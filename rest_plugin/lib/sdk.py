@@ -674,6 +674,20 @@ def substitute_objects_in_template(
                 )
 
                 for field in fields:
+                    # The values of these fields need to be converted wherever they are in the document.
+                    if sdk_language == "typescript":
+                        number_type = get_enhanced_datatype_mapping(
+                            (field.get("db_column") or {}).get("datatype") or "",
+                            sdk_language,
+                        )
+                        number_fields = {
+                            "BigInteger": obj_bigint_field_list,
+                            "Decimal": obj_fixed_point_field_list,
+                        }.get(number_type)
+                        quoted_name = f'"{field.get("name")}"'
+                        if number_fields is not None and quoted_name not in number_fields:
+                            number_fields.append(quoted_name)
+
                     if field.get("lev") == 1:
                         # Build Primary Key lists (only if "UPDATE" is allowed)
                         if field_is_pk(field) and "UPDATE" in rest_obj.get(
@@ -712,16 +726,6 @@ def substitute_objects_in_template(
                                     required_datatypes.add(
                                         client_datatype.replace("Field", "")
                                     )
-
-                                if sdk_language == "typescript":
-                                    if client_datatype == "BigInteger":
-                                        obj_bigint_field_list.append(
-                                            f'"{field.get("name")}"'
-                                        )
-                                    elif client_datatype == "Decimal":
-                                        obj_fixed_point_field_list.append(
-                                            f'"{field.get("name")}"'
-                                        )
 
                 # Get sdk_language specific options
                 sdk_lang_options = get_mrs_object_sdk_language_options(
@@ -1105,7 +1109,7 @@ def get_interface_datatype(
     class_name_postfix = generate_identifier(
         value=field.get("name"), primitive="class", existing_identifiers=[]
     )
-    return f"I{class_name}{reference_class_name_suffix}{class_name_postfix}"
+    return f"I{class_name}{reference_class_name_suffix}_{class_name_postfix}"
 
 
 def datatype_is_primitive(
@@ -1188,6 +1192,38 @@ def field_has_row_ownership(field, obj):
     row_ownership_field_id = obj.get("row_ownership_field_id")
 
     return row_ownership_field_id is not None and field_id == row_ownership_field_id
+
+
+def get_fields_of_object(fields, reference_id=None):
+    """Returns the fields of one object in a document.
+
+    These are the enabled fields of a table and those of the tables that are
+    unnested into it.
+
+    Args:
+        fields: All fields of the document, on every level.
+        reference_id: The reference the object represents, None for the document itself.
+
+    Returns:
+        The list of fields.
+    """
+    object_fields = []
+    for field in fields:
+        if field.get("parent_reference_id") != reference_id or not field.get("enabled"):
+            continue
+        reference = field.get("data_mapping_reference")
+        if (
+            field.get("represents_reference_id")
+            and reference.get("unnest")
+            and not reference.get("reduce_to_value_of_field_id")
+        ):
+            object_fields.extend(
+                get_fields_of_object(fields, field.get("represents_reference_id"))
+            )
+        else:
+            object_fields.append(field)
+
+    return object_fields
 
 
 def field_is_required(field, obj):
@@ -1281,6 +1317,40 @@ def get_reduced_field_interface_datatype(field, fields, sdk_language, class_name
     return None
 
 
+def prefix_interface_name(datatype: str, prefix: str) -> str:
+    """Turns the type of a nested field into the one used to write it.
+
+    For instance, `list[IFooBar]` becomes `list[INewFooBar]`.
+    """
+    return re.sub(r"\bI(?=\w)", f"I{prefix}", datatype, count=1)
+
+
+def get_nested_field_datatype(
+    field, datatype: str, sdk_language: ProgrammingLanguage, nullable: bool = True
+) -> str:
+    """Returns the type of a field with the rows of a nested table.
+
+    That is a list for a to-many relationship. The object of a to-one
+    relationship can be missing, when no row is referenced.
+    """
+    reference_mapping = (
+        field.get("data_mapping_reference").get("reference_mapping") or {}
+    )
+
+    if reference_mapping.get("kind") == "1:n":
+        if sdk_language == "typescript":
+            return f"{datatype}[]"
+        if sdk_language == "python":
+            return f"list[{datatype}]"
+        return f"[{datatype}]"
+
+    # In Swift, every field is declared as an optional already.
+    if nullable and sdk_language != "swift":
+        return maybe_null(datatype, sdk_language)
+
+    return datatype
+
+
 def generate_type_declaration(
     name,
     parents=[],
@@ -1304,7 +1374,7 @@ def generate_type_declaration(
             generate_type_declaration_field(
                 name,
                 (
-                    f"I{nested_value_prefix}{value.lstrip("I")}"
+                    prefix_interface_name(value, nested_value_prefix)
                     if name in nesting_fields
                     else value
                 ),
@@ -1330,7 +1400,7 @@ def generate_type_declaration(
             generate_type_declaration_field(
                 name,
                 (
-                    f"list[I{nested_value_prefix}{value.lstrip("list[I")}"
+                    prefix_interface_name(value, nested_value_prefix)
                     if name in nesting_fields
                     else value
                 ),
@@ -1767,18 +1837,13 @@ def generate_interfaces(
             )
             # Handle references
             if field.get("represents_reference_id"):
-                # nested field type aliases are already top-level type aliases for other REST objects
-                # we want to re-use them instead of clone them into a new ones
-                nested_class_name = class_name.rstrip(
-                    lib.core.convert_path_to_pascal_case(rest_obj.get("name"))
-                )
                 datatype = get_interface_datatype(
-                    field, sdk_language, nested_class_name
+                    field, sdk_language, class_name
                 )
                 has_nested_fields = True
                 # Check if the field should be reduced to the value of another field
                 reduced_to_datatype = get_reduced_field_interface_datatype(
-                    field, fields, sdk_language, nested_class_name
+                    field, fields, sdk_language, class_name
                 )
                 if reduced_to_datatype:
                     reduced_to_datatype_fields.update(
@@ -1811,42 +1876,46 @@ def generate_interfaces(
                             rest_obj
                         ):
                             # RESULT
-                            nested_datatype = None
-                            relationship = (
-                                field.get("data_mapping_reference")
-                                .get("reference_mapping")
-                                .get("kind")
+                            nesting_fields.add(field.get("name"))
+                            interface_fields.update(
+                                {
+                                    field.get("name"): get_nested_field_datatype(
+                                        field, datatype, sdk_language
+                                    )
+                                }
                             )
-                            if relationship == "1:n" and sdk_language == "typescript":
-                                nested_datatype = f"{datatype}[]"
-                            elif relationship == "1:n" and sdk_language == "python":
-                                nested_datatype = f"list[{datatype}]"
-                            elif relationship == "1:n" and sdk_language == "swift":
-                                nested_datatype = f"[{datatype}]"
-
-                            if nested_datatype is not None:
-                                interface_fields.update(
-                                    {field.get("name"): nested_datatype}
-                                )
-                                # Add all table fields that have allow_filtering set and SP params to the
-                                # param_interface_fields
-                                param_interface_fields.update(
-                                    {field.get("name"): nested_datatype}
-                                )
+                            # Add all table fields that have allow_filtering set and SP params to the
+                            # param_interface_fields
+                            param_interface_fields.update(
+                                {
+                                    field.get("name"): get_nested_field_datatype(
+                                        field, datatype, sdk_language, nullable=False
+                                    )
+                                }
+                            )
+                            if sdk_language == "typescript":
+                                required_datatypes.add("MaybeNull")
 
                     # Call recursive interface generation
                     generate_nested_interfaces(
                         obj_interfaces,
-                        interface_fields | reduced_to_datatype_fields,
+                        interface_fields,
                         field,
-                        reference_class_name_suffix=lib.core.convert_path_to_pascal_case(
-                            field.get("name")
-                        ),
+                        # The underscore keeps the types of nested fields apart from those of other
+                        # views and from the ones derived from a view: no path is converted to one.
+                        reference_class_name_suffix="_"
+                        + lib.core.convert_path_to_pascal_case(field.get("name")),
                         fields=fields,
-                        class_name=nested_class_name,
+                        class_name=class_name,
                         sdk_language=sdk_language,
-                        nesting_fields=nesting_fields,
-                        fully_qualified_parent_name=field.get("name"),
+                        parent_nesting_fields=nesting_fields,
+                        nested_fields=nested_fields,
+                        # The fields of an unnested table belong to its parent.
+                        fully_qualified_parent_name=(
+                            ""
+                            if field.get("data_mapping_reference").get("unnest")
+                            else field.get("name")
+                        ),
                         allowed_crud_ops=set(rest_object_crud_ops),
                         reference_obj=obj,
                         generated_type_aliases=generated_type_aliases,
@@ -1930,10 +1999,8 @@ def generate_interfaces(
             obj_non_mandatory_fields = set(
                 [
                     field.get("name")
-                    for field in fields
-                    # exclude fields that are out of range (e.g. on different nesting levels)
-                    if field.get("name") in interface_fields.keys()
-                    and field_is_required(field, obj) is False
+                    for field in get_fields_of_object(fields)
+                    if field_is_required(field, obj) is False
                 ]
             )
 
@@ -1964,8 +2031,12 @@ def generate_interfaces(
             # unset nullable fields.
             nullable_fields = [
                 field.get("name")
-                for field in fields
-                if field_is_nullable(field) or field_has_row_ownership(field, obj)
+                for field in get_fields_of_object(fields)
+                if field_is_nullable(field)
+                or field_has_row_ownership(field, obj)
+                # the rows of other tables stay unchanged if they are not part of the document
+                or field.get("represents_reference_id")
+                or field.get("parent_reference_id")
             ]
             obj_interfaces.append(
                 generate_type_declaration(
@@ -2131,12 +2202,18 @@ def generate_nested_interfaces(
     reference_obj,
     sdk_language: ProgrammingLanguage = "typescript",
     fully_qualified_parent_name: str = "",
-    nested_fields: set[str] = set(),
-    nesting_fields: set[str] = set(),
+    nested_fields: Optional[set[str]] = None,
+    parent_nesting_fields: Optional[set[str]] = None,
     allowed_crud_ops: set[str] = set(),
-    generated_type_aliases: set[str] = set(),
-    required_datatypes: set[str] = set(),
+    generated_type_aliases: Optional[set[str]] = None,
+    required_datatypes: Optional[set[str]] = None,
 ):
+    nested_fields = set() if nested_fields is None else nested_fields
+    generated_type_aliases = (
+        set() if generated_type_aliases is None else generated_type_aliases
+    )
+    required_datatypes = set() if required_datatypes is None else required_datatypes
+
     # Build interface name
     interface_name = f"{class_name}{reference_class_name_suffix}"
 
@@ -2144,6 +2221,12 @@ def generate_nested_interfaces(
     parent_obj_ref = parent_field.get("data_mapping_reference")
     interface_fields = (
         {} if not parent_obj_ref.get("unnest") else parent_interface_fields
+    )
+    # The fields with the rows of other tables, their types depend on the CRUD operation.
+    nesting_fields: set[str] = (
+        parent_nesting_fields
+        if parent_obj_ref.get("unnest") and parent_nesting_fields is not None
+        else set()
     )
     reduced_to_datatype_fields = {}
 
@@ -2168,14 +2251,19 @@ def generate_nested_interfaces(
                     )
                     # Add field if the referred table is not unnested
                     if not obj_ref.get("unnest"):
-                        datatype = f"{class_name}{reference_class_name_suffix + field.get("name")}"
+                        nesting_fields.add(field.get("name"))
                         # Should use the corresponding nested field type.
                         interface_fields.update(
                             {
-                                field.get("name"): f"I{interface_name}"
-                                + field_interface_name
+                                field.get("name"): get_nested_field_datatype(
+                                    field,
+                                    f"I{interface_name}_{field_interface_name}",
+                                    sdk_language,
+                                )
                             }
                         )
+                        if sdk_language == "typescript":
+                            required_datatypes.add("MaybeNull")
 
                     # If not, do recursive call
                     generate_nested_interfaces(
@@ -2183,13 +2271,24 @@ def generate_nested_interfaces(
                         interface_fields,
                         field,
                         reference_class_name_suffix=reference_class_name_suffix
-                        + field_interface_name,
+                        + f"_{field_interface_name}",
                         fields=fields,
                         class_name=class_name,
                         reference_obj=reference_obj,
                         sdk_language=sdk_language,
                         nested_fields=nested_fields,
-                        fully_qualified_parent_name=f"{parent_field.get("name")}.{field.get("name")}",
+                        parent_nesting_fields=nesting_fields,
+                        allowed_crud_ops=allowed_crud_ops,
+                        fully_qualified_parent_name=(
+                            fully_qualified_parent_name
+                            if obj_ref.get("unnest")
+                            else ".".join(
+                                filter(
+                                    None,
+                                    [fully_qualified_parent_name, field.get("name")],
+                                )
+                            )
+                        ),
                         generated_type_aliases=generated_type_aliases,
                         required_datatypes=required_datatypes,
                     )
@@ -2223,11 +2322,10 @@ def generate_nested_interfaces(
         ):
             non_mandatory_fields = [
                 field.get("name")
-                for field in fields
-                # exclude fields that are out of range (e.g. on different nesting levels)
-                if field.get("parent_reference_id")
-                == parent_field.get("represents_reference_id")
-                and field_is_required(field, reference_obj) is False
+                for field in get_fields_of_object(
+                    fields, parent_field.get("represents_reference_id")
+                )
+                if field_is_required(field, reference_obj) is False
             ]
             obj_interfaces.append(
                 generate_type_declaration(
@@ -2247,21 +2345,20 @@ def generate_nested_interfaces(
             and updatable_type_alias_name not in generated_type_aliases
             and sdk_language in ("typescript", "python")
         ):
-            nullable_fields = [
+            # The document can contain new rows, for which the same fields are needed as in a new document.
+            non_mandatory_fields = [
                 field.get("name")
-                for field in fields
-                # exclude fields that are out of range (e.g. on different nesting levels)
-                if field.get("parent_reference_id")
-                == parent_field.get("represents_reference_id")
-                and field_is_nullable(field)
-                or field_has_row_ownership(field, reference_obj)
+                for field in get_fields_of_object(
+                    fields, parent_field.get("represents_reference_id")
+                )
+                if field_is_required(field, reference_obj) is False
             ]
             obj_interfaces.append(
                 generate_type_declaration(
                     name=updatable_type_alias_name,
                     fields=interface_fields,
                     sdk_language=sdk_language,
-                    non_mandatory_fields=set(nullable_fields),
+                    non_mandatory_fields=set(non_mandatory_fields),
                     nesting_fields=nesting_fields,
                     nested_value_prefix="Update",
                 )
@@ -2279,7 +2376,6 @@ def generate_nested_interfaces(
                 )
             )
             generated_type_aliases.add(interface_name)
-        nesting_fields.add(fully_qualified_parent_name)
         nested_fields.update(
             [f"{fully_qualified_parent_name}.{field}" for field in interface_fields]
         )

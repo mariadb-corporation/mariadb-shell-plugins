@@ -539,6 +539,7 @@ class MrsDocument(Generic[Data], MrsDocumentBase):
         """
         self._schema: MrsBaseSchema = schema
         self._request_path: str = obj_endpoint
+        self._fields_map: dict[str, TypeAlias] = fields_map
 
         self._load_fields(data, fields_map)
 
@@ -570,7 +571,11 @@ class _MrsDocumentUpdateMixin(Generic[Data, DataClass, DataDetails], MrsDocument
     """Adds the `update()` command to REST Document API."""
 
     async def update(self) -> None:
-        """Update a resource represented by the data class instance."""
+        """Update a resource represented by the data class instance.
+
+        The instance takes over the document as it is stored afterwards, which
+        includes its new ETag and the generated keys of nested rows.
+        """
         prk_name = self.get_primary_key_name()
         if not prk_name:
             raise MrsDocumentNotFoundError(
@@ -580,11 +585,12 @@ class _MrsDocumentUpdateMixin(Generic[Data, DataClass, DataDetails], MrsDocument
             [f"{getattr(self, field_name)}" for field_name in prk_name.split(",")]
         )
 
-        await MrsBaseObjectUpdate[DataClass, DataDetails](
+        details = await MrsBaseObjectUpdate[DataClass, DataDetails](
             schema=self._schema,
             request_path=f"{self._request_path}/{rest_document_id}",
             data=cast(DataClass, self),
         ).submit()
+        self._load_fields(cast(Data, details), self._fields_map)
 
 
 class _MrsDocumentDeleteMixin(Generic[Data, Filterable], MrsDocument[Data]):
@@ -1251,6 +1257,10 @@ class MrsDataDownstreamConverter:
             output: Converted value if conversion isn't skipped, or the original
             value otherwise.
         """
+        # NULL, or a field that was not selected
+        if value is None or value is UndefinedField:
+            return value
+
         # An `Optional[T]` (a.k.a. `T | None`) type hint carries the actual client type
         # as one of the union members, hence the union must be unwrapped before the
         # destination type can be inspected. Note the union itself cannot be identified
@@ -1276,6 +1286,11 @@ class MrsDataDownstreamConverter:
                 return [class_name(item) for item in value]
             # otherwise, the class is a custom dataclass (based on MRSDocument)
             return [class_name(schema=None, data=item) for item in value]
+
+        # handle the object of a to-one relationship, there is none if no row is referenced
+        if isinstance(dst_type, type) and issubclass(dst_type, MrsDocument):
+            if isinstance(value, dict):
+                return dst_type(schema=None, data=value) if value else None  # type: ignore[call-arg, arg-type]
 
         type_alias_type_instance: Optional[TypeAliasType] = (
             dst_type if isinstance(dst_type, TypeAliasType) else None

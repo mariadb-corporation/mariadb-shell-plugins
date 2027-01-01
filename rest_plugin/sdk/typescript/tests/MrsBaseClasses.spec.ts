@@ -118,6 +118,41 @@ class FetchMock {
     }
 }
 
+describe("numbers in a response", () => {
+    const create = async (body: string, options: { bigIntKeys?: string[], fixedPointKeys?: string[]; }) => {
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+        const service = new MrsBaseService("https://localhost:8443/foo");
+        const request = new MrsBaseObjectCreate<object, object, [], string[], string[]>(
+            new MrsBaseSchema(service, "/bar"), "/baz", { data: {} }, options);
+        const document = await request.fetch();
+
+        return { ...document } as Record<string, unknown>;
+    };
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it("can be fixed-point ones with and without a fraction", async () => {
+        const got = await create(
+            `{"_metadata":{},"a":10.00,"b":0.00,"c":100,"d":-1.50,"e":0.12345678901234567890,"f":null}`,
+            { fixedPointKeys: ["a", "b", "c", "d", "e", "f"] });
+
+        expect(got).toEqual({ a: 10, b: 0, c: 100, d: -1.5, e: "0.1234567890123456789", f: null });
+    });
+
+    it("are converted in nested rows, and strings with the same key are not", async () => {
+        const got = await create(
+            `{"_metadata":{},"id":1,"rows":[{"id":9007199254740993,"price":"cheap"}],` +
+            `"other":{"id":"abc","price":1.10}}`,
+            { bigIntKeys: ["id"], fixedPointKeys: ["price"] });
+
+        expect(got).toEqual({
+            id: 1, rows: [{ id: 9007199254740993n, price: "cheap" }], other: { id: "abc", price: 1.1 },
+        });
+    });
+});
+
 describe("MRS SDK API", () => {
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -1351,6 +1386,57 @@ describe("MRS SDK API", () => {
                 expect(res._metadata).toBeDefined();
                 expect(res.links).toBeDefined();
             });
+
+        it("sends null as a value and not as a filter operator", async () => {
+            const query = new MrsBaseObjectUpdate(schema, "/baz", { data: { id: 1, str: null, oneToOne: null } },
+                { identifierKeys: ["id"] });
+            await query.fetch();
+
+            expect(fetch).toHaveBeenCalledWith("/foo/bar/baz/1", expect.objectContaining({
+                body: JSON.stringify({ id: 1, str: null, oneToOne: null }),
+            }));
+        });
+
+        describe("and the document has nested rows", () => {
+            const stored = (etag: string, oneToMany: ITableMetadata2[]) => {
+                return { id: 1, str: "a", oneToMany, _metadata: { etag } };
+            };
+            type Document = Omit<ITableMetadata1, "id"> & { update(): Promise<Document>; };
+
+            it("sends all of them and takes over what is stored", async () => {
+                FetchMock.push({ response: JSON.stringify({
+                    items: [stored("v1", [{ id: 1, str: "x" }, { id: 2, str: "y" }])],
+                }) });
+                const document = (await new MrsBaseObjectQuery<Document, ITableMetadata1, never, never, ["id"]>(
+                    schema, "/baz", undefined, { identifierKeys: ["id"] }).fetchOne())!;
+
+                document.oneToMany!.shift();
+                document.oneToMany![0].oneToOne = { str: "z" };
+                document.oneToMany!.push({ str: "new" });
+
+                const answer = [{ id: 2, str: "y", oneToOne: { id: 7, str: "z" } }, { id: 3, str: "new" }];
+                FetchMock.push({ response: JSON.stringify(stored("v2", answer)) });
+                const updated = await document.update();
+
+                expect(fetch).toHaveBeenLastCalledWith("/foo/bar/baz/1", expect.objectContaining({
+                    method: "PUT",
+                    body: JSON.stringify(
+                        stored("v1", [{ id: 2, str: "y", oneToOne: { str: "z" } }, { str: "new" }])),
+                }));
+                // the generated keys are part of the document now
+                expect(document.oneToMany).toEqual(answer);
+                expect(JSON.stringify(updated)).toEqual(JSON.stringify(document));
+
+                // the next update is based on the new version
+                document.oneToMany = [];
+                FetchMock.push({ response: JSON.stringify(stored("v3", [])) });
+                await document.update();
+
+                expect(fetch).toHaveBeenLastCalledWith("/foo/bar/baz/1", expect.objectContaining({
+                    body: JSON.stringify(stored("v2", [])),
+                }));
+            });
+        });
 
         describe("and the document contains an etag", () => {
             beforeEach(() => {
