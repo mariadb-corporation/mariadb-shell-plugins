@@ -50,7 +50,7 @@ from typing import Optional
 
 from dba_plugin.dba_core.lib.cluster import commands, engine as engine_lib
 from dba_plugin.dba_core.lib.policy import CLASS_CHANGE, CLASS_DESTROY, CLASS_OPERATE, CLASS_READ
-from dba_plugin.dba_core.lib.provider import CAP_CLIENT, CAP_NODE_ACCESS
+from dba_plugin.dba_core.lib.provider import CAP_CLIENT, CAP_NODE_ACCESS, CAP_OS
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
 ACTION = "action"
@@ -79,7 +79,8 @@ CONFIRM_DEPLOYMENT = "deployment"
 COMING = frozenset({CAP_NODE_ACCESS, CAP_CLIENT})
 # How a refusal names a capability the target lacks.
 _CAPABILITY_TEXT = {CAP_NODE_ACCESS: "node access to the nodes",
-                    CAP_CLIENT: "a client apart from the servers"}
+                    CAP_CLIENT: "a client apart from the servers",
+                    CAP_OS: "nodes with an operating system of their own"}
 
 _PROVISIONED = frozenset({PROVISION})
 _ON_NODES = frozenset({PROVISION, CAP_NODE_ACCESS})
@@ -124,6 +125,8 @@ NEEDS = {
     # with `replace` it drops what the set holds of the dump: destroy, for that run (deployments._restore)
     (ACTION, "restore"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE, _SETS),
     (ACTION, "set_collection"): Need(_ON_NODES, None, CLASS_OPERATE, (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_NODE)),
+    (ACTION, "update_os"): Need(_ON_NODES | {CAP_OS}, commands.HOOK_UPGRADE_SET, CLASS_OPERATE,
+                                (SCOPE_DEPLOYMENT, SCOPE_SET)),
     (ACTION, "delete"): Need(_PROVISIONED, None, CLASS_DESTROY, _BUILT, confirm=CONFIRM_DEPLOYMENT),
     (DETAIL, "status"): Need(_PROVISIONED, scopes=_BUILT),
     (DETAIL, "plan"): Need(_PROVISIONED, scopes=_BUILT, file=True),

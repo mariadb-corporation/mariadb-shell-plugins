@@ -346,6 +346,14 @@ def test_what_a_topology_with_the_workbench_needs():
     lab["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
     lab["workbench_host"] = "wb.example.lan"
     assert found() == {("not_available", "warning", "local")}
+    lab["restart_window"] = "Sun 03:00"
+    assert ("target_setting", "error", "lab") in found(), "nobody may manage, so no service runs there"
+    document["design"]["components"]["workbench"]["managers"] = ["alice"]
+    assert found() == {("not_available", "warning", "local")}
+    for window in ("Sunday 03:00", "Sun 24:00", "Sun 3:00", "03:00"):
+        lab["restart_window"] = window
+        assert ("target_setting", "error", "lab") in found(), window
+    del lab["restart_window"], document["design"]["components"]["workbench"]["managers"]
     for host in ("wb", "WB.example.lan", "10.0.0.9", "a b.lan", "-a.lan"):
         lab["workbench_host"] = host
         assert ("target_setting", "error", "lab") in found(), host

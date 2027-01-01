@@ -442,6 +442,11 @@ class _Checker:
                     "Name the addresses you work from instead.", "ssh_open", WARNING)
         if "private_network" in vendor["settings"]:
             self.check_gateway(name, value, bad)
+        if value.get("restart_window"):
+            workbench = as_dict(as_dict(as_dict(self.document.get("design")).get("components")).get(cat.WORKBENCH))
+            if cat.WORKBENCH not in self.hosted or not workbench.get("managers"):
+                bad(("restart_window",), "The management node restarts nothing by itself unless it may drive the "
+                    "deployment: add a `workbench` with `managers`, or remove `restart_window` and run `update_os`.")
         if value.get("private_nodes") is True:
             bad(("private_nodes",), "Nodes without a public address are not supported yet; remove `private_nodes`.")
         publish = value.get("publish")

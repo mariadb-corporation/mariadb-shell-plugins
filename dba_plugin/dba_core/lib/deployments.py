@@ -46,10 +46,11 @@ import os
 import secrets
 import socket
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from dba_plugin.dba_core.lib import api_keys, manager_client, operations, policy as policy_lib
+from dba_plugin.dba_core.lib import api_keys, manager_client, manager_service, operations, policy as policy_lib
 from dba_plugin.dba_core.lib import provider as provider_lib
 from dba_plugin.dba_core.lib import s3_targets, server_packages
 from dba_plugin.dba_core.lib.access import host_keys as host_keys_lib
@@ -58,7 +59,7 @@ from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
 from dba_plugin.dba_core.lib.cluster import backup as backup_lib, benchmark as benchmark_lib, client_run
 from dba_plugin.dba_core.lib.cluster import restore as restore_lib, shell_client
 from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, management, monitoring
-from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib
+from dba_plugin.dba_core.lib.cluster import update_os as update_os_lib, upgrade as upgrade_lib
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
 from dba_plugin.dba_core.lib.manager_service import NodeContext
@@ -1225,6 +1226,32 @@ def _renewing(store, deployment_id: str, token: str):
         thread.join()
 
 
+def _recorded(locks, store, deployment_id: str, history: str, token: str, work) -> tuple:
+    """Runs ``work()`` under the lock, renewing it, and writes to the history
+    how it ended. Answers its result, and whether it handed the operation
+    over (:data:`_HANDOVER`), which then goes on: its record stays
+    ``running``, and the lock held."""
+    def note(**changes):
+        store.update_history(deployment_id, history, changes)
+
+    try:
+        with _renewing(locks, deployment_id, token):
+            result = work()
+            said = {"summary": result.get("summary"), **({"stages": result["stages"]} if result.get("stages") else {}),
+                    **result.pop(_KEPT, {})}
+            handover = result.pop(_HANDOVER, None)
+            if handover is not None:
+                note(**said)
+                handover(history, token)
+                return result, True
+    except BaseException as e:
+        cancelled = isinstance(e, operations.task_manager.TaskCancelled)
+        note(status="cancelled" if cancelled else "failed", finished=store_lib.timestamp(), summary=str(e))
+        raise
+    note(status="succeeded", finished=store_lib.timestamp(), **said)
+    return result, False
+
+
 def _run_locked(action: str, title: str, deployment_id: str, vendor, project, store, caller, owner, work, *,
                 locks, break_lock: bool = False, finish=None, scope=None) -> dict:
     """Takes the deployment's lock and starts a task ``<action>_deployment``
@@ -1265,6 +1292,7 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
             record["lock_taken_over"] = {key: replaced.get(key) for key in ("holder", "action", "task_id", "started")}
         if locks is not store:
             record["lock_node"] = locks.node_name
+        handed_over = False
         try:
             try:
                 # in the task, before it renews: a lock released meanwhile is never touched again
@@ -1272,19 +1300,7 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
             except DbaError:
                 pass  # the task runs, and holds the lock, whether or not the lock names it
             history = store.append_history(deployment_id, record)
-            try:
-                with _renewing(locks, deployment_id, token):
-                    result = work(task)
-            except BaseException as e:
-                cancelled = isinstance(e, operations.task_manager.TaskCancelled)
-                store.update_history(deployment_id, history, {"status": "cancelled" if cancelled else "failed",
-                                                              "finished": store_lib.timestamp(), "summary": str(e)})
-                raise
-            store.update_history(deployment_id, history, {"status": "succeeded", "finished": store_lib.timestamp(),
-                                                          "summary": result.get("summary"),
-                                                          **({"stages": result["stages"]} if result.get("stages")
-                                                             else {}),
-                                                          **result.pop(_KEPT, {})})
+            result, handed_over = _recorded(locks, store, deployment_id, history, token, lambda: work(task))
             if finish is not None:
                 try:
                     finish()
@@ -1294,7 +1310,10 @@ def _run_locked(action: str, title: str, deployment_id: str, vendor, project, st
                     raise
             return result
         finally:
-            release(task)
+            if handed_over:
+                _close_locks(locks)
+            else:
+                release(task)
 
     try:
         started = operations.start_task(f"{action}_deployment", title, owner, vendor, project, DEPLOYMENT_OBJECT,
@@ -1574,6 +1593,88 @@ def _node_action(deployment: _Deployment, action: str, scope: _Scope, options: d
                            title=f"{action.capitalize()} {what.strip('`')} of {deployment.name}", body=body)
 
 
+def _refuse_locked(provider, store, deployment: _Deployment, nodes, options: dict) -> None:
+    """Refuses an action while another operation runs, unless it may break the lock."""
+    lock = _read_lock(provider, store, deployment, nodes)
+    if _operation(lock) and options.get("break_lock") is not True:
+        raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
+
+
+def _update_os(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
+               owner) -> dict:
+    """The update_os action (:mod:`.cluster.update_os`) on a set or the whole
+    deployment: what is due is read before anyone is asked and again under
+    the lock. The management node running it restarts itself last, and
+    :func:`finish_update_os` ends the operation then."""
+    sets = _set_kinds(deployment)
+    names = _scoped_sets(deployment, scope, sets)
+    provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
+    nodes, own, whole = provider.nodes(), provider.own_node(), scope.scope == needs.SCOPE_DEPLOYMENT
+    capabilities = _capabilities(provider)
+    _refuse(deployment, "update_os", capabilities=capabilities)
+    for name in names:
+        _refuse(deployment, "update_os", kind=as_dict(sets[name]).get("kind"), capabilities=capabilities)
+    _refuse_locked(provider, store, deployment, nodes, options)   # before every node is read
+    with engine_lib.Nodes(nodes, provider.access) as handles:
+        planned = update_os_lib.plan(names, sets, handles, whole=whole, own=own)
+        alone = [name for name in planned.sets if len(handles.members(name)) == 1]
+
+    def body(stages, handles):
+        found = update_os_lib.plan(names, sets, handles, whole=whole, own=own)   # under the lock: as it is now
+        notes = update_os_lib.run(stages, found, sets, handles)
+        if found.own is None:
+            return lambda state: " ".join(["The installed updates are in use.", *notes,
+                                           f"`{deployment.name}` is {state}."])
+        entry = found.due.found[found.own["name"]]
+        summary = " ".join([f"`{own}` itself restarts in some seconds, which ends this connection; the history tells "
+                            "how it went.", *notes])
+
+        def handover(history, token):
+            # an access of its own: the work's are closed by then
+            manager_service.restart_node(provider.access(found.own), entry, {
+                "deployment_id": deployment.deployment_id, "history": history, "token": token, "node": own,
+                "notes": notes})
+
+        return lambda state: summary, {_HANDOVER: handover}
+
+    what = planned.text()
+    warning = (f"; {quoted(alone)} has one member and is down meanwhile" if alone else "") + (
+        "; the Workbench is away while its node restarts"
+        if any(cat.WORKBENCH in node["components"] for node in [*planned.nodes, planned.own] if node) else "")
+    return _locked_command(deployment, "update_os", scope, options, caller, policy, ask, store, context, owner,
+                           shared=(provider, nodes), labels=deployment.labels(dba_set=scope.set_name),
+                           subject=f"`update_os` of `{scope.set_name or deployment.name}`: {what}{warning}",
+                           title=f"Put the installed updates of {scope.set_name or deployment.name} to use", body=body)
+
+
+def finish_update_os(left: dict, store, context) -> None:
+    """Ends an update_os whose last step restarted the node it ran on:
+    checks that node, writes the history and releases the lock. ``left`` is
+    what the handover of :func:`_update_os` kept."""
+    deployment_id = left["deployment_id"]
+    record = store.get_record(deployment_id)
+    if record is None:
+        raise DbaError(f"The deployment {deployment_id} is not known here any more.")
+    deployment = _find(store, record["topology_path"], record["target"])
+    provider = _provider(_open_vendor(deployment, context), deployment_id, deployment, store)
+    with provider.access(next(n for n in provider.nodes() if n["name"] == left["node"])) as access:
+        with contextlib.suppress(DbaError):   # one that stays away fails the check
+            provider.wait_for_access(access, time)
+        locks = _locks(provider, store, deployment)
+
+        def check():
+            update_os_lib.returned(access, left["running"])
+            return {"summary": " ".join(["The installed updates are in use.", *left["notes"]])}
+
+        try:
+            _recorded(locks, store, deployment_id, left["history"], left["token"], check)
+        finally:
+            try:
+                locks.release_lock(deployment_id, left["token"])
+            finally:
+                _close_locks(locks)
+
+
 def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options: dict, caller, policy, ask, store,
                     context, owner, *, shared, labels, subject, title, body, policy_class=None) -> dict:
     """What a node or set command does once its own checks passed: refused
@@ -1594,9 +1695,7 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
             options make it another than the action's row says.
     """
     provider, nodes = shared
-    lock = _read_lock(provider, store, deployment, nodes)
-    if _operation(lock) and options.get("break_lock") is not True:
-        raise DbaError(f"{store_lib.lock_text(lock)}. {store_lib.LOCK_HELD_HINT}")
+    _refuse_locked(provider, store, deployment, nodes, options)
     policy_lib.check_call(policy, caller, "dba.run_action", policy_class or needs.need(action).policy, action,
                           labels=labels, ask=ask, subject=subject)
     deployment_id = deployment.deployment_id
@@ -1615,7 +1714,8 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
             outcome = body(stages, handles)
         summary, details = outcome if isinstance(outcome, tuple) else (outcome, {})
         status = _status(deployment, deployment_id, provider, None, revision, store=store)
-        return {**status, **details, "summary": summary(status["state"]), "stages": stages.records, _KEPT: details}
+        return {**status, **details, "summary": summary(status["state"]), "stages": stages.records,
+                _KEPT: {key: value for key, value in details.items() if key != _HANDOVER}}
 
     return _run_locked(action, title, deployment_id, vendor, deployment.project, store, caller, owner, work,
                        break_lock=options.get("break_lock") is True, scope=scope.as_dict(), locks=locks)
@@ -1624,6 +1724,9 @@ def _locked_command(deployment: _Deployment, action: str, scope: _Scope, options
 # The key of a task's result holding what the history keeps besides the
 # summary and the stages; _run_locked takes it out of the result.
 _KEPT = "_kept"
+# And the key of what ends the operation in this process but not the operation: a function of its history record and
+# the lock's token, which leaves both to finish_update_os.
+_HANDOVER = "_handover"
 _DONE = {"start": "started", "stop": "stopped", "restart": "restarted", "kill": "killed", "rebuild": "rebuilt"}
 
 
@@ -2018,6 +2121,8 @@ def run_action(action: str, topology_path=None, target=None, deployment_id=None,
         return _restore(deployment, scope, options, caller, policy, ask, store, context, owner)
     if action == "set_collection":
         return _set_collection(deployment, scope, options, caller, policy, ask, store, context, owner)
+    if action == "update_os":
+        return _update_os(deployment, scope, options, caller, policy, ask, store, context, owner)
     if row.engine == needs.ENGINE_ACTION:
         return _engine_action(deployment, action, scope, options, confirm, caller, policy, ask, store, context,
                               owner)

@@ -92,6 +92,7 @@ CAP_HOST_SPREADING = "host_spreading"  # nodes run on different hosts
 CAP_VOLUMES = "volumes"                # data volumes that outlive a VM
 CAP_SSH_KEY_STORE = "ssh_key_store"    # SSH keys are stored, and named on a VM
 CAP_NODE_ACCESS = "node_access"        # access() reaches the nodes, so the engine runs on them
+CAP_OS = "os"                          # the nodes have an operating system of their own, which updates itself
 CAP_CLIENT = "client"                  # client(tool) runs a client (sysbench, the shell) apart from the servers
 
 # The tools a client runs (ToolClient).
@@ -478,7 +479,7 @@ class NodeProvider:
         """
         found = self._offer().capabilities
         if self.login is not None and self.login.public_keys:
-            found |= {CAP_NODE_ACCESS}
+            found |= {CAP_NODE_ACCESS, CAP_OS}
         return found
 
     # --- What exists ------------------------------------------------------------------
@@ -693,7 +694,7 @@ class NodeProvider:
 
         def reach(access) -> bool:
             if new is None or access.node["name"] in new:
-                return self._wait_for_access(access, task)
+                return self.wait_for_access(access, task)
             try:
                 access.connect()
             except (NodeUnreachable, NodeTimeout):
@@ -797,6 +798,10 @@ class NodeProvider:
             "behind it get no Debian packages: what is missing on them cannot be installed, and they get no updates. "
             "Name the site's own archive as the target's `debian_mirror`."))]
 
+    def own_node(self) -> Optional[str]:
+        """The name of the node this runs on; None on any other machine."""
+        return None
+
     def server_install(self) -> "ServerInstall":
         """How the nodes change the server release a member runs, for the
         upgrade action: on a VM, a folder per release and the ``current``
@@ -823,10 +828,10 @@ class NodeProvider:
         return bool(replace()) if replace is not None else False
 
     @staticmethod
-    def _wait_for_access(access, task) -> bool:
+    def wait_for_access(access, task) -> bool:
         """Waits until a node lets node access in: a new VM's sshd may not
         run yet, and cloud-init may not have made the admin user. A host key
-        that changed is never waited out."""
+        that changed is never waited out. ``task`` is what sleeps."""
         waited = 0
         while True:
             try:

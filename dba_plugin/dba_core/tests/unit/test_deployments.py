@@ -410,7 +410,8 @@ def test_a_vm_target_offers_the_node_commands_and_logs(cloud, project, files):
     deploy(project, files)
     status = deployments.get_deployment(project, "test", store=files)
     assert status["sets"]["main"]["actions"] == ["deploy", "switchover", "failover", "recover", "start", "stop",
-                                                 "restart", "kill", "rebuild", "upgrade", "set_collection", "delete"]
+                                                 "restart", "kill", "rebuild", "upgrade", "set_collection", "update_os",
+                                                 "delete"]
 
 
 def test_the_login_comes_from_the_file_else_from_the_record(cloud, project, files, vms):
