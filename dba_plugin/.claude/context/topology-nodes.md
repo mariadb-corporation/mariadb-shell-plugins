@@ -328,7 +328,8 @@ unless they say otherwise.
     timers stay, with `APT::Periodic` set to 0 in our settings file. That is
     written before the package, which would switch them on.
   - `first_of`: a set's last database member runs at about 01:00, the others
-    from 05:00 and only while its port 3306 answers. Nodes outside a set's
+    from 05:00 and only while its server answers a login, refused or not: a bare TCP connection counts against
+    `max_connect_errors` (100) and would get the node blocked. Nodes outside a set's
     database members wait for nobody.
   - The timer is not `Persistent`: after an outage a whole set would update
     at once at boot, and a changed time could start a run during a deploy.

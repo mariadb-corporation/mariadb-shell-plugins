@@ -31,7 +31,7 @@ services of a node restart where their package, or the run, does that.
 
 from typing import Optional
 
-from dba_plugin.dba_core.lib.cluster.server import PORT
+from dba_plugin.dba_core.lib.cluster.server import CONFIG_FILE, PORT, SERVER_HOME
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.node_script import PUT, filled, run_script
 from dba_plugin.dba_core.lib.topology import catalogue as cat
@@ -66,6 +66,9 @@ _STALE = r"""stale() {
 
 # What a run does, as root: $1 and $2 the address and port that must answer first, or nothing. It notes how it ended
 # in the file `state`: `result`, `updated` (the last run that succeeded) and `pending` (security updates left).
+# `answers` logs in, if only to be refused: the client's own errors, 2000 to 2999, say that no server answered. A
+# connection just opened and closed, or without TLS where the set requires that, counts against max_connect_errors:
+# after 100 nights the server would refuse the node. The node's own server has the same TLS settings.
 _RUN = r"""#!/bin/sh
 # Written by the MariaDB Shell dba plugin: installs Debian's security updates.
 set -u
@@ -78,7 +81,13 @@ note() {
   printf 'result=%s\nupdated=%s\nsince=%s\npending=%s\n' "$1" "$updated" "$since" "$pending" > "$state.new"
   mv -f "$state.new" "$state"
 }
-if [ -n "${1:-}" ] && ! timeout 20 bash -c 'exec 3<>"/dev/tcp/$1/$2"' sh "$1" "$2" 2>/dev/null; then
+answers() {
+  tls=--skip-ssl
+  if grep -q '^ssl_cert=' @CONFIG@ 2>/dev/null; then tls=--skip-ssl-verify-server-cert; fi
+  said=$(timeout 20 @CLIENT@ --no-defaults "$tls" --connect-timeout=15 -u dba-ping -h "$1" -P "$2" \
+    -e 'SELECT 1' 2>&1 </dev/null) || printf '%s' "$said" | grep -q '^ERROR [13-9][0-9]* '
+}
+if [ -n "${1:-}" ] && ! answers "$1" "$2"; then
   echo "the node updated first, $1, does not answer on port $2: nothing is installed"
   note held
   exit 0
@@ -212,7 +221,8 @@ def set_up(access, first: Optional[dict], *, task=None) -> bool:
     # the settings come before the package, which would switch on Debian's own times
     script = (PUT + f"set -eu\ninstall -d -m 0755 {_DIR} /etc/apt/apt.conf.d\n"
               + _file(_SETTINGS, filled(_APT, SCRIPT=_SCRIPT)) + _PACKAGE_THERE
-              + _file(_SCRIPT, filled(_RUN, DIR=_DIR, STALE=_STALE, LEFT_RUNNING=left_running))
+              + _file(_SCRIPT, filled(_RUN, DIR=_DIR, CLIENT=f"{SERVER_HOME}/bin/mariadb", CONFIG=CONFIG_FILE,
+                                       STALE=_STALE, LEFT_RUNNING=left_running))
               + _file(f"/etc/systemd/system/{_SERVICE}", filled(_UNIT, SCRIPT=_SCRIPT, AFTER=after))
               + _file(f"/etc/systemd/system/{_TIMER}", filled(_TIMES, TIME=time, SPREAD=spread)) + _START)
     what = "Setting up the security updates"

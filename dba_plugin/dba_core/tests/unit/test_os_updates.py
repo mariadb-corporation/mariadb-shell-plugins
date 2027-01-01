@@ -57,6 +57,8 @@ def test_a_node_waits_for_the_first_of_its_set(monkeypatch, node, first, command
     assert script.index(os_updates._SETTINGS) < script.index("dpkg-query"), "Debian's own times are off before"
     assert command in script and f"OnCalendar=*-*-* {time}\n" in script
     assert script.index("result=waiting") < script.index("dpkg-query"), "one whose package fails is overdue some day"
+    assert "/opt/mariadb/bin/mariadb --no-defaults" in script and "/dev/tcp" not in script, (
+        "a bare connection counts against the server's max_connect_errors")
     assert "Persistent" not in script, "a set would update at once after an outage"
     assert not re.search("@[A-Z_]+@", script), "every placeholder is filled in"
 
