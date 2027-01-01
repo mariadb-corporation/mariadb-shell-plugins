@@ -458,6 +458,9 @@ class _Checker:
         if not value.get("private_network"):
             if value.get("gateway"):
                 bad(("gateway",), "A gateway is one of a private network: name the `private_network` too.")
+            if value.get("internet") is False:
+                bad(("internet",), "Only the nodes of a private network can be kept off the internet: name the "
+                    "`private_network` too, or remove `internet`.")
             return
         named = value.get("gateway")
         if named is not None and not (isinstance(named, str) and named):

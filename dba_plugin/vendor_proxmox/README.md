@@ -113,9 +113,15 @@ With a `private_network` only one node is on the LAN, and the others are behind 
 ```
 
 - **The gateway** is the node of the group hosting `monitoring`, or of the group `gateway`
-  names: one node, and no database node. It is created first. It forwards what the others send
-  out under its own address (nftables), and lets nothing in but over SSH through it. An
-  unprivileged container can do that.
+  names: one node, and no database node. It is created first, and lets nothing in but over SSH
+  through it (nftables). An unprivileged container can do that.
+- **Packages** come from the gateway: it serves the MariaDB and monitoring packages, and hands
+  on Debian's archive. `debian_mirror`, such as `http://debian.example.lan`, names a mirror of
+  the site to use instead, also without a private network.
+- **Internet access** is off: the other nodes reach nothing outside. `"internet": true` has the
+  gateway forward what they send out, under its own address. A network deployed before this
+  setting existed stays open until the file says `"internet": false`. A gateway that is made
+  again is a new one: without the setting, its network is then closed.
 - **SSH** to the other nodes goes through the gateway. Where this machine does not reach the
   gateway at its LAN address, `jump_host` says where it does, such as a forwarded port.
 - **Made again**, the gateway takes the private address it had, since the other nodes'

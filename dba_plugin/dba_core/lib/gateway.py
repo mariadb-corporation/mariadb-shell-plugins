@@ -16,25 +16,27 @@
 
 """A node's part of a private network whose gateway is another node.
 
-The gateway has a device on each network. It forwards what comes from the
-private one to the outside, under its own address, and lets nothing in from
-there but answers: a node on the private network is reached over SSH through
-the gateway, and by nothing else outside.
+The gateway has a device on each network. A node on the private network is
+reached over SSH through the gateway, and by nothing else outside; it gets its
+packages from the gateway's repository (:mod:`.package_server`) and reaches
+nothing else outside either, unless the target's ``internet`` is on: the
+gateway then forwards what comes from the private network to the outside,
+under its own address, and lets in only the answers.
 
 A private network that spans hosts (VXLAN) carries smaller packets than its
 devices start with, and nothing tells them: large packets are lost, and
 connections hang. Each node sets its own device's packet size, and the
 gateway limits that of every connection through it, so that a node reaches the
-outside - its first packages - before its own is set.
+outside before its own is set.
 
 Everything is safe to repeat, and says whether it changed anything.
 """
 
 # cSpell:ignore MariaDB nftables conntrack iifname oifname maxseg ifupdown
 
-import ipaddress
+from typing import Optional
 
-from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.node_script import PUT, private_ip, run_script
 
 # IPv4 and TCP headers: what a packet holds besides the data of a TCP segment.
 _HEADERS = 40
@@ -71,16 +73,29 @@ fi
 [ -z "$changed" ] || echo changed
 """
 
-# Makes the node the gateway of the network the address $1 is on, with TCP segments of at most $2 bytes.
-_GATEWAY = _DEVICE + r"""changed=
-outside=$(ip -o -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+# Makes the node the gateway of the network the address $1 is on, with TCP segments of at most $2 bytes. $3 says
+# whether the network's nodes reach the outside: open, closed, or kept as it is, which is closed on a new gateway.
+_GATEWAY = _DEVICE + PUT + r"""outside=$(ip -o -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
 subnet=$(ip -o -4 route show dev "$device" proto kernel | awk '{ print $1; exit }')
 [ -n "$outside" ] && [ "$outside" != "$device" ] || { echo "no way out besides $device" >&2; exit 1; }
 [ -n "$subnet" ] || { echo "$device is on no network" >&2; exit 1; }
-put() {
-  cat > "$1.dba"
-  if cmp -s "$1.dba" "$1"; then rm -f "$1.dba"; else chmod 0644 "$1.dba"; mv -f "$1.dba" "$1"; changed=1; fi
-}
+way=$3
+if [ "$way" = kept ]; then
+  way=closed
+  ! grep -qs 'table ip dba_gateway_nat' /etc/nftables.conf || way=open
+fi
+if [ "$way" = open ]; then
+  forward="iifname \"$device\" oifname \"$outside\" ip saddr $subnet accept"
+  nat="table ip dba_gateway_nat {
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    ip saddr $subnet oifname \"$outside\" masquerade
+  }
+}"
+else
+  forward="# the private network is closed: nothing leaves it"
+  nat=
+fi
 put /etc/nftables.conf <<EOF
 #!/usr/sbin/nft -f
 # Written by the MariaDB Shell dba plugin: this node is the gateway of $subnet.
@@ -90,21 +105,19 @@ table inet dba_gateway {
     type filter hook forward priority filter; policy drop;
     tcp flags syn tcp option maxseg size > $2 tcp option maxseg size set $2
     ct state established,related accept
-    iifname "$device" oifname "$outside" ip saddr $subnet accept
+    $forward
   }
 }
-table ip dba_gateway_nat {
-  chain postrouting {
-    type nat hook postrouting priority srcnat; policy accept;
-    ip saddr $subnet oifname "$outside" masquerade
-  }
-}
+$nat
 EOF
 put /etc/sysctl.d/90-dba-gateway.conf <<EOF
 net.ipv4.ip_forward = 1
 EOF
 nft -c -f /etc/nftables.conf
-if [ -n "$changed" ] || ! nft list table ip dba_gateway_nat >/dev/null 2>&1 || ! systemctl is-enabled -q nftables
+# what is loaded may not be what the file says, after a run that ended in between
+loaded=open
+nft list table ip dba_gateway_nat >/dev/null 2>&1 || loaded=closed
+if [ -n "$changed" ] || [ "$loaded" != "$way" ] || ! nft list table inet dba_gateway >/dev/null 2>&1 || ! systemctl is-enabled -q nftables
 then
   systemctl enable -q nftables
   systemctl restart nftables
@@ -118,21 +131,6 @@ fi
 """
 
 
-def _checked(access, address) -> str:
-    try:
-        return str(ipaddress.IPv4Interface(address or "").ip)
-    except ValueError:
-        raise DbaError(f"The node `{access.node['name']}` has no address on the private network.") from None
-
-
-def _run(access, script: str, address: str, *arguments, what: str) -> bool:
-    result = access.run(["sh", "-c", script, "sh", address, *map(str, arguments)], timeout=600, as_root=True)
-    if result.exit_code != 0:
-        output = (result.stderr or result.stdout or b"").decode("utf-8", "replace").strip()
-        raise DbaError(f"{what} failed on `{access.node['name']}`: {output}")
-    return b"changed" in result.stdout
-
-
 def set_mtu(access, address: str, mtu: int) -> bool:
     """Sets the packet size of the device holding a node's private address,
     now and for its next starts; whether anything changed.
@@ -140,19 +138,28 @@ def set_mtu(access, address: str, mtu: int) -> bool:
     Raises:
         DbaError: The node has no such device, or refused it.
     """
-    return _run(access, _MTU, _checked(access, address), int(mtu), what="Setting the packet size of the private network")
+    return run_script(access, _MTU, private_ip(access, address), int(mtu), what="Setting the packet size of the private network")
 
 
-def ensure_gateway(access, address: str, mtu: int, *, task=None) -> bool:
-    """Makes a node the gateway of the private network its address is on:
-    what comes from there is forwarded to the outside under the node's own
-    address, and nothing from outside is let in; whether anything changed.
+def ensure_gateway(access, address: str, mtu: int, internet: Optional[bool] = False, *, task=None) -> bool:
+    """Makes a node the gateway of the private network its address is on,
+    which nothing from outside gets into; whether anything changed.
+
+    Args:
+        access (NodeAccess): The node.
+        address (str): Its address on the private network.
+        mtu (int): The packet size that network carries.
+        internet (bool): Whether the network's nodes reach the outside, under
+            the gateway's own address. None: as they do now, and not through
+            a new gateway.
+        task: The task the work runs in.
 
     Raises:
         DbaError: The node has no way out itself, or a step failed.
     """
     from dba_plugin.dba_core.lib import vm_install
 
-    address = _checked(access, address)
+    address = private_ip(access, address)
     installed = vm_install.install_os_packages(access, ("nftables",), task=task)
-    return _run(access, _GATEWAY, address, int(mtu) - _HEADERS, what="Setting up the gateway") or installed
+    way = "kept" if internet is None else "open" if internet else "closed"
+    return run_script(access, _GATEWAY, address, int(mtu) - _HEADERS, way, what="Setting up the gateway") or installed

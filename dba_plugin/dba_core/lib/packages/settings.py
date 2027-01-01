@@ -18,7 +18,8 @@
 Kept in ``packages.json`` in the shell's plugin data folder: the path belongs
 to the machine, not to a topology file, which is shared. Only a person sets
 it. Without one, the repository is a folder of the user's own, which fills
-itself with what is downloaded.
+itself with what is downloaded; on a deployment's management node, what that
+one serves to its nodes (:mod:`..package_server`) is found as well.
 
 A location is a folder, or ``s3://<target>[/<prefix>]`` with the name of a
 stored S3 target (:mod:`..s3_targets`), so that no credentials are kept here.
@@ -170,8 +171,11 @@ def _open_storage(settings: Settings):
 
 
 def own_repository() -> Repository:
-    """The user's own repository, created where there is none."""
-    folder = storage.FolderStorage(default_folder())
+    """The user's own repository, created where there is none; on a
+    deployment's management node with the one its users share behind it."""
+    shared = os.path.isfile(os.path.join(layout.SHARED_FOLDER, layout.MARKER))
+    folder = storage.LayeredStorage(default_folder(), layout.SHARED_FOLDER) if shared else \
+        storage.FolderStorage(default_folder())
     folder.create()
     return Repository(folder)
 

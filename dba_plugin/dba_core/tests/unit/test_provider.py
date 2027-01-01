@@ -19,10 +19,11 @@ memory (:mod:`..fake_cloud`)."""
 # cSpell:ignore mysqlsh MariaDB garbd
 
 import json
+from dataclasses import replace
 
 import pytest
 
-from dba_plugin.dba_core.lib import provider as provider_lib
+from dba_plugin.dba_core.lib import debian, provider as provider_lib
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged, SshAccess
@@ -701,6 +702,14 @@ def test_node_access_on_a_vendor_with_user_data_can_replace_the_key_made_for_the
     assert plain.access(plain.nodes()[0])._on_host_key_made is None, "outside a deploy nothing is replaced"
 
 
+@pytest.fixture(autouse=True)
+def archives(monkeypatch):
+    """The Debian archive each node was pointed at, by name."""
+    used = {}
+    monkeypatch.setattr(debian, "use_archive", lambda access, source: used.update({access.node["name"]: source}))
+    return used
+
+
 def test_prepare_lets_every_node_in_and_replaces_its_exposed_host_key_also_where_nothing_is_installed(monkeypatch):
     from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
     from dba_plugin.dba_core.lib.cluster import engine
@@ -925,6 +934,15 @@ def test_a_node_without_an_address_is_unreachable_from_the_first_call():
     access = provider.access({**node, "labels": {}, "private_address": None})
     with pytest.raises(NodeUnreachable, match="`db-1` has no address yet"):
         access.connect()
+
+
+@pytest.mark.parametrize("mirror", [None, "http://mirror.example.com"])
+def test_only_the_gateway_needs_to_reach_debians_archive(mirror):
+    provider, gateway, node, _ = _behind_gateway()
+    provider.login = replace(provider.login, debian_mirror=mirror)
+    there, behind = provider.access(gateway), provider.access(node)
+    assert there.debian == (mirror or debian.ARCHIVE) and behind.debian == "http://10.240.0.1:8480"
+    assert there.repository is behind.repository is provider.access(node).repository, "one for all of them"
 
 
 def test_the_nodes_behind_a_silent_gateway_are_not_waited_for():

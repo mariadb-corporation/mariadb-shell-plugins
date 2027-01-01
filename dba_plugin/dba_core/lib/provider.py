@@ -59,7 +59,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Callable, Optional, TypedDict
 
-from dba_plugin.dba_core.lib import (gateway as gateway_lib, object_types as types, operations,
+from dba_plugin.dba_core.lib import (debian, gateway as gateway_lib, object_types as types, operations, package_server,
                                      vendor as vendor_lib)
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable
@@ -239,6 +239,9 @@ class Login:
             (:mod:`.access.host_keys`); the caller keeps the public key - in
             the project file - so that every machine requires it. Without
             it no host key is made, and the first contact trusts the node's.
+        debian_mirror (str): The target's own Debian archive.
+        internet (bool): Whether the nodes of a private network reach the
+            outside (:func:`.gateway.ensure_gateway`).
     """
 
     public_keys: tuple = ()
@@ -247,6 +250,8 @@ class Login:
     jump_host_keys: dict = field(default_factory=dict)
     keep: Optional[Callable] = None
     made: Optional[Callable] = None
+    debian_mirror: Optional[str] = None
+    internet: Optional[bool] = None
 
 
 # How long a new VM may take to let node access in after its vendor says it
@@ -425,6 +430,7 @@ class NodeProvider:
         self.login = login
         # the gateways of the deployment's private network, by name, as nodes() last found them
         self._gateways = None
+        self._repositories = {}   # of those gateways, by name and address
 
     # --- What the vendor can do -------------------------------------------------
 
@@ -592,10 +598,23 @@ class NodeProvider:
         # the bootstrap makes the node's host key on a vendor without user data;
         # elsewhere it replaces the one the user data carried (prepare)
         made = functools.partial(login.made, node["name"]) if login.made is not None else None
+        repository = self._repository(node)
         return SshAccess(node, user=ADMIN_USER, host_key=host_key or login.host_keys.get(node["name"]),
                          key_file=find_key_file(public_keys), jump=jump, bootstrap_user=bootstrap_user,
                          public_keys=public_keys, on_host_key=keep, on_host_key_made=made, address=address,
-                         port=port, unreachable=unreachable)
+                         port=port, unreachable=unreachable, repository=repository,
+                         debian=login.debian_mirror or debian.ARCHIVE
+                         if repository is None or _is_gateway(node["labels"]) else repository.url)
+
+    def _repository(self, node: Node) -> Optional[package_server.PackageServer]:
+        """The package repository of a private network's nodes, its gateway
+        among them; None for another node."""
+        name = node["name"] if _is_gateway(node["labels"]) else node["labels"].get(vendor_lib.GATEWAY_LABEL)
+        address = ((self._gateways or {}).get(name) or {}).get("private_address")
+        if not address:
+            return None
+        return self._repositories.setdefault((name, address), package_server.PackageServer(
+            name, address, lambda: self.access(self._gateways[name])))
 
     @staticmethod
     def _gateway_endpoint(gateway: Node, jump: Optional[dict]) -> tuple:
@@ -694,8 +713,10 @@ class NodeProvider:
                 continue
             stages.run(f"Replace the host key {node['name']} got in its user data",
                        lambda access=access: self._replace_exposed_host_key(access))
+            stages.run(f"Set where {node['name']} gets Debian's packages",
+                       lambda access=access: debian.use_archive(access, access.debian))
             if node["labels"].get(vendor_lib.PRIVATE_NETWORK_LABEL):
-                self._set_up_network(task, stages, node, access)
+                not_applied += self._set_up_network(task, stages, node, access)
         for set_name, spec in sets.items():
             version = as_dict(spec).get("version")
             if engine.handler(as_dict(spec).get("kind")) is None:
@@ -722,15 +743,27 @@ class NodeProvider:
                                lambda access=nodes.access(node): vm_install.ensure_garbd(access, task=task))
         return not_applied
 
-    def _set_up_network(self, task, stages, node: Node, access) -> None:
+    def _set_up_network(self, task, stages, node: Node, access) -> list:
         """A node's part of its private network: the packet size the
-        network carries, and on the gateway the way out for the others."""
+        network carries, and on the gateway the repository the others get
+        their packages from, and their way out where they have one. Answers
+        ``not_applied`` entries."""
         mtu = self.vendor.private_network_mtu
         stages.run(f"Set the packet size of the private network on {node['name']}",
                    lambda: gateway_lib.set_mtu(access, node["private_address"], mtu))
-        if _is_gateway(node["labels"]):
-            stages.run(f"Set up the gateway {node['name']}",
-                       lambda: gateway_lib.ensure_gateway(access, node["private_address"], mtu, task=task))
+        if not _is_gateway(node["labels"]):
+            return []
+        stages.run(f"Set up the gateway {node['name']}",
+                   lambda: gateway_lib.ensure_gateway(access, node["private_address"], mtu,
+                                                      self.login.internet if self.login else None, task=task))
+        stages.run(f"Serve the package repository on {node['name']}",
+                   lambda: package_server.serve(access, node["private_address"], access.debian, task=task))
+        if package_server.reaches_debian(access, node["private_address"]):
+            return []
+        return [_not_applied("debian_archive", node["name"], (
+            f"`{node['name']}` does not reach {access.debian}, so the nodes "
+            "behind it get no Debian packages: what is missing on them cannot be installed, and they get no updates. "
+            "Name the site's own archive as the target's `debian_mirror`."))]
 
     def server_install(self) -> "ServerInstall":
         """How the nodes change the server release a member runs, for the

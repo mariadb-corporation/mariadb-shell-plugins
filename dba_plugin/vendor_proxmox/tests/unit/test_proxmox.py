@@ -972,6 +972,10 @@ def test_a_private_target_makes_the_management_node_the_gateway(mock_api):
 
 @pytest.mark.parametrize("target, groups, code, problem", [
     ({"gateway": "mgmt"}, {}, "target_setting", "name the `private_network` too"),
+    ({"internet": False}, {}, "target_setting", "name the `private_network` too"),
+    ({"debian_mirror": "http://mirror.example.com/debian"}, {}, "target_setting", "debian_mirror"),
+    ({"debian_mirror": "http://x; }"}, {}, "target_setting", "debian_mirror"),
+    ({"debian_mirror": "http://mirror.example.com:8081"}, {}, None, None),
     ({"private_network": "dbanet", "gateway": "db"}, {}, "target_setting", "cannot be the gateway"),
     ({"private_network": "dbanet", "gateway": "none"}, {}, "target_setting", "no group of the design"),
     ({"private_network": "dbanet"}, {"mgmt": {"components": ["monitoring"], "count": 2}}, "target_setting",

@@ -983,3 +983,29 @@ def test_the_newest_workbench_template_for_proxmox_is_found(publisher):
     found = publishers.image(template)
     assert (found.version, found.platform, found.sha256) == ("27.1.10", "linux-x64", _digest(b"new"))
     assert publishers.image("debian-13-standard") is None
+
+
+def test_a_shared_repository_is_read_behind_the_users_own(tmp_path, monkeypatch):
+    shared, package = tmp_path / "shared", tmp_path / "garbd-26.4.27-linux-x86_64.tar.gz"
+    monkeypatch.setattr(layout, "SHARED_FOLDER", str(shared))
+    monkeypatch.setattr(settings, "default_folder", lambda: str(tmp_path / "own"))
+    assert type(settings.own_repository().storage) is storage.FolderStorage, "there is none yet"
+
+    place = storage.FolderStorage(str(shared))
+    place.create()
+    package.write_bytes(b"shared")
+    unit = Repository(place).add(layout.GARBD, "26.4.27", "debian13-x64", [package])
+    found = settings.own_repository()
+    [there] = found.units(layout.GARBD)
+    assert there.usable and found.file(there, package.name).startswith(str(shared))
+    with pytest.raises(DbaError, match="only its administrator changes"):
+        found.remove(there)
+
+    package.write_bytes(b"the user's own")
+    with pytest.raises(DbaError, match="already, with other content"):
+        found.add(layout.GARBD, "26.4.27", "debian13-x64", [package])
+    found.add(layout.GARBD, "26.4.27", "debian13-x64", [package], replace=True)
+    [there] = found.units(layout.GARBD)
+    assert found.file(there, package.name).startswith(str(tmp_path / "own"))
+    found.remove(there)
+    assert found.units(layout.GARBD) == [unit], "the shared one again"
