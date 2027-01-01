@@ -59,7 +59,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Callable, Optional, TypedDict
 
-from dba_plugin.dba_core.lib import (debian, gateway as gateway_lib, object_types as types, operations, package_server,
+from dba_plugin.dba_core.lib import (debian, gateway as gateway_lib, object_types as types, operations, os_updates, package_server,
                                      vendor as vendor_lib)
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnreachable
@@ -242,6 +242,8 @@ class Login:
         debian_mirror (str): The target's own Debian archive.
         internet (bool): Whether the nodes of a private network reach the
             outside (:func:`.gateway.ensure_gateway`).
+        os_updates (bool): Whether the nodes install Debian's security
+            updates daily (:mod:`.os_updates`).
     """
 
     public_keys: tuple = ()
@@ -252,6 +254,7 @@ class Login:
     made: Optional[Callable] = None
     debian_mirror: Optional[str] = None
     internet: Optional[bool] = None
+    os_updates: bool = True
 
 
 # How long a new VM may take to let node access in after its vendor says it
@@ -741,7 +744,36 @@ class NodeProvider:
                 if node["name"] not in gone:
                     stages.run(f"Install the arbitrator on {node['name']}",
                                lambda access=nodes.access(node): vm_install.ensure_garbd(access, task=task))
-        return not_applied
+        return not_applied + self._keep_updated(task, stages, sets, nodes, gone)
+
+    def _keep_updated(self, task, stages, sets: dict, nodes, gone: set) -> list:
+        """Has every node that answers install Debian's security updates
+        daily, or no longer, as the target says. A node where that fails is a
+        ``not_applied`` entry: its servers do not depend on it."""
+        from dba_plugin.dba_core.lib.cluster import engine
+
+        wanted = self.login is None or self.login.os_updates
+        first, failed = {}, []
+        for set_name, spec in sets.items():
+            if engine.handler(as_dict(spec).get("kind")) is not None:   # else no server of ours to wait for
+                members = nodes.members(set_name)
+                first.update(dict.fromkeys((member["name"] for member in members), os_updates.first_of(members)))
+
+        def update(access) -> bool:
+            name = access.node["name"]
+            try:
+                return os_updates.set_up(access, first.get(name), task=task) if wanted else os_updates.remove(access)
+            except DbaError as e:
+                failed.append(_not_applied("os_updates", name, (
+                    f"{e} `{name}` " + ("does not update itself" if wanted else "still updates itself")
+                    + " until a later deploy succeeds with this.")))
+                return False
+
+        for node in nodes.nodes:
+            if node["name"] not in gone:
+                stages.run(f"{'Set up' if wanted else 'End'} the security updates of {node['name']}",
+                           functools.partial(update, nodes.access(node)))
+        return failed
 
     def _set_up_network(self, task, stages, node: Node, access) -> list:
         """A node's part of its private network: the packet size the

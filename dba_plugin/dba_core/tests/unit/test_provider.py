@@ -23,7 +23,7 @@ from dataclasses import replace
 
 import pytest
 
-from dba_plugin.dba_core.lib import debian, provider as provider_lib
+from dba_plugin.dba_core.lib import debian, os_updates, provider as provider_lib
 from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import AuthenticationFailed, HostKeyChanged, SshAccess
@@ -708,6 +708,44 @@ def archives(monkeypatch):
     used = {}
     monkeypatch.setattr(debian, "use_archive", lambda access, source: used.update({access.node["name"]: source}))
     return used
+
+
+@pytest.fixture(autouse=True)
+def updating(monkeypatch):
+    """The node each node's security updates wait for, by name; `off` where they were ended."""
+    told = {}
+    monkeypatch.setattr(os_updates, "set_up", lambda access, first, *, task=None: told.update(
+        {access.node["name"]: first and first["name"]}))
+    monkeypatch.setattr(os_updates, "remove", lambda access: told.update({access.node["name"]: "off"}))
+    return told
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_prepare_has_every_node_that_answers_install_security_updates(monkeypatch, updating, wanted):
+    from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    nodes = FakeNodes([*(fake_node(f"db-{i}", group="db", index=i, set="main", private_address=f"10.0.0.{i}/24")
+                         for i in (1, 2, 3)), fake_node("mgmt-1", group="mgmt", index=1, components=["monitoring"])])
+    provider = NodeProvider(fake_vendor(), DEPLOYMENT, provider_lib.Login(os_updates=wanted))
+    assert provider._keep_updated(FakeTask(), engine.Stages(FakeTask()), {"main": {"kind": "galera"}},
+                                  engine.Nodes(nodes.nodes, nodes.access), {"db-2"}) == []
+    assert updating == ({"db-1": "db-3", "db-3": "db-3", "mgmt-1": None} if wanted
+                        else {"db-1": "off", "db-3": "off", "mgmt-1": "off"})
+
+
+def test_a_node_that_cannot_be_kept_updated_does_not_fail_the_deploy(monkeypatch):
+    from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
+    from dba_plugin.dba_core.lib.cluster import engine
+
+    def set_up(access, first, *, task=None):
+        raise DbaError("No archive.")
+    monkeypatch.setattr(os_updates, "set_up", set_up)
+    nodes = FakeNodes([fake_node("mgmt-1", group="mgmt", index=1, components=["monitoring"])])
+    failed = NodeProvider(fake_vendor(), DEPLOYMENT)._keep_updated(
+        FakeTask(), engine.Stages(FakeTask()), {}, engine.Nodes(nodes.nodes, nodes.access), set())
+    assert failed == [{"what": "os_updates", "name": "mgmt-1", "message": (
+        "No archive. `mgmt-1` does not update itself until a later deploy succeeds with this.")}]
 
 
 def test_prepare_lets_every_node_in_and_replaces_its_exposed_host_key_also_where_nothing_is_installed(monkeypatch):

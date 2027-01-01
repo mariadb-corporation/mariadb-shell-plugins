@@ -321,6 +321,29 @@ unless they say otherwise.
     (`--proxmox`, ~3.5 min; `DBA_TEST_PROXMOX_NETWORK`, default `dbanet`),
     with a port of its own as `jump_host` where `DBA_TEST_PROXMOX_JUMP` is
     set.
+- **Security updates** (`lib/os_updates.py`, the target's `os_updates`, on
+  without it): `prepare` ends with `NodeProvider._keep_updated`, whose
+  failure is a `not_applied` entry, never the deploy's.
+  - Debian's `unattended-upgrades`, run by a timer of ours; Debian's own
+    timers stay, with `APT::Periodic` set to 0 in our settings file. That is
+    written before the package, which would switch them on.
+  - `first_of`: a set's last database member runs at about 01:00, the others
+    from 05:00 and only while its port 3306 answers. Nodes outside a set's
+    database members wait for nobody.
+  - The timer is not `Persistent`: after an outage a whole set would update
+    at once at boot, and a changed time could start a run during a deploy.
+  - Only `overdue` is a finding. The state is written before the package is
+    installed, so a node whose setup fails becomes overdue as well.
+  - Hetzner's Debian image names `mirror.hetzner.com` beside Debian's servers,
+    which `lib/debian.py` leaves alone, and brings `unattended-upgrades`:
+    `os_updates: false` leaves that on, with Debian's own times.
+  - An update of `libc6` re-executes systemd, which ends a waiting
+    `systemctl start` early: poll the unit's `ActiveState` in tests.
+  - `restart` and `reboot` are read, not stored (`_STALE`): replaced files
+    below `/usr` in the `/proc/<pid>/maps` of our running `dba-*` units, and
+    `/run/reboot-required`. A run restarts those units itself, but for
+    `_LEFT_RUNNING`.
+  - `engine.read` reads it with a node's component states.
 - **Package repository** (`lib/packages/`, design and decisions in
   [package-repository.md](../../docs/package-repository.md)). Built: layout
   and listing (`layout.py`; what is there follows from the paths, no

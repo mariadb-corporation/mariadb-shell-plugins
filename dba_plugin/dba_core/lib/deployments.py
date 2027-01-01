@@ -607,7 +607,8 @@ def _login(deployment: "_Deployment", deployment_id, store) -> provider_lib.Logi
     login = provider_lib.Login(public_keys=tuple(known.get("ssh_keys") or ()), jump=ssh_host(known.get("jump_host")),
                                host_keys={**met, **{node: key for node, key in made_keys.items() if key}},
                                jump_host_keys=dict(as_dict(keys.get("jump_host_keys"))),
-                               debian_mirror=known.get("debian_mirror"), internet=deployment.spec.get("internet"))
+                               debian_mirror=known.get("debian_mirror"), internet=deployment.spec.get("internet"),
+                               os_updates=deployment.spec.get("os_updates") is not False)
 
     def keep(node, host, key):
         field, name = ("jump_host_keys", host) if host else ("host_keys", node)

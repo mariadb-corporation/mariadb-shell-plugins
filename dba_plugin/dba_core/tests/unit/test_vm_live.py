@@ -430,6 +430,19 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
     def set_state():
         return deployments.get_deployment(path, "lab", store=files)["sets"]["main"]["state"]
 
+    def rebooted(node, when):
+        try:
+            return run(node, "stat", "-c", "%Y", "/proc/1")[1] not in ("", when)
+        except DbaError:
+            return False   # down, or without its address yet
+
+    def server_pids():
+        return [run(node, "systemctl", "show", "-p", "MainPID", "dba-mariadb")[1] for node in databases]
+
+    def update_results():
+        nodes = deployments.get_deployment(path, "lab", store=files)["nodes"]
+        return {node["name"]: (node["os_updates"] or {}).get("result") for node in nodes}
+
     def updates(node):
         """Whether apt gets every index, those of the security updates too: it only warns of one it does not."""
         return run(node, "apt-get", "-q", "-o", "APT::Update::Error-Mode=any", "update")[0] == 0
@@ -467,6 +480,19 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         assert run(gateway, "runuser", "-u", "nobody", "--", "ls", package_server.ROOT)[0] == 0, "for every user there"
         assert updates(databases[0])
 
+        # and so do their daily security updates: the last member goes first, the other waits for its server
+        timers = {node: run(node, "systemctl", "cat", "mariadb-dba-os-updates.timer", "mariadb-dba-os-updates.service")[1]
+                  for node in vms}
+        assert ["01:00" in timers[node] for node in (*databases, gateway)] == [False, True, False]
+        assert f"{vms[databases[1]]['private'].partition('/')[0]} 3306" in timers[databases[0]]
+        assert set(update_results().values()) == {"waiting"}
+        servers = server_pids()
+        for node in (databases[1], databases[0], gateway):
+            run(node, "systemctl", "start", "--no-block", "mariadb-dba-os-updates")
+        assert _until(lambda: set(update_results().values()), {"ok"}, 600) == {"ok"}
+        assert server_pids() == servers, "MariaDB was not restarted"
+        print("updates:", [node["os_updates"] for node in deployments.get_deployment(path, "lab", store=files)["nodes"]])
+
         # a new connection that enters by the gateway's outer device is dropped
         rules = run(gateway, "nft", "list", "ruleset")[1]
         assert "policy drop" in rules and "masquerade" not in rules
@@ -474,8 +500,7 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         started = {node: run(node, "stat", "-c", "%Y", "/proc/1")[1] for node in (databases[1], gateway)}
         for node in started:
             run(node, "systemd-run", "--on-active=2", "systemctl", "reboot")
-        time.sleep(15)
-        assert all(run(node, "stat", "-c", "%Y", "/proc/1")[1] != when for node, when in started.items())
+        assert _until(lambda: all(rebooted(node, when) for node, when in started.items()), True, 180)
         assert run(databases[1], "cat", "/sys/class/net/eth0/mtu") == (0, "1450\n")
         assert updates(databases[1]), "the repository is back"
         assert _until(set_state, "ok", 90) == "ok", "the server started with its node"
@@ -489,7 +514,7 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         # a gateway made again is where the nodes behind it look for it
         document = doc_lib.load(path)
         document["targets"]["lab"]["groups"]["mgmt"]["size"] = "1c-2g"
-        document["targets"]["lab"]["internet"] = True
+        document["targets"]["lab"].update(internet=True, os_updates=False)
         doc_lib.save(path, document)
         assert _deploy(path, files)["sets"]["main"]["state"] == "ok"
         [again] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
@@ -497,6 +522,7 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         assert proxmox.addresses("vms", proxmox.current_status("vms", again))["private"] == vms[gateway]["private"]
         assert updates(databases[0]), "and their packages"
         assert reaches_outside(databases[0]), "the file opens the network now"
+        assert set(update_results().values()) == {None}, "and ends the updates"
         _delete(path, files, name)
         assert proxmox.list_objects("vms", {"dba_topology": name}) == []
     finally:
@@ -1152,7 +1178,8 @@ def test_a_hetzner_node_replaces_the_host_key_its_user_data_holds(hetzner, tmp_p
 def test_a_hetzner_nodes_server_starts_with_its_node(hetzner, tmp_path):
     """A billed run (a cx23 for minutes): the server listens on the private
     address after a reboot, though Hetzner's images bring that address up
-    after ``network-online.target``."""
+    after ``network-online.target``. Before that it installs its security
+    updates."""
     name = f"dbatest-b{secrets.token_hex(2)}"
     path = _hetzner_project(tmp_path, name)
     files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
@@ -1161,8 +1188,24 @@ def test_a_hetzner_nodes_server_starts_with_its_node(hetzner, tmp_path):
         assert result["state"] == "ok", result
         [vm] = hetzner.list_objects("vms", {"dba_topology": name})
         private = hetzner.addresses("vms", hetzner.current_status("vms", vm))["private"].split("/")[0]
+
+        # its security updates, from whatever mirror its image names, and nothing of Debian's own beside them
+        def updates():
+            return deployments.get_deployment(path, "lab", store=files)["nodes"][0]["os_updates"]
+
+        print(_admin(hetzner, vm, "sh", "-c", "grep -rhs '^URIs\\|^deb ' /etc/apt/sources.list /etc/apt/sources.list.d; "
+                     "ls /var/lib/mariadb-dba-os-updates; apt-get -s dist-upgrade | grep ^Inst | grep -v Debian-Security; true"))
+        periodic = _admin(hetzner, vm, "apt-config", "dump", "APT::Periodic")
+        assert 'Unattended-Upgrade "0"' in periodic and 'Update-Package-Lists "0"' in periodic, periodic
+        assert updates()["result"] == "waiting"
+        _admin(hetzner, vm, "systemctl", "start", "--no-block", "mariadb-dba-os-updates")
+        assert _until(lambda: updates()["result"], "ok", 600) == "ok", updates()
+        print("updates:", updates())
+        assert updates()["pending"] == 0
         _reboot(hetzner, vm)
         assert _until(lambda: f"{private}:3306 " in _admin(hetzner, vm, "ss", "-ltnH"), True, 60), _unit(hetzner, vm)
+        after = updates()
+        assert (after["restart"], after["reboot"]) == ([], False), "the reboot was all that was due"
         _delete(path, files, name)
         assert files.list_records() == []
     finally:

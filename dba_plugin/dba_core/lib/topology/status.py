@@ -159,12 +159,13 @@ def _writer(kind, members: list):
     return online[0] if online else next((m["node"] for m in members if m["role"] == "writer"), None)
 
 
-def _node(node, components: dict) -> dict:
+def _node(node, components: dict, os_updates: dict) -> dict:
     return {"name": node["name"], "group": node["group"], "state": node["state"],
             "private_address": node["private_address"], "public_address": node["public_address"],
             "components": [{"id": f"{node['name']}/{c}", "component": c,
                             "state": components.get(f"{node['name']}/{c}", "unknown")}
-                           for c in node["components"]]}
+                           for c in node["components"]],
+            "os_updates": os_updates.get(node["name"])}
 
 
 def deployment_state(operation, sets: dict, nodes: list, findings: list) -> str:
@@ -229,13 +230,14 @@ def build(*, deployment_id, name: str, vendor, vendor_name: str, deployed_revisi
                              "Deploy to create the others."}
                  for group, count in as_dict(group_counts).items() if is_int(count) and counts[group] < count]
     findings += readings.get("findings") or []
+    os_updates = as_dict(readings.get("os_updates"))
     read_sets = as_dict(readings.get("sets"))
     designed = as_dict(sets)
     set_entries = {set_name: _set(as_dict(designed.get(set_name)), as_dict(read_sets.get(set_name)), vendor,
                                   capabilities, sets is not None)
                    for set_name in dict.fromkeys([*designed, *read_sets])}
     components = as_dict(readings.get("components"))
-    node_entries = [_node(node, components) for node in nodes]
+    node_entries = [_node(node, components, os_updates) for node in nodes]
     return _answer(deployment_id, name, vendor, deployment_state(operation, set_entries, node_entries, findings),
                    deployed_revision, file_revision, read_at, operation, set_entries, node_entries,
                    list(readings.get("endpoints") or []), findings)

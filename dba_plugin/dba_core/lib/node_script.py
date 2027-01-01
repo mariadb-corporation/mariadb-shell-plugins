@@ -31,6 +31,13 @@ put() {
 """
 
 
+def filled(text: str, **values) -> str:
+    """A text with each ``@NAME@`` replaced by the value of that name."""
+    for name, value in values.items():
+        text = text.replace(f"@{name}@", str(value))
+    return text
+
+
 def run_script(access, script: str, *arguments, what: str, stdin: Optional[bytes] = None, timeout: int = 600) -> bool:
     """Runs a shell script on a node as root; whether it says ``changed``.
 

@@ -170,6 +170,7 @@ A target holds only what differs per place.
 | `gateway` | The group whose one node is the private network's gateway, not one hosting `mariadb`; the only group hosting `monitoring` without it. Cannot change while deployed | `proxmox` |
 | `internet` | Whether the nodes of the `private_network` reach the outside through the gateway. Without it a new network is closed, and one deployed before stays as it is; the nodes get every package from the gateway | `proxmox` |
 | `debian_mirror` | Where the nodes' Debian packages come from in place of Debian's archive, `http://<host>[:<port>]`, with the folders `/debian` and `/debian-security`; on a `private_network` only the gateway reaches it | `proxmox` |
+| `os_updates` | Whether each node installs Debian's security updates daily; it does without the setting, and `false` leaves only what the image does itself. MariaDB is not restarted and the node not rebooted by it (section 6.1) | cloud, `proxmox` |
 | `workbench_host` | The name users reach the `workbench` by, of two parts or more; the node's name below `.internal` without it | `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
@@ -407,7 +408,9 @@ and the store.
      "components": [
        {"id": "shop-test-db-1/mariadb", "component": "mariadb", "state": "running"},
        {"id": "shop-test-db-1/agent", "component": "agent", "state": "running"}
-     ]}
+     ],
+     "os_updates": {"result": "ok", "updated_at": 1798765432, "pending": 0, "restart": ["mariadb"],
+                    "reboot": false, "overdue": false}}
   ],
   "endpoints": [
     {"component": "nginx", "url": "https://198.51.100.9/", "purpose": "rest"},
@@ -430,6 +433,15 @@ An endpoint with a `tunnel` listens on its node's loopback address only: its
 next to `monitoring`, that endpoint has no `tunnel`: its `url` is Grafana below
 the Workbench's name, behind the same login, with the Workbench's `node`,
 `address` and `ca_certificate`, and in `names` the one name it needs.
+
+A node's `os_updates` says how its daily security updates stand, null where it
+has none (a container, `os_updates: false`) or does not answer. `result` is the
+last run's: `ok`, `failed`, `held` (the set's first node did not answer, so
+nothing was installed) or `waiting` for the first one. `updated_at` is when one
+last succeeded, in seconds since 1970, and `pending` counts the security updates
+left. `restart` names the components and services that still run with files an
+update replaced, and `reboot` is whether the system asks for one. Only
+`overdue`, no run that succeeded for three days, is a finding.
 
 The Workbench's `names` have to lead to its `address` on each user's machine,
 through DNS or the hosts file, and its authority has to be trusted there once.

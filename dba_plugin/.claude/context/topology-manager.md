@@ -381,10 +381,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    machine, which is slow over a VPN), removing a program's old version folder after a deploy moved to a
    new one, and fewer SSH calls per status and plan (one `systemctl show`
    for all units).
-16. Operating system updates on VMs, agreed: first a daily install of Debian's security updates without
-   restarts - one node first, the others if it stays healthy - and a status that names nodes that are behind or
-   need a restart; then the action `update_os`, which restarts or reboots one node at a time (replicas, a
-   switchover, the old primary; Galera one member at a time; stopping at one that does not come back), and an
-   optional weekly window the management node runs it in. Installing never restarts MariaDB, which is not a
-   Debian package here; a `glibc` fix needs its restart, a kernel fix a reboot (not in LXC), and OpenSSL comes
-   with the server's own package. Cloud images may name a mirror of the vendor, which `lib/debian.py` leaves alone.
+16. Operating system updates on VMs (the daily security updates: `topology-nodes.md`), open: the action
+   `update_os`, which restarts or reboots one node at a time where the status says it is due (`restart`, `reboot`):
+   replicas, a switchover, the old primary; Galera one member at a time; stopping at one that does not come back.
+   Then an optional weekly window the management node runs it in. OpenSSL comes with the server's own package, so
+   its fixes need a new one. Installed
+   updates can ask for a reboot in LXC too (`dbus`). Not checked: UpCloud's image.

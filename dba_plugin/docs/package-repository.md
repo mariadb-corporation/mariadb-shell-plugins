@@ -247,6 +247,13 @@ can also be kept up to date from it. Debian's signatures stay as they are, and
 change a package. What was fetched once is kept for 90 days. Where the
 management node does not reach its source, a deploy says so.
 
+Each VM installs Debian's security updates daily from that source, with Debian's
+`unattended-upgrades` (the target's `os_updates`, on by default). One member of
+a set goes first, at about 01:00 in the node's time zone; the others follow from
+05:00, only if its server answers. Our MariaDB is no Debian package, so it is not
+restarted and keeps running with the libraries it started with; the status says
+where a restart or reboot is due.
+
 An earlier plan was a product `node-tools` with the few Debian packages we
 install. It would not have kept the rest of the system up to date, and every
 fix in one of them would have needed a release of ours.
