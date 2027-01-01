@@ -442,6 +442,11 @@ class _Checker:
                     "Name the addresses you work from instead.", "ssh_open", WARNING)
         if "private_network" in vendor["settings"]:
             self.check_gateway(name, value, bad)
+        if value.get("restart_window"):
+            workbench = as_dict(as_dict(as_dict(self.document.get("design")).get("components")).get(cat.WORKBENCH))
+            if cat.WORKBENCH not in self.hosted or not workbench.get("managers"):
+                bad(("restart_window",), "The management node restarts nothing by itself unless it may drive the "
+                    "deployment: add a `workbench` with `managers`, or remove `restart_window` and run `update_os`.")
         if value.get("private_nodes") is True:
             bad(("private_nodes",), "Nodes without a public address are not supported yet; remove `private_nodes`.")
         publish = value.get("publish")
@@ -710,7 +715,7 @@ class _Checker:
                 self.check_workbench(name, path)
 
     def check_workbench(self, group, path) -> None:
-        """The Workbench needs a target with a template of it, users, and a node large enough."""
+        """The Workbench needs a target whose nodes can have it, users, and a node large enough."""
         settings = as_dict(as_dict(as_dict(self.document.get("design")).get("components")).get(cat.WORKBENCH))
 
         def named(setting) -> list:
@@ -718,10 +723,15 @@ class _Checker:
             return [user.strip() for user in value if isinstance(user, str)] if isinstance(value, list) else []
 
         for target, value in self.targets.items():
-            if not cat.component_image(value["vendor"], (cat.WORKBENCH,)):
-                self.add("not_available", path, f"`{cat.WORKBENCH}` runs on `proxmox` targets only: `{target}` is "
+            if not cat.has_workbench(value["vendor"]):
+                self.add("not_available", path, f"`{cat.WORKBENCH}` runs on VMs only: `{target}` is "
                          "deployed without it.", WARNING, [target])
                 continue
+            if cat.MARIADB in self.groups[group]["components"] and cat.component_package(value["vendor"], cat.WORKBENCH):
+                self.add("component_needs", path, f"`{cat.WORKBENCH}` needs a node without `{cat.MARIADB}`: its "
+                         "package installs Debian's MariaDB server for its login, which would take over the data "
+                         "folder and the port of the set's. Put it, with `monitoring`, in a group of its own.",
+                         targets=[target])
             if not settings.get("users"):
                 self.add("component_needs", path, f"`{cat.WORKBENCH}` needs the setting `users`: who may sign in.",
                          targets=[target])

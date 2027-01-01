@@ -28,6 +28,7 @@ holds it: the first of :func:`lock_nodes` that answers.
 
 from typing import Optional
 
+from dba_plugin.dba_core.lib.access.base import NodeUnreachable
 from dba_plugin.dba_core.lib.access.ssh import WORK_DIR, SshAccess
 from dba_plugin.dba_core.lib.lock_file import LockFile
 
@@ -84,7 +85,10 @@ class NodeLock:
 
     def release_lock(self, deployment_id: str, token: str) -> None:
         """Releases the lock holding ``token``; see :meth:`~..store.Store.release_lock`."""
-        self._lock(deployment_id).release(token)
+        try:
+            self._lock(deployment_id).release(token)
+        except NodeUnreachable:   # the node may have rebooted since the last call: the next one opens a new session
+            self._lock(deployment_id).release(token)
 
     @property
     def node_name(self) -> str:

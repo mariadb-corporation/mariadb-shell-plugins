@@ -41,6 +41,8 @@ import struct
 import subprocess
 import sys
 import threading
+import time
+from datetime import datetime, timedelta
 
 from dba_plugin.dba_core.lib import manager_client, policy as policy_lib, provider as provider_lib
 from dba_plugin.dba_core.lib import store as store_lib
@@ -51,6 +53,11 @@ PUBLIC_KEY = f"{HOME}/.ssh/id_ed25519.pub"
 #: The deployment's nodes, and what a deploy compares to know whether all this is current.
 NODES = f"{HOME}/nodes.json"
 RECORDS = f"{HOME}/{store_lib.RECORDS_FILE}"
+#: What a restart of this node left to do (restart_node).
+LEFT = f"{HOME}/restart.json"
+#: Which restart window the service ran update_os in last (Window).
+WINDOW = f"{HOME}/window"
+_WINDOW_SECONDS = 3600   # how long after its start a window still begins
 IS_MANAGER = "/opt/mariadb-shell-workbench/deploy/Debian/is-manager.py"
 #: The group of the Workbench's users, who alone reach the socket.
 GROUP = "workbench"
@@ -108,7 +115,12 @@ class ListedProvider(provider_lib.NodeProvider):
         super().__init__(vendor, deployment_id, dataclasses.replace(login, public_keys=(key,), jump=None))
 
     def capabilities(self) -> frozenset:
-        return frozenset({provider_lib.CAP_NODE_ACCESS})
+        return frozenset({provider_lib.CAP_NODE_ACCESS, provider_lib.CAP_OS})
+
+    def own_node(self):
+        here = subprocess.run(["hostname", "-I"], capture_output=True, check=False, timeout=30).stdout.decode().split()
+        return next((node["name"] for node in self.vendor.nodes
+                     if str(node.get("private_address") or "").partition("/")[0] in here), None)
 
     def login_user(self) -> str:
         return provider_lib.ADMIN_USER
@@ -132,6 +144,106 @@ class NodeContext:
 def listed(nodes: list) -> list:
     """The nodes as the service keeps them: without what changes by itself, or is of use to a vendor only."""
     return [{key: value for key, value in node.items() if key not in ("state", "labels")} for node in nodes]
+
+
+def restart_node(access, entry: dict, left: dict) -> None:
+    """Has this node restart, or this service, as the last step of an
+    update_os, and keeps what is ``left`` to do then (:func:`finish_restart`).
+
+    Raises:
+        DbaError: It could not be told to; nothing is kept.
+    """
+    from dba_plugin.dba_core.lib.cluster import update_os
+
+    try:
+        with access:
+            left = {**left, "running": update_os.running(access)}
+            with open(os.open(LEFT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                json.dump(left, f)
+            update_os.leave(access, entry)
+    except BaseException:
+        if os.path.exists(LEFT):
+            os.remove(LEFT)
+        raise
+
+
+def finish_restart(store, context) -> None:
+    """Ends the operation whose last step restarted this node, where there is one."""
+    from dba_plugin.dba_core.lib import deployments
+
+    try:
+        with open(LEFT, encoding="utf-8") as f:
+            left = json.load(f)
+    except FileNotFoundError:
+        return
+    os.remove(LEFT)   # first: one that cannot be finished is not tried at every start
+    try:
+        deployments.finish_update_os(left, store, context)
+        _log("the operation that restarted this node is finished")
+    except Exception as e:  # noqa: BLE001 - its lock runs out by itself
+        _log(f"the operation that restarted this node could not be finished: {e!r}")
+
+
+class Window:
+    """Runs update_os in the target's ``restart_window``, once in each: a
+    node that still asks for a reboot after its own is not rebooted again
+    before the next one."""
+
+    def __init__(self, store, context):
+        self.store, self.context = store, context
+
+    @staticmethod
+    def begun(window, now: datetime):
+        """When the window began that ``now`` is in the first hour of, as a text; None outside of it."""
+        from dba_plugin.dba_core.lib.topology import catalogue as cat
+
+        day, _, clock = str(window or "").partition(" ")
+        if day not in cat.WINDOW_DAYS:
+            return None
+        hour, minute = map(int, clock.split(":"))
+        start = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        start -= timedelta(days=(now.weekday() - cat.WINDOW_DAYS.index(day)) % 7)
+        return start.isoformat() if 0 <= (now - start).total_seconds() < _WINDOW_SECONDS else None
+
+    def turn(self, now: datetime) -> None:
+        """Starts update_os where a window began and has not had it. What
+        refuses it, such as another operation, is tried again at the next
+        turn."""
+        from dba_plugin.dba_core.lib import deployments
+        from dba_plugin.dba_core.lib.cluster import update_os
+        from dba_plugin.dba_core.lib.topology import document as doc_lib
+
+        for record in self.store.list_records():
+            document = doc_lib.load(record["topology_path"])
+            window = self.begun(document["targets"][record["target"]].get("restart_window"), now)
+            if window is None or window == self._last():
+                continue
+            try:
+                deployments.run_action("update_os", record["topology_path"], record["target"], store=self.store,
+                                       caller=policy_lib.Caller(kind=policy_lib.PERSON, user="restart_window"),
+                                       policy=NodePolicy(), context=self.context, owner=("manager", "restart_window"))
+                _log("the restart window began: update_os runs")
+            except update_os.NothingDue:
+                _log("the restart window began: nothing is due")
+            with open(WINDOW, "w", encoding="utf-8") as f:
+                f.write(window)
+
+    @staticmethod
+    def _last() -> str:
+        try:
+            with open(WINDOW, encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def run(self) -> None:
+        """Looks every minute, as long as the service runs."""
+        while True:
+            try:
+                self.turn(datetime.now())
+            except Exception as e:  # noqa: BLE001 - the next turn tries again
+                _log(f"update_os did not start in its window: {e}")
+            time.sleep(60)
 
 
 def is_manager(user: str) -> bool:
@@ -352,4 +464,7 @@ def main() -> None:
     """What the unit runs."""
     listener = listen()
     _log("ready")
-    Service().serve(listener)
+    service = Service()
+    threading.Thread(target=finish_restart, args=(service.store, service.context), daemon=True).start()
+    threading.Thread(target=Window(service.store, service.context).run, daemon=True).start()
+    service.serve(listener)

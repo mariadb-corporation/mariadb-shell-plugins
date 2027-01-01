@@ -349,9 +349,9 @@ See [topology-live-tests.md](topology-live-tests.md).
 10. Proxmox VE private layout (analysis 7.1; how it works:
    `topology-nodes.md`, "Private network"): built, with the management
    node as gateway, jump host and package server, closed to the internet by default. The `workbench` component makes it from the Workbench's
-   LXC template ([topology-workbench.md](topology-workbench.md)) and has it drive the deployment for the
-   design's `managers`. Left: trying a template's download once a release holds one, the Workbench on Hetzner and
-   UpCloud (installed on their plain Debian 13: Hetzner takes no new apps, and a snapshot stays in its project),
+   LXC template or installs its server package ([topology-workbench.md](topology-workbench.md)) and has it drive the deployment for the
+   design's `managers`. Left: trying the download of the template and of the package once a release holds them, the Workbench
+   on UpCloud and arm64, bringing an installed Workbench to a newer version, its package on Proxmox nodes made without the template,
    upgrades from that node (it holds the deployment's packages, but not the project file's right to deploy),
    the node's history beside that of the user's machine, reading the project file from the node, and
    an opt-in letting that node hold the limited token (risk 38, open for
@@ -381,9 +381,6 @@ See [topology-live-tests.md](topology-live-tests.md).
    machine, which is slow over a VPN), removing a program's old version folder after a deploy moved to a
    new one, and fewer SSH calls per status and plan (one `systemctl show`
    for all units).
-16. Operating system updates on VMs (the daily security updates: `topology-nodes.md`), open: the action
-   `update_os`, which restarts or reboots one node at a time where the status says it is due (`restart`, `reboot`):
-   replicas, a switchover, the old primary; Galera one member at a time; stopping at one that does not come back.
-   Then an optional weekly window the management node runs it in. OpenSSL comes with the server's own package, so
-   its fixes need a new one. Installed
-   updates can ask for a reboot in LXC too (`dbus`). Not checked: UpCloud's image.
+16. Operating system updates on VMs (`topology-nodes.md`), open: a restart window without the Workbench's service.
+   OpenSSL comes with the server's own package, so its fixes need a new one. Installed updates can ask for a
+   reboot in LXC too (`dbus`). Not checked: UpCloud's image.

@@ -133,6 +133,13 @@ ACTIONS = {
         "does": "Has the agents collect more often for a time, after which the design's interval applies again by "
                 "itself; pick a finer `Resolution` in the dashboards to see it.",
     },
+    "update_os": {
+        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET), "kinds": cat.KINDS,
+        "options": {},
+        "does": "Restarts the servers and reboots the nodes whose installed security updates need it, one at a time: "
+                "readers first, then a switchover, then the old writer; the management node last. Stops at a node that "
+                "does not come back. A set of one member is down meanwhile.",
+    },
     "delete": {
         "scopes": (SCOPE_DEPLOYMENT,), "kinds": cat.KINDS, "breaks_lock": False,
         "options": {"confirm_project": "On a cloud vendor, required: the vendor project the deployment is in.",

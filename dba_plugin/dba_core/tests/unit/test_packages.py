@@ -736,6 +736,18 @@ def test_a_server_the_index_names_is_offered_as_the_index_has_it(publisher, monk
     assert publishers.offers("mariadb-shell") == [], "a server is no shell"
 
 
+def test_the_workbench_for_a_server_is_told_from_the_desktop_app(publisher, tmp_path):
+    names = ["mariadb-shell-workbench-27.1.0-linux-x64.tar.gz", "mariadb-shell-workbench-server-27.1.0-linux-x64.tar.gz",
+             "mariadb-shell-workbench-server-27.1.0-linux-arm64.tar.gz"]
+    publisher.releases("mariadb-corporation/mariadb-shell-workbench",
+                       ("27.1.0", {name: b"wb" for name in names}, {"prerelease": True}))
+    assert {(o.platform, o.name) for o in publishers.offers(layout.WORKBENCH)} == {
+        ("linux-x64", names[1]), ("linux-arm64", names[2])}
+    assert server_packages.available_version(layout.WORKBENCH, "linux-x64") == "27.1.0"
+    _by_hand(settings.read().location, f"{layout.WORKBENCH}/26.12.2/linux-x64/{names[1].replace('27.1.0', '26.12.2')}", b"own")
+    assert server_packages.available_version(layout.WORKBENCH, "linux-x64") == "26.12.2", "the repository's goes first"
+
+
 def test_an_older_version_is_looked_up_by_its_tag(publisher):
     version, files, more = _exporter("1.0.1")
     publisher.releases("x/y", (version, files, more))
@@ -839,6 +851,22 @@ def test_a_topology_names_what_to_copy(tmp_path):
         service.change_packages("copy_packages", {**options, "product": SERVER}, document)
 
 
+@pytest.mark.parametrize("required,severity", [(False, "warning"), (True, "error")])
+def test_the_workbenchs_package_without_a_checksum_is_named_where_it_is_installed_from(tmp_path, required, severity):
+    share = _share(tmp_path, require_checksums=required)
+    _by_hand(share, "mariadb-shell-workbench/26.12.2/linux-x64/mariadb-shell-workbench-server-26.12.2-linux-x64.tar.gz")
+    document = doc_lib.new_document("shop", "11.8")
+    document["design"]["groups"]["mgmt"] = {"components": ["workbench"], "count": 1}
+
+    def found(vendor):
+        document["targets"]["lab"] = {"vendor": vendor}
+        return [(f["path"], f["severity"], f["targets"]) for f in deployments._package_findings(document, [])
+                if f["code"] == "package_without_checksum"]
+
+    assert found("hetzner") == [("/design/groups/mgmt/components", severity, ["lab"])]
+    assert found("proxmox") == [], "there it comes with the template"
+
+
 def test_a_topology_with_an_arbitrator_needs_garbd(tmp_path):
     share = _share(tmp_path)
     document = doc_lib.new_document("shop", "11.8")
@@ -865,11 +893,16 @@ def test_a_topologys_download_leaves_out_what_is_published_nowhere(tmp_path, mon
     monkeypatch.setattr(service.publishers, "offers", lambda product, version=None: asked.append(product) or [
         service.publishers.Offer(product, version if version and version.count(".") == 2 else "11.8.10", platform,
                                  "x.tar.gz", "https://example.com/x", "0" * 64, 1)
-        for platform in ("linux-x64", "linux-arm64")])
+        for platform in ("linux-x64", "linux-arm64") if product != layout.WORKBENCH])
     document = doc_lib.new_document("shop", "11.8")
     document["design"]["groups"]["arb"] = {"components": ["garbd"], "count": 1, "set": "main"}
     planned = _change("fetch", {"dry_run": True}, document=document)
     assert asked == [SERVER, "mariadb-shell"] and planned["not_fetched"] == ["garbd"]
+    asked.clear()
+    document["design"]["groups"]["mgmt"] = {"components": ["workbench"], "count": 1}
+    document["targets"]["lab"] = {"vendor": "hetzner"}
+    planned = _change("fetch", {"dry_run": True}, document=document)
+    assert layout.WORKBENCH in asked and planned["not_fetched"] == ["garbd", layout.WORKBENCH], "no release has it yet"
     assert "add it with `add_packages`" in planned["summary"]
 
 

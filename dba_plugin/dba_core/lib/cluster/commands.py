@@ -77,9 +77,15 @@ HOOK_RESTART_SET = "restart_set"
 HOOK_REMOVE_MEMBER = "remove_member"
 HOOK_REBUILD_MEMBER = "rebuild_member"
 # upgrade_set(stages, set_name, spec, nodes, upgrade) -> summary or None:
-# the upgrade action's order (:mod:`.upgrade`); its refusals are
-# check_set_command's with the action "upgrade".
+# the order in which members are taken out one at a time, for the actions
+# upgrade (:mod:`.upgrade`) and update_os (:mod:`.update_os`): `upgrade` has
+# `stopped`, `pending(name)` and `member(stages, access, start)`. Refusals are
+# check_set_command's, with the action "upgrade" or "restart".
 HOOK_UPGRADE_SET = "upgrade_set"
+# take_out_arbiter(stages, set_name, node, nodes, take_out): restarts the node
+# of a set's arbitrator, or its service, by take_out() once the set can do
+# without its vote (:mod:`.update_os`).
+HOOK_ARBITER = "take_out_arbiter"
 # client_targets(set_name, spec, nodes) -> (writer, readers): where a client
 # apart from the servers writes and the members that serve reads, the writer
 # among them (:mod:`.client_run`, for the benchmark and the backup); raises

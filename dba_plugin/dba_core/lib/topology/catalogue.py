@@ -26,6 +26,7 @@ form can be built from the same description.
 # cSpell:ignore mysqlsh MariaDB garbd wsrep nginx maxscale
 
 from dba_plugin.dba_core.lib import debian, settings_fields as sf
+from dba_plugin.dba_core.lib.packages import layout
 from dba_plugin.dba_core.lib.settings_fields import field
 
 # --- Database sets -------------------------------------------------------------
@@ -184,6 +185,21 @@ _JUMP_HOST = field("Jump host", "An SSH host to reach the nodes through, as `[us
 _OS_UPDATES = field("Security updates", "Whether each node installs Debian's security updates daily, which it does "
                     "without it. One node of a set goes first, and the others follow while its server answers; "
                     "MariaDB is not restarted.", sf.BOOLEAN)
+WINDOW_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+# A DNS name of two parts or more.
+_HOST_NAME = r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]"
+# What a target whose nodes are VMs says of the Workbench on one of them.
+_WORKBENCH_SETTINGS = {
+    "restart_window": field("Restart window", "When the management node runs `update_os` every week, as `Sun 03:00` in "
+                            "its own time: servers and nodes whose installed security updates need it restart then, one "
+                            "at a time. Never by itself without it. It takes a `workbench` with `managers`.",
+                            pattern=rf"({'|'.join(WINDOW_DAYS)}) ([01][0-9]|2[0-3]):[0-5][0-9]", max_length=9),
+    "workbench_host": field("Workbench host name", "The name users reach the `workbench` by, such as "
+                            "`workbench.example.lan`; the network's DNS, or each user's hosts file, leads it and "
+                            "`webview.` before it to the node. The node's name below `.internal` without it.",
+                            max_length=64, pattern=_HOST_NAME),
+}
+
 _CLOUD_SETTINGS = {
     "project": _PROJECT,
     "location": field("Location", "Where the nodes run.", min_length=1, required=True,
@@ -196,6 +212,7 @@ _CLOUD_SETTINGS = {
                            sf.BOOLEAN),
     "jump_host": _JUMP_HOST,
     "os_updates": _OS_UPDATES,
+    **_WORKBENCH_SETTINGS,
 }
 _CLOUD_GROUP_SETTINGS = {
     "count": _COUNT,
@@ -203,9 +220,6 @@ _CLOUD_GROUP_SETTINGS = {
     "volume": field("Volume", "The data volume's size in GB; the VM's disk without one.", sf.INTEGER,
                     minimum=1),
 }
-
-# A DNS name of two parts or more.
-_HOST_NAME = r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]"
 
 # A target on Proxmox VE (topology-manager-analysis.md, section 7.1, the LAN
 # layout): its nodes are system containers on the cluster's hosts, on the
@@ -232,10 +246,7 @@ _PROXMOX_SETTINGS = {
                            "`/debian-security`. On a `private_network` only the gateway needs to reach it.",
                            pattern=debian.MIRROR_PATTERN, max_length=200),
     "os_updates": _OS_UPDATES,
-    "workbench_host": field("Workbench host name", "The name users reach the `workbench` by, such as "
-                            "`workbench.example.lan`; the network's DNS, or each user's hosts file, leads it and "
-                            "`webview.` before it to the node. The node's name below `.internal` without it.",
-                            max_length=64, pattern=_HOST_NAME),
+    **_WORKBENCH_SETTINGS,
 }
 _PROXMOX_GROUP_SETTINGS = {
     "count": _COUNT,
@@ -263,6 +274,9 @@ _PROXMOX_GROUP_SETTINGS = {
 # the topology hosts `monitoring`, from 3300 on.
 DEFAULT_PUBLISH = {"mariadb": 3310, "monitoring": 3300}
 
+# The components the engine installs on a node from a product of the package repository, where no image has them.
+_COMPONENT_PACKAGES = {WORKBENCH: layout.WORKBENCH}
+
 VENDORS = {
     VENDOR_CONTAINER: {
         "settings": {
@@ -282,9 +296,10 @@ VENDORS = {
         "local": True,
     },
     "hetzner": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
-                "managed": False, "image": "debian-13"},
+                "managed": False, "image": "debian-13", "component_packages": _COMPONENT_PACKAGES},
     "upcloud": {"settings": _CLOUD_SETTINGS, "group_settings": _CLOUD_GROUP_SETTINGS, "ssh_key": True,
-                "managed": False, "image": "Debian GNU/Linux 13 (Trixie)"},
+                "managed": False, "image": "Debian GNU/Linux 13 (Trixie)",
+                "component_packages": _COMPONENT_PACKAGES},
     "proxmox": {"settings": _PROXMOX_SETTINGS, "group_settings": _PROXMOX_GROUP_SETTINGS, "ssh_key": True,
                 "managed": False, "image": "debian-13-standard",
                 # what a node hosting the component is made from instead, with the component installed
@@ -353,6 +368,18 @@ def component_image(vendor, components) -> str | None:
     that is the vendor's image."""
     images = VENDORS.get(vendor, {}).get("component_images", {}) if isinstance(vendor, str) else {}
     return next((image for component, image in images.items() if component in components), None)
+
+
+def component_package(vendor, component) -> str | None:
+    """The product of the package repository a component is installed from on
+    a vendor's nodes; None where it comes another way, or not at all."""
+    packages = VENDORS.get(vendor, {}).get("component_packages", {}) if isinstance(vendor, str) else {}
+    return packages.get(component)
+
+
+def has_workbench(vendor) -> bool:
+    """Whether the Workbench can run on a vendor's nodes."""
+    return bool(component_image(vendor, (WORKBENCH,)) or component_package(vendor, WORKBENCH))
 
 
 def installs_packages(vendor) -> bool:

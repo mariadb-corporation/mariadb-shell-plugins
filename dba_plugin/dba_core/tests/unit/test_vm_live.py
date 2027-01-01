@@ -48,7 +48,7 @@ from dba_plugin.dba_core.lib.access import host_keys
 from dba_plugin.dba_core.lib.cluster import dashboards
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.manager_client import SOCKET
-from dba_plugin.dba_core.lib.packages import settings as package_settings
+from dba_plugin.dba_core.lib.packages import layout, settings as package_settings
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fixtures import task_ended
 
@@ -179,6 +179,20 @@ def _reboot(vendor, *vms: dict) -> None:
         while not back(vm):
             assert time.monotonic() < deadline, f"{vm['name']} is not back after a reboot"
             time.sleep(3)
+
+
+_BOOTED = ("stat", "-c", "%Y", "/proc/1")
+# What an update that needs a reboot leaves behind, gone with the reboot.
+_ASK_REBOOT = ("touch", "/run/reboot-required")
+
+
+def _update_os(path, files) -> dict:
+    """Runs update_os on the deployment, prints how long its stages took, and answers its result."""
+    result = _ended(deployments.run_action("update_os", path, "lab", store=files))
+    print("update_os:", result["summary"], *[f"{s['name']}: {s['status']}" for s in result["stages"]], sep="\n  ")
+    with pytest.raises(DbaError, match="No installed update needs"):
+        deployments.run_action("update_os", path, "lab", store=files)
+    return result
 
 
 def _unit(vendor, vm: dict) -> tuple:
@@ -505,6 +519,17 @@ def test_a_set_on_a_private_network_behind_the_management_node(proxmox, tmp_path
         assert updates(databases[1]), "the repository is back"
         assert _until(set_state, "ok", 90) == "ok", "the server started with its node"
 
+        # what asks for a reboot is rebooted one at a time, the gateway last, over which all of it is reached
+        started = {node: run(node, *_BOOTED)[1] for node in vms}
+        for node in vms:
+            run(node, *_ASK_REBOOT)
+        result = _update_os(path, files)
+        assert result["state"] == "ok" and "The writer of `main` moved" in result["summary"]
+        assert [s["name"] for s in result["stages"] if s["name"].startswith("Reboot ")] == [
+            f"Reboot {node}" for node in (databases[1], databases[0], gateway)]
+        assert all(run(node, *_BOOTED)[1] != when for node, when in started.items())
+        assert _deploy(path, files)["state"] == "ok", "the lock is free, and nothing is left to do"
+
         # a gateway deleted by someone else: the nodes behind it do not answer, and a deploy brings it back
         [found] = [vm for vm in proxmox.list_objects("vms", {"dba_topology": name}) if vm["name"] == gateway]
         proxmox.delete_found("vms", found)
@@ -679,6 +704,11 @@ def workbench_template(proxmox):
         pytest.skip("no host has the Workbench's template")
 
 
+def _workbench_account(vendor, vm, user: str) -> None:
+    """A user's account, as the spawner makes it at the first sign-in."""
+    _admin(vendor, vm, "useradd", "--create-home", "--groups", "workbench", "-K", "UID_MIN=10000", user)
+
+
 def _workbench_get(proxmox, vm, host, at, *options) -> str:
     """The status of a page of the Workbench, asked for on its node over verified TLS; 000 without an answer."""
     return _admin(proxmox, vm, "sh", "-c", "curl -s -o /dev/null -w '%{http_code}' --cacert "
@@ -791,7 +821,7 @@ def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_temp
         assert "/grafana/" in _admin(proxmox, vm, "curl", "-s", "http://127.0.0.1:845/grafana/")
 
         # an account as the spawner makes it, with something running that outlives the IDE
-        _admin(proxmox, vm, "useradd", "--create-home", "--groups", "workbench", "-K", "UID_MIN=10000", "alice")
+        _workbench_account(proxmox, vm, "alice")
         _admin(proxmox, vm, "systemd-run", "--uid=alice", "--unit=left-by-alice", "sleep", "3600")
         edit(lambda design: design["components"]["workbench"].update(users=["bob"], managers=["bob"]))
         assert changes() == [("configure", f"{mgmt}/workbench")]
@@ -917,7 +947,7 @@ def test_the_managers_drive_the_deployment_from_its_workbench(proxmox, tmp_path,
         vms = {vm["name"]: vm for vm in proxmox.list_objects("vms", {"dba_topology": name})}
         node = vms[mgmt]
         for user in ("alice", "bob"):   # as the spawner makes them
-            _admin(proxmox, node, "useradd", "--create-home", "--groups", "workbench", "-K", "UID_MIN=10000", user)
+            _workbench_account(proxmox, node, user)
         _give_shell(proxmox, node, package, tmp_path)
         assert [(c["op"], c["name"]) for c in plan()["changes"]] == [("create", f"{mgmt}/manager")]
         assert _deploy(path, files)["state"] == "ok"
@@ -949,8 +979,35 @@ def test_the_managers_drive_the_deployment_from_its_workbench(proxmox, tmp_path,
         for user, what in (("alice", "ls /var/lib/mariadb-dba-manager"), ("nobody", "test -w " + SOCKET)):
             assert "no" in _admin(proxmox, node, "runuser", "-u", user, "--", "sh", "-c", f"{what} || echo no")
 
-        _reboot(proxmox, node)
-        assert _until(lambda: "ok" if "state" in alice("get_deployment", **its) else "", "ok", 180) == "ok"
+        # the node reboots itself as the last step, and its service ends the operation after that
+        def last() -> dict:
+            try:
+                return alice("get_deployment", detail="history", **its)["records"][0]
+            except (DbaError, AssertionError, subprocess.TimeoutExpired, KeyError, ValueError):
+                return {}   # the node is down, or its login not ready yet
+
+        started = {n: _admin(proxmox, vm, *_BOOTED) for n, vm in vms.items()}
+        for vm in vms.values():
+            _admin(proxmox, vm, *_ASK_REBOOT)
+        updated = alice("run_action", action="update_os", **its)
+        assert updated.get("status") == "completed" and "itself restarts" in updated["result"]["summary"], updated
+        began = time.monotonic()
+        assert _until(lambda: last().get("status"), "succeeded", 400) == "succeeded", last()
+        print(f"the management node finished its own reboot after {time.monotonic() - began:.0f} s:", last())
+        assert all(_admin(proxmox, vm, *_BOOTED) != started[n] for n, vm in vms.items())
+        assert alice("get_deployment", **its)["operation"] is None, "the lock is released"
+        assert alice("get_deployment", **its)["state"] == "ok"
+
+        # in the weekly window it runs by itself: one that began just now
+        _admin(proxmox, vms[first], *_ASK_REBOOT)
+        before, runs = _admin(proxmox, vms[first], *_BOOTED), last()["id"]
+        document = doc_lib.load(path)
+        document["targets"]["lab"]["restart_window"] = _admin(proxmox, node, "env", "LC_ALL=C", "date", "+%a %H:%M").strip()
+        doc_lib.save(path, document)
+        assert _deploy(path, files)["state"] == "ok"
+        assert _until(lambda: last().get("id") != runs and last().get("status"), "succeeded", 300) == "succeeded", last()
+        assert last()["action"] == "update_os" and "restart_window" in last()["caller"]["user"], last()
+        assert _admin(proxmox, vms[first], *_BOOTED) != before
 
         # taken out of Keycloak's group: refused at the next call
         _admin(proxmox, node, "/opt/mariadb-shell-workbench/deploy/Debian/set-users.sh", "--managers", "")
@@ -958,6 +1015,7 @@ def test_the_managers_drive_the_deployment_from_its_workbench(proxmox, tmp_path,
 
         document = doc_lib.load(path)
         document["design"]["components"]["workbench"]["managers"] = []
+        del document["targets"]["lab"]["restart_window"]   # which needs them
         doc_lib.save(path, document)
         assert ("delete", f"{mgmt}/manager") in [(c["op"], c["name"]) for c in plan()["changes"]]
         assert _deploy(path, files)["state"] == "ok" and plan()["changes"] == []
@@ -999,6 +1057,12 @@ def test_two_galera_members_and_an_arbitrator(proxmox, tmp_path, garbd_packages)
         _admin(proxmox, vms[first], "mariadb", "-e", "CREATE DATABASE alone")
         assert _deploy(path, files)["state"] == "ok"
         assert sees() == "3 Primary"
+        for vm in vms.values():
+            _admin(proxmox, vm, *_ASK_REBOOT)
+        result = _update_os(path, files)
+        assert result["state"] == "ok" and sees() == "3 Primary"
+        assert [s["name"] for s in result["stages"] if s["name"].startswith("Reboot ")] == [
+            f"Reboot {node}" for node in (second, first, f"{name}-lab-arb-1")]
         _delete(path, files, name)
     finally:
         _sweep(proxmox, name)
@@ -1206,6 +1270,70 @@ def test_a_hetzner_nodes_server_starts_with_its_node(hetzner, tmp_path):
         assert _until(lambda: f"{private}:3306 " in _admin(hetzner, vm, "ss", "-ltnH"), True, 60), _unit(hetzner, vm)
         after = updates()
         assert (after["restart"], after["reboot"]) == ([], False), "the reboot was all that was due"
+        _delete(path, files, name)
+        assert files.list_records() == []
+    finally:
+        left = _sweep_hetzner(hetzner, name)
+        print(f"swept: {left}")
+
+
+@pytest.mark.deploy
+def test_a_hetzner_management_node_gets_the_workbench_from_its_package(hetzner, tmp_path, monkeypatch):
+    """A billed run (two cx23 for about half an hour): a plain Debian server
+    gets the Workbench from the server package of a repository
+    ``DBA_TEST_WORKBENCH_REPOSITORY`` names, as no release may have it."""
+    packages = os.environ.get("DBA_TEST_WORKBENCH_REPOSITORY")
+    if not packages:
+        pytest.skip("DBA_TEST_WORKBENCH_REPOSITORY names no package repository with the Workbench's server package")
+    monkeypatch.setattr(layout, "SHARED_FOLDER", packages)   # read beside this machine's own
+    name = f"dbatest-w{secrets.token_hex(2)}"
+    path = _hetzner_project(tmp_path, name)
+    document = doc_lib.load(path)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
+    document["design"]["components"] = {"workbench": {"users": ["alice"], "managers": ["alice"]}}
+    document["targets"]["lab"]["groups"]["mgmt"] = {"size": "cx23"}
+    document["targets"]["lab"]["workbench_host"] = host = "wb.example.internal"
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+
+    def plan() -> list:
+        return [(c["op"], c["name"]) for c in deployments.get_deployment(path, "lab", detail="plan", store=files)["changes"]]
+
+    try:
+        began = time.monotonic()
+        result = _deploy(path, files)
+        assert result["state"] == "ok", result
+        print(f"deployed in {time.monotonic() - began:.0f} s:",
+              [(s["name"], s.get("seconds")) for s in result["stages"] if "Workbench" in s["name"]])
+        assert plan() == [], "a second deploy has nothing to do"
+        vm = next(v for v in hetzner.list_objects("vms", {"dba_topology": name}) if v["name"] == f"{name}-lab-mgmt-1")
+
+        def answers() -> tuple:
+            return (*_workbench_answers(hetzner, vm, host), _workbench_login(hetzner, vm, host),
+                    _workbench_get(hetzner, vm, host, "/grafana/"))
+
+        assert answers() == ("302", "200", "200", "302")
+        assert _workbench_logins(hetzner, vm) == {"users": ["alice"], "managers": ["alice"]}
+        [endpoint] = [e for e in result["endpoints"] if e["component"] == "workbench"]
+        public = hetzner.addresses("vms", hetzner.current_status("vms", vm))["public"].split("/")[0]
+        # from this machine, as its users come: the firewall lets HTTPS in
+        reached = subprocess.run(["curl", "-sk", "-m", "20", "-o", os.devnull, "-w", "%{http_code}", "--resolve",
+                                  f"{host}:443:{public}", f"{endpoint['url']}sso/realms/workbench"],
+                                 check=False, capture_output=True, text=True)
+        assert reached.stdout == "200", reached
+        # an IDE of the built tree, as the spawner starts it at a sign-in
+        _workbench_account(hetzner, vm, "alice")
+        _admin(hetzner, vm, "install", "-d", "-o", "alice", "-g", "alice", "/home/alice/workspace")
+        _admin(hetzner, vm, "systemctl", "start", "mariadb-shell-workbench@alice", seconds=200)
+        assert "MariaDB Shell Workbench" in _admin(
+            hetzner, vm, "curl", "-s", "--unix-socket", "/run/mariadb-shell-workbench/ide.d/alice.sock", "http://wb/")
+        print(_admin(hetzner, vm, "sh", "-c", "free -m; df -h /; ls /opt/mariadb-dba; command -v gcc || echo no compiler"))
+        assert "workbench-package" not in _admin(hetzner, vm, "ls", "/opt/mariadb-dba")
+
+        _reboot(hetzner, vm)
+        assert _until_state(path, files, "ok", 240) == "ok"
+        assert _until(answers, ("302", "200", "200", "302"), 120) == ("302", "200", "200", "302")
+        assert plan() == []
         _delete(path, files, name)
         assert files.list_records() == []
     finally:

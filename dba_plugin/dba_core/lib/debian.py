@@ -32,6 +32,17 @@ ARCHIVE = "http://deb.debian.org"
 MIRROR_PATTERN = r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?"
 """What a mirror looks like: an address without a path."""
 
+# Reads the package lists, as root, in a script with `set -e`. A new cloud server does that by itself too: apt's own
+# waiting (`DPkg::Lock::Timeout`) is not for that lock, so this waits for it, 10 minutes at most.
+UPDATE_LISTS = r"""tries=0
+until said=$(LC_ALL=C apt-get -q -o DPkg::Lock::Timeout=600 update 2>&1); do
+  tries=$((tries + 1))
+  case "$said" in *"Could not get lock"*) [ "$tries" -ge 120 ] || { sleep 5; continue; } ;; esac
+  printf '%s\n' "$said" >&2
+  exit 1
+done
+"""
+
 # Points the node's apt sources at an archive, as root: $1 its URL. Only Debian's public archive is replaced - its
 # security updates are also named without a folder - and the one this script put there before, which it notes: a mirror
 # somebody set stays. Nothing to do for Debian's own where nothing was replaced.

@@ -382,7 +382,7 @@ def _state(access, component: str) -> str:
 def component_state(access, component: str) -> str:
     """A component's state on a node; ``unknown`` where it cannot be read."""
     try:
-        return access.service(component, "status")
+        return _state(access, component)
     except DbaError:
         return "unknown"
 

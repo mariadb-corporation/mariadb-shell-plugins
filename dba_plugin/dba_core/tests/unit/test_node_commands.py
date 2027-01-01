@@ -29,7 +29,7 @@ from dba_plugin.dba_core.lib.access.fake import FakeNodes, fake_node
 from dba_plugin.dba_core.lib.cluster import async_set, commands, engine as engine_lib, server
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered
 from dba_plugin.dba_core.lib.policy import ALLOW, Decision, Policy, PolicyRefusal
-from dba_plugin.dba_core.lib.provider import (CAP_CLIENT, CAP_FIREWALLS, CAP_HOST_SPREADING, CAP_NODE_ACCESS,
+from dba_plugin.dba_core.lib.provider import (CAP_CLIENT, CAP_FIREWALLS, CAP_HOST_SPREADING, CAP_NODE_ACCESS, CAP_OS,
                                               CAP_VOLUMES)
 from dba_plugin.dba_core.lib.topology import document as doc_lib, needs, options
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask
@@ -62,7 +62,7 @@ def test_the_policy_classes_follow_the_contract():
     assert classes == {"deploy": "change", "switchover": "operate", "failover": "operate", "recover": "operate",
                        "start": "operate", "stop": "operate", "restart": "operate", "kill": "operate",
                        "rebuild": "destroy", "upgrade": "change", "benchmark": "change", "backup": "operate", "restore": "change",
-                       "set_collection": "operate", "delete": "destroy"}
+                       "set_collection": "operate", "update_os": "operate", "delete": "destroy"}
     assert needs.need("rebuild").confirm == needs.CONFIRM_NODE
     assert needs.need("delete").confirm == needs.CONFIRM_DEPLOYMENT
 
@@ -83,7 +83,7 @@ def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
     actions = _kinds("hetzner", VM, kind, options.ACTIONS)
     assert actions == {"deploy": None, "delete": None, **{name: NOT_YET for name in [
         *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection",
-        *LATER]}}
+        "update_os", *LATER]}}
     details = _kinds("hetzner", VM, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL)
     assert details == {"status": None, "plan": None, "resources": None, "history": None, "logs": NOT_YET}
     refused = needs.refusal("stop", vendor="hetzner", capabilities=VM)
@@ -93,12 +93,12 @@ def test_a_vm_target_without_node_access_offers_deploy_and_the_reads(kind):
 
 @pytest.mark.parametrize("vendor", ["hetzner", "upcloud", "proxmox"])
 def test_a_vm_target_with_node_access_runs_what_a_container_target_runs(vendor):
-    with_access = VM | {CAP_NODE_ACCESS}
+    with_access = VM | {CAP_NODE_ACCESS, CAP_OS}
     for kind in ("async", "galera"):
         # but the benchmark and the backup, whose client a VM target lacks yet
         assert _kinds(vendor, with_access, kind, options.ACTIONS) == {
             **_kinds("container", CONTAINERS, kind, options.ACTIONS), "benchmark": NOT_YET, "backup": NOT_YET,
-            "restore": NOT_YET}
+            "restore": NOT_YET, "update_os": None}
         assert _kinds(vendor, with_access, kind, deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
             "status": None, "plan": None, "resources": None, "history": None, "logs": None}
 
@@ -107,14 +107,16 @@ def test_a_container_target_runs_the_actions_of_an_async_set():
     actions = _kinds("container", CONTAINERS, "async", options.ACTIONS)
     assert actions == {"deploy": None, "delete": None, **{name: None for name in [
         *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade", "benchmark", "backup", "restore", "set_collection"]},
-                       **{name: NOT_YET for name in LATER}}
+                       **{name: NOT_YET for name in LATER}, "update_os": NOT_SUPPORTED}
     assert _kinds("container", CONTAINERS, "async", deployments.DETAILS_DEPLOYMENT, needs.DETAIL) == {
         "status": None, "plan": None, "resources": None, "history": None, "logs": None}
 
 
 def test_a_container_target_runs_the_node_and_set_commands_of_a_galera_set():
     actions = _kinds("container", CONTAINERS, "galera", options.ACTIONS)
-    assert actions == {name: None for name in options.ACTIONS}
+    assert actions == {**{name: None for name in options.ACTIONS}, "update_os": NOT_SUPPORTED}
+    assert "an operating system of their own" in needs.refusal("update_os", vendor="container", kind="galera",
+                                                               capabilities=CONTAINERS).text
     assert needs.refusal("recover", vendor="container", kind="async").reason == \
         "the engine does not do it for `async` sets yet"
 
@@ -152,10 +154,11 @@ def test_the_offered_actions_read_the_table():
     assert options.offered_actions("async", "mariadb_cloud") == []
     answer = options.options()
     assert answer["kinds"]["async"]["actions"] == ["deploy", *SET_ACTIONS, *NODE_COMMANDS, "rebuild", "upgrade",
-                                                   "benchmark", "backup", "restore", "set_collection", "delete"]
+                                                   "benchmark", "backup", "restore", "set_collection", "update_os",
+                                                   "delete"]
     assert answer["kinds"]["galera"]["actions"] == ["deploy", *SET_ACTIONS, "recover", *NODE_COMMANDS, "rebuild",
                                                     "upgrade", "benchmark", "backup", "restore", "set_collection",
-                                                    "delete"]
+                                                    "update_os", "delete"]
     assert answer["actions"]["kill"]["available_scopes"] == ["node", "component"]
     assert answer["actions"]["rebuild"]["class"] == "destroy"
     assert answer["actions"]["rebuild"]["available"] and answer["actions"]["switchover"]["available"]

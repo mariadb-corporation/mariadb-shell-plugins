@@ -37,8 +37,9 @@ work offline. The last three rows are easy to miss.
 | Debian 13 base image | Docker Hub | All container images |
 
 A Galera arbitrator's node takes `garbd`, which is not published yet and is
-added with `add_packages`. Phase 6 adds the REST Daemon, nginx, MaxScale, the
-monitoring components and the Workbench.
+added with `add_packages`. The Workbench on a cloud target's management node is
+`mariadb-shell-workbench`, its server package, which its releases have; on Proxmox VE it
+comes in the node's template instead. Phase 6 adds the REST Daemon, nginx and MaxScale.
 
 ## 3. Layout
 
@@ -66,6 +67,7 @@ mariadb-packages/
 ├── mariadb-restd/26.12.2/linux-x64/...
 ├── maxscale/<version>/debian13-x64/...
 ├── garbd/<version>/linux-x64/...
+├── mariadb-shell-workbench/<version>/linux-x64/...
 ├── prometheus/3.17.0/linux-x64/prometheus-3.17.0.linux-amd64.tar.gz
 ├── grafana/13.4.1/debian13-x64/grafana_13.4.1_50820429376_linux_amd64.deb
 ├── node-exporter/1.13.1/linux-x64/...

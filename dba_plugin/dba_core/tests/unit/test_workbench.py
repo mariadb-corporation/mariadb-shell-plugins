@@ -26,7 +26,9 @@ import pytest
 from dba_plugin.dba_core.lib.access.base import NodeUnreachable, Result
 from dba_plugin.dba_core.lib.access.fake import FakeAccess, fake_node
 from dba_plugin.dba_core.lib.cluster import commands, engine as engine_lib, monitoring, workbench
+from dba_plugin.dba_core.lib import vm_install
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.packages import layout
 from dba_plugin.dba_core.lib.topology import document as doc_lib, validation
 from dba_plugin.dba_core.tests.fake_cloud import FakeTask, ssh_key
 
@@ -310,11 +312,84 @@ def test_a_vendor_without_the_template_is_promised_nothing(design):
     with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
         for planned in ([], [{"name": MGMT, "group": "mgmt"}]):
             changes, [told] = workbench.plan(design, handles, planned)
-            assert changes == [] and "only a `proxmox` target" in told["message"]
+            assert changes == [] and "runs on VMs only" in told["message"]
     container = FakeAccess(vm.node)
     container.is_container = True
     with pytest.raises(DbaError, match="not set up"):
         workbench.logs(container, "workbench", 5)
+
+
+@pytest.fixture
+def packaged(design, monkeypatch):
+    """A target whose nodes get the Workbench from its package, of which there is one for x64."""
+    design["components"]["workbench"]["package"] = layout.WORKBENCH
+    there = {"linux-x64": "26.12.2"}
+    monkeypatch.setattr(workbench.server_packages, "available_version", lambda product, platform: there.get(platform))
+    monkeypatch.setattr(workbench.vm_install, "node_platform", lambda access: "linux-x64")
+    monkeypatch.setattr(workbench.vm_install, "install_workbench",
+                        lambda access, product, version, task=None: setattr(access, "installed", version) or True)
+    return there
+
+
+def test_a_node_gets_the_workbench_from_its_package_and_is_configured(design, packaged):
+    vm = Vm(installed=False)
+    changes, done, told = run(vm, design)
+    assert changes == ["create"] and told == [] and vm.installed == "26.12.2"
+    assert done == [f"Install the Workbench on {MGMT}", f"Configure the Workbench on {MGMT}"]
+    assert workbench._CONFIGURE in [argv[0] for argv, _ in vm.ran]
+    assert vm.record["users"] == ["alice"]
+    vm.installed = "26.12.1"
+    assert run(vm, design)[:2] == ([], []), "a deploy keeps the version a node has"
+
+
+def test_without_a_package_the_workbench_is_left_out_and_later_installed(design, packaged):
+    packaged.clear()
+    vm = Vm(installed=False)
+    changes, done, [told] = run(vm, design)
+    assert changes == done == [] and "`fetch_packages` downloads `mariadb-shell-workbench`" in told
+    with engine_lib.Nodes([], lambda node: vm) as handles:
+        new = [{"name": MGMT, "group": "mgmt"}]
+        changes, [told] = workbench.plan(design, handles, new)
+        assert changes == [] and "no package" in told["message"], "nothing is promised for a new node"
+        packaged["linux-arm64"] = "26.12.2"
+        assert [c["op"] for c in workbench.plan(design, handles, new)[0]] == ["create"]
+    packaged["linux-x64"] = "26.12.2"
+    assert run(vm, design)[0] == ["create"]
+
+
+def test_a_publisher_that_does_not_answer_keeps_nothing_else_from_being_deployed(design, packaged, monkeypatch):
+    asked = []
+
+    def silent(product, platform):
+        asked.append(platform)
+        raise DbaError("GitHub did not list its releases (HTTP 403).")
+    monkeypatch.setattr(workbench.server_packages, "available_version", silent)
+    vm = Vm(installed=False)
+    changes, done, [told] = run(vm, design)
+    assert changes == done == [] and "HTTP 403" in told
+    new = [{"name": MGMT, "group": "mgmt"}]
+    with engine_lib.Nodes([], lambda node: vm) as handles:
+        changes, [told] = workbench.plan(design, handles, new)
+        assert changes == [] and "HTTP 403" in told["message"]
+        asked.clear()
+        design["groups"]["mgmt"]["components"].remove("workbench")
+        assert workbench.plan(design, handles, new) == ([], [])
+    assert asked == [], "nobody is asked for a design without the Workbench"
+
+
+def test_the_install_step_runs_the_packages_own_script_and_leaves_no_copy(monkeypatch):
+    vm, ran = FakeAccess(fake_node(MGMT, group="mgmt", index=1, components=["workbench"])), []
+    monkeypatch.setattr(vm_install, "node_platform", lambda access: "linux-x64")
+    monkeypatch.setattr(vm_install.server_packages, "published_package", lambda *args, **kw: ("/repo/wb.tar.gz", "ab" * 32))
+    monkeypatch.setattr(vm_install, "upload_package", lambda *args, **kw: "/staged/wb.tar.gz")
+    monkeypatch.setattr(vm_install, "_root", lambda access, argv, what, **kw: ran.append(argv))
+    monkeypatch.setattr(vm_install, "_run_stage", lambda access, argv, stage, task: ran.append(argv))
+    assert vm_install.install_workbench(vm, layout.WORKBENCH, "26.12.2")
+    unpack, install, tidy = ran
+    folder = vm_install.server_dir("26.12.2", "ab" * 32, vm_install.WORKBENCH_STAGING)
+    assert unpack[4:] == ["/staged/wb.tar.gz", folder, "ab" * 32, "install.sh"]
+    assert install == [f"{folder}/install.sh"]
+    assert tidy[-2:] == [vm_install.WORKBENCH_STAGING, "/staged/wb.tar.gz"]
 
 
 def test_the_endpoint_says_what_a_user_needs_and_no_password(design):
@@ -346,6 +421,14 @@ def test_what_a_topology_with_the_workbench_needs():
     lab["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
     lab["workbench_host"] = "wb.example.lan"
     assert found() == {("not_available", "warning", "local")}
+    lab["restart_window"] = "Sun 03:00"
+    assert ("target_setting", "error", "lab") in found(), "nobody may manage, so no service runs there"
+    document["design"]["components"]["workbench"]["managers"] = ["alice"]
+    assert found() == {("not_available", "warning", "local")}
+    for window in ("Sunday 03:00", "Sun 24:00", "Sun 3:00", "03:00"):
+        lab["restart_window"] = window
+        assert ("target_setting", "error", "lab") in found(), window
+    del lab["restart_window"], document["design"]["components"]["workbench"]["managers"]
     for host in ("wb", "WB.example.lan", "10.0.0.9", "a b.lan", "-a.lan"):
         lab["workbench_host"] = host
         assert ("target_setting", "error", "lab") in found(), host
@@ -362,6 +445,21 @@ def test_what_a_topology_with_the_workbench_needs():
     assert any(f["code"] == "format" and f["severity"] == "error" for f in validation.validate(document))
     document["design"]["components"]["workbench"]["users"] = ["al ice; rm"]
     assert any(f["code"] == "format" and f["severity"] == "error" for f in validation.validate(document))
+
+
+def test_the_workbenchs_package_is_not_installed_over_a_database_server():
+    document = doc_lib.new_document("shop", "11.8")
+    document["design"]["groups"]["db"]["components"] = ["mariadb", "monitoring", "workbench"]
+    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    document["targets"]["lab"] = {"vendor": "hetzner"}
+
+    def refused() -> list:
+        return [f["targets"] for f in validation.validate(document) if "needs a node without `mariadb`" in f["message"]]
+
+    assert refused() == [["lab"]]
+    document["design"]["groups"]["db"]["components"] = ["mariadb"]
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
+    assert refused() == []
 
 
 def test_grafana_is_behind_the_workbench_where_that_runs(design):

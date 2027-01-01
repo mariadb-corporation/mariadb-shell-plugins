@@ -344,6 +344,24 @@ unless they say otherwise.
     below `/usr` in the `/proc/<pid>/maps` of our running `dba-*` units, and
     `/run/reboot-required`. A run restarts those units itself, but for
     `_LEFT_RUNNING`.
+- **`update_os`** (`lib/cluster/update_os.py`): `Members` stands in for an
+  `upgrade.Upgrade` in the kinds' `upgrade_set` hook, so the order, the
+  switchover and the majority checks are the rolling upgrade's.
+  - A container has its host's `boot_id`: `boot()` adds the start time of
+    process 1.
+  - After a reboot only what ran before it is waited for; a component stopped
+    on purpose stays so.
+  - `_TAKEN_OUT` marks a node whose server a run has stopped. A server down without the mark is someone's, and
+    its set is left alone: the kinds' rolling order would start it.
+  - Rebooting during a daily run would cut `dpkg` off: `_let_finish` waits for it.
+  - The lock is a file on the management node and survives its reboot; only
+    the session to it is lost, so `_run_locked` tries its release twice.
+  - Run by `manager_service`, whose own node reboots last:
+    `_HANDOVER` leaves the history record and the lock to
+    `deployments.finish_update_os`, which the service calls at its next start
+    from `restart.json`. A node that hosts a database server too is refused.
+  - `restart_window` (`manager_service.Window`): one run per window, kept on
+    disk, or a node still asking for a reboot would reboot again and again.
   - `engine.read` reads it with a node's component states.
 - **Package repository** (`lib/packages/`, design and decisions in
   [package-repository.md](../../docs/package-repository.md)). Built: layout
