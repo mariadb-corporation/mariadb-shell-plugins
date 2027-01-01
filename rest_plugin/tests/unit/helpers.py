@@ -112,9 +112,9 @@ def get_default_rest_object_init(
                 "comments": "Comment for object",
                 "options": object_options
                 or {
-                    "dataMappingViewInsert": True,
-                    "dataMappingViewUpdate": True,
-                    "dataMappingViewDelete": True,
+                    "dualityViewInsert": True,
+                    "dualityViewUpdate": True,
+                    "dualityViewDelete": True,
                 },
                 "sdk_options": {
                     "option1": "value 1",

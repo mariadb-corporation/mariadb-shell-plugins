@@ -381,10 +381,10 @@ def mapping_options(flags: set) -> dict:
     """The CRUD options of a data mapping or reference, as the shell's
     Crud_annotations make them: the negated form wins."""
     return {
-        "dataMappingViewInsert": "INSERT" in flags and "NOINSERT" not in flags,
-        "dataMappingViewUpdate": "UPDATE" in flags and "NOUPDATE" not in flags,
-        "dataMappingViewDelete": "DELETE" in flags and "NODELETE" not in flags,
-        "dataMappingViewNoCheck": "NOCHECK" in flags and "CHECK" not in flags,
+        "dualityViewInsert": "INSERT" in flags and "NOINSERT" not in flags,
+        "dualityViewUpdate": "UPDATE" in flags and "NOUPDATE" not in flags,
+        "dualityViewDelete": "DELETE" in flags and "NODELETE" not in flags,
+        "dualityViewNoCheck": "NOCHECK" in flags and "CHECK" not in flags,
     }
 
 
@@ -678,18 +678,18 @@ def calculate_crud_operations(object_type: str, objects: list) -> list:
     obj = objects[0]
     options = obj.get("options") or {}
     crud = ["READ"]
-    if options.get("dataMappingViewInsert"):
+    if options.get("dualityViewInsert"):
         crud.append("CREATE")
-    if options.get("dataMappingViewUpdate"):
+    if options.get("dualityViewUpdate"):
         crud.append("UPDATE")
-    if options.get("dataMappingViewDelete"):
+    if options.get("dualityViewDelete"):
         crud.append("DELETE")
     if "UPDATE" not in crud:
         for field in obj["fields"]:
             ref_options = (field["reference"] or {}).get("options") or {}
-            if (ref_options.get("dataMappingViewInsert")
-                    or ref_options.get("dataMappingViewUpdate")
-                    or ref_options.get("dataMappingViewDelete")):
+            if (ref_options.get("dualityViewInsert")
+                    or ref_options.get("dualityViewUpdate")
+                    or ref_options.get("dualityViewDelete")):
                 crud.append("UPDATE")
                 break
     return crud
