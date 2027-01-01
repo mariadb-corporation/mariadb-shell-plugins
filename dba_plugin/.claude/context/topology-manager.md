@@ -381,9 +381,6 @@ See [topology-live-tests.md](topology-live-tests.md).
    machine, which is slow over a VPN), removing a program's old version folder after a deploy moved to a
    new one, and fewer SSH calls per status and plan (one `systemctl show`
    for all units).
-16. Operating system updates on VMs (the daily security updates: `topology-nodes.md`), open: the action
-   `update_os`, which restarts or reboots one node at a time where the status says it is due (`restart`, `reboot`):
-   replicas, a switchover, the old primary; Galera one member at a time; stopping at one that does not come back.
-   Then an optional weekly window the management node runs it in. OpenSSL comes with the server's own package, so
-   its fixes need a new one. Installed
-   updates can ask for a reboot in LXC too (`dbus`). Not checked: UpCloud's image.
+16. Operating system updates on VMs (`topology-nodes.md`), open: a restart window without the Workbench's service.
+   OpenSSL comes with the server's own package, so its fixes need a new one. Installed updates can ask for a
+   reboot in LXC too (`dbus`). Not checked: UpCloud's image.
