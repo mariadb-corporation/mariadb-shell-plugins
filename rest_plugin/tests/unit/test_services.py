@@ -65,8 +65,7 @@ service_create_statement = """CREATE OR REPLACE REST SERVICE /test
                 "headers": true
             }
         },
-        "returnInternalErrorDetails": true,
-        "includeLinksInResults": false
+        "returnInternalErrorDetails": true
     }
     ADD AUTH APP `MRS Auth App` IF EXISTS;"""
 
@@ -92,8 +91,7 @@ service_create_statement_include_database_endpoints = """CREATE OR REPLACE REST 
                 "headers": true
             }
         },
-        "returnInternalErrorDetails": true,
-        "includeLinksInResults": false
+        "returnInternalErrorDetails": true
     }
     ADD AUTH APP `MRS Auth App` IF EXISTS;
 

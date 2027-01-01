@@ -513,7 +513,7 @@ export type MrsDownstreamDocumentListData<C> = {
     offset: number,
     hasMore: boolean,
     count: number,
-    links: IMrsLink[]
+    links?: IMrsLink[]
 } & JsonObject;
 
 /**
@@ -538,7 +538,8 @@ export type MrsUpstreamResourceData<T> = T & Omit<IMrsResourceDetails, "links">;
  * @see JsonObject
  */
 interface IMrsResourceDetails {
-    links: IMrsLink[];
+    /** Only with the option `result.includeLinks` of the REST object, its REST schema or its REST service. */
+    links?: IMrsLink[];
     _metadata: IMrsResourceMetadata;
 }
 

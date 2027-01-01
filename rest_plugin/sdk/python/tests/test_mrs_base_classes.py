@@ -136,14 +136,13 @@ TEST_FETCH_SAMPLE_DATA = [
             "offset": 0,
         },
     ),
-    (  # zero items
+    (  # zero items, and no links: a service includes them only when asked to
         {"where": {"first_name": {"like": "%%MA%%"}}},
         {
             "count": 0,
             "has_more": False,
             "items": [],
             "limit": 25,
-            "links": [],
             "offset": 0,
         },
     ),

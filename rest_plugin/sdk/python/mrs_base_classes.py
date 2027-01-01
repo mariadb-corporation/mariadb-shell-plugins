@@ -639,10 +639,14 @@ class MrsResourceMetadata(MrsTransactionalMetadata, total=False):
 
 
 class IMrsResourceDetails(TypedDict):
-    """Available hypermedia and metadata fields in payloads."""
+    """Available hypermedia and metadata fields in payloads.
+
+    The links are there only with the option `result.includeLinks` of the REST
+    object, its REST schema or its REST service.
+    """
 
     _metadata: MrsResourceMetadata
-    links: list[MrsResourceLink]
+    links: NotRequired[list[MrsResourceLink]]
 
 
 class IMrsResourceCollectionData(TypedDict):
@@ -653,7 +657,7 @@ class IMrsResourceCollectionData(TypedDict):
     offset: int
     has_more: bool
     count: int
-    links: list[MrsResourceLink]
+    links: NotRequired[list[MrsResourceLink]]
 
 
 class IMrsDeleteResponse(TypedDict, total=False):
@@ -1789,7 +1793,7 @@ class MrsBaseObjectQuery(Generic[Data, DataDetails]):
                 offset: int
                 has_more: bool
                 count: int
-                links: list[MrsResourceLink]
+                links: list[MrsResourceLink] (only when enabled)
             ```
         """
         query: dict[str, object] = {}
@@ -1847,7 +1851,7 @@ class MrsBaseObjectQuery(Generic[Data, DataDetails]):
             A dictionary with hypermedia-related and metadata-related keys:
             ```
                 _metadata: MrsResourceMetadata
-                links: list[MrsResourceLink]
+                links: list[MrsResourceLink] (only when enabled)
             ```
             Additionally, specific fields are included, but these depend on the
             document type itself. E.g., for a fictional `ActorDetails` data type:
@@ -1892,7 +1896,7 @@ class MrsBaseObjectCreate(Generic[Data, DataDetails]):
             with hypermedia-related and metadata-related keys:
             ```
                 _metadata: MrsResourceMetadata
-                links: list[MrsResourceLink]
+                links: list[MrsResourceLink] (only when enabled)
             ```
             Additionally, specific fields are included, but these depend on the
             document type itself. E.g., for a fictional `ActorDetails` data type:
@@ -1959,7 +1963,7 @@ class MrsBaseObjectUpdate(Generic[DataClass, DataDetails]):
             with hypermedia-related and metadata-related keys:
             ```
                 _metadata: MrsResourceMetadata
-                links: list[MrsResourceLink]
+                links: list[MrsResourceLink] (only when enabled)
             ```
             Additionally, specific fields are included, but these depend on the
             document type itself. E.g., for a fictional `ActorDetails` data type:
