@@ -21,6 +21,8 @@
 # along with this program; if not, write to the Free Software Foundation, Inc.,
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 
+import pytest
+
 from ...lib.sdk import *
 
 
@@ -33,7 +35,7 @@ def test_get_interface_datatype():
     }
 
     type = get_interface_datatype(**args)
-    assert type == "IMyEntityField"
+    assert type == "IMyEntity_Field"
 
     args["field"]["db_column"] = {"datatype": "varchar", "not_null": True}
 
@@ -668,6 +670,216 @@ def test_nested_custom_datatype_import():
         sdk_language="python",
     )
     assert required_datatypes == {"Year"}
+
+
+def nested_view_fields():
+    """The fields of /team: drivers[] with awards[] and a car, an unnested owner."""
+
+    def column(name, parent=None, lev=1, primary=False, not_null=False):
+        return {
+            "lev": lev,
+            "enabled": True,
+            "name": name,
+            "parent_reference_id": parent,
+            "allow_filtering": True,
+            "db_column": {
+                "name": name,
+                "datatype": "int" if primary else "varchar(9)",
+                "not_null": primary or not_null,
+                "is_primary": primary,
+                "id_generation": "auto_inc" if primary else None,
+            },
+        }
+
+    def reference(name, ref_id, kind, parent=None, lev=1, unnest=False):
+        return {
+            "lev": lev,
+            "enabled": True,
+            "name": name,
+            "parent_reference_id": parent,
+            "represents_reference_id": ref_id,
+            "allow_filtering": True,
+            "data_mapping_reference": {
+                "unnest": unnest,
+                "reference_mapping": {"kind": kind},
+            },
+        }
+
+    return [
+        column("id", primary=True),
+        # the same name is optional in a driver
+        column("name", not_null=True),
+        reference("drivers", "r1", "1:n"),
+        column("id", "r1", 2, primary=True),
+        column("name", "r1", 2),
+        reference("awards", "r2", "1:n", "r1", 2),
+        column("title", "r2", 3, not_null=True),
+        reference("car", "r3", "n:1", "r1", 2),
+        column("plate", "r3", 3),
+        reference("owner", "r4", "n:1", unnest=True),
+        column("ownerName", "r4", 2),
+        reference("sponsor", "r5", "n:1"),
+        column("brand", "r5", 2),
+    ]
+
+
+def test_interfaces_of_nested_rows():
+    def declarations(language):
+        got, datatypes = generate_interfaces(
+            # the class name ends with the name of the table
+            {"object_type": "TABLE", "name": "team"},
+            {},
+            nested_view_fields(),
+            "ShopTeam",
+            language,
+            ["CREATE", "READ", "UPDATE", "DELETE"],
+        )
+        return got, datatypes
+
+    got, datatypes = declarations("typescript")
+
+    assert "MaybeNull" in datatypes
+    assert """export interface INewShopTeam_Drivers_Awards {
+    title: MaybeNull<string>,
+}
+""".replace("MaybeNull<string>", "string") in got
+    assert """export interface INewShopTeam_Drivers {
+    id?: number,
+    name?: MaybeNull<string>,
+    awards?: INewShopTeam_Drivers_Awards[],
+    car?: MaybeNull<INewShopTeam_Drivers_Car>,
+}
+""" in got
+    # new rows can be part of an update
+    assert """export interface IUpdateShopTeam_Drivers {
+    id?: number,
+    name?: MaybeNull<string>,
+    awards?: IUpdateShopTeam_Drivers_Awards[],
+    car?: MaybeNull<IUpdateShopTeam_Drivers_Car>,
+}
+""" in got
+    assert """export interface INewShopTeam {
+    id?: number,
+    name: string,
+    drivers?: INewShopTeam_Drivers[],
+    ownerName?: MaybeNull<string>,
+    sponsor?: MaybeNull<INewShopTeam_Sponsor>,
+}
+""" in got
+    assert """export interface IUpdateShopTeam {
+    id: number,
+    name: string,
+    drivers?: IUpdateShopTeam_Drivers[],
+    ownerName?: MaybeNull<string>,
+    sponsor?: MaybeNull<IUpdateShopTeam_Sponsor>,
+}
+""" in got
+    assert """export interface IShopTeam {
+    readonly id?: number,
+    name?: string,
+    drivers?: IShopTeam_Drivers[],
+    ownerName?: MaybeNull<string>,
+    sponsor?: MaybeNull<IShopTeam_Sponsor>,
+    update(): Promise<IShopTeam>,
+    delete(): Promise<void>,
+}
+""" in got
+
+    got, _ = declarations("python")
+
+    assert """class INewShopTeam_Drivers(TypedDict, total=False):
+    id: int
+    name: Optional[str]
+    awards: list[INewShopTeam_Drivers_Awards]
+    car: Optional[INewShopTeam_Drivers_Car]
+""" in got
+    assert "    sponsor: Optional[IShopTeam_Sponsor] | UndefinedDataClassField\n" in got
+    assert '    "drivers.awards.title",\n' in got
+    assert '    "drivers.car.plate",\n' in got
+
+    got, _ = declarations("swift")
+
+    assert "    public var awards: [IShopTeam_Drivers_Awards]?\n" in got
+    assert "    public var sponsor: IShopTeam_Sponsor?\n" in got
+
+
+def test_nested_interfaces_do_not_take_the_names_of_other_views():
+    # a view of the nested table on its own has the class name ShopSponsor, one with the path
+    # /teamSponsor has ShopTeamSponsor
+    got, _ = generate_interfaces(
+        {"object_type": "TABLE", "name": "team"},
+        {},
+        nested_view_fields(),
+        "ShopTeam",
+        "typescript",
+        ["READ"],
+    )
+
+    assert "interface IShopSponsor " not in got
+    assert "interface IShopTeamSponsor " not in got
+    assert "interface IShopTeam_Sponsor " in got
+
+
+def test_nested_interfaces_do_not_take_derived_names():
+    # IShopTeamDetails is the type of the fields of a team
+    fields = nested_view_fields()
+    for field in fields:
+        if field["name"] == "drivers":
+            field["name"] = "details"
+
+    got, _ = generate_interfaces(
+        {"object_type": "TABLE", "name": "team"}, {}, fields, "ShopTeam", "python", ["READ"]
+    )
+
+    assert got.count("class IShopTeamDetails(") == 1
+    assert got.count("class IShopTeam_Details(") == 1
+
+
+@pytest.mark.parametrize(
+    "datatype, want",
+    [
+        ("IShopTeam_Drivers", "INewShopTeam_Drivers"),
+        ("list[IShopTeam_Drivers]", "list[INewShopTeam_Drivers]"),
+        ("MaybeNull<ImyTeam_Sponsor>", "MaybeNull<INewmyTeam_Sponsor>"),
+        ("I_1svcTeam_Sponsor", "INew_1svcTeam_Sponsor"),
+    ],
+)
+def test_prefix_interface_name(datatype, want):
+    assert prefix_interface_name(datatype, "New") == want
+
+
+def test_number_fields_of_all_levels():
+    fields = nested_view_fields()
+    for field in fields:
+        if field["name"] == "id":
+            field["db_column"]["datatype"] = "bigint"
+        if field["name"] == "plate":
+            field["db_column"]["datatype"] = "decimal(5,2)"
+
+    code = substitute_objects_in_template(
+        service={"url_context_root": "/shop"},
+        schema={"id": b"1", "request_path": "/db"},
+        template=(
+            "// --- objectLoopStart\n"
+            "[${obj_bigint_field_list}] [${obj_fixed_point_field_list}]\n"
+            "// --- objectLoopEnd\n"
+        ),
+        sdk_language="typescript",
+        session=None,
+        service_url="",
+        rest_objs=[
+            {
+                "id": b"0" * 16,
+                "name": "team",
+                "request_path": "/team",
+                "object_type": "TABLE",
+                "crud_operations": ["READ"],
+                "data_mappings": [{"name": "Team", "kind": "RESULT", "fields": fields}],
+            }
+        ],
+    )
+
+    assert code["template"] == '["id"] ["plate"]\n'
 
 
 def test_generate_field_enum():

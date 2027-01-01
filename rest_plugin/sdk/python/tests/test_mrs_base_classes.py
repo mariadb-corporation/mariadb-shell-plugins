@@ -94,6 +94,7 @@ from ..mrs_base_classes import (
     StringField,
     Time,
     UndefinedDataClassField,
+    UndefinedField,
     JsonObject,
     Year,
 )
@@ -2746,7 +2747,6 @@ async def test_dataclass_update(
 
     # update document
     document.first_name = "Foo"
-    await document.update()
 
     # This is a temporary workaround to avoid update conflicts.
     # Should be removed once BUG#37716405 is addressed.
@@ -2754,6 +2754,8 @@ async def test_dataclass_update(
     request_body = asdict(document)
     if etag:
         request_body.update({"_metadata": {"etag": etag}})
+
+    await document.update()
 
     # verify
     mock_request_class.assert_called_once_with(
@@ -2780,7 +2782,6 @@ async def test_dataclass_update(
         schema=schema_with_auth, data=cast(ActorData, data_details)
     )
     document.first_name = "Foo"
-    await document.update()
 
     # This is a temporary workaround to avoid update conflicts.
     # Should be removed once BUG#37716405 is addressed.
@@ -2788,6 +2789,8 @@ async def test_dataclass_update(
     request_body = asdict(document)
     if etag:
         request_body.update({"_metadata": {"etag": etag}})
+
+    await document.update()
 
     mock_request_class.assert_called_with(
         url=request_path,
@@ -2800,6 +2803,98 @@ async def test_dataclass_update(
         method="PUT",
     )
     assert mock_urlopen.call_count == 2
+
+
+@dataclass(init=False, repr=True)
+class City(MrsDocument):
+    """Data class of a nested row."""
+
+    id: Any
+    name: Any
+
+    def __init__(self, schema: Any, data: Any) -> None:
+        super().__init__(schema, data, fields_map={"id": int, "name": str})
+
+    @classmethod
+    def get_primary_key_name(cls) -> Optional[str]:
+        return None
+
+
+@dataclass(init=False, repr=True)
+class Country(_MrsDocumentUpdateMixin[Any, Any, Any], MrsDocument):
+    """Data class of a document with a to-one and a to-many relationship."""
+
+    id: Any
+    capital: Any
+    cities: Any
+
+    def __init__(self, schema: Any, data: Any) -> None:
+        super().__init__(
+            schema,
+            data,
+            fields_map={"id": int, "capital": Optional[City], "cities": list[City]},
+            obj_endpoint="https://localhost/country",
+        )
+
+    @classmethod
+    def get_primary_key_name(cls) -> Optional[str]:
+        return "id"
+
+
+async def test_dataclass_update_with_nested_rows(
+    mock_urlopen: MagicMock,
+    mock_request_class: MagicMock,
+    urlopen_simulator: MagicMock,
+    mock_create_default_context: MagicMock,
+    schema: MrsBaseSchema,
+):
+    """Check that nested rows are sent, and taken over as they are stored."""
+
+    def sent() -> Any:
+        return json.loads(mock_request_class.call_args.kwargs["data"])
+
+    mock_create_default_context.return_value = ssl.create_default_context()
+    document = Country(
+        schema=schema,
+        data={
+            "id": 1,
+            "capital": {},
+            "cities": [{"id": 1, "name": "Linz"}, {"id": 2, "name": "Graz"}],
+            "_metadata": {"etag": "v1"},
+        },
+    )
+    assert document.capital is None
+
+    document.capital = {"name": "Wien"}
+    document.cities[1].name = "GRAZ"
+    del document.cities[0]
+    document.cities.append({"name": "Wels"})
+
+    mock_urlopen.return_value = urlopen_simulator(
+        urlopen_read={
+            "id": 1,
+            "capital": {"id": 9, "name": "Wien"},
+            "cities": [{"id": 2, "name": "GRAZ"}, {"id": 3, "name": "Wels"}],
+            "_metadata": {"etag": "v2"},
+        }
+    )
+    await document.update()
+
+    assert sent() == {
+        "id": 1,
+        "capital": {"name": "Wien"},
+        "cities": [{"id": 2, "name": "GRAZ"}, {"name": "Wels"}],
+        "_metadata": {"etag": "v1"},
+    }
+    assert isinstance(document.capital, City) and document.capital.id == 9
+    assert [city.id for city in document.cities] == [2, 3]
+
+    # the next update is based on the new version
+    document.capital = None
+    await document.update()
+
+    assert sent()["_metadata"] == {"etag": "v2"}
+    assert sent()["capital"] is None
 
 
 @pytest.mark.parametrize(
@@ -3211,6 +3306,11 @@ def test_auth_app_not_found_exception():
             Decimal,
             1.234,
         ),
+        # NULL, and fields that are not selected
+        (None, Optional[Decimal], None),
+        (None, Optional[Date], None),
+        (UndefinedField, Decimal, UndefinedField),
+        (UndefinedField, Optional[DateTime], UndefinedField),
     ],
 )
 def test_downstream_converter(value: int | str, type_hint: TypeAlias, exp_output: Any):
