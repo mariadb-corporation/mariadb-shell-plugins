@@ -140,7 +140,7 @@ write it.
 | `nginx` | Any group | `certificate`: `self_signed`, `acme` or `provided` | A `rest_daemon` in the topology |
 | `agent` | Any group | `collectors` (list of `node` and `mariadb`, both by default), `interval` (seconds, default 15) | A `monitoring` in the topology |
 | `monitoring` | One group of count 1 | `retention_days` (default 15) | — |
-| `workbench` | The group hosting `monitoring`; on `proxmox` targets only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed), `managers` (those of the `users` who may manage the deployment from it, by its `deployment_id`: every action but `deploy`, `delete` and `upgrade`, and the details `status`, `history` and `logs`; nobody without it) | The Workbench's template on a host (A 16.4) |
+| `workbench` | The group hosting `monitoring`; on VMs only | `users` (names of those who may sign in, of 3 characters or more and none the node's system has; needed), `managers` (those of the `users` who may manage the deployment from it, by its `deployment_id`: every action but `deploy`, `delete` and `upgrade`, and the details `status`, `history` and `logs`; nobody without it) | On `proxmox` its template on a host, on cloud targets its server package in the package repository (A 16.4) |
 
 A group's `components` list is what its nodes host. The same component may
 be in several groups.
@@ -171,8 +171,8 @@ A target holds only what differs per place.
 | `internet` | Whether the nodes of the `private_network` reach the outside through the gateway. Without it a new network is closed, and one deployed before stays as it is; the nodes get every package from the gateway | `proxmox` |
 | `debian_mirror` | Where the nodes' Debian packages come from in place of Debian's archive, `http://<host>[:<port>]`, with the folders `/debian` and `/debian-security`; on a `private_network` only the gateway reaches it | `proxmox` |
 | `os_updates` | Whether each node installs Debian's security updates daily; it does without the setting, and `false` leaves only what the image does itself. MariaDB is not restarted and the node not rebooted by it (section 6.1) | cloud, `proxmox` |
-| `restart_window` | When the management node runs `update_os` every week by itself, as `Sun 03:00` in its own time; never without the setting. Needs a `workbench` with `managers` | `proxmox` |
-| `workbench_host` | The name users reach the `workbench` by, of two parts or more; the node's name below `.internal` without it | `proxmox` |
+| `restart_window` | When the management node runs `update_os` every week by itself, as `Sun 03:00` in its own time; never without the setting. Needs a `workbench` with `managers` | cloud, `proxmox` |
+| `workbench_host` | The name users reach the `workbench` by, of two parts or more; the node's name below `.internal` without it | cloud, `proxmox` |
 
 ### 3.5 `layouts` and `deployments`
 

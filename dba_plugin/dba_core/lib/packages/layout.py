@@ -67,6 +67,7 @@ class Product(NamedTuple):
 SERVER = "mariadb-server"
 SHELL = "mariadb-shell"
 GARBD = "garbd"
+WORKBENCH = "mariadb-shell-workbench"
 _ARCHIVE = r"\.(?:tar\.gz|tar\.xz|zip)$"
 _SYSTEM = r"\.(?:deb|rpm)$"
 _EITHER = r"\.(?:tar\.gz|tar\.xz|zip|deb|rpm)$"
@@ -78,6 +79,7 @@ PRODUCTS = {
     "mariadb-restd": Product("MariaDB REST Daemon", r"^mariadb-restd.*" + _EITHER),
     "maxscale": Product("MariaDB MaxScale", _EITHER, single=False, key=True),
     GARBD: Product("Galera arbitrator", r"^garbd-.*\.tar\.gz$"),
+    WORKBENCH: Product("MariaDB Shell Workbench for a server", r"^mariadb-shell-workbench-server-.*\.tar\.gz$"),
     "prometheus": Product("Prometheus", r"^prometheus-.*" + _ARCHIVE),
     "grafana": Product("Grafana", r"^grafana.*" + _EITHER),
     "node-exporter": Product("Node Exporter", r"^node_exporter-.*" + _ARCHIVE),

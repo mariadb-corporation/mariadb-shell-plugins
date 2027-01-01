@@ -163,6 +163,19 @@ def _package_findings(document: dict, published) -> list:
                 "package_missing", path,
                 f"The package repository has no `garbd` for {quoted(missing)}: a new arbitrator on a node of that "
                 "architecture does not run. Add its package with the action `add_packages`."))
+    for name, group in groups.items():
+        hosted = as_dict(group).get("components") or ()
+        users = {}   # the targets that install a product, by product
+        for target, value in _targets(document).items():
+            for component in cat.AVAILABLE_COMPONENTS:
+                if component in hosted and (product := cat.component_package(as_dict(value).get("vendor"), component)):
+                    users.setdefault(product, []).append(target)
+        for product, targets in users.items():
+            # one that is missing is left out by the deploy, which says so
+            found += [{**entry, "targets": sorted(targets)} for entry in bare(
+                validation.pointer("design", "groups", name, "components"),
+                {key: server_packages.newest_unit(repository, product, key)
+                 for key in server_packages.LINUX_PLATFORMS})]
     on_vms = sorted(name for name, target in _targets(document).items()
                     if cat.installs_packages(as_dict(target).get("vendor")))
     if on_vms:
@@ -860,19 +873,15 @@ def _status(deployment: _Deployment, deployment_id: str, provider, lock, design_
 
 def _engine_design(deployment: _Deployment) -> dict:
     """The design as the engine takes it: the settings of the Workbench with
-    the target's name for it, and whether the vendor has a template of it."""
+    the target's name for it, and whether and how the vendor's nodes get it."""
     document = as_dict(deployment.document)
     design = as_dict(document.get("design"))
     host = as_dict(as_dict(document.get("targets")).get(deployment.target)).get("workbench_host")
     components = as_dict(design.get("components"))
     settings = {**as_dict(components.get(cat.WORKBENCH)), "host": host,
-                "offered": _has_workbench(deployment)}
+                "offered": cat.has_workbench(deployment.vendor),
+                "package": cat.component_package(deployment.vendor, cat.WORKBENCH)}
     return {**design, "components": {**components, cat.WORKBENCH: settings}}
-
-
-def _has_workbench(deployment: _Deployment) -> bool:
-    """Whether the target's vendor has a template of the Workbench, from which managers can drive the deployment."""
-    return cat.component_image(deployment.vendor, (cat.WORKBENCH,)) is not None
 
 
 def _managed(deployment: _Deployment, provider, store) -> management.Wanted:
@@ -932,7 +941,7 @@ def _plan(deployment: _Deployment, provider, store, remove_nodes=None, ignore_lo
                 engine_not_applied = list(skipped)
                 # a newer release the file asks for is the upgrade action's
                 engine_not_applied += upgrade_lib.plan(sets, handles, provider.server_install(), removed)
-                if _has_workbench(deployment):
+                if cat.has_workbench(deployment.vendor):
                     stay = handles.without([*removed, *(node["name"] for node in planned)])
                     found, skipped = management.plan(design, stay,
                                                      _managed(deployment, provider, store))
@@ -1485,7 +1494,7 @@ def _deploy(deployment: _Deployment, options: dict, caller, policy, ask, store, 
         if not cat.is_local(deployment.vendor):
             _edit_file_entry(deployment.topology_path, deployment.target,
                              lambda current: {**current, **entry, "design_revision": revision})
-        if engine and _has_workbench(deployment):   # last: it is told what the deploy made
+        if engine and cat.has_workbench(deployment.vendor):   # last: it is told what the deploy made
             stages += _deploy_management(task, store, deployment, provider)
         status = _status(deployment, deployment_id, provider, None, revision, store=store)
         nodes = len(status["nodes"])

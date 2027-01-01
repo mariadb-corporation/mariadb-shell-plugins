@@ -67,7 +67,9 @@ from dba_plugin.dba_core.lib.access.base import NodeAccess, NodeTimeout, NodeUnr
 from dba_plugin.dba_core.lib.access.ssh import WORK_DIR, unit_name
 from dba_plugin.dba_core.lib.cluster import galera_arbiter, server as engine_server
 from dba_plugin.dba_core.lib.container import images
+from dba_plugin.dba_core.lib.debian import UPDATE_LISTS
 from dba_plugin.dba_core.lib.general import DbaError
+from dba_plugin.dba_core.lib.packages import layout
 from dba_plugin.dba_core.lib.server_packages import file_sha256
 from dba_plugin.dba_core.lib.topology import catalogue as cat
 
@@ -76,6 +78,9 @@ PROGRAMS_ROOT = "/opt/mariadb-dba"
 SERVER_ROOT = f"{PROGRAMS_ROOT}/server"
 CURRENT_SERVER = f"{SERVER_ROOT}/current"
 GARBD_ROOT = f"{PROGRAMS_ROOT}/garbd"
+# The Workbench's server package, unpacked here while its own script installs it.
+WORKBENCH_STAGING = f"{PROGRAMS_ROOT}/workbench-package"
+_WORKBENCH_INSTALL = "install.sh"
 CONFIG_PATH = engine_server.CONFIG_FILE
 PACKAGE_MARKER = ".dba-package-sha256"
 STATE_TRANSFER_PACKAGES = ("socat", "iproute2", "rsync", "openssl")
@@ -129,9 +134,7 @@ done
 """
 
 # Installs Debian packages as root, waiting for another apt to finish.
-_APT = r"""set -eu
-apt-get -q -o DPkg::Lock::Timeout=600 update
-apt-get -q -y -o DPkg::Lock::Timeout=600 install --no-install-recommends "$@"
+_APT = "set -eu\n" + UPDATE_LISTS + r"""apt-get -q -y -o DPkg::Lock::Timeout=600 install --no-install-recommends "$@"
 """
 
 _SERVICE_USER = r"""set -eu
@@ -396,7 +399,17 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
     statuses = query.stdout.splitlines()
     if query.ok and len(statuses) == len(packages) and all(status.startswith(b"ii") for status in statuses):
         return False
-    stage = "Installing " + ", ".join(packages)
+    _run_stage(access, ["sh", "-c", _APT, "sh", *packages], "Installing " + ", ".join(packages), task)
+    return True
+
+
+def _run_stage(access: NodeAccess, argv: list, stage: str, task) -> None:
+    """Runs a command that installs Debian packages as root, as a stage of
+    the task, whose cancel ends it.
+
+    Raises:
+        DbaError: It failed; the message has the end of its output.
+    """
     _stage(task, stage, True)
     tail = []
 
@@ -404,13 +417,12 @@ def install_os_packages(access: NodeAccess, packages=STATE_TRANSFER_PACKAGES, *,
         tail.extend(data.decode("utf-8", "replace").splitlines())
         del tail[:-20]
 
-    command = access.start(["sh", "-c", _APT, "sh", *packages], env={"DEBIAN_FRONTEND": "noninteractive"},
+    command = access.start(argv, env={"DEBIAN_FRONTEND": "noninteractive"},
                            as_root=True, on_output=keep)
     state = _waited(command, task, command.cancel)
     if state["exit_code"] != 0:
         raise DbaError(f"{stage} failed on `{access.node.get('name')}`: " + " / ".join(tail[-5:]))
     _stage(task, stage, False)
-    return True
 
 
 def ensure_service_user(access: NodeAccess, user: str = SERVICE_USER, *,
@@ -649,6 +661,29 @@ def ensure_garbd(access: NodeAccess, *, task=None) -> bool:
                            what="garbd")
     _root(access, ["sh", "-c", _SELECT, "sh", GARBD_ROOT, os.path.basename(folder), galera_arbiter.GARBD_HOME],
           f"Selecting garbd {package.version}")
+    return True
+
+
+def install_workbench(access: NodeAccess, product: str, version: str, *, task=None) -> bool:
+    """Installs the Workbench from its server package, with the package's own
+    script, which takes nothing but Debian's packages from elsewhere. Nothing
+    is configured.
+
+    Args:
+        access (NodeAccess): The node.
+        product (str): Its product in the package repository.
+        version (str): The version, one :func:`.server_packages.available_version` gives for the node.
+        task: Told the stages and the bytes copied; its cancel stops them.
+
+    Returns:
+        bool: True: a stage that changed the node.
+    """
+    local, sha256 = server_packages.published_package(product, version, node_platform(access), log=_task_log(task))
+    remote = upload_package(access, local, task=task, sha256=sha256)
+    folder = unpack_server(access, remote, version, sha256, root=WORKBENCH_STAGING, program=_WORKBENCH_INSTALL,
+                           what="the Workbench")
+    _run_stage(access, [f"{folder}/{_WORKBENCH_INSTALL}"], f"Installing the Workbench {version}", task)
+    _root(access, ["rm", "-rf", "--", WORKBENCH_STAGING, remote], "Removing the Workbench's package")
     return True
 
 

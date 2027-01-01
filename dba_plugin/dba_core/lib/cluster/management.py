@@ -222,7 +222,8 @@ def _authorize(access, key: str, own_keys: tuple = ()) -> None:
 def _not_able(node: dict) -> dict:
     return workbench.left_out(node, (
         f"The MariaDB Shell or the Workbench on `{node['name']}` is too old to manage the deployment from there: its "
-        f"`managers` have no more rights than its other users. {workbench.REMAKE}"))
+        f"`managers` have no more rights than its other users. "
+        "A deploy keeps the versions a node has; a node made again gets the present ones."))
 
 
 def _reason(found: Found, wanted: Wanted, nodes: list) -> Optional[str]:

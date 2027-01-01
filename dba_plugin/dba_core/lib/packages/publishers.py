@@ -79,6 +79,9 @@ _RELEASES = {
     "mariadb-restd": _GitHub("mariadb-corporation/rest-daemon",
                              r"^mariadb-restd-(?P<version>[0-9.]+)-(?P<os>linux|macos|windows)-"
                              r"(?P<arch>x86_64|aarch64|arm64|x64)\.(?:tar\.gz|zip)$", True),
+    layout.WORKBENCH: _GitHub("mariadb-corporation/mariadb-shell-workbench",
+                              r"^mariadb-shell-workbench-server-(?P<version>[0-9.]+)-(?P<os>linux)-"
+                              r"(?P<arch>x64|arm64)\.tar\.gz$", True),
     "prometheus": _GitHub("prometheus/prometheus", "^prometheus" + _GO),
     "node-exporter": _GitHub("prometheus/node_exporter", "^node_exporter" + _GO),
     "mysqld-exporter": _GitHub("prometheus/mysqld_exporter", "^mysqld_exporter" + _GO),
