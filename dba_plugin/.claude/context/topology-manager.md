@@ -350,7 +350,9 @@ See [topology-live-tests.md](topology-live-tests.md).
    `topology-nodes.md`, "Private network"): built, with the management
    node as NAT gateway and jump host. The `workbench` component makes it from the Workbench's
    LXC template ([topology-workbench.md](topology-workbench.md)) and has it drive the deployment for the
-   design's `managers`. Left: publishing the template, upgrades from that node (it has no packages),
+   design's `managers`. Left: trying a template's download once a release holds one, the Workbench on Hetzner and
+   UpCloud (installed on their plain Debian 13: Hetzner takes no new apps, and a snapshot stays in its project),
+   upgrades from that node (it has no packages),
    the node's history beside that of the user's machine, reading the project file from the node, and
    an opt-in letting that node hold the limited token (risk 38, open for
    review).

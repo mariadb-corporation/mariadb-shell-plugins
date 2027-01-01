@@ -1243,6 +1243,26 @@ class Vendor:
             settings["labels"] = self._with_project(settings.get("labels"))
         return create(settings)
 
+    # Why no location of :meth:`image_downloads` is one wanted, as the end of "... and <why>."
+    no_image_downloads = "the vendor downloads no images"
+
+    def image_downloads(self) -> dict:
+        """Where the vendor downloads an image from a URL to, with this key:
+        each location, and what to name as the ``storage`` there
+        (:meth:`download_image`). None by default."""
+        return {}
+
+    def download_image(self, settings: dict) -> None:
+        """Downloads an image to a location, and waits for it; one that is
+        there is left as it is.
+
+        Args:
+            settings (dict): ``location`` and ``storage``, as
+                :meth:`image_downloads` names them, and the file's ``name``,
+                ``url`` and ``sha256``.
+        """
+        raise DbaError(f"{self.display_name} downloads no images.")
+
     def delete_object(self, object_type: str, object_name: str) -> dict:
         """Deletes one object, by its name or id. See ``_delete_<type>``.
 

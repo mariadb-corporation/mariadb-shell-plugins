@@ -37,7 +37,7 @@ from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.packages import layout, publishers, s3, service, settings, storage
 from dba_plugin.dba_core.lib.packages.repository import Repository
 from dba_plugin.dba_core.lib.policy import PolicyRefusal
-from dba_plugin.dba_core.lib.topology import document as doc_lib
+from dba_plugin.dba_core.lib.topology import catalogue, document as doc_lib
 from dba_plugin.dba_core.tests.fixtures import AN_AGENT, task_ended
 
 SERVER = "mariadb-server"
@@ -965,3 +965,21 @@ def test_a_damaged_program_package_is_fetched_again(tmp_path, monkeypatch):
     _share(tmp_path, downloads=False)
     with pytest.raises(DbaError):
         server_packages.published_package(*package)
+
+
+def test_the_newest_workbench_template_for_proxmox_is_found(publisher):
+    template = catalogue.VENDORS["proxmox"]["component_images"]["workbench"]
+
+    def name(version, arch="amd64"):
+        return f"{template}_{version}_{arch}.tar.zst"
+
+    repository = "mariadb-corporation/mariadb-shell-workbench"
+    publisher.releases(repository, ("27.2.0", {"mariadb-shell-workbench-27.2.0-linux-x64.tar.gz": b"app"}, {}), count=5)
+    assert publishers.image(template) is None
+    publishers._listings.clear()
+    publisher.releases(repository, ("27.2.0", {name("27.2.0", "arm64"): b"arm"}, {}),
+                       ("27.1.10", {name("27.1.10"): b"new"}, {"prerelease": True}),
+                       ("27.1.9", {name("27.1.9"): b"old"}, {}), count=5)
+    found = publishers.image(template)
+    assert (found.version, found.platform, found.sha256) == ("27.1.10", "linux-x64", _digest(b"new"))
+    assert publishers.image("debian-13-standard") is None

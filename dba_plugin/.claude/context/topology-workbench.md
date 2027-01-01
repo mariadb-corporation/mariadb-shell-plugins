@@ -6,8 +6,11 @@ Part of [../PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md). `lib/cluster/workbench.p
 
 - Installed, not configured, in an LXC template. `VENDORS["proxmox"]["component_images"]` names it by its
   start; the provisioner makes a node hosting `workbench` from it, on a host whose template storage has it
-  (`_hosts_with`), and refuses the plan where none has it and the node is new or made again by another
-  `size`: a node deleted first could not be made again.
+  (`_hosts_with`). Where none has it and the node is new or made again by another `size`, the plan has a host
+  download it first (a `create` of an `image`, as on containers: `Vendor.image_downloads`/`download_image`, from the
+  newest release of mariadb-shell-workbench that holds one, `publishers.image`), and is refused where that cannot be:
+  a node deleted first could not be made again. It takes downloads on in the package settings and two
+  privileges the token does not have by default. The template is no product of the package repository.
 - A deploy runs the template's own scripts: `configure-workbench.sh <host>` with `CERTIFICATE=own`, then
   `set-users.sh`, which alone does for a change of the users: who may sign in, and who manages (Keycloak's
   group `workbench-managers`, exactly the design's `managers`). Who is taken out is out

@@ -87,6 +87,11 @@ _RELEASES = {
                               r"^otelcol-contrib_(?P<version>[0-9.]+)_(?P<os>linux|darwin|windows)_"
                               r"(?P<arch>amd64|arm64)\.tar\.gz$", releases=5),
 }
+# The images nodes are made from, by the name the catalogue's ``component_images`` gives them. No packages of the
+# repository: a vendor's host downloads them itself (:func:`image`).
+_IMAGES = {"debian-13-mariadb-shell-workbench": _GitHub(
+    "mariadb-corporation/mariadb-shell-workbench",
+    r"^debian-13-mariadb-shell-workbench_(?P<version>[0-9.]+)_(?P<arch>amd64)\.tar\.zst$", True, 5)}
 GRAFANA = "grafana"
 FETCHABLE = (*_RELEASES, GRAFANA)
 
@@ -124,21 +129,40 @@ def offers(product: str, version: Optional[str] = None) -> list:
     if product == GRAFANA:
         return _grafana(version)
     known = _RELEASES[product]
-    found = _of_releases(product, _json(f"{_GITHUB}{known.repository}/releases?per_page={known.releases}",
-                                        f"{known.repository} on GitHub"))
+    found = _of_releases(product, _latest(known), known)
     if product == layout.SERVER:
         found = _of_index(found)
     elif version and layout.is_version(version) and version not in {offer.version for offer in found}:
         release = _json(f"{_GITHUB}{known.repository}/releases/tags/v{version}", f"{known.repository} on GitHub",
                         missing_ok=True)
-        found = [*found, *_of_releases(product, [release] if release else [])]
+        found = [*found, *_of_releases(product, [release] if release else [], known)]
     return found
 
 
-def _of_releases(product: str, releases) -> list:
+def image(name: str) -> Optional[Offer]:
+    """The newest published file of an image nodes are made from; None where
+    no release holds one.
+
+    Args:
+        name (str): The image, as the catalogue's ``component_images`` names it.
+
+    Raises:
+        DbaError: GitHub does not answer.
+    """
+    known = _IMAGES.get(name)
+    found = _of_releases(name, _latest(known), known) if known else []
+    return max(found, key=lambda offer: layout.version_key(offer.version), default=None)
+
+
+def _latest(known: _GitHub):
+    """GitHub's listing of a product's latest releases."""
+    return _json(f"{_GITHUB}{known.repository}/releases?per_page={known.releases}", f"{known.repository} on GitHub")
+
+
+def _of_releases(product: str, releases, known: _GitHub) -> list:
     """The offers of a GitHub listing, newest release first: a version that
     several hold is the newest one's."""
-    known, found = _RELEASES[product], {}
+    found = {}
     try:
         for release in releases:
             if release.get("draft") or (release.get("prerelease") and not known.ours):
@@ -148,7 +172,8 @@ def _of_releases(product: str, releases) -> list:
                 kind, _, digest = (asset.get("digest") or "").partition(":")
                 if not match or kind != "sha256" or not re.fullmatch("[0-9a-f]{64}", digest):
                     continue  # without a checksum it is not offered
-                platform = f"{_OS[match['os']]}-{_ARCH[match['arch']]}"
+                system = match.groupdict().get("os") or "linux"
+                platform = f"{_OS[system]}-{_ARCH[match['arch']]}"
                 found.setdefault((match["version"], platform), Offer(
                     product, match["version"], platform, asset["name"], asset["browser_download_url"], digest,
                     asset.get("size")))

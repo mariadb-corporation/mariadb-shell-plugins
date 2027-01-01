@@ -268,6 +268,25 @@ pveum acl modify /nodes --tokens "$TOKEN" --roles PVEAuditor
 
 `mcp setup` then prints these paths with their privileges when the token is stored.
 
+**Optional: the Workbench's template.** A management node with the Workbench is made from a
+container template of its own (about 1 GB). With two more privileges, a deploy has a node of
+the cluster download it from the releases of `mariadb-shell-workbench`, and Proxmox checks it
+against the release's checksum. Without them an administrator puts it there by hand.
+
+| Path | Privilege | What for |
+| --- | --- | --- |
+| `/storage/<storage>` | `Datastore.AllocateTemplate` | Add a template to that storage. It also allows removing the templates and ISO images there, which the plugin never does |
+| `/nodes/<node>` | `Sys.AccessNetwork` | Have that node download from a URL: it can reach what the node's network can |
+
+```bash
+pveum role add DBATemplates --privs "Datastore.AllocateTemplate"
+pveum role add DBADownloads --privs "Sys.AccessNetwork"
+pveum acl modify /storage/local-btrfs --tokens "$TOKEN" --roles PVEDatastoreUser,DBATemplates
+pveum acl modify /nodes/pve1 --tokens "$TOKEN" --roles PVEAuditor,DBADownloads
+```
+
+`PVEAuditor` is named again because roles on `/nodes/pve1` replace those inherited from `/nodes`.
+
 The container template must be on every node's storage, since a node's storage is usually
 its own. Run as `root` on each node (`pveam available --section system` lists the current
 version):
@@ -283,9 +302,8 @@ Left out on purpose:
   file privileges): the plugin reaches a server over SSH, with the key it is created with.
 - **Snapshots, backups, replication and migration** (`VM.Snapshot`, `VM.Backup`,
   `VM.Replicate`, `VM.Migrate`): no feature uses them yet; each will add its row when one does.
-- **Templates and images** (`Datastore.AllocateTemplate`, `Sys.Modify`): downloading the
-  container template (and, for VMs, a cloud image turned into a template in the `dba` pool)
-  is done once by an administrator.
+- **Debian's template and images** (`Sys.Modify`): downloading the container template (and, for
+  VMs, a cloud image turned into a template in the `dba` pool) is done once by an administrator.
 - **Anything outside the pool**: the token cannot see, change or delete the cluster's other
   guests, users, storage or network.
 

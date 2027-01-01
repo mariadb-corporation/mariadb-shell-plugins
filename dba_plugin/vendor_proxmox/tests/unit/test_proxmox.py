@@ -24,6 +24,7 @@ import pytest
 from dba_plugin.dba_core.lib import api_keys, operations
 from dba_plugin.dba_core.lib import vendor as v
 from dba_plugin.dba_core.lib.general import DbaError, SettingError
+from dba_plugin.dba_core.tests.fake_cloud import FakeTask
 from dba_plugin.dba_core.tests.fixtures import TEST_CA_PEM
 from dba_plugin.vendor_proxmox import private_network, vendor as proxmox
 from dba_plugin.vendor_proxmox.vendor import Proxmox
@@ -550,16 +551,22 @@ def test_the_provisioner_spreads_the_set_over_the_hosts_with_no_network_or_firew
     _vendor().check_create_settings("vms", db)
 
 
+def _shop_with_workbench():
+    document = _shop()
+    document["design"]["groups"]["mgmt"]["components"].append("workbench")
+    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    return document
+
+
 def test_a_node_with_the_workbench_goes_where_its_template_is(mock_api):
     from dba_plugin.dba_core.lib.general import DbaError
     from dba_plugin.dba_core.lib.provider import NodeProvider
 
     template = "debian-13-mariadb-shell-workbench"
-    document = _shop()
-    document["design"]["groups"]["mgmt"]["components"].append("workbench")
-    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    document = _shop_with_workbench()
     _cluster(mock_api)
-    with pytest.raises(DbaError, match=f"No host of the target has the template `{template}`"):
+    _grants(mock_api, {})
+    with pytest.raises(DbaError, match=f"No host of the target has the template `{template}`.*the API token may not"):
         NodeProvider(_vendor(), "dp-1").plan(document, "test")
     vendor = _vendor()
     info = vendor.object_info("vms")
@@ -575,10 +582,9 @@ def test_a_management_node_is_made_again_only_where_the_workbenchs_template_is(m
     from dba_plugin.dba_core.lib.provider import NodeProvider
 
     template = "debian-13-mariadb-shell-workbench"
-    document = _shop()
-    document["design"]["groups"]["mgmt"]["components"].append("workbench")
-    document["design"]["components"] = {"workbench": {"users": ["alice"]}}
+    document = _shop_with_workbench()
     _cluster(mock_api)
+    _grants(mock_api, {})
     vendor = _vendor()
     info = vendor.object_info("vms")
     vendor.object_info = lambda object_type: info
@@ -597,6 +603,101 @@ def test_a_management_node_is_made_again_only_where_the_workbenchs_template_is(m
     info["images"].append({"name": f"{template}_26.12.2_amd64.tar.zst", "locations": ["pve2"]})
     again = planned()["shop-test-mgmt-1"]
     assert again.op == "replace" and again.settings["location"] == "pve2"
+
+
+def _grants(mock_api, granted):
+    """What the token may, by path: a privilege's value says only whether it is inherited below."""
+    mock_api.add("GET", r"/api2/json/access/permissions", lambda request: (200, {"data": {
+        request["params"]["path"]: dict.fromkeys(granted.get(request["params"]["path"], ()), 0)}}))
+
+
+@pytest.fixture
+def released(monkeypatch):
+    """The release's template, and downloads turned on."""
+    from dba_plugin.dba_core.lib.packages import publishers, settings
+
+    name = "debian-13-mariadb-shell-workbench_27.1.0_amd64.tar.zst"
+    offer = publishers.Offer("workbench-template", "27.1.0", "linux-x64", name, f"https://github.example/{name}",
+                             "ab" * 32, 950_000_000)
+    monkeypatch.setattr(publishers, "image", lambda name: offer)
+    monkeypatch.setattr(settings, "read", lambda: settings.Settings(downloads=True))
+    return offer
+
+
+MAY_DOWNLOAD = {"/storage/local-btrfs": ["Datastore.AllocateTemplate"], "/nodes/pve2": ["Sys.AccessNetwork"]}
+
+
+def test_a_host_that_may_downloads_the_workbenchs_template_first(mock_api, released, monkeypatch):
+    from dba_plugin.dba_core.lib import provider as provider_lib
+
+    document = _shop_with_workbench()
+    _cluster(mock_api)
+    _grants(mock_api, MAY_DOWNLOAD)
+    provider = provider_lib.NodeProvider(_vendor(), "dp-1")
+    plan = provider.plan(document, "test")
+    download = next(c for c in plan.changes if c.object_type == "image")
+    assert download.as_dict() == {"op": "create", "what": "image", "name": released.name, "billed": False,
+                                  "reason": download.reason}
+    assert "pve2 downloads" in download.reason and "950.0 MB" in download.reason
+    assert next(c for c in plan.changes if c.name == "shop-test-mgmt-1").settings["location"] == "pve2"
+    # it is made before the nodes
+    done = []
+    monkeypatch.setattr(provider.vendor, "download_image", lambda settings: done.append(settings["name"]))
+    monkeypatch.setattr(provider.vendor, "create_object", lambda object_type, settings: done.append(settings["name"]))
+
+    provider.apply(plan.changes, FakeTask())
+    assert done[0] == released.name and "shop-test-mgmt-1" in done
+
+
+def test_the_template_is_downloaded_to_the_host_with_the_fewest_nodes(mock_api, released):
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    hosts = ("pve1", "pve2", "pve3")
+    _cluster(mock_api, nodes=[{"type": "node", "node": host, "status": "online", "maxcpu": 16, "maxmem": 64 * GIB,
+                               "mem": 4 * GIB} for host in hosts])
+    _grants(mock_api, {"/storage/local-btrfs": ["Datastore.AllocateTemplate"],
+                       **{f"/nodes/{host}": ["Sys.AccessNetwork"] for host in hosts}})
+    changes = {c.name: c.settings for c in NodeProvider(_vendor(), "dp-1").plan(_shop_with_workbench(), "test").changes}
+    assert [changes[name]["location"] for name in ("shop-test-db-1", "shop-test-db-2", "shop-test-mgmt-1")] == [
+        "pve1", "pve2", "pve3"]
+    assert changes[released.name]["location"] == "pve3"
+
+
+def test_without_a_release_or_downloads_the_plan_says_why(mock_api, released, monkeypatch):
+    from dba_plugin.dba_core.lib.packages import publishers, settings
+    from dba_plugin.dba_core.lib.provider import NodeProvider
+
+    document = _shop_with_workbench()
+    _cluster(mock_api)
+    _grants(mock_api, MAY_DOWNLOAD)
+    monkeypatch.setattr(publishers, "image", lambda name: None)
+    with pytest.raises(DbaError, match="no release of mariadb-shell-workbench holds it yet"):
+        NodeProvider(_vendor(), "dp-1").plan(document, "test")
+    monkeypatch.setattr(settings, "read", lambda: settings.Settings(downloads=False))
+    with pytest.raises(DbaError, match="downloads are turned off"):
+        NodeProvider(_vendor(), "dp-1").plan(document, "test")
+
+
+def test_proxmox_downloads_a_template_and_checks_it(mock_api):
+    _cluster(mock_api)
+    _grants(mock_api, MAY_DOWNLOAD)
+    vendor = _vendor()
+    assert vendor.image_downloads() == {"pve2": "local-btrfs"}
+    mock_api.add("POST", r"/api2/json/nodes/pve2/storage/local-btrfs/download-url", {"data": "UPID:pve2:1:download:"})
+    mock_api.add("GET", r"/api2/json/nodes/pve2/tasks/.+/status", {"data": {"status": "stopped", "exitstatus": "OK"}})
+    wanted = {"location": "pve2", "storage": "local-btrfs", "name": "workbench.tar.zst",
+              "url": "https://github.example/workbench.tar.zst", "sha256": "ab" * 32}
+    vendor.download_image(wanted)
+    vendor.download_image({**wanted, "name": "debian-13-standard_13.6-1_amd64.tar.zst"})   # there already
+    sent = mock_api.requests_to("POST", r".*/download-url")
+    assert [request["json"] for request in sent] == [{
+        "content": "vztmpl", "filename": "workbench.tar.zst", "url": wanted["url"], "checksum": "ab" * 32,
+        "checksum-algorithm": "sha256"}]
+    mock_api.add("GET", r"/api2/json/nodes/pve1/tasks/.+/status",
+                 {"data": {"status": "stopped", "exitstatus": "checksum mismatch"}})
+    mock_api.add("POST", r"/api2/json/nodes/pve1/storage/local-btrfs/download-url", {"data": "UPID:pve1:1:download:"})
+    with pytest.raises(DbaError, match="could not download workbench.tar.zst.*checksum mismatch"):
+        vendor.download_image({**wanted, "location": "pve1"})
 
 
 def test_the_target_names_the_hosts_to_spread_over(mock_api):

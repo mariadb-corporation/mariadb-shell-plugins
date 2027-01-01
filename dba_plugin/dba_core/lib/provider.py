@@ -115,6 +115,8 @@ ORDER = (types.NETWORKING, types.FIREWALLS, types.PLACEMENT_GROUPS, types.SSH_KE
          types.CONTAINERS)
 # The types that cost money while they exist.
 BILLED = frozenset({types.VMS, types.VOLUMES})
+# An image nodes are made from, got before the rest: no object of the deployment, and kept when that is deleted.
+IMAGE = "image"
 # What a plan and its messages call one object of a type.
 WHAT = {types.NETWORKING: "network", types.FIREWALLS: "firewall", types.PLACEMENT_GROUPS: "placement_group",
         types.SSH_KEYS: "ssh_key", types.VOLUMES: "volume", types.VMS: "vm", types.CONTAINERS: "container"}
@@ -1015,9 +1017,12 @@ class NodeProvider:
             made = {index for index in kept if index not in have
                     or sizes.get(f"{prefix}-{group}-{index}") not in (None, target_group["size"])}
             if image and hosts and not holding and made:
-                raise DbaError(f"No host of the target has the template `{image}`, which the node with the Workbench "
-                               "is made from. An administrator puts it in the template storage of one of them: "
-                               "`deploy/Proxmox` of mariadb-shell-workbench builds it.")
+                there = {located.get(f"{prefix}-{group}-{index}") for index in made}
+                # the host a node made again is on, then the one with the fewest spread nodes, as the node goes there
+                download = self._image_download(image, sorted(
+                    hosts, key=lambda host, there=there: (host not in there, on_host[host])))
+                wanted.append(download)
+                holding = [download.settings["location"]]
             volume = target_group.get("volume")
             if volume and CAP_VOLUMES not in capabilities:
                 not_applied.append(_not_applied("volume", f"{prefix}-{group}", (
@@ -1075,6 +1080,35 @@ class NodeProvider:
         found = {place for template in offered().get("images") or []
                  if str(template.get("name")).startswith(image) for place in template.get("locations") or []}
         return [host for host in hosts if host in found]
+
+    def _image_download(self, image: str, hosts: list) -> Change:
+        """The download of the template the Workbench comes in to the first
+        of the ``hosts`` that may.
+
+        Raises:
+            DbaError: It cannot be downloaded: a node made again is not
+                deleted then.
+        """
+        from dba_plugin.dba_core.lib.packages import layout, publishers, settings as package_settings
+
+        def refused(why: str) -> DbaError:
+            return DbaError(f"No host of the target has the template `{image}`, which the node with the Workbench is "
+                            f"made from, and {why}. An administrator puts it in the template storage of one of them: "
+                            "see `deploy/Proxmox` of mariadb-shell-workbench.")
+
+        if not package_settings.read().downloads:
+            raise refused("downloads are turned off in the package repository's settings")
+        places = self.vendor.image_downloads()
+        host = next((host for host in hosts if host in places), None)
+        if host is None:
+            raise refused(self.vendor.no_image_downloads)
+        offer = publishers.image(image)
+        if offer is None:
+            raise refused("no release of mariadb-shell-workbench holds it yet")
+        size = f", {layout.size_text(offer.size)}" if offer.size else ""
+        return Change(OP_CREATE, IMAGE, offer.name, {
+            "location": host, "storage": places[host], "name": offer.name, "url": offer.url, "sha256": offer.sha256},
+            f"{host} downloads the template the node with the Workbench is made from{size}, from {offer.url}.")
 
     def _hosts(self, spec: dict, offered) -> list:
         """The locations - each a host - the target spreads its nodes over:
@@ -1303,7 +1337,13 @@ class NodeProvider:
                 operations.wait_ready(task, self.vendor, types.VMS, f"The VM {obj['name']}", obj,
                                       operations.CREATE_TIMEOUT)
 
-        for step_key, step in itertools.groupby(sorted(changes, key=self._step), key=self._step):
+        # first, so that no node is deleted whose image does not come
+        for change in changes:
+            if change.object_type == IMAGE:
+                task.message(change.reason)
+                self.vendor.download_image(change.settings)
+        changes = sorted((change for change in changes if change.object_type != IMAGE), key=self._step)
+        for step_key, step in itertools.groupby(changes, key=self._step):
             if step_key == _BEHIND_GATEWAY:
                 wait_for_created()   # the gateway: the VMs behind it are given its address
             # the changes of one object - a firewall's rules and its labels,

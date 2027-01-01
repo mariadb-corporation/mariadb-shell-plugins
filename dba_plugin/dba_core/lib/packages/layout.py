@@ -141,6 +141,11 @@ def version_key(version: str) -> tuple:
             tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"[.-]", suffix) if part))
 
 
+def size_text(count) -> str:
+    """A number of bytes as messages give it."""
+    return f"{count / 1000 ** 3:.1f} GB" if count >= 1000 ** 3 else f"{max(count / 1000 ** 2, 0.1):.1f} MB"
+
+
 def unit_path(product: str, version: str, platform: str) -> str:
     """The path of a unit in a repository, its parts checked.
 
