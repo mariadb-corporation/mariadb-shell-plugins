@@ -650,6 +650,20 @@ describe("MRS SDK base types", () => {
 
             expectTypeOf(resource).toMatchTypeOf<MrsDownstreamDocumentData<{ name: string, age: number }>>();
         });
+
+        it("does not need links, which the service includes only when asked to", () => {
+            const resource = {
+                _metadata: {
+                    etag: "AAA",
+                },
+                name: "foo",
+                age: 42,
+            };
+
+            expectTypeOf(resource).toMatchTypeOf<MrsDownstreamDocumentData<{ name: string, age: number }>>();
+            expectTypeOf({ items: [resource], hasMore: false, count: 1, limit: 25, offset: 0 })
+                .toMatchTypeOf<MrsDownstreamDocumentListData<{ name: string, age: number }>>();
+        });
     });
 
     describe("MrsDownstreamDocumentListData", () => {
