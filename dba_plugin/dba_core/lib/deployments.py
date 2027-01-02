@@ -59,7 +59,7 @@ from dba_plugin.dba_core.lib.access.ssh import host_key_changed, jump_name
 from dba_plugin.dba_core.lib.cluster import backup as backup_lib, benchmark as benchmark_lib, client_run
 from dba_plugin.dba_core.lib.cluster import restore as restore_lib, shell_client
 from dba_plugin.dba_core.lib.cluster import commands as commands_lib, engine as engine_lib, management, monitoring
-from dba_plugin.dba_core.lib.cluster import update_os as update_os_lib, upgrade as upgrade_lib
+from dba_plugin.dba_core.lib.cluster import update_os as update_os_lib, upgrade as upgrade_lib, workbench
 from dba_plugin.dba_core.lib import store as store_lib
 from dba_plugin.dba_core.lib.general import DbaError, NotOffered, as_dict, is_int, quoted, ssh_host
 from dba_plugin.dba_core.lib.manager_service import NodeContext
@@ -1113,6 +1113,8 @@ def _scope(deployment: _Deployment, action: str, set_name, node, component) -> _
                            "`shop-test-db-1/mariadb`.")
         if node is not None and node != named:
             raise DbaError(f"`node` and `component` name different nodes: `{node}` and `{named}`. Name one.")
+        if scope in spec["scopes"] and part not in spec.get("components", cat.COMPONENTS):
+            raise DbaError(f"`{action}` of a component is for {quoted(spec['components'])}, not for `{part}`.")
     elif node is not None:
         scope, named = options_lib.SCOPE_NODE, node
     elif set_name is not None:
@@ -1834,26 +1836,35 @@ def _set_action(deployment: _Deployment, action: str, scope: _Scope, options: di
 
 def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, policy, ask, store, context,
              owner) -> dict:
-    """The upgrade action on a set or every set of the deployment
-    (:mod:`.cluster.upgrade`): the release the file asks for, checked
+    """The upgrade action on a set, the Workbench of a node, or every set of
+    the deployment and its Workbench (:func:`workbench.upgrade`), which comes
+    last. For the sets (:mod:`.cluster.upgrade`): the release the file asks for, checked
     against what the members run before anyone is asked and again under the
     lock; then, as a task, the release made ready on every member while the
     servers run, and the kind's ``upgrade_set`` taking the members to it one
     at a time. A set whose members run the release already is passed over
     where the deployment is named."""
     sets = deployment.sets()   # the file's: it decides the release
-    names = _scoped_sets(deployment, scope, sets)
     option = options.get("version")
+    with_workbench = scope.scope != needs.SCOPE_SET
+    if scope.scope == needs.SCOPE_COMPONENT:
+        if option is not None:
+            raise DbaError("`version` is the MariaDB release of a set; the Workbench gets its newest version.")
+        names = []
+    else:
+        names = _scoped_sets(deployment, scope, sets)
+    design = _engine_design(deployment)
     provider = _provider(_open_vendor(deployment, context, shared=True), deployment.deployment_id, deployment, store)
     nodes = provider.nodes()
     capabilities = _capabilities(provider)
+    _refuse(deployment, "upgrade", capabilities=capabilities)
     for name in names:
         _refuse(deployment, "upgrade", kind=as_dict(sets[name]).get("kind"), capabilities=capabilities)
     install = provider.server_install()
-    releases = upgrade_lib.published()
+    releases = upgrade_lib.published() if names else None
 
-    def assessed(handles) -> dict:
-        upgrades, refusals = {}, []
+    def assessed(handles) -> tuple:
+        upgrades, benches, passed_over = {}, [], []
         for name in names:
             members = handles.members(name)
             installed, outdated = upgrade_lib.read_installed(handles, members, install)
@@ -1861,20 +1872,25 @@ def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, poli
             found = upgrade_lib.assess(name, as_dict(sets[name]), installed, releases, option, outdated | stopped)
             if found.refusal is None:
                 upgrades[name] = upgrade_lib.Upgrade(found.release, install, installed, outdated, stopped)
-            elif not found.up_to_date or len(names) == 1:
+            elif not found.up_to_date:
                 raise DbaError(found.refusal)
             else:
-                refusals.append(found.refusal)
-        if not upgrades:
-            raise DbaError(" ".join(refusals))
+                passed_over.append(found.refusal)
+        if with_workbench:
+            benches, told = workbench.assess(design, handles, scope.node)
+            passed_over += told
+        if not upgrades and not benches:
+            raise DbaError(" ".join(passed_over) or f"`{deployment.name}` has nothing to upgrade.")
         commands_lib.check_sets("restart", list(upgrades), sets, handles)
-        return upgrades
+        return upgrades, benches, passed_over
 
     with engine_lib.Nodes(nodes, provider.access) as handles:
-        planned = assessed(handles)
+        planned, planned_benches, _ = assessed(handles)
+        group = handles.node(scope.node).get("group") if scope.node else None
 
     def body(stages, handles):
-        upgrades = assessed(handles)   # again under the lock: the members may have changed meanwhile
+        # again under the lock: the members may have changed meanwhile
+        upgrades, benches, passed_over = assessed(handles)
         for name, upgrade in upgrades.items():
             upgrade_lib.stage(stages, name, handles, upgrade)
         notes = []
@@ -1883,13 +1899,26 @@ def _upgrade(deployment: _Deployment, scope: _Scope, options: dict, caller, poli
             note = commands_lib.hook(spec.get("kind"), commands_lib.HOOK_UPGRADE_SET)(stages, name, spec, handles,
                                                                                       upgrade)
             notes.append(f"`{name}` runs MariaDB {upgrade.release} on every member." + (f" {note}" if note else ""))
+        for message in passed_over:
+            stages.task.message(message)
+        agreed = {bench.node["name"] for bench in planned_benches}
+        for bench in benches:
+            if bench.node["name"] not in agreed:   # it ends what users run there, which nobody was asked about
+                stages.task.message(f"The Workbench on `{bench.node['name']}` could not be upgraded when this was "
+                                    "started: run the upgrade again for it.")
+                continue
+            workbench.upgrade(stages, handles, bench)
+            management.restart(stages, handles, bench.node)
+            notes.append(f"The Workbench on `{bench.node['name']}` runs {bench.version}.")
         return lambda state: " ".join([*notes, f"`{deployment.name}` is {state}."])
 
-    what = " and ".join(f"`{name}` to MariaDB {upgrade.release}" for name, upgrade in planned.items())
+    what = " and ".join([*(f"`{name}` to MariaDB {upgrade.release}" for name, upgrade in planned.items()),
+                         *(f"the Workbench on `{b.node['name']}` to {b.version}" for b in planned_benches)])
+    ends = ", which ends what the Workbench's users run there" if planned_benches else ""
     return _locked_command(deployment, "upgrade", scope, options, caller, policy, ask, store, context, owner,
                            shared=(provider, nodes),
-                           labels=deployment.labels(**({"dba_set": scope.set_name} if scope.set_name else {})),
-                           subject=f"`upgrade` of {what} in `{deployment.name}`",
+                           labels=deployment.labels(dba_set=scope.set_name, dba_group=group),
+                           subject=f"`upgrade` of {what} in `{deployment.name}`{ends}",
                            title=f"Upgrade {what.replace('`', '')} in {deployment.name}", body=body)
 
 

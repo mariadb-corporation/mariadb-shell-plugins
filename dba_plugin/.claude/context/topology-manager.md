@@ -351,7 +351,7 @@ See [topology-live-tests.md](topology-live-tests.md).
    node as gateway, jump host and package server, closed to the internet by default. The `workbench` component makes it from the Workbench's
    LXC template or installs its server package ([topology-workbench.md](topology-workbench.md)) and has it drive the deployment for the
    design's `managers`. Left: trying the download of the template and of the package once a release holds them, the Workbench
-   on UpCloud and arm64, bringing an installed Workbench to a newer version, its package on Proxmox nodes made without the template,
+   on UpCloud and arm64, its package on Proxmox nodes made without the template,
    upgrades from that node (it holds the deployment's packages, but not the project file's right to deploy),
    the node's history beside that of the user's machine, reading the project file from the node, and
    an opt-in letting that node hold the limited token (risk 38, open for

@@ -509,7 +509,7 @@ complete.
      "reason": "A REST Daemon is added behind it."}
   ],
   "not_applied": [
-    {"what": "version", "set": "main", "message": "11.8.11 is available. Apply it with the upgrade action."}
+    {"what": "version", "name": "main", "set": "main", "message": "11.8.11 is available. Apply it with the upgrade action."}
   ],
   "blocked": []
 }
@@ -600,7 +600,7 @@ result is the status of section 6.1 as it is after the operation, plus
 | `restart` | deployment, set, node, component | operate | all | — | Rolling: readers first, then a switchover, then the old writer |
 | `kill` | node, component | operate | all | — | Ends it without a clean shutdown, to simulate a failure |
 | `rebuild` | node | destroy | all | `donor` | Wipes a database node's data and seeds it again; needs `confirm` with the node's name |
-| `upgrade` | deployment, set | change | all | `version` | Rolling upgrade to the release the file asks for, within the series the members run |
+| `upgrade` | deployment, set, component | change | all | `version` | Rolling upgrade to the release the file asks for, within the series the members run; of the component `<node>/workbench`, and after the sets of the deployment, the Workbench to its newest version |
 | `benchmark` | set | change | all; VMs later | `workloads`, `seconds`, `threads`, `allow_data` | sysbench's OLTP workloads from a client apart from the servers, results kept in the history |
 | `backup` | set | operate | all; VMs later | `s3_target`, `prefix`, `threads` | The shell's `util.dumpInstance` from a reader to an S3 bucket, from a client apart from the servers |
 | `restore` | set | change; destroy with `replace` | all; VMs later | `s3_target`, `prefix`, `threads`, `replace`, `users` | The shell's `util.loadDump` of a dump in an S3 bucket into the set's writer, from a client apart from the servers |
@@ -650,6 +650,16 @@ result is the status of section 6.1 as it is after the operation, plus
   member runs; a node added later gets the newest release of the series
   its set runs, and the plan names a newer release as a `not_applied`
   entry of `what: "version"`.
+- **`upgrade` of the Workbench** goes to the newest version the package
+  repository or, with downloads on, the publisher has; `version` is for sets
+  only. It brings MariaDB Shell, Keycloak and the login's proxy along. What
+  users run there ends, and the Workbench is down for some minutes; it runs
+  afterwards, also where it was stopped. The databases are not touched.
+  Users, managers and host name stay as the last deploy set them. Keycloak's
+  database is kept as it was in
+  `/etc/mariadb-shell-workbench/keycloak-before-upgrade.sql` on the node,
+  for root alone. Running a failed upgrade again completes it. With the whole deployment, a Workbench that cannot be upgraded
+  keeps no set from it; the task's messages say why.
 - **`benchmark` runs sysbench's OLTP workloads** (`read_only`,
   `read_write`, `write_only`; all three by default, `seconds` each, 60 by
   default) from a client apart from the set's servers: on containers a

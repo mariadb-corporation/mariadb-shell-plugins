@@ -746,6 +746,9 @@ def test_the_workbench_for_a_server_is_told_from_the_desktop_app(publisher, tmp_
     assert server_packages.available_version(layout.WORKBENCH, "linux-x64") == "27.1.0"
     _by_hand(settings.read().location, f"{layout.WORKBENCH}/26.12.2/linux-x64/{names[1].replace('27.1.0', '26.12.2')}", b"own")
     assert server_packages.available_version(layout.WORKBENCH, "linux-x64") == "26.12.2", "the repository's goes first"
+    assert server_packages.available_version(layout.WORKBENCH, "linux-x64", newest=True) == "27.1.0", "an upgrade wants the newest"
+    _by_hand(settings.read().location, f"{layout.WORKBENCH}/27.2.0/linux-x64/{names[1].replace('27.1.0', '27.2.0')}", b"own")
+    assert server_packages.available_version(layout.WORKBENCH, "linux-x64", newest=True) == "27.2.0"
 
 
 def test_an_older_version_is_looked_up_by_its_tag(publisher):
@@ -1042,3 +1045,15 @@ def test_a_shared_repository_is_read_behind_the_users_own(tmp_path, monkeypatch)
     assert found.file(there, package.name).startswith(str(tmp_path / "own"))
     found.remove(there)
     assert found.units(layout.GARBD) == [unit], "the shared one again"
+
+
+def test_a_publisher_that_did_not_answer_is_not_asked_again_at_once(publisher, monkeypatch):
+    asked, now = [], [1000.0]
+    monkeypatch.setattr(publishers.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(publishers.urllib.request, "urlopen",
+                        lambda url, timeout: asked.append(url) or (_ for _ in ()).throw(OSError("timed out")))
+    for passed in (0, publishers.FAILURE_LIFETIME - 1, 2):
+        now[0] += passed
+        with pytest.raises(DbaError, match="timed out"):
+            publishers.offers(layout.WORKBENCH)
+    assert len(asked) == 2

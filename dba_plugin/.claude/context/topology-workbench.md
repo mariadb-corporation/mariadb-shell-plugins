@@ -10,8 +10,24 @@ the package's too.
 - From the package: `vm_install.install_workbench` unpacks it to a staging folder, runs the package's own
   `install.sh` and removes both copies. The version is the repository's newest or, without one and with
   downloads on, the newest published (`server_packages.available_version`). Without any, the component is
-  `not_applied` and a later deploy installs it. An installed one is never brought to a newer version.
+  `not_applied` and a later deploy installs it. A deploy never changes an installed one's version.
   A publisher that does not answer is also only `not_applied`, and is asked only where a node is to have it.
+- The `upgrade` action (`workbench.assess`, `workbench.upgrade`; scope deployment or component `<node>/workbench`)
+  installs the package on every vendor, as `install.sh` replaces the whole tree, also a template's. The newest
+  version is `server_packages.available_version(newest=True)`, which asks the publisher even where the repository
+  has an older one; an install takes the repository's. Where the publisher does not answer, the repository's
+  newer one will do (`_newer`). The installed one is read from the tree's `package.json`.
+  - Order: package on the node, dump of Keycloak's database (its migration is one-way, and runs at the first start
+    after `configure-workbench`), the record marked `unfinished: upgrade`, `install.sh`, `configure-workbench`,
+    start, the record as it was. A record so marked keeps the dump it has, as the database may be migrated by then.
+  - A deploy completes an upgrade whose version is installed, and keeps the mark where that fails: the way out of a
+    version that cannot be configured is an upgrade to a newer one.
+  - `configure-workbench` runs without `CERTIFICATE` then, which keeps the kind of certificate the node has.
+  - The task upgrades only the Workbenches the user was asked about, as it ends what runs there.
+  - It applies nothing of the file but the version: host, users and managers come from the node's record.
+  - `management.restart` afterwards, as the managers' service keeps running the shell it started with; its `_LOOK`
+    tells (`stale`) by the running program's path, so a deploy restarts it too. Managers
+    whose old shell could not manage get the service with the next deploy, whose plan shows it.
 - The package brings Debian's `mariadb-server` (for Keycloak), which shares folder, socket and port with a set's
   server: validation refuses `mariadb` and `workbench` in one group where the vendor installs the package.
 - Installed means `set-users.sh` and the link `/usr/local/sbin/configure-workbench`, which the install makes last.

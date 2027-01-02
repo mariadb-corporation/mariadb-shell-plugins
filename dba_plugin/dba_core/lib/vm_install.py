@@ -664,7 +664,7 @@ def ensure_garbd(access: NodeAccess, *, task=None) -> bool:
     return True
 
 
-def install_workbench(access: NodeAccess, product: str, version: str, *, task=None) -> bool:
+def install_workbench(access: NodeAccess, product: str, version: str, *, task=None, before=None) -> bool:
     """Installs the Workbench from its server package, with the package's own
     script, which takes nothing but Debian's packages from elsewhere. Nothing
     is configured.
@@ -672,8 +672,9 @@ def install_workbench(access: NodeAccess, product: str, version: str, *, task=No
     Args:
         access (NodeAccess): The node.
         product (str): Its product in the package repository.
-        version (str): The version, one :func:`.server_packages.available_version` gives for the node.
+        version (str): The version, one there is a package of for the node.
         task: Told the stages and the bytes copied; its cancel stops them.
+        before: Called once the package is on the node, before it is installed; None for nothing.
 
     Returns:
         bool: True: a stage that changed the node.
@@ -682,6 +683,8 @@ def install_workbench(access: NodeAccess, product: str, version: str, *, task=No
     remote = upload_package(access, local, task=task, sha256=sha256)
     folder = unpack_server(access, remote, version, sha256, root=WORKBENCH_STAGING, program=_WORKBENCH_INSTALL,
                            what="the Workbench")
+    if before is not None:
+        before()
     _run_stage(access, [f"{folder}/{_WORKBENCH_INSTALL}"], f"Installing the Workbench {version}", task)
     _root(access, ["rm", "-rf", "--", WORKBENCH_STAGING, remote], "Removing the Workbench's package")
     return True

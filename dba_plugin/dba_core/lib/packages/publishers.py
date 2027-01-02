@@ -39,6 +39,7 @@ TIMEOUT = 30
 # How long a publisher's listing is reused, in seconds: GitHub answers 60
 # requests an hour without a login.
 LISTING_LIFETIME = 600
+FAILURE_LIFETIME = 60   # and its failure to answer, or every plan would wait for it
 _MAX_LISTING = 64 * 1024 * 1024
 _GITHUB = "https://api.github.com/repos/"
 _GRAFANA = "https://grafana.com/api/grafana/versions"
@@ -250,11 +251,26 @@ def with_size(offer: Offer) -> Offer:
 
 def _json(url: str, who: str, missing_ok: bool = False):
     kept = _listings.get(url)
-    if kept is not None and time.monotonic() - kept[0] < LISTING_LIFETIME:
-        return kept[1]
+    if kept is not None:
+        failed = isinstance(kept[1], DbaError)
+        if time.monotonic() - kept[0] < (FAILURE_LIFETIME if failed else LISTING_LIFETIME):
+            if failed:
+                raise DbaError(str(kept[1]))
+            return kept[1]
+    try:
+        value = _ask(url, who, missing_ok)
+    except DbaError as e:
+        _listings[url] = (time.monotonic(), e.with_traceback(None))
+        raise
+    if value is not None:
+        _listings[url] = (time.monotonic(), value)
+    return value
+
+
+def _ask(url: str, who: str, missing_ok: bool):
     try:
         with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
-            value = json.loads(response.read(_MAX_LISTING))
+            return json.loads(response.read(_MAX_LISTING))
     except urllib.error.HTTPError as e:
         if e.code == 404 and missing_ok:
             return None
@@ -262,5 +278,3 @@ def _json(url: str, who: str, missing_ok: bool = False):
         raise DbaError(f"{who} did not list its releases (HTTP {e.code}).{limit}") from e
     except (OSError, ValueError) as e:
         raise DbaError(f"The releases of {who} cannot be read: {e}") from e
-    _listings[url] = (time.monotonic(), value)
-    return value

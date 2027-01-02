@@ -74,7 +74,7 @@ class _Vms:
                 .stub("run", answer=Result(1, b"", b"ERROR 2002 (HY000): Can't connect to local server"))
                 .stub("run", argv=["uname", "-m"], answer="x86_64\n")
                 .stub("run", argv=workbench._LOOK, answer="---\n---\n")   # nothing of it there
-                .stub("run", argv=management._LOOK, answer="---\n" * 4 + "LoadState=not-found\nActiveState=inactive\n"))
+                .stub("run", argv=management._LOOK, answer="---\n" * 5 + "LoadState=not-found\nActiveState=inactive\n"))
         return self.accesses[node["name"]]
 
     def prepare(self, provider, task, stages, sets, nodes, new=None):

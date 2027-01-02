@@ -874,6 +874,67 @@ def test_the_management_node_has_the_workbench(proxmox, tmp_path, workbench_temp
         _sweep(proxmox, name)
 
 
+@pytest.mark.proxmox
+def test_an_installed_workbench_is_upgraded(proxmox, tmp_path, workbench_template, monkeypatch):
+    """From the template's version to the newer one of the server package in
+    the repository ``DBA_TEST_WORKBENCH_REPOSITORY`` names."""
+    packages = os.environ.get("DBA_TEST_WORKBENCH_REPOSITORY")
+    if not packages:
+        pytest.skip("DBA_TEST_WORKBENCH_REPOSITORY names no package repository with the Workbench's server package")
+    name = f"dbatest-u{secrets.token_hex(2)}"
+    path = _project(tmp_path, name, "async", 1)
+    document = doc_lib.load(path)
+    document["design"]["groups"]["mgmt"] = {"components": ["monitoring", "workbench"], "count": 1}
+    document["design"]["components"] = {"workbench": {"users": ["alice", "bob"], "managers": ["alice"]}}
+    document["targets"]["lab"]["groups"]["mgmt"] = {"size": "2c-4g", "disk_gb": 16}
+    doc_lib.save(path, document)
+    files = store_lib.FileStore(str(tmp_path / "store" / "deployments.json"))
+    mgmt = f"{name}-lab-mgmt-1"
+    host, part = f"{mgmt}.internal", f"{mgmt}/workbench"
+
+    def versions() -> list:
+        plan = deployments.get_deployment(path, "lab", detail="plan", store=files)
+        assert plan["changes"] == [], plan
+        return [e["message"] for e in plan["not_applied"] if e["what"] == "version" and e.get("name") == part]
+
+    def installed(vm) -> str:
+        return json.loads(_admin(proxmox, vm, "cat", "/opt/mariadb-shell-workbench/package.json"))["version"]
+
+    try:
+        assert _deploy(path, files)["state"] == "ok"
+        vms = {v["name"]: v for v in proxmox.list_objects("vms", {"dba_topology": name})}
+        vm, database = vms[mgmt], vms[f"{name}-lab-db-1"]
+        before = installed(vm)
+        monkeypatch.setattr(layout, "SHARED_FOLDER", packages)   # read beside this machine's own
+        [told] = versions()
+        assert f"runs {before}. Apply it with the upgrade action." in told
+        logins = _workbench_logins(proxmox, vm)
+        server = _admin(proxmox, database, "systemctl", "show", "--property=MainPID", "dba-mariadb.service")
+        _workbench_account(proxmox, vm, "alice")
+        _admin(proxmox, vm, "sh", "-c", "echo mine > /home/alice/kept")
+        began = time.monotonic()
+        result = _ended(deployments.run_action("upgrade", path, "lab", component=part, store=files))
+        print(f"upgraded in {time.monotonic() - began:.0f} s:", result["summary"])
+        after = installed(vm)
+        assert after != before and f"runs {after}" in result["summary"] and after in told
+        assert _until_state(path, files, "ok", 180) == "ok" and versions() == []
+        assert _workbench_logins(proxmox, vm) == logins and _workbench_login(proxmox, vm, host) == "200"
+        assert _workbench_get(proxmox, vm, host, "/grafana/") == "302"
+        assert _admin(proxmox, vm, "cat", "/home/alice/kept").strip() == "mine"
+        kept = _admin(proxmox, vm, "sh", "-c", "stat -c '%a %U' /etc/mariadb-shell-workbench/keycloak-before-upgrade.sql;"
+                                               " grep -c 'CREATE TABLE' /etc/mariadb-shell-workbench/keycloak-before-upgrade.sql")
+        mode, tables = kept.split("\n")[:2]
+        assert mode == "600 root" and int(tables) > 50, kept
+        assert server == _admin(proxmox, database, "systemctl", "show", "--property=MainPID", "dba-mariadb.service")
+        with pytest.raises(DbaError, match="no newer one"):
+            deployments.run_action("upgrade", path, "lab", component=part, store=files)
+        _reboot(proxmox, vm)
+        assert _until_state(path, files, "ok", 180) == "ok" and _workbench_login(proxmox, vm, host) == "200"
+        _delete(path, files, name)
+    finally:
+        _sweep(proxmox, name)
+
+
 # What a user of the management node runs there: a call of the library, or the end of the task it starts.
 _USERS_CALL = """
 import json

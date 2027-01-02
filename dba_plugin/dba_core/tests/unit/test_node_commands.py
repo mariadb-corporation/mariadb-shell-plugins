@@ -163,7 +163,7 @@ def test_the_offered_actions_read_the_table():
     assert answer["actions"]["rebuild"]["class"] == "destroy"
     assert answer["actions"]["rebuild"]["available"] and answer["actions"]["switchover"]["available"]
     assert answer["actions"]["recover"]["available"] and answer["actions"]["set_collection"]["available"]
-    assert answer["actions"]["upgrade"]["available_scopes"] == ["deployment", "set"]
+    assert answer["actions"]["upgrade"]["available_scopes"] == ["deployment", "set", "component"]
 
 
 def test_a_kind_with_the_hook_is_offered_rebuild(monkeypatch):

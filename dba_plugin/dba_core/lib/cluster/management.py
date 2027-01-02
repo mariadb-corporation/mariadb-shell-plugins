@@ -48,7 +48,8 @@ _KEY = service_lib.PUBLIC_KEY.removesuffix(".pub")
 KEY_COMMENT = "dba-manager"
 
 # All a node has to say, in one round trip: whether its own shell and Workbench have what this takes, its public key,
-# the list it was given, the keys of a management node its admin user lets in, and the service's unit.
+# the list it was given, the keys of a management node its admin user lets in, whether the service runs another shell
+# than the one installed now, and its unit.
 _LOOK = ["sh", "-c", """plugin=$(dirname -- "$(readlink -f -- "$1")")/../lib/mariadb-shell/plugins/dba_plugin
 if [ -e "$plugin/dba_core/lib/manager_service.py" ] && [ -x "$2" ]; then echo able; fi
 echo ---
@@ -57,6 +58,9 @@ echo ---
 cat -- "$4" 2>/dev/null || true
 echo ---
 awk -v c="$6" '$NF == c' "$(getent passwd "$5" | cut -d: -f6)/.ssh/authorized_keys" 2>/dev/null || true
+echo ---
+runs=$(readlink -- "/proc/$(systemctl show --property=MainPID --value -- "$7")/exe" || true)
+case $runs in "$(readlink -f -- "$1")") ;; */mariadb-shell|*"/mariadb-shell (deleted)") echo stale ;; esac
 echo ---
 systemctl show --property=LoadState,ActiveState -- "$7" || true
 """, "sh", _SHELL, service_lib.IS_MANAGER, service_lib.PUBLIC_KEY, service_lib.NODES, ADMIN_USER, KEY_COMMENT,
@@ -129,6 +133,7 @@ class Found(NamedTuple):
     listing: str = ""
     let_in: tuple = ()
     state: str = "missing"
+    stale: bool = False   # it runs the shell that was installed before
 
     def current(self, wanted: Wanted, nodes: list) -> bool:
         """Whether the service knows the deployment as it is now."""
@@ -189,8 +194,8 @@ def _look(access) -> Optional[Found]:
         said = workbench.run(access, _LOOK, "Reading the manager's state")
     except (NodeUnreachable, NodeTimeout):
         return None
-    able, key, listing, let_in, unit = (part.strip() for part in said.split("---\n", 4))
-    return Found(bool(able), key, listing, tuple(let_in.splitlines()), service_state(unit))
+    able, key, listing, let_in, stale, unit = (part.strip() for part in said.split("---\n", 5))
+    return Found(bool(able), key, listing, tuple(let_in.splitlines()), service_state(unit), bool(stale))
 
 
 def _survey(design: dict, nodes) -> Survey:
@@ -223,7 +228,7 @@ def _not_able(node: dict) -> dict:
     return workbench.left_out(node, (
         f"The MariaDB Shell or the Workbench on `{node['name']}` is too old to manage the deployment from there: its "
         f"`managers` have no more rights than its other users. "
-        "A deploy keeps the versions a node has; a node made again gets the present ones."))
+        "The upgrade action brings them to the newest version, and the next deploy gives the managers their rights."))
 
 
 def _reason(found: Found, wanted: Wanted, nodes: list) -> Optional[str]:
@@ -231,7 +236,9 @@ def _reason(found: Found, wanted: Wanted, nodes: list) -> Optional[str]:
         return "Its managers may drive the deployment from the Workbench."
     if not found.current(wanted, nodes):
         return "What it knows of the deployment is not current."
-    return None if found.state == "running" else "The service its managers drive the deployment with does not run."
+    if found.state != "running":
+        return "The service its managers drive the deployment with does not run."
+    return "The service its managers drive the deployment with runs an earlier MariaDB Shell." if found.stale else None
 
 
 def plan(design: dict, nodes, wanted: Wanted) -> tuple:
@@ -301,9 +308,25 @@ def _apply(access, found: Found, wanted: Wanted, nodes: list) -> bool:
         for path, data in wanted.files(found.addressed(nodes)).items():
             access.put_file(path, data, mode=0o600, owner="root:root")
     changed = access.define_service(SERVICE, COMMAND)
-    if changed or found.state != "running":
+    restarted = changed or found.stale or found.state != "running"
+    if restarted:
         access.service(SERVICE, "restart" if found.state == "running" else "start")
-    return changed or not current or found.state != "running"
+    return restarted or not current
+
+
+def restart(stages, nodes, node: dict) -> None:
+    """Has the service run the MariaDB Shell that is installed now, after an
+    upgrade of the Workbench; a deploy does it where this failed."""
+    access = nodes.access(node)
+
+    def again() -> bool:
+        found = _look(access)
+        if found is None or not found.stale:
+            return False
+        access.service(SERVICE, "restart")
+        return True
+
+    stages.run(f"Restart the deployment's management on {node['name']}", again)
 
 
 def _take_off(access) -> bool:
