@@ -1171,9 +1171,11 @@ charts, and the shell, all next to the deployment, in the browser.
   Proxmox management node made before without the template is not converted: it
   is left out until its `size` changes, which makes it again. A cloud target
   without a server package in reach is deployed without the Workbench, which a
-  later deploy installs. A deploy keeps the version a node has.
+  later deploy installs. A deploy keeps the version a node has; the plan
+  names a newer one, and the `upgrade` action installs it from the server
+  package, on Proxmox too.
 - **Open:** other certificates than its
-  own authority's, bringing an installed Workbench to a newer version, charts inside the Workbench,
+  own authority's, charts inside the Workbench,
   and the views of 15 fed by the MCP tools of 4.5.
 - **It reaches every node over the private network.** That makes it a
   natural jump host for the strict variant of 7, where database nodes have

@@ -57,7 +57,7 @@ class Vm(FakeAccess):
         super().__init__(fake_node(name, group=group, index=1, set="main" if group == "db" else None,
                                    components=components, private_address="10.0.0.9"))
         self.able, self.files, self.let_in, self.state, self.command = able, {}, "", "missing", None
-        self.gone = False
+        self.gone = self.stale = False
         self.stub("run", answer=self._ran)
         self.stub("put_file", answer=lambda call: self.files.update({call["path"]: call}))
         self.stub("service", answer=self._serviced)
@@ -76,7 +76,7 @@ class Vm(FakeAccess):
             unit = {"missing": "LoadState=not-found", "running": "ActiveState=active", "failed": "ActiveState=failed",
                     "stopped": "ActiveState=inactive"}[self.state]
             return "---\n".join(["able\n" if self.able else "", self.files.get("key", ""),
-                                 listing["data"].decode() if listing else "", self.let_in, unit])
+                                 listing["data"].decode() if listing else "", self.let_in, "stale\n" if self.stale else "", unit])
         if argv == management._MAKE_KEY:
             self.files["key"] = KEY + "\n"
             return self.files["key"]
@@ -91,7 +91,7 @@ class Vm(FakeAccess):
         self.connected()
         assert call["component"] == management.SERVICE
         if call["action"] != "status":
-            self.state = "running"
+            self.state, self.stale = "running", False
         return self.state
 
     def _defined(self, call):
@@ -508,3 +508,22 @@ def test_the_nodes_are_those_the_deploy_listed(monkeypatch, tmp_path):
     access = provider.access(found)
     assert access.node["public_address"] is None and access.node["private_address"] == "10.0.0.1"
     assert provider.login.public_keys == (key,) and provider.login.jump is None
+
+
+def test_the_service_runs_the_shell_installed_last_by_the_upgrade_or_the_next_deploy():
+    lab = Lab()
+    lab.run()
+
+    def again() -> int:
+        return sum(method == "service" and call["action"] == "restart" for method, call in lab.mgmt.calls)
+
+    before = again()
+    with engine_lib.Nodes([lab.mgmt.node], lambda node: lab.mgmt) as handles:
+        management.restart(engine_lib.Stages(FakeTask()), handles, lab.mgmt.node)
+        assert again() == before, "the shell did not change"
+        lab.mgmt.stale = True
+        management.restart(engine_lib.Stages(FakeTask()), handles, lab.mgmt.node)
+    assert again() == before + 1
+    lab.mgmt.stale = True
+    lab.run()
+    assert again() == before + 2 and not lab.mgmt.stale

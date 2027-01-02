@@ -80,6 +80,11 @@ Workbench from its server package, which a deploy takes from the package reposit
 one the deploy leaves the Workbench out and says so, and a later one installs it. The node needs
 4 GB of memory and 16 GB of disk or more, and may not host a database server.
 
+A deploy keeps the version of the Workbench a node has, and the plan names a newer one. The action
+`upgrade` installs it: of the component `<node>/workbench`, or of the whole
+deployment, its sets first. It ends what users run there and takes the Workbench down for some
+minutes; the databases are not touched.
+
 The target's `workbench_host` is the name users open it by, `<node>.internal` without it. That
 name and `webview.` in front of it must lead to the node's public address; HTTPS is open to the
 target's `ssh_sources`. `dba.get_deployment()` says the address, where the authority's certificate

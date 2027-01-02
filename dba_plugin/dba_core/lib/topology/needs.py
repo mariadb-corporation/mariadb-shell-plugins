@@ -117,8 +117,8 @@ NEEDS = {
     # it wipes a member's data: destroy (analysis 17.2), so an agent's is put to the user
     (ACTION, "rebuild"): Need(_ON_NODES, commands.HOOK_REBUILD_MEMBER, CLASS_DESTROY, (SCOPE_NODE,),
                               confirm=CONFIRM_NODE),
-    (ACTION, "upgrade"): Need(_ON_NODES, commands.HOOK_UPGRADE_SET, CLASS_CHANGE, (SCOPE_DEPLOYMENT, SCOPE_SET),
-                              file=True),
+    (ACTION, "upgrade"): Need(_ON_NODES, commands.HOOK_UPGRADE_SET, CLASS_CHANGE,
+                              (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_COMPONENT), file=True),
     (ACTION, "benchmark"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_CHANGE,
                                 _SETS),
     (ACTION, "backup"): Need(_ON_NODES | {CAP_CLIENT}, commands.HOOK_CLIENT_TARGETS, CLASS_OPERATE, _SETS),

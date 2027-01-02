@@ -55,7 +55,8 @@ class Vm(FakeAccess):
             self.looks += 1
             shown = f"LoadState=loaded\nActiveState={'active' if self.active else 'inactive'}\n"
             kept = self.kept.get(workbench.RECORD)
-            return "---\n".join(["installed\n" if self.installed else "", f"kept\n{kept.decode()}" if kept else "",
+            version = f"{self.installed}\n" if isinstance(self.installed, str) else ""
+            return "---\n".join([f"installed\n{version}" if self.installed else "", f"kept\n{kept.decode()}" if kept else "",
                                  self.mixed or "\n".join([shown] * len(workbench.UNITS))])
         self.ran.append((argv, call["env"]))
         if self.fails:
@@ -67,6 +68,16 @@ class Vm(FakeAccess):
     @property
     def record(self) -> dict:
         return json.loads(self.kept[workbench.RECORD])
+
+
+@pytest.fixture(autouse=True)
+def newest(monkeypatch):
+    """The newest version there is a package of, by platform; none."""
+    there = {}
+    monkeypatch.setattr(workbench.server_packages, "available_version",
+                        lambda product, platform, newest=False: there.get(platform) if newest else None)
+    monkeypatch.setattr(workbench.vm_install, "node_platform", lambda access: "linux-x64")
+    return there
 
 
 @pytest.fixture
@@ -320,14 +331,19 @@ def test_a_vendor_without_the_template_is_promised_nothing(design):
 
 
 @pytest.fixture
-def packaged(design, monkeypatch):
+def packaged(design, newest, monkeypatch):
     """A target whose nodes get the Workbench from its package, of which there is one for x64."""
     design["components"]["workbench"]["package"] = layout.WORKBENCH
-    there = {"linux-x64": "26.12.2"}
-    monkeypatch.setattr(workbench.server_packages, "available_version", lambda product, platform: there.get(platform))
-    monkeypatch.setattr(workbench.vm_install, "node_platform", lambda access: "linux-x64")
-    monkeypatch.setattr(workbench.vm_install, "install_workbench",
-                        lambda access, product, version, task=None: setattr(access, "installed", version) or True)
+    there, newer = {"linux-x64": "26.12.2"}, newest
+    monkeypatch.setattr(workbench.server_packages, "available_version",
+                        lambda product, platform, newest=False: (newer if newest else there).get(platform))
+
+    def install(access, product, version, task=None, before=None):
+        if before is not None:
+            before()
+        access.installed = version
+        return True
+    monkeypatch.setattr(workbench.vm_install, "install_workbench", install)
     return there
 
 
@@ -390,6 +406,9 @@ def test_the_install_step_runs_the_packages_own_script_and_leaves_no_copy(monkey
     assert unpack[4:] == ["/staged/wb.tar.gz", folder, "ab" * 32, "install.sh"]
     assert install == [f"{folder}/install.sh"]
     assert tidy[-2:] == [vm_install.WORKBENCH_STAGING, "/staged/wb.tar.gz"]
+    ran.clear()
+    vm_install.install_workbench(vm, layout.WORKBENCH, "26.12.2", before=lambda: ran.append("before"))
+    assert ran == [unpack, "before", install, tidy]
 
 
 def test_the_endpoint_says_what_a_user_needs_and_no_password(design):
@@ -474,3 +493,146 @@ def test_grafana_is_behind_the_workbench_where_that_runs(design):
     assert found["url"] == "http://127.0.0.1:3300/grafana/" and found["tunnel"].endswith("3300:127.0.0.1:845 node")
     vm.tunnel = lambda local, port: None
     assert monitoring.vm_endpoint(vm, None) is None
+
+
+@pytest.fixture
+def old(design, packaged, newest):
+    """A Workbench set up at 26.12.2, with a newer one there."""
+    vm = Vm(installed="26.12.2")
+    design["components"]["workbench"]["managers"] = ["alice"]
+    run(vm, design)
+    vm.ran.clear()
+    newest["linux-x64"] = "26.12.10"
+    return vm
+
+
+def upgrade(vm, design) -> tuple:
+    """Assesses and upgrades; the versions, and what was told."""
+    with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
+        upgrades, told = workbench.assess(design, handles)
+        for one in upgrades:
+            workbench.upgrade(engine_lib.Stages(FakeTask()), handles, one)
+    return [one.version for one in upgrades], told
+
+
+def test_the_plan_names_a_newer_version_and_the_upgrade_brings_it(design, old, newest):
+    with engine_lib.Nodes([old.node], lambda node: old) as handles:
+        changes, [told] = workbench.plan(design, handles, [])
+    assert changes == [] and told["what"] == "version" and told["name"] == f"{MGMT}/workbench"
+    assert "26.12.10 is available" in told["message"] and "runs 26.12.2. Apply it with the upgrade" in told["message"]
+    before = old.record
+    assert upgrade(old, design) == (["26.12.10"], [])
+    assert old.installed == "26.12.10" and old.record == before and old.active
+    dump, prepare, configure, start = [argv for argv, _ in old.ran]
+    assert dump[-1] == workbench.LOGINS_BEFORE and "mariadb-dump" in dump[2] and "umask 077" in dump[2]
+    assert prepare[-1] == workbench._PREPARE and configure == [workbench._CONFIGURE, "wb.example.lan"]
+    assert start[-1] == workbench._START
+    assert run(old, design) == ([], [], [])
+    versions, [told] = upgrade(old, design)
+    assert versions == [] and "runs 26.12.10" in told and "no newer one" in told
+    newest["linux-x64"] = "26.12.9"
+    assert upgrade(old, design)[0] == [], "never a downgrade"
+
+
+def test_an_upgrade_leaves_what_the_file_changed_to_the_deploy(design, old):
+    design["components"]["workbench"].update(users=["bob"], managers=["bob"], host="other.example.lan")
+    upgrade(old, design)
+    assert old.record == record("alice", managers=["alice"])
+    assert not any(argv[0] == workbench._SET_USERS for argv, _ in old.ran)
+    assert run(old, design)[0] == ["configure"] and old.record["users"] == ["bob"]
+
+
+def test_an_upgrade_that_failed_is_completed_by_another_or_by_a_deploy(design, old):
+    for complete in (lambda: upgrade(old, design)[0] == ["26.12.10"], lambda: run(old, design)[0] == ["configure"]):
+        old.installed = "26.12.2"
+        broken = old.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=Result(1, b"", b"no\n", 0))
+        with pytest.raises(DbaError):
+            upgrade(old, design)
+        assert old.record["unfinished"] == "upgrade" and old.record["managers"] == ["alice"]
+        broken.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=old._ran)
+        old.ran.clear()
+        assert complete() and "unfinished" not in old.record
+        assert not any("mariadb-dump" in argv[-2] for argv, _ in old.ran if len(argv) > 1), (
+            "the login's database may be the new version's by now")
+
+
+def test_the_logins_kept_are_those_before_the_first_upgrade_that_failed(design, old, newest):
+    old.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=Result(1, b"", b"no\n", 0))
+    with pytest.raises(DbaError):
+        upgrade(old, design)
+    old.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=old._ran)
+    old.ran.clear()
+    newest["linux-x64"] = "26.12.11"
+    assert upgrade(old, design)[0] == ["26.12.11"] and "unfinished" not in old.record
+    assert not any(workbench._KEEP_LOGINS in argv for argv, _ in old.ran)
+
+
+def test_an_upgrade_whose_package_does_not_arrive_changes_nothing(design, old, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise DbaError("The download broke off.")
+    monkeypatch.setattr(workbench.vm_install, "install_workbench", refuse)
+    before = old.record
+    with pytest.raises(DbaError, match="broke off"):
+        upgrade(old, design)
+    assert old.record == before and old.ran == [] and run(old, design) == ([], [], [])
+
+
+def test_an_upgrade_keeps_the_kind_of_certificate_the_node_has(design, old):
+    upgrade(old, design)
+    assert [env for argv, env in old.ran if argv[0] == workbench._CONFIGURE] == [None]
+
+
+def test_an_upgrade_cut_short_does_not_have_the_node_made_again(design, old):
+    design["components"]["workbench"]["package"] = None   # as on Proxmox
+    old.kept[workbench.RECORD] = json.dumps({**old.record, "unfinished": "upgrade"}).encode()
+    old.installed = False
+    changes, _, [told] = run(old, design)
+    assert changes == [] and "upgrade action run again" in told and "size" not in told
+    assert upgrade(old, design)[0] == ["26.12.10"] and "unfinished" not in old.record
+
+
+def test_an_upgrade_is_for_a_workbench_that_is_set_up(design, packaged, newest):
+    newest["linux-x64"] = "26.12.10"
+    vm = Vm(installed="26.12.2")
+    versions, [told] = upgrade(vm, design)
+    assert versions == [] and "deploy sets it up" in told
+    with engine_lib.Nodes([vm.node], lambda node: vm) as handles:
+        design["groups"]["mgmt"]["components"] = ["monitoring"]
+        assert workbench.assess(design, handles) == ([], [])
+        assert "has no Workbench" in workbench.assess(design, handles, MGMT)[1][0]
+
+
+def test_the_repositorys_version_is_installed_where_the_publisher_does_not_answer(design, old, monkeypatch):
+    def available(product, platform, newest=False):
+        if newest:
+            raise DbaError("GitHub did not list its releases (HTTP 403).")
+        return "26.12.9"
+    monkeypatch.setattr(workbench.server_packages, "available_version", available)
+    assert upgrade(old, design) == (["26.12.9"], [])
+    versions, [told] = upgrade(old, design)
+    assert versions == [] and "HTTP 403" in told, "there may be a newer one"
+
+
+def test_a_publisher_that_does_not_answer_is_told_by_the_upgrade_and_not_by_the_plan(design, old, monkeypatch):
+    def silent(product, platform, newest=False):
+        raise DbaError("GitHub did not list its releases (HTTP 403).")
+    monkeypatch.setattr(workbench.server_packages, "available_version", silent)
+    assert run(old, design) == ([], [], [])
+    versions, [told] = upgrade(old, design)
+    assert versions == [] and "HTTP 403" in told
+
+
+def test_a_version_that_cannot_be_configured_gives_way_to_a_newer_one(design, old, newest):
+    old.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=Result(1, b"", b"no\n", 0))
+    with pytest.raises(DbaError):
+        upgrade(old, design)
+    with engine_lib.Nodes([old.node], lambda node: old) as handles, pytest.raises(DbaError):
+        workbench.deploy(engine_lib.Stages(FakeTask()), design, handles)
+    assert old.record["unfinished"] == "upgrade"
+    old.stub("run", argv=[workbench._CONFIGURE, "wb.example.lan"], answer=old._ran)
+    newest["linux-x64"] = "26.12.11"
+    old.ran.clear()
+    assert upgrade(old, design)[0] == ["26.12.11"] and old.installed == "26.12.11"
+    assert not any("mariadb-dump" in argv[-2] for argv, _ in old.ran if len(argv) > 1)
+    run(old, design)
+    assert old.record == record("alice", managers=["alice"])

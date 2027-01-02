@@ -156,6 +156,12 @@ too old. A user taken out
 of `users` is signed out at the next deploy, and what runs for them on the node is stopped, their
 sandboxes included; their files stay. Named again, they sign in as before.
 
+A deploy keeps the version of the Workbench a node has, and the plan names a newer one. The action
+`upgrade` installs it from the server package, which `add_packages` or a download
+brings: of the component `<node>/workbench`, or of the whole
+deployment, its sets first. It ends what users run there and takes the Workbench down for some
+minutes; the databases are not touched.
+
 Grafana is at `https://<name>/grafana/`, behind the same login.
 
 The target's `workbench_host` is the name users open it by, `<node>.internal` without it. That

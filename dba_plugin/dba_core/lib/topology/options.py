@@ -88,10 +88,13 @@ ACTIONS = {
         "does": "Wipes a database node's data and seeds it again.",
     },
     "upgrade": {
-        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET), "kinds": cat.KINDS,
-        "options": {"version": "The release to upgrade to, of the series the file asks for; the file's pinned "
-                               "release, or the newest of its series, without it."},
-        "does": "Upgrades rolling to the release the file asks for, within the series the members run.",
+        "scopes": (SCOPE_DEPLOYMENT, SCOPE_SET, SCOPE_COMPONENT), "kinds": cat.KINDS,
+        "components": (cat.WORKBENCH,),
+        "options": {"version": "The MariaDB release to upgrade sets to, of the series the file asks for; the file's "
+                               "pinned release, or the newest of its series, without it."},
+        "does": "Upgrades sets rolling to the release the file asks for, within the series the members run, and the "
+                "Workbench (the component `<node>/workbench`, or with the whole deployment) to its newest version, "
+                "which ends what its users run there.",
     },
     "benchmark": {
         "scopes": (SCOPE_SET,), "kinds": cat.KINDS,
@@ -190,7 +193,8 @@ def _action(name: str, action: dict) -> dict:
     return {"scopes": list(action["scopes"]), "class": row.policy, "kinds": list(action["kinds"]),
             "options": action_options(name), "does": action["does"],
             "available": any(needs.refusal(name, kind=kind) is None for kind in action["kinds"]),
-            "available_scopes": list(row.scopes)}
+            "available_scopes": list(row.scopes),
+            **({"components": list(action["components"])} if "components" in action else {})}
 
 
 def options(download_key: bool = False, versions=None) -> dict:

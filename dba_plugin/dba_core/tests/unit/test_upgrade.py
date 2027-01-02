@@ -21,15 +21,19 @@ topology tools against the engine of :mod:`..fake_docker` and the servers of
 
 # cSpell:ignore mysqlsh MariaDB
 
+from types import SimpleNamespace
+
 import pytest
 
-from dba_plugin.dba_core.lib import deployments, server_packages
-from dba_plugin.dba_core.lib.cluster import async_set as async_set_lib, server, upgrade as upgrade_lib
+from dba_plugin.dba_core.lib import deployments, policy as policy_lib, server_packages
+from dba_plugin.dba_core.lib.cluster import async_set as async_set_lib, management, server
+from dba_plugin.dba_core.lib.cluster import upgrade as upgrade_lib, workbench
 from dba_plugin.dba_core.lib.container import images
 from dba_plugin.dba_core.lib.general import DbaError
 from dba_plugin.dba_core.lib.topology import document as doc_lib
 from dba_plugin.dba_core.tests.fake_docker import docker, packages  # noqa: F401 - the fixtures
 from dba_plugin.dba_core.tests.fake_server import serve
+from dba_plugin.dba_core.tests.fixtures import task_ended
 from dba_plugin.dba_core.tests.unit.test_container_async import failed, run
 from dba_plugin.dba_core.tests.unit.test_container_deployments import (  # noqa: F401 - the fixtures
     engine, files, node_containers)
@@ -268,3 +272,61 @@ def test_a_single_member_is_stopped_while_it_changes(engine, releases, tmp_path,
     solo = "shop-local-db-1"
     assert server_images(engine, [solo]) == {solo: "11.8.11"} and servers[solo].upgraded == "11.8.11-MariaDB"
     assert result["summary"] == "`main` runs MariaDB 11.8.11 on every member. `shop/local` is ok."
+
+
+# --- The Workbench, in the same action -----------------------------------------------------
+
+
+@pytest.fixture
+def bench(monkeypatch):
+    """A Workbench one of the nodes has, one version behind; ``did`` is what was done with it."""
+    bench = SimpleNamespace(behind=True, did=[], asked=[])
+
+    def assess(design, nodes, name=None):
+        bench.asked.append(name)
+        if not bench.behind:
+            return [], ["The Workbench runs 27.1.0."]
+        return [workbench.Upgrade(nodes.node(name or DB[0]), "27.1.0", workbench.Found(True))], []
+    monkeypatch.setattr(workbench, "assess", assess)
+    monkeypatch.setattr(workbench, "upgrade", lambda stages, nodes, wanted: bench.did.append(wanted.version))
+    monkeypatch.setattr(management, "restart", lambda stages, nodes, node: bench.did.append("manager"))
+    return bench
+
+
+def test_the_deployment_and_the_component_take_the_workbench_along_and_a_set_does_not(engine, releases, async_set,
+                                                                                       files, bench):
+    topology, _ = async_set
+    part = f"{DB[0]}/workbench"
+    asked = []
+    task = deployments.run_action("upgrade", topology, "local", component=part, store=files,
+                                  ask=lambda question: asked.append(question) or True,
+                                  policy=policy_lib.DefaultPolicy(), caller=policy_lib.Caller(policy_lib.AGENT))
+    result = task_ended(task)["result"]
+    assert result["summary"] == f"The Workbench on `{DB[0]}` runs 27.1.0. `shop/local` is ok."
+    assert bench.did == ["27.1.0", "manager"], "the managers' service runs the new shell"
+    assert all("ends what the Workbench's users run there" in question for question in asked)
+    assert run("upgrade", topology, files)["summary"].startswith("The Workbench on"), "its sets need nothing"
+    releases.append("11.8.11")
+    bench.asked.clear()
+    assert "Workbench" not in run("upgrade", topology, files, set_name="main")["summary"] and bench.asked == []
+    bench.behind = False
+    with pytest.raises(DbaError, match="runs MariaDB 11.8.11 already.*The Workbench runs 27.1.0"):
+        deployments.run_action("upgrade", topology, "local", store=files)
+
+
+def test_a_workbench_nobody_was_asked_about_is_left_alone(engine, releases, async_set, files, bench, monkeypatch):
+    topology, _ = async_set
+    releases.append("11.8.11")
+    later = workbench.assess
+    answers = iter([([], ["It does not answer."])])
+    monkeypatch.setattr(workbench, "assess", lambda *args: next(answers, None) or later(*args))
+    assert "Workbench" not in run("upgrade", topology, files)["summary"] and bench.did == []
+
+
+def test_what_an_upgrade_of_a_component_refuses(engine, releases, async_set, files, bench):
+    topology, _ = async_set
+    for component, options, refusal in ((f"{DB[0]}/mariadb", None, "of a component is for `workbench`, not for `mariadb`"),
+                                        (f"{DB[0]}/workbench", {"version": "27.1.0"}, "gets its newest version")):
+        with pytest.raises(DbaError, match=refusal):
+            deployments.run_action("upgrade", topology, "local", component=component, options=options, store=files)
+    assert bench.did == []

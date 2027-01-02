@@ -224,7 +224,7 @@ def plan(sets: dict, nodes, install, removed=()) -> list:
             if older:
                 parts.append(f"{quoted(older)} of `{set_name}` runs an older build of MariaDB {found.release}.")
             message = " ".join([*parts, "Apply it with the upgrade action."])
-        entries.append({"what": "version", "set": set_name, "message": message})
+        entries.append({"what": "version", "name": set_name, "set": set_name, "message": message})
     return entries
 
 
