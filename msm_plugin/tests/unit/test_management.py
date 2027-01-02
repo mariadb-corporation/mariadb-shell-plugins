@@ -919,6 +919,27 @@ def test_a_loop_block_with_two_placeholders_fills_both(tmp_path, monkeypatch):
     assert "${section_" not in script
 
 
+def test_the_deployment_script_keeps_the_strings_of_a_release(tmp_path):
+    """Sections 140 and 240 run inside a procedure and are indented, but not
+    the lines of a string, whose value would change."""
+    project_path = create_new_project_folder(
+        schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER
+    )
+    table = "CREATE TABLE t (\n  a TEXT DEFAULT 'one\n two'\n);"
+    change = "ALTER TABLE t\n  COMMENT = 'three\n four';"
+    development = lib.management.get_schema_development_file_path(project_path)
+    lib.management.set_section_sql_content("140", f"\n{table}\n", development)
+    prepare_release(schema_project_path=project_path, version="1.0.0", next_version="1.0.1")
+    prepare_release(schema_project_path=project_path, version="1.0.1", next_version="1.0.2")
+    update_file = os.path.join(project_path, "releases", "updates", "my_schema_1.0.0_to_1.0.1.sql")
+    lib.management.set_section_sql_content("240", f"\n{change}\n", update_file)
+
+    with open(generate_deployment_script(schema_project_path=project_path), encoding="utf-8") as f:
+        script = f.read()
+    assert "    CREATE TABLE t (\n      a TEXT DEFAULT 'one\n two'\n    );" in script
+    assert "    ALTER TABLE t\n      COMMENT = 'three\n four';" in script
+
+
 def test_a_missing_release_is_named_plainly(tmp_path):
     project_path = create_new_project_folder(
         schema_name=SCHEMA_NAME, target_path=str(tmp_path), copyright_holder=COPYRIGHT_HOLDER

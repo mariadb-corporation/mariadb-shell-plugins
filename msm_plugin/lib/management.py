@@ -32,7 +32,6 @@ import re
 import shutil
 from string import Template
 from datetime import date
-from textwrap import indent
 from typing import Optional
 import mysqlsh
 
@@ -44,7 +43,9 @@ from msm_plugin.lib import update_steps
 from msm_plugin.lib.source import expand_source_directives
 from msm_plugin.lib.project_changes import changes_project, project_lock
 from msm_plugin.lib import script_format
-from msm_plugin.lib.script_format import find_banners, get_script_sections  # noqa: F401 (re-exported)
+from msm_plugin.lib.script_format import (  # noqa: F401 (re-exported)
+    find_banners, get_script_sections, indent_sql,
+)
 
 # Regex to match the MSM LOOP UPDATABLE-VERSIONS
 MSM_LOOP_UPDATABLE_VERSIONS_REGEX = (
@@ -1928,10 +1929,10 @@ def generate_deployment_script(
             # as a fresh install of its first release has them
             "section_110_database_schema_creation": section_sql("110"),
             "section_130_creation_of_helpers": section_sql("130"),
-            "section_140_non_idempotent_schema_objects": indent(section_sql("140"), "    "),
+            "section_140_non_idempotent_schema_objects": indent_sql(section_sql("140"), 4),
             "section_150_idempotent_schema_objects": section_sql("150"),
             "section_160_schema_diagrams": section_sql("160"),
-            "section_170_authorization": indent(section_sql("170"), "    "),
+            "section_170_authorization": indent_sql(section_sql("170"), 4),
             "section_180_rest_service_definition": section_sql("180"),
             "section_190_removal_of_helpers": section_sql("190"),
             "updatable_versions": ", ".join(f'"{v}"' for v in updatable_versions),
@@ -1974,7 +1975,7 @@ def generate_deployment_script(
                     .strip("\n")
                 )
                 sql_content_indent = (
-                    indent(sql_content, " " * needs_indent)
+                    indent_sql(sql_content, needs_indent)
                     if needs_indent
                     else sql_content
                 )

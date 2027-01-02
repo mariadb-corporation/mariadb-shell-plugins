@@ -128,3 +128,53 @@ def test_each_copied_section_follows_the_pairing_rule():
         if row["Goes to"] and row["Goes to"] not in (row["Id"], "3" + row["Id"][1:])
     ]
     assert unpaired == []
+
+
+def test_indent_sql_leaves_quoted_text_as_it_is():
+    """Blanks within a string are part of its value, those after it are not."""
+    sql = (
+        "-- it's a comment\n"
+        "ALTER TABLE t ADD CHECK (JSON_SCHEMA_VALID('{\n"
+        "  \"a\": \"it''s\",\n"
+        "\n"
+        "  \"b\": \"\\'\"\n"
+        "}', a)\n"
+        ");\n"
+        "\n"
+        "/* it's\n"
+        "another */\n"
+        "SELECT \"x\n"
+        "y\", 5--1,\n"
+        "  `a\n"
+        "b`; # don't\n"
+        "SELECT 1;"
+    )
+    assert script_format.indent_sql(sql, 2) == (
+        "  -- it's a comment\n"
+        "  ALTER TABLE t ADD CHECK (JSON_SCHEMA_VALID('{\n"
+        "  \"a\": \"it''s\",\n"
+        "\n"
+        "  \"b\": \"\\'\"\n"
+        "}', a)\n"
+        "  );\n"
+        "\n"
+        "  /* it's\n"
+        "  another */\n"
+        "  SELECT \"x\n"
+        "y\", 5--1,\n"
+        "    `a\n"
+        "b`; # don't\n"
+        "  SELECT 1;"
+    )
+
+
+@pytest.mark.parametrize("start", ["/*!50001", "/*M!100100"])
+def test_indent_sql_reads_an_executable_comment_as_sql(start):
+    sql = f"{start} CREATE TABLE t (\na TEXT DEFAULT 'one\n two') */;\nSELECT 1;"
+    assert script_format.indent_sql(sql, 2) == (
+        f"  {start} CREATE TABLE t (\n  a TEXT DEFAULT 'one\n two') */;\n  SELECT 1;")
+
+
+def test_indent_sql_without_a_string_indents_every_line():
+    assert script_format.indent_sql("SELECT 1,\n  2;\n", 4) == "    SELECT 1,\n      2;\n"
+    assert script_format.indent_sql("", 4) == ""

@@ -64,6 +64,32 @@ def normalize_line_breaks(text: str) -> str:
 DEPLOYMENT_KIND_ID = "003"
 
 
+# What a line break can be in without ending an SQL line: a quoted string or
+# name. Comments are matched so that a quote in one starts no string; what
+# is in an executable comment (`/*! */`, `/*M! */`) is SQL.
+_QUOTED_OR_COMMENT = re.compile(
+    r"(?P<quoted>'(?:[^'\\]++|\\.)*+'|\"(?:[^\"\\]++|\\.)*+\"|`[^`]*+`)"
+    r"|--(?=\s|$)[^\n]*+|#[^\n]*+|/\*(?!M?!).*?\*/",
+    re.DOTALL,
+)
+
+
+def indent_sql(sql: str, width: int) -> str:
+    """SQL with every line indented but blank ones, and those that start
+    within a quoted string or name: blanks there are part of its value."""
+    quoted_breaks = {
+        match.start() + offset
+        for match in _QUOTED_OR_COMMENT.finditer(sql) if match["quoted"]
+        for offset, char in enumerate(match["quoted"]) if char == "\n"
+    }
+    lines, start = [], 0
+    for line in sql.split("\n"):
+        kept = not line.strip() or start - 1 in quoted_breaks
+        lines.append(line if kept else " " * width + line)
+        start += len(line) + 1
+    return "\n".join(lines)
+
+
 def rule(char: str) -> str:
     """A full-width comment rule line, e.g. `-- ####...`, without line break."""
     return "-- " + char * (BANNER_WIDTH - 3)
