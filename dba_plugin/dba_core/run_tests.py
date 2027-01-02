@@ -166,6 +166,16 @@ def _isolate_secret_store(user_home: Path, shell: str) -> None:
         json.dump(options, options_file, indent=4)
 
 
+def _quote(value) -> str:
+    """Quote one argument for the platform's command shell.
+
+    The commands run with shell=True: through /bin/sh on POSIX, through
+    cmd.exe on Windows, which does not strip POSIX single quotes.
+    """
+    value = str(value)
+    return subprocess.list2cmdline([value]) if os.name == "nt" else shlex.quote(value)
+
+
 def _install_test_dependencies(shell: str, requirements: Path, target: Path, env: dict) -> int:
     """Installs the test dependencies into a folder of their own.
 
@@ -213,8 +223,8 @@ def _install_test_dependencies(shell: str, requirements: Path, target: Path, env
 
     command = (
         f"{shell} --pym pip install --disable-pip-version-check "
-        f"--target {shlex.quote(str(target))} -r {shlex.quote(str(requirements))} "
-        f"-c {shlex.quote(str(constraints))}"
+        f"--target {_quote(target)} -r {_quote(requirements)} "
+        f"-c {_quote(constraints)}"
     )
     print(command)
     completed = subprocess.run(command, shell=True, env=env)
@@ -358,20 +368,20 @@ def main() -> int:
     # The test tools go into a folder of their own, never into the shell's
     # site-packages: see _install_test_dependencies.
     test_deps = _temporary_folder("test_python_deps_") / "site"
-    if _install_test_dependencies(shell, plugin_dir / "requirements.txt", test_deps, env) != 0:
+    if _install_test_dependencies(_quote(shell), plugin_dir / "requirements.txt", test_deps, env) != 0:
         return 1
     _with_pythonpath(env, test_deps)
 
     # The plugins are tested through their symlinks, which is where the shell
     # loads them from - so the modules the tests import are the loaded ones.
     test_dirs = " ".join(
-        shlex.quote(str(group_link / directory.name)) for directory in [plugin_dir, *vendor_dirs]
+        _quote(group_link / directory.name) for directory in [plugin_dir, *vendor_dirs]
     )
     covered = " ".join(
-        f"--cov={shlex.quote(str(group_link / directory.name))}"
+        f"--cov={_quote(group_link / directory.name)}"
         for directory in [plugin_dir, *vendor_dirs]
     )
-    pattern = f"-k {shlex.quote(args.only)}" if args.only else ""
+    pattern = f"-k {_quote(args.only)}" if args.only else ""
     opt_in = " ".join(
         flag
         for flag, given in (("--live", args.live), ("--deploy-free", args.deploy_free), ("--deploy", args.deploy),
@@ -381,8 +391,8 @@ def main() -> int:
         if given
     )
     command = (
-        f"{shell} --pym pytest -c {plugin_dir / 'pytest-coverage.ini'} -p dba_plugin.dba_core.tests.fixtures "
-        f"--rootdir={plugins_dir} {covered} -vv {test_dirs} {pattern} {opt_in} "
+        f"{_quote(shell)} --pym pytest -c {_quote(plugin_dir / 'pytest-coverage.ini')} "
+        f"-p dba_plugin.dba_core.tests.fixtures --rootdir={_quote(plugins_dir)} {covered} -vv {test_dirs} {pattern} {opt_in} "
         f"-W ignore::DeprecationWarning"
     )
     print(command)

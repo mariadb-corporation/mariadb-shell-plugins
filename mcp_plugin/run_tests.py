@@ -101,6 +101,16 @@ def _isolate_secret_store(user_home: Path, shell: str) -> None:
         json.dump(options, options_file, indent=4)
 
 
+def _quote(value) -> str:
+    """Quote one argument for the platform's command shell.
+
+    The commands run with shell=True: through /bin/sh on POSIX, through
+    cmd.exe on Windows, which does not strip POSIX single quotes.
+    """
+    value = str(value)
+    return subprocess.list2cmdline([value]) if os.name == "nt" else shlex.quote(value)
+
+
 def _create_symlink(target: Path, link_name: Path) -> None:
     if link_name.exists() or link_name.is_symlink():
         link_name.unlink()
@@ -159,8 +169,8 @@ def _install_test_dependencies(shell: str, requirements: Path, target: Path, env
 
     command = (
         f"{shell} --pym pip install --disable-pip-version-check "
-        f"--target {shlex.quote(str(target))} -r {shlex.quote(str(requirements))} "
-        f"-c {shlex.quote(str(constraints))}"
+        f"--target {_quote(target)} -r {_quote(requirements)} "
+        f"-c {_quote(constraints)}"
     )
     print(command)
     completed = subprocess.run(command, shell=True, env=env)
@@ -298,7 +308,7 @@ def main() -> int:
     env["MARIADB_SHELL"] = shell
     # Read by the tests' helpers for every shell they start.
     env["MARIADB_SHELL_OPTIONS"] = args.shell_options
-    shell = f"{shell} {args.shell_options}".rstrip()
+    shell = f"{_quote(shell)} {args.shell_options}".rstrip()
 
     # Enable coverage of the MCP server stdio subprocess: put the coverage
     # bootstrap (a sitecustomize) on the subprocess PYTHONPATH and tell the
@@ -314,7 +324,7 @@ def main() -> int:
     )
     env["MCP_COVERAGE_RC"] = str(plugin_dir / ".coveragerc")
 
-    pattern = f"-k {shlex.quote(args.only)}" if args.only else ""
+    pattern = f"-k {_quote(args.only)}" if args.only else ""
     e2e = "--e2e" if args.e2e else ""
     keycloak = "--keycloak" if args.keycloak else ""
     # The MCP SDK comes with the shell, not from requirements.txt. The plugin
@@ -323,7 +333,7 @@ def main() -> int:
     # every test.
     code = "import importlib.metadata as m; print(m.version('mcp'))"
     found = subprocess.run(
-        f"{shell} --py -e {shlex.quote(code)}",
+        f"{shell} --py -e {_quote(code)}",
         shell=True, env=env, capture_output=True, text=True, encoding="utf-8",
     )
     lines = [line.strip() for line in found.stdout.splitlines() if line.strip()]
@@ -344,8 +354,8 @@ def main() -> int:
     _with_pythonpath(env, test_deps)
 
     command = (
-        f"{shell} --pym pytest -c {plugin_dir / 'pytest-coverage.ini'} "
-        f"--cov={plugin_dir} --cov-append -vv {plugin_dir} {pattern} {e2e} {keycloak} "
+        f"{shell} --pym pytest -c {_quote(plugin_dir / 'pytest-coverage.ini')} "
+        f"--cov={_quote(plugin_dir)} --cov-append -vv {_quote(plugin_dir)} {pattern} {e2e} {keycloak} "
         f"-W ignore::DeprecationWarning"
     )
     print(command)

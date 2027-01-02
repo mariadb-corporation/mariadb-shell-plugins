@@ -83,6 +83,16 @@ def _print_shell_log(user_home: Path) -> None:
             print(line.rstrip())
 
 
+def _quote(value) -> str:
+    """Quote one argument for the platform's command shell.
+
+    The commands run with shell=True: through /bin/sh on POSIX, through
+    cmd.exe on Windows, which does not strip POSIX single quotes.
+    """
+    value = str(value)
+    return subprocess.list2cmdline([value]) if os.name == "nt" else shlex.quote(value)
+
+
 def _install_test_dependencies(shell: str, requirements: Path, target: Path, env: dict) -> int:
     """Installs the test dependencies into a folder of their own.
 
@@ -130,8 +140,8 @@ def _install_test_dependencies(shell: str, requirements: Path, target: Path, env
 
     command = (
         f"{shell} --pym pip install --disable-pip-version-check "
-        f"--target {shlex.quote(str(target))} -r {shlex.quote(str(requirements))} "
-        f"-c {shlex.quote(str(constraints))}"
+        f"--target {_quote(target)} -r {_quote(requirements)} "
+        f"-c {_quote(constraints)}"
     )
     print(command)
     completed = subprocess.run(command, shell=True, env=env)
@@ -264,27 +274,27 @@ def main() -> int:
         pytest_options.append("-sv")
     if args.only:
         # Quoted, so a pattern with "or" / "and" stays one argument.
-        pytest_options.append(f"-k {shlex.quote(args.only)}")
-    pytest_options.extend(pytest_arguments)
+        pytest_options.append(f"-k {_quote(args.only)}")
+    pytest_options.extend(_quote(argument) for argument in pytest_arguments)
     # A test file or directory given on the command line replaces the whole
     # plugin as the thing to run.
     test_paths = [argument for argument in pytest_arguments if not argument.startswith("-")]
-    tests = " ".join(test_paths) if test_paths else str(plugin_dir)
+    tests = " ".join(_quote(path) for path in test_paths or [plugin_dir])
 
     # The test tools go into a folder of their own, never into the shell's
     # site-packages: see _install_test_dependencies.
     test_deps = _temporary_folder("test_python_deps_") / "site"
     returncode = _install_test_dependencies(
-        shell, plugin_dir / "requirements.txt", test_deps, env
+        _quote(shell), plugin_dir / "requirements.txt", test_deps, env
     )
     if returncode != 0:
         return returncode
     _with_pythonpath(env, test_deps)
 
     command = (
-        f"{shell} {shell_options} --pym pytest "
-        f"-c {plugin_dir / 'pytest-coverage.ini'} "
-        f"--cov={plugin_dir} --cov-append -vv {tests} "
+        f"{_quote(shell)} {shell_options} --pym pytest "
+        f"-c {_quote(plugin_dir / 'pytest-coverage.ini')} "
+        f"--cov={_quote(plugin_dir)} --cov-append -vv {tests} "
         f"{' '.join(option for option in pytest_options if option)} "
         f"-W ignore::DeprecationWarning"
     )
